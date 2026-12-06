@@ -13,7 +13,7 @@
 // button with that label, then clicks its middle. A `download` step waits for that file in
 // <evidence-dir>/downloads. A `compare` step decodes both JPEGs, compares every fifth
 // pixel byte and fails above the given fraction of differing bytes or largest difference.
-// A `move` may give its line as an expression the page evaluates.
+// A `drag` or `move` may give its line as an expression the page evaluates.
 // `drag`, `move` and `wheel` take an optional `pace` in milliseconds between
 // pointer events; `move` and `wheel` also take a `count` of events. An
 // `evaluate` step awaits a returned promise and fails on an exception. Each
@@ -221,7 +221,7 @@ try {
       await mouse("mouseReleased", x, y);
     }
     if (step.drag) {
-      const [x0, y0, x1, y1] = step.drag;
+      const [x0, y0, x1, y1] = typeof step.drag === "string" ? await evaluate(step.drag, "drag") : step.drag;
       await mouse("mouseMoved", x0, y0, { button: "none" });
       await mouse("mousePressed", x0, y0);
       for (let at = 1; at <= DRAG_STEPS; at++) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, export one photo per camera family and compare it with a native export, open a memory card's folder tree, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
+"""Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, export one photo per camera family and compare it with a native export, open a memory card's folder tree, check where editing recipes are kept, measure frame pacing while photos load, then open large photos in a row and record the peak heap."""
 
 import argparse
 import json
@@ -71,6 +71,89 @@ CARD = f"""(async () => {{
   await writer.close();
   await window.foveonicOpenDirectory(card);
 }})()"""
+# Recipes beside photos: a folder the page may write keeps them, and photos
+# picked one by one read a picked recipe and keep edits in page storage. The
+# first check edits a photo in a writable folder and reads the recipe file it
+# wrote; the second opens a folder and a pick holding that recipe.
+RECIPE_NAME = f"{CARD_PHOTO_NAME}.foveonic.json"
+PICKED_RECIPE = f"{CARD_PHOTO}.foveonic.json"
+WARMTH = "window.foveonicControls()?.controls.find(c => c.label === 'Warmth' && c.visible && c.enabled)"
+# Drags the warmth slider, which shows without scrolling the panel, from its middle to this fraction of its width.
+def drag_warmth(fraction: float) -> dict:
+    return {"drag": f"(c => [(c.slider[0] + c.slider[2]) / 2, (c.slider[1] + c.slider[3]) / 2, "
+                    f"c.slider[0] + {fraction} * (c.slider[2] - c.slider[0]), (c.slider[1] + c.slider[3]) / 2])({WARMTH})"}
+def warmth_is(value: float) -> dict:
+    return {"until": f"(c => c && Math.abs(c.value - {value}) < 1e-6)({WARMTH})"}
+# Makes a folder in the page's private storage holding the card photo and,
+# when given, its recipe, then opens it. Such a folder is writable.
+def records_folder(name: str, recipe: str | None) -> str:
+    write_recipe = "" if recipe is None else f"""
+  const recipes = await folder.getDirectoryHandle("foveonic", {{ create: true }});
+  const recipe = await (await recipes.getFileHandle("{RECIPE_NAME}", {{ create: true }})).createWritable();
+  await recipe.write({json.dumps(recipe)});
+  await recipe.close();"""
+    return f"""(async () => {{
+  const storage = await navigator.storage.getDirectory();
+  await storage.removeEntry("{name}", {{ recursive: true }}).catch(() => {{}});
+  const folder = await storage.getDirectoryHandle("{name}", {{ create: true }});
+  const writer = await (await folder.getFileHandle("{CARD_PHOTO_NAME}", {{ create: true }})).createWritable();
+  await writer.write(await (await fetch("/photos/{CARD_PHOTO}")).blob());
+  await writer.close();{write_recipe}
+  await window.foveonicOpenDirectory(folder);
+}})()"""
+# The recipe file the page wrote, once it exists.
+WRITTEN_RECIPE = f"""(async () => {{
+  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("Writable");
+  const recipes = await folder.getDirectoryHandle("foveonic").catch(() => null);
+  const file = await recipes?.getFileHandle("{RECIPE_NAME}").catch(() => null);
+  return file ? await (await file.getFile()).text() : null;
+}})()"""
+PAGE_RECIPE = f"localStorage.getItem('foveonic:/chosen/files/foveonic/{PICKED_RECIPE}')"
+
+
+def writable_steps() -> list[dict]:
+    return [
+        *STARTED,
+        {"evaluate": records_folder("Writable", None), "label": "writable folder"},
+        shown(CARD_PHOTO_NAME),
+        {"until": WARMTH},
+        drag_warmth(0.75),
+        {"until": WRITTEN_RECIPE, "label": "recipe file"},
+        {"evaluate": WRITTEN_RECIPE, "label": "written recipe"},
+        {"evaluate": f"{WARMTH}.value", "label": "edited warmth"},
+    ]
+
+
+def picked_steps(recipe: str, warmth: float) -> list[dict]:
+    return [
+        *STARTED,
+        {"evaluate": records_folder("Edited", recipe), "label": "folder with a recipe"},
+        shown(CARD_PHOTO_NAME),
+        warmth_is(warmth),
+        {"files": True},
+        shown(CARD_PHOTO),
+        warmth_is(warmth),
+        {"evaluate": f"if ({PAGE_RECIPE} !== null) throw new Error('page storage already held the recipe')",
+         "label": "page storage empty"},
+        drag_warmth(0.25),
+        {"until": f"(stored => stored && stored !== {json.dumps(recipe)})({PAGE_RECIPE})"},
+    ]
+
+
+def check_records(arguments) -> None:
+    photo = arguments.photos / CARD_PHOTO
+    output = drive(arguments, arguments.evidence / "records-writable", writable_steps(), [photo])
+    reported = dict(line.split(": ", 1) for line in output.splitlines() if ": " in line)
+    recipe = json.loads(reported["written recipe"])
+    warmth = json.loads(reported["edited warmth"])
+    if not warmth:
+        raise SystemExit("dragging the warmth slider did not change it")
+    picked = arguments.evidence / "records-picked" / PICKED_RECIPE
+    picked.parent.mkdir(parents=True, exist_ok=True)
+    picked.write_text(recipe)
+    drive(arguments, arguments.evidence / "records-picked", picked_steps(recipe, warmth), [photo, picked])
+
+
 # The interface shares the page's one thread with every task, so it must keep
 # drawing while photos load. Each interaction reports its frame rate and
 # longest gap between frames, as latency evidence rather than a pass or fail.
@@ -298,6 +381,7 @@ def main() -> None:
     native_exports(photos, native)
     drive(arguments, arguments.evidence / "exports", steps(native), photos)
     drive(arguments, arguments.evidence / "card", card_steps(), [arguments.photos / CARD_PHOTO])
+    check_records(arguments)
     measure_frames(arguments, framed)
     output = drive(arguments, arguments.evidence / "memory", memory_steps(), large)
     readings = [line.split(": ", 1)[1] for line in output.splitlines() if line.startswith("heap: ")]

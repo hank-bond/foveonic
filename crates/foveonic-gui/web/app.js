@@ -2,21 +2,26 @@
 // `main.js` loads it once the browser has the features it needs.
 import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, register_file } from "./pkg/foveonic-gui.js";
 import { addFile, attach } from "./event_loop.js";
+import { addRecord, chooseFolder, isRecord, pickedPath } from "./records.js";
 
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
 const PHOTO = /\.x3f$/i;
-// Each entry is a file and its path inside the chosen folder.
-function choose(name, entries) {
+// Each entry is a file and its path inside the chosen folder. `directory` is
+// given when the page may write the folder.
+async function choose(name, entries, directory = null) {
   const folder = `${ROOT}/${name}`;
+  chooseFolder(folder, directory);
   for (const [path, file] of entries) {
     if (PHOTO.test(file.name)) register_file(`${folder}/${path}`, addFile(file), file.size, file.lastModified);
+    else if (isRecord(path)) addRecord(`${folder}/${path}`, await file.text());
   }
   folder_chosen(folder);
 }
 
 // Cameras keep photos in subfolders such as DCIM/100SIGMA, so the whole tree
-// is registered. An entry the browser will not read is left out.
+// is registered, with the recipes and ratings beside them. An entry the
+// browser will not read is left out.
 async function photosWithin(directory, prefix = "") {
   const found = [];
   try {
@@ -24,7 +29,7 @@ async function photosWithin(directory, prefix = "") {
       const path = `${prefix}${entry.name}`;
       try {
         if (entry.kind === "directory") found.push(...(await photosWithin(entry, `${path}/`)));
-        else if (PHOTO.test(entry.name)) found.push([path, await entry.getFile()]);
+        else if (PHOTO.test(entry.name) || isRecord(path)) found.push([path, await entry.getFile()]);
       } catch (error) {
         console.warn(`skipped ${path}`, error);
       }
@@ -35,16 +40,20 @@ async function photosWithin(directory, prefix = "") {
   return found;
 }
 // Checks open a folder made in the page's private storage, since nothing can answer the picker for them.
-window.foveonicOpenDirectory = async (directory) => choose(directory.name, await photosWithin(directory));
+window.foveonicOpenDirectory = async (directory) => {
+  const writable = (await directory.queryPermission?.({ mode: "readwrite" })) === "granted";
+  await choose(directory.name, await photosWithin(directory), writable ? directory : null);
+};
 
 // The interface calls this when its folder button is pressed.
 window.foveonicPickFolder = async () => {
   if (!window.showDirectoryPicker) return document.getElementById("files").click();
-  const directory = await window.showDirectoryPicker().catch(() => null);
+  // Asking to write when the folder is chosen lets edits reach its recipe files.
+  const directory = await window.showDirectoryPicker({ mode: "readwrite" }).catch(() => null);
   if (directory) await window.foveonicOpenDirectory(directory);
 };
 // Browsers without a folder picker, and test drivers, supply files through this input.
-document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [file.name, file])));
+document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [pickedPath(file.name), file])));
 
 // The interface, the engine and every task share this thread. Gaps between
 // animation frames show how long they kept the page from responding.

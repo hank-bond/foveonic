@@ -1,6 +1,8 @@
 // Suspends the engine's call stacks so the browser can run its event loop and
 // deliver GPU callbacks. Each cooperative task runs on its own stack region, so
 // the module's stack pointer is switched whenever a task starts, waits or resumes.
+import { readRecord, writeRecord } from "./records.js";
+
 let wasm = null;
 let hostStack = 0;
 let runTask = null;
@@ -77,12 +79,11 @@ export const read_file = new WebAssembly.Suspending(async (task, handle, offset,
   }
 });
 
-// Small records, such as saved edits, live in the page's local storage.
-const STORE_PREFIX = "foveonic:";
+// Small records, such as saved edits, are kept by `records.js`.
 const text = (pointer, bytes) => new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, pointer, bytes));
 let held = null;
 export function store_length(key, keyBytes) {
-  const value = globalThis.localStorage?.getItem(STORE_PREFIX + text(key, keyBytes));
+  const value = readRecord(text(key, keyBytes));
   if (value == null) return -1;
   held = new TextEncoder().encode(value);
   return held.length;
@@ -92,7 +93,7 @@ export function store_read(target) {
 }
 export function store_write(key, keyBytes, value, valueBytes) {
   try {
-    globalThis.localStorage.setItem(STORE_PREFIX + text(key, keyBytes), text(value, valueBytes));
+    writeRecord(text(key, keyBytes), text(value, valueBytes));
     return 0;
   } catch (error) {
     console.error("store write failed", error);
