@@ -44,6 +44,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Reopen the last folder on start, in browsers with a folder picker. To try in the owner trial: the "Reopen" button and the permission prompt, which the checks cannot reach.
 - [x] The web check runs in the change gate, on the macOS host (owner decision, 2026-12-06).
 - [x] Publish at `foveonic.app/try/` through the site workflow (owner decision, 2026-12-06). A build served under `/try/` passed the card export and folder reopen checks locally, with the service worker scoped to `/try/`. The workflow itself first runs on `main`. The owner decided on 2026-12-06 that `/try/` follows the latest published release rather than `main`.
+- [x] Canary at `foveonic.app/canary/`, built from `main` (owner decision, 2026-12-06). Builds at different paths keep separate page storage, and the title shows the version and commit.
 - [ ] Owner trial, second round.
 
 ## Follow-ups

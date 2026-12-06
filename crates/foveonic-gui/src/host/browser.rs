@@ -52,6 +52,12 @@ pub fn records() -> JsValue {
     foveonic::platform::page::RECORDS.with(JsValue::clone)
 }
 
+/// The version with its commit, which the page shows in its title.
+#[wasm_bindgen]
+pub fn version() -> String {
+    foveonic::support::version_label()
+}
+
 /// Checks drive the page through the controls the interface observes.
 #[wasm_bindgen]
 pub fn observe_controls() {

@@ -5,9 +5,15 @@ on:
     branches: [main]
     paths:
       - 'site/**'
-      - 'crates/foveonic-gui/assets/logo.svg'
-      - 'crates/foveonic-gui/assets/gui-screenshot.webp'
       - '.github/workflows/site.yml'
+      # What the canary app under /canary/ is built from, including the logo
+      # and screenshot the site uses.
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'vendor/**'
+      - 'scripts/web_build.py'
   # The browser app under /try/ follows the latest published release.
   release:
     types: [published]
@@ -45,6 +51,35 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends webp
           dwebp -quiet crates/foveonic-gui/assets/gui-screenshot.webp -o _site/screenshots/workspace.png
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+      # The canary app under /canary/ is built from main. Its build is kept by
+      # the hash of what it is built from, so a push that changes only the site
+      # reuses it. Saving is a separate step so a failed build is never kept.
+      - id: canary-cached
+        uses: actions/cache/restore@v4
+        with:
+          path: _site/canary
+          key: web-canary-${{ hashFiles('crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'vendor/**', 'scripts/web_build.py') }}
+      # A broken main must not hold back the site or the release under /try/,
+      # so a failed build is reported and the site goes out without /canary/.
+      - name: Build the canary app
+        id: canary
+        if: steps.canary-cached.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: python3 scripts/web_build.py --output _site/canary
+      - name: Leave out the failed canary
+        if: steps.canary.outcome == 'failure'
+        run: |
+          rm -rf _site/canary _site/canary.staging
+          echo "::error::The canary build from main failed; publishing without /canary/"
+      - if: steps.canary.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: _site/canary
+          key: ${{ steps.canary-cached.outputs.cache-primary-key }}
       # The browser app is built from the latest published release, with that
       # release's own build script. Releases from before the browser build have
       # none, and the site then goes out without /try/.
@@ -84,10 +119,7 @@ jobs:
         working-directory: release
         # The build installs the wasm-bindgen CLI that matches the release's
         # Cargo.lock. Its pages use relative addresses, so it works under /try/.
-        run: |
-          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
-          rustup default stable
-          python3 scripts/web_build.py --output "$GITHUB_WORKSPACE/_site/try"
+        run: python3 scripts/web_build.py --output "$GITHUB_WORKSPACE/_site/try"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
