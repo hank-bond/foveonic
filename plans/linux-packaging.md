@@ -23,14 +23,14 @@ The Linux build runs on Wayland and X11 with Vulkan. CI builds a `.tar.gz` on Ub
    - [x] Attach the Linux archive to draft releases alongside the macOS and Windows archives.
 2. Nix flake
    - [x] [`flake.nix`](../flake.nix) builds the package from `Cargo.lock`, installs the shared layout and wraps the binary with the run-time graphics libraries. Its development shell replaces the hand-made environment on the NixOS test machine.
-   - [x] [`nix.yml`](../.github/workflows/nix.yml) builds the package on each push to `main`; the first run passed.
+   - [x] [`nix.yml`](../.github/workflows/nix.yml) builds the package on each push to a `release/**` branch, like the other test workflows; the first run passed.
    - [ ] Push CI builds to the `foveonic` Cachix cache once the owner adds `CACHIX_AUTH_TOKEN`, and advertise the cache in the flake's `nixConfig` so `nix run` downloads instead of compiling.
 3. AppImage
    - [x] [`linux-test.yml`](../.github/workflows/linux-test.yml) builds it from the archive's staged layout with `appimagetool` 1.9.1 and the `type2-runtime` 20251108 static runtime, both pinned by checksum, and checks `--help`. Releases attach it beside the archive.
    - [x] Run the CI-built AppImage on the NixOS test machine through `appimage-run`: the native workspace smoke check and the packaged GUI verifier with `--launcher appimage-run` passed.
 4. Flatpak and Flathub
    - [x] [`app.foveonic.Foveonic.yml`](../crates/foveonic-gui/assets/linux/app.foveonic.Foveonic.yml) builds this checkout offline on the Freedesktop 26.08 runtime with the Rust and LLVM 22 extensions. `--filesystem=host` lets Foveonic browse folders, save edits beside photographs and import from memory cards, which the file-chooser portal cannot provide; darktable uses the same permission.
-   - [x] [`flatpak.yml`](../.github/workflows/flatpak.yml) generates the crate sources from `Cargo.lock` with a pinned `flatpak-cargo-generator`, builds a test bundle and runs Flathub's linter on the manifest and the build.
+   - [x] [`flatpak.yml`](../.github/workflows/flatpak.yml) generates the crate sources from `Cargo.lock` with a pinned `flatpak-cargo-generator`, builds a test bundle and runs Flathub's linter on the manifest and the build, on each push to a `release/**` branch.
    - [x] The CI bundle, installed into an isolated user Flatpak directory on the NixOS test machine, selected the RTX 3050 and passed the native workspace smoke check.
    - [x] AppStream metadata carries the screenshot, branding colors, supported controls, minimum display length and release links Flathub expects. The website publishes the screenshot as PNG.
    - [ ] Submit after the first release that contains the Linux fixes (0.10.0 or later; v0.9.3 cannot start on Wayland). The owner forks `flathub/flathub`, branches from `new-pr`, and adds a copy of the manifest whose source is a `git` entry with that release's `tag` and `commit`, plus `FOVEONIC_BUILD_REVISION` set to the commit, and the `cargo-sources.json` generated from that tag's `Cargo.lock`. The pull request targets `new-pr`; reviewers will ask why the app needs host file access. Keep the Flathub manifest identical to the one here except its source entry, and add a release step that updates its tag, commit and `cargo-sources.json`.

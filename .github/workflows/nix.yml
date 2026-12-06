@@ -1,8 +1,9 @@
 name: Build Nix package
 
+# Packaging only needs to pass before a release, so it runs on release branches.
 on:
   push:
-    branches: [main]
+    branches: ['release/**']
   workflow_dispatch:
 
 permissions:
