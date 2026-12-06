@@ -1,13 +1,13 @@
-//! Presents a responsive loading window while one worker prepares the photographic application.
+//! Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
 
 use crate::{diagnostics, display, preferences, timing, widgets, App};
-use eframe::{egui, egui_wgpu};
+use eframe::{egui, egui_wgpu, wgpu};
 use foveonic::diagnostics as trace;
 use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -17,6 +17,12 @@ use std::{
 mod tests;
 
 pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
+
+/// Launches on the test hosts reached the workspace within 1.7 s, and the slowest
+/// known host builds its pipelines in about 4 s. A launch still not ready after
+/// this is waiting for something that is not coming, such as frames from a
+/// compositor that has stopped asking for them, so it fails rather than waits.
+const READY_LIMIT: Duration = Duration::from_secs(10);
 
 // Eframe 0.32 writes this opaque value before App::save. Preserve it while the
 // loading window is visible so its temporary geometry cannot replace the workspace.
@@ -303,6 +309,13 @@ impl<T: Send + 'static> Preparation<T> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Readiness {
+    Waiting,
+    Ready,
+    Ended,
+}
+
 struct Observation {
     name: &'static str,
     started: Instant,
@@ -314,7 +327,10 @@ pub(crate) struct Observations {
     pending: Mutex<Vec<Observation>>,
     presented: AtomicBool,
     occluded: AtomicBool,
-    attached: AtomicBool,
+    readiness: Mutex<Readiness>,
+    readiness_changed: Condvar,
+    surface_problem: Mutex<Option<String>>,
+    last_paint_stage: Mutex<Option<egui_wgpu::PaintStage>>,
     recording_paint: AtomicBool,
     paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
 }
@@ -326,7 +342,10 @@ impl Observations {
             pending: Mutex::new(Vec::new()),
             presented: AtomicBool::new(false),
             occluded: AtomicBool::new(false),
-            attached: AtomicBool::new(false),
+            readiness: Mutex::new(Readiness::Waiting),
+            readiness_changed: Condvar::new(),
+            surface_problem: Mutex::new(None),
+            last_paint_stage: Mutex::new(None),
             recording_paint: AtomicBool::new(false),
             paint_samples: Mutex::new(Vec::new()),
         })
@@ -346,7 +365,7 @@ impl Observations {
         std::mem::take(&mut *self.paint_samples.lock().unwrap())
     }
     pub(super) fn record(&self, name: &'static str, started: Instant, finished: Instant) {
-        if self.requested && !self.attached.load(Ordering::Acquire) {
+        if self.requested && !self.is_ready() {
             self.pending.lock().unwrap().push(Observation {
                 name,
                 started,
@@ -366,13 +385,19 @@ impl Observations {
         };
         self.record(name, value.started, value.finished);
     }
-    /// The surface had no frame to give because the window cannot be seen,
-    /// for example behind the macOS lock screen.
-    pub fn occluded(&self) {
-        self.occluded.store(true, Ordering::Release);
+    /// Called only when the surface gave no frame. Occluded means the window cannot be seen, for
+    /// example behind the macOS lock screen, so startup has nothing to wait for.
+    pub fn surface_status(&self, status: &wgpu::CurrentSurfaceTexture) {
+        if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
+            self.occluded.store(true, Ordering::Release);
+        }
+        *self.surface_problem.lock().unwrap() = Some(format!("{status:?}"));
     }
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
+        if value.viewport == egui::ViewportId::ROOT {
+            *self.last_paint_stage.lock().unwrap() = Some(value.stage);
+        }
         if self.recording_paint.load(Ordering::Acquire) {
             self.paint_samples.lock().unwrap().push(value);
         }
@@ -389,6 +414,45 @@ impl Observations {
             );
         }
     }
+    fn is_ready(&self) -> bool {
+        *self.readiness.lock().unwrap() == Readiness::Ready
+    }
+    fn settle(&self, readiness: Readiness) {
+        let mut current = self.readiness.lock().unwrap();
+        if *current == Readiness::Waiting {
+            *current = readiness;
+            self.readiness_changed.notify_all();
+        }
+    }
+    fn mark_ready(&self) {
+        self.settle(Readiness::Ready);
+    }
+    /// Ends the watch: startup failed and shows its error, or the process is leaving.
+    fn end_watch(&self) {
+        self.settle(Readiness::Ended);
+    }
+    /// Waits until `limit` after launch. Returns what startup had seen if it was still waiting.
+    fn wait_ready(&self, limit: Duration) -> Option<serde_json::Value> {
+        let readiness = self.readiness.lock().unwrap();
+        let remaining = limit.saturating_sub(self.began.elapsed());
+        let waiting = *self
+            .readiness_changed
+            .wait_timeout_while(readiness, remaining, |readiness| {
+                *readiness == Readiness::Waiting
+            })
+            .unwrap()
+            .0
+            == Readiness::Waiting;
+        waiting.then(|| {
+            serde_json::json!({
+                "elapsed_ms": self.began.elapsed().as_millis(),
+                "first_present": self.presented.load(Ordering::Acquire),
+                "occluded": self.occluded.load(Ordering::Acquire),
+                "last_surface_problem": *self.surface_problem.lock().unwrap(),
+                "last_paint_stage": self.last_paint_stage.lock().unwrap().map(|stage| format!("{stage:?}")),
+            })
+        })
+    }
     fn flush(&self) {
         if !trace::enabled() {
             return;
@@ -404,6 +468,49 @@ impl Observations {
                 },
             );
         }
+    }
+}
+
+/// Fails a launch that is not ready within [`READY_LIMIT`] of process entry.
+/// Nothing else ends a startup whose window never draws, and the waiting UI
+/// thread cannot check. The watch ends when the returned guard drops.
+pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
+    watch_with(observations, READY_LIMIT, |seen| {
+        crate::support::fail_and_exit(|| {
+            foveonic::support::event(
+                foveonic::support::Level::Error,
+                "startup.timed_out",
+                "The workspace was not ready in time",
+                seen,
+            );
+        });
+    })
+}
+fn watch_with(
+    observations: Arc<Observations>,
+    limit: Duration,
+    expire: impl FnOnce(serde_json::Value) + Send + 'static,
+) -> Watch {
+    let watched = observations.clone();
+    let spawned = std::thread::Builder::new()
+        .name("startup-watch".into())
+        .spawn(move || {
+            if let Some(seen) = watched.wait_ready(limit) {
+                expire(seen);
+            }
+        });
+    if let Err(error) = spawned {
+        foveonic::support::report_error("startup.spawn_watch", &error, Default::default());
+    }
+    Watch(observations)
+}
+/// Ends the startup watch when native startup returns, for example while a
+/// startup error is shown before exit.
+#[must_use = "dropping the guard ends the watch"]
+pub(crate) struct Watch(Arc<Observations>);
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.end_watch();
     }
 }
 
@@ -575,14 +682,14 @@ impl eframe::App for Startup {
             self.window.observe_size(size);
             // Window managers may ignore or cap resize requests. The workspace
             // uses the available geometry and never waits for a resize event.
-            if !self.observations.attached.load(Ordering::Acquire) {
+            if !self.observations.is_ready() {
                 self.observations.record(
                     "startup.entry_to_ready",
                     self.observations.began,
                     Instant::now(),
                 );
                 self.observations.flush();
-                self.observations.attached.store(true, Ordering::Release);
+                self.observations.mark_ready();
                 if app.diagnostics.active() {
                     app.diagnostics.set_start_state(app.diagnostic_state());
                 }
@@ -603,6 +710,7 @@ impl eframe::App for Startup {
                 context,
             ) {
                 crate::support::startup_failure(&error);
+                self.observations.end_watch();
                 self.error = Some(error);
             }
             if let Some(result) = self.preparation.receive() {
@@ -619,6 +727,7 @@ impl eframe::App for Startup {
                     }
                     Err(error) => {
                         crate::support::startup_failure(&error);
+                        self.observations.end_watch();
                         self.error = Some(error);
                     }
                 }
