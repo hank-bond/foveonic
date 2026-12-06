@@ -400,15 +400,19 @@ impl Navigator {
             inventory.texture(*id, crate::memory::texture_bytes(&tile.texture));
         }
     }
+    /// The tile to draw for `frame`. Until its own tile is ready, the last tile
+    /// of the same photograph stays, in that tile's shape, rather than the
+    /// preview taking its place when the output, mapping or crop changes.
     pub fn image(&self, frame: &RenderResult, mapping: viewport::Mapping) -> Image {
-        let key = Key::new(frame, mapping);
-        Image {
-            extent: key.extent,
-            id: self
-                .displayed
-                .as_ref()
-                .filter(|(tile, _)| tile.key.compatible(&key))
-                .map(|(_, id)| *id),
+        match &self.displayed {
+            Some((tile, id)) if tile.key.origin == frame.origin => Image {
+                id: Some(*id),
+                extent: tile.key.extent,
+            },
+            _ => Image {
+                id: None,
+                extent: frame.display_extent(mapping.input),
+            },
         }
     }
     /// Reports navigator request state for opt-in smoke evidence.

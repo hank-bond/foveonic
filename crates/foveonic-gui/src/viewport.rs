@@ -1456,7 +1456,7 @@ impl Viewport {
         // Shown in the empty canvas when there is no photo to navigate.
         empty: Option<&str>,
     ) {
-        // Show the preview until the rendered tile is ready.
+        // Before the photograph has any rendered tile, show its preview.
         let shown = texture
             .and_then(|t| t.id.map(|id| (id, t.extent)))
             .or_else(|| preview.map(|p| (p.texture.id(), p.native_extent)));
