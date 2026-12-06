@@ -84,10 +84,6 @@ def sharded_result(reports, shards):
                       'shards': [{'id': f'slider-matrix.{index + 1}'} for index in range(shards)]}]}
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class RunIdTests(unittest.TestCase):
     def test_coordinators_started_in_the_same_second_on_one_commit_get_different_run_ids(self):
         # Each run holds its commit under refs/coordinator/<run id> and deletes that ref when it
@@ -96,3 +92,7 @@ class RunIdTests(unittest.TestCase):
         revision = 'f7698ddd' + '0' * 32
         self.assertNotEqual(coordinate.new_run_id(revision, now, pid=89994),
                             coordinate.new_run_id(revision, now, pid=89996))
+
+
+if __name__ == '__main__':
+    unittest.main()
