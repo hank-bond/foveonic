@@ -36,7 +36,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 
 ## Follow-ups
 
-- Decide the Classic and Merrill tolerance or find why they differ.
+- Decide the Classic and Merrill tolerance. With matched settings, Classic differs in 0.010% of bytes by at most 3 and Merrill in 0.030% by at most 7. With noise reduction off, both match native exactly. With other stages off, the differences stay. The likely mechanism: the noise filters turn a floating-point distance into a weight-table index, so a last-bit rounding difference between the browser and native shader compilers selects a neighbouring weight for a few pixels. The kernel responsible is not yet identified.
 - Review findings left open: restoring the stack pointer from Rust after a suspension relies on `resumed` not touching the stack.
 - The memory preference's hover text describes native Automatic only; in a browser Automatic is 3 GB of system memory and 2 GB of GPU memory.
 - The combination from the browser capabilities through `Gpu::memory_now` to the scheduler is tested in two halves; `Gpu::report_memory` bypasses the build step.
@@ -60,7 +60,7 @@ Method. A temporary patch, not committed, logged marks to the console with `perf
 | Stage | Merrill, browser | Merrill, native | Quattro, browser | Quattro, native |
 |---|---|---|---|---|
 | Selection to read start | 15 ms | | 120 ms | |
-| File read | 155 ms, 416 page reads | 9 ms | 183 ms | 14 ms |
+| File read | 155 ms, 416 page reads; 64 ms, 53 reads after one read per piece | 9 ms | 183 ms; 77 ms after | 14 ms |
 | Decode | 202 ms | 38 ms on 3 threads | 301 ms | 66 ms |
 | Render, first | 728 ms | 178 ms | 790 to 822 ms | 185 ms |
 | Of which running on the task | 132 to 146 ms | | 172 ms | |
@@ -69,7 +69,7 @@ Method. A temporary patch, not committed, logged marks to the console with `perf
 | Of which time-slice yields | 4 ms | | 13 ms | |
 | Selection to shown image | 1.10 s | about 0.23 s | 1.29 s | about 0.27 s |
 
-The GPU ledger dominates. Between polls it sleeps for 0.1 to 1 ms, and a browser timer cannot wake sooner than about a millisecond, or 4 ms once timers nest, so each of about 500 sleeps waits past the work it polls for. With the sleep replaced by one event-loop turn, as an experiment, the Merrill render took 295 ms and the open 662 ms; the Quattro render took 353 ms. Reading the 54 MB Merrill through the page took 416 reads of about 130 KB, about 0.4 ms each, and single-threaded WebAssembly decodes about five times slower than three native threads. GPU allocation waits are about 7% of a render.
+The GPU ledger dominates. Between polls it sleeps for 0.1 to 1 ms, and a browser timer cannot wake sooner than about a millisecond, or 4 ms once timers nest, so each of about 500 sleeps waits past the work it polls for. With the sleep replaced by one event-loop turn, as an experiment, the Merrill render took 295 ms and the open 662 ms; the Quattro render took 353 ms. Reading the 54 MB Merrill through the page took 416 reads of about 130 KB, about 0.4 ms each, because the standard library's `read_to_end` grows its reads from 8 KiB again for every 1 MiB piece. Filling each piece with one read cut that to 53 reads. Single-threaded WebAssembly decodes about five times slower than three native threads. GPU allocation waits are about 7% of a render.
 
 ## Discoveries
 
