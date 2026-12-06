@@ -120,7 +120,8 @@ The owner approved three design points on 2026-12-06. They are recorded in the [
 - [x] Tests: LUT neutral ramp and sRGB red against Adobe RGB, evaluation precedence, caching and event triggers, the settings notice's condition, dismissal and Settings tint, GPU final-pass checks for untagged, scRGB and converted output, and display smoke steps that apply an Adobe RGB profile and compare screenshot saturation.
 - [x] Windows build, workspace tests and display smoke on `gaming-box-win` (Auto Color Management off, dummy display without a profile).
 - [ ] Windows HDR and Auto Color Management on a display where they activate.
-- [ ] Linux compile and run. `media-box` is offline and `gaming-box` runs Windows, so no Linux host has built this slice.
+- [x] Linux build, workspace tests, standard GUI correctness tests and the display and white-balance smokes on `media-box`.
+- [x] After the change to event-driven evaluation, the Windows display, white-balance, multi, advanced-color and direct-color smokes, the workspace tests and the standard GUI correctness tests passed on `gaming-box-win`. The same four pick smokes had failed in the change gate on the polling version and then passed on this one. The cause was not isolated.
 - [ ] Wayland float scRGB, after the `media-box` probe run.
 
 ### Discoveries
