@@ -1187,7 +1187,7 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
 }
 
 /// Whether `result` failed because its GPU work did not run.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn did_not_run<T>(result: crate::source::Result<T>) -> bool {
     result.is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
 }
@@ -1197,7 +1197,7 @@ fn did_not_run<T>(result: crate::source::Result<T>) -> bool {
 /// from it.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -1241,7 +1241,7 @@ fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
 /// it stored when its GPU work did not run.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
     let engine = Engine::new().unwrap();
     let source = fixture();

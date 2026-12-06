@@ -11,7 +11,7 @@ pub const APP_NAME: &str = match option_env!("FOVEONIC_APP_NAME") {
 };
 /// The window's identity on Linux desktops. It names the desktop entry,
 /// AppStream metadata and icon. Storage keeps `APP_ID`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
 /// Where settings that could not be read are kept, so the next save does not
 /// replace the user's presets with defaults.
@@ -961,7 +961,7 @@ mod tests {
         assert!(written.get("editor").is_some() && written.get("finder_preview").is_some());
         assert!(written.get("shared").is_none());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     #[test]
     fn settings_are_saved_where_the_finder_extensions_look() {
         let home = std::env::var_os("HOME")

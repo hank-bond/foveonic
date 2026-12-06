@@ -208,7 +208,7 @@ fn the_device_reports_plausible_memory() {
             "{before:?} {after:?}"
         );
     }
-    #[cfg(target_vendor = "apple")]
+    #[cfg(macos)]
     {
         assert_eq!(after.size_bytes, None);
         assert!(after.budget_bytes.is_some() && after.usage_bytes.is_some());

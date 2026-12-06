@@ -1,10 +1,10 @@
 //! Loads window and startup artwork while leaving macOS Dock appearances to the app bundle.
 
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(macos, browser)))]
 const PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 /// The window icon on Windows and Linux. macOS takes the Dock icon from the bundle.
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(macos, browser)))]
 pub fn window_icon() -> eframe::egui::IconData {
     let image = image::load_from_memory(PNG)
         .expect("embedded application icon")
@@ -45,7 +45,7 @@ pub fn startup_icons(context: &eframe::egui::Context) -> [eframe::egui::TextureH
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(macos))]
     #[test]
     fn icon_has_a_light_background_transparent_exterior_and_preserved_artwork() {
         let icon = super::window_icon();

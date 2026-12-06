@@ -151,7 +151,7 @@ pub fn show(
                 ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             }
             // Only macOS has the Finder preview extension that reads these.
-            if cfg!(target_os = "macos") {
+            if cfg!(macos) {
                 ui.separator();
                 finder_previews(ui, &mut preferences.shared);
             }

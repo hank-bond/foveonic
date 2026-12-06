@@ -501,7 +501,7 @@ fn malformed_recipes_open_with_defaults_and_a_warning_until_the_next_edit_replac
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn a_recipe_that_cannot_be_read_opens_with_defaults_and_is_not_replaced() {
     use std::os::unix::fs::PermissionsExt;

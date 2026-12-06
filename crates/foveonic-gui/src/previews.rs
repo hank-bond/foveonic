@@ -537,7 +537,7 @@ mod tests {
     /// The surface needs a Core Animation layer, as in the display test.
     #[test]
     #[ignore = "requires a GPU"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn generating_a_preview_never_races_a_surface_reconfiguration() {
         let rs = crate::navigator::gpu_tests::state();
         let gate = std::sync::Arc::new(foveonic::priority::Gate::default());

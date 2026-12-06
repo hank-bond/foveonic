@@ -4,18 +4,18 @@
 #[allow(unused_imports)]
 pub use crossbeam_channel::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub use crossbeam_channel::{bounded, unbounded, Receiver, Select, SelectedOperation, Sender};
 
 /// Wait for one registered operation to become ready.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub fn select<'a>(select: &mut Select<'a>) -> SelectedOperation<'a> {
     select.select()
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 pub use browser::*;
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 mod browser {
     use super::{RecvError, SendError, TryRecvError, TrySendError};
     use foveonic::platform::sync::Waiters;

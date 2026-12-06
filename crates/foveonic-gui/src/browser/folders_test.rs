@@ -21,7 +21,7 @@ fn recursive_open_keeps_root_images_first_and_ignores_metadata_and_link_loops() 
         std::fs::write(path, []).unwrap();
     }
     std::fs::create_dir(root.join("empty")).unwrap();
-    #[cfg(unix)]
+    #[cfg(any(macos, linux))]
     std::os::unix::fs::symlink(root, root.join("DCIM/loop")).unwrap();
     let expected = [
         "a.X3F",

@@ -6,10 +6,10 @@ mod report;
 #[allow(clippy::disallowed_methods)]
 mod store;
 mod subscriber;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 mod system;
 /// A page cannot inspect the machine it runs on.
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 mod system {
     pub fn collect() -> serde_json::Value {
         serde_json::Value::Null

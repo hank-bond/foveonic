@@ -186,7 +186,7 @@ fn overwrite_publishes_only_complete_outputs_and_preserves_the_previous_file_on_
     assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn copies_and_outputs_get_ordinary_permissions_and_replacements_keep_the_old_ones() {
     use std::os::unix::fs::PermissionsExt;

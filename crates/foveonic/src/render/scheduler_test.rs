@@ -60,9 +60,9 @@ struct RecordingHost {
     /// Renders started from now whose GPU submission `failing_submission`
     /// (the second if zero) the device reports failed, as when macOS aborts
     /// a command buffer.
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     failing_starts: u32,
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     failing_submission: u64,
     /// The job whose first start arms the device's next submission with a
     /// kernel long enough for the driver to abort its command buffer. That
@@ -93,7 +93,7 @@ impl Host<TestJob> for RecordingHost {
         if job.loads && !alone {
             return Start::Deferred;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(macos)]
         if self.failing_starts > 0 {
             self.failing_starts -= 1;
             engine.gpu.fail_submission(if self.failing_submission == 0 {
@@ -635,7 +635,7 @@ fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
 /// attempt stored.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages() {
     for failing_starts in [1, 2] {
         let mut scheduler = scheduler();
@@ -675,7 +675,7 @@ fn a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages() {
 }
 
 /// What a photo's stored stages hold, read back from the GPU.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
     let gpu = &scheduler.engine().gpu;
     let photo = scheduler.working.native(photo).unwrap();
@@ -692,7 +692,7 @@ fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
 /// leaves every earlier stage holding exactly what it held.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_failed_edit_leaves_earlier_stages_unchanged() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -719,7 +719,7 @@ fn a_failed_edit_leaves_earlier_stages_unchanged() {
 /// delivered, one after the other.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn jobs_for_one_photo_take_turns_when_one_fails() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost {
@@ -755,7 +755,7 @@ const STALL_ITERATIONS: u32 = 1 << 26;
 /// its first check instead of proving nothing.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; stalls the GPU for seconds"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more() {
     let run = |stalling| {
         let mut scheduler = scheduler();

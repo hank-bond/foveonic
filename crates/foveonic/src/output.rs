@@ -9,10 +9,10 @@ use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::{Seek, Write};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 mod jxl;
 /// libjxl does not build for browsers.
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 mod jxl {
     pub(super) const AVAILABLE: bool = false;
     pub(super) fn encode(

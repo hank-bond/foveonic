@@ -92,7 +92,7 @@ fn main() -> Result<()> {
         }
         Task::Screenshot(sources) => {
             ensure!(
-                cfg!(target_os = "macos"),
+                cfg!(macos),
                 "README screenshots currently require a native macOS graphical/GPU session"
             );
             let directory = examples::directory(root, sources.source_dir);
@@ -176,7 +176,7 @@ fn bump(root: &Path, version: &str) -> Result<()> {
 
 fn build_app(root: &Path, build: &Build) -> Result<std::path::PathBuf> {
     ensure!(
-        cfg!(target_os = "macos"),
+        cfg!(macos),
         "App packaging requires macOS and Xcode 26 or later"
     );
     let app = cargo::application(root, build.offline)?;

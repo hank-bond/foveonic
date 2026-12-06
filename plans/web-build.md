@@ -47,7 +47,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - Startup progress now reaches native builds in small bursts, since the caller reports helpers' kernels between its own builds. Each kernel is still counted once.
 - Frame pacing shows the old stalls only with the whole example folder; the fourteen owner photographs or a dozen mixed ones did not. Why the folder size matters is not investigated.
 
-- Thread urgency and the boot identity moved into `platform`. Still to decide with the owner: whether the per-backend device-memory readers and other Metal-specific GPU code belong in `platform` or stay in `gpu`, which owns the backend today, and whether the interface's window, display, icon and Finder-preview checks move to its `host` module. About 40 `target_os` checks remain outside tests.
+- Thread urgency and the boot identity moved into `platform`. The owner decided on 2026-12-06 that subsystems keep their own per-target code, and that every check uses the shared names `macos`, `windows`, `linux` and `browser` from `platform/targets.rs`.
 - The browser stand-ins, including `OnceLock` parking and `RwLock`, have no automated test; the repository has no WebAssembly test harness. The web check exercises them only indirectly.
 - `std::sync::LazyLock` has the same hazard as `OnceLock` if its initializer ever suspends. No current initializer does, so it is not yet on the browser lint's list.
 - DNG export now stages through `importing::write_output` everywhere. Natively the temporary moved from `name.dng.<pid>.<n>.tmp` beside the destination to a temporary folder beside it, a replaced DNG keeps its permissions, and `dng::write_source` refuses an existing destination. The output bytes are unchanged.

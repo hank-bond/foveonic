@@ -5,7 +5,7 @@
 pub struct ScreenshotRecipe {
     pub source: String,
     // Read only by the native host; the browser has no window or startup surface.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(browser, allow(dead_code))]
     pub window_size: [f32; 2],
     pub organizer_width: f32,
     pub tools_width: f32,

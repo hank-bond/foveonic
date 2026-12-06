@@ -16,4 +16,8 @@ Pure packaging, source-sync, encoding, and argument tests run in `cargo test --w
 
 - **[src/](./src/AGENTS.md)** Task modules separate native builds, release notes and version bumps, example-cache syncing, and lossless screenshot updates.
 
+### Source files
+
+- **[build.rs](./build.rs)** Declares the shared target names.
+
 <!-- INDEX:END -->

@@ -79,11 +79,11 @@ fn with_build(
 }
 
 fn read_backend(device: &wgpu::Device) -> DeviceMemory {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(macos)]
     if let Some(memory) = metal::read(device) {
         return memory;
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, linux))]
     if let Some(memory) = vulkan::read(device) {
         return memory;
     }
@@ -99,7 +99,7 @@ fn read_backend(device: &wgpu::Device) -> DeviceMemory {
 #[path = "device_memory_test.rs"]
 mod tests;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(macos)]
 mod metal {
     use objc2_metal::MTLDevice;
 
@@ -116,7 +116,7 @@ mod metal {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, linux))]
 mod vulkan {
     use ash::vk;
 

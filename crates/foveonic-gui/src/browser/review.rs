@@ -29,7 +29,7 @@ impl Browser {
                 ui.ctx().copy_text(path.to_string_lossy().into_owned());
                 ui.close_kind(egui::UiKind::Menu);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(macos)]
             if ui.button("Show in Finder").clicked() {
                 foveonic::platform::thread::spawn(move || {
                     match std::process::Command::new("open")

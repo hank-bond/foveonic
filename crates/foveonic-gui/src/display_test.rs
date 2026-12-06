@@ -353,7 +353,7 @@ fn floating_egui_keeps_white_transparency_white() {
 /// exists only on macOS. The test inventory marks its group as macOS only.
 #[test]
 #[ignore = "requires a GPU"]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     use foveonic::platform::sync::{mpsc, Mutex};
     use std::sync::Arc;
@@ -402,7 +402,7 @@ fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
 /// while another thread repeats `submit`, and count failed configurations.
 /// Each configuration waits until `submit` has run twice since the last, so
 /// every one races fresh work.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 pub(crate) fn race_surface_reconfigures(
     instance: &wgpu::Instance,
     adapter: &wgpu::Adapter,

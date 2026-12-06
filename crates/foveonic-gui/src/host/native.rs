@@ -53,9 +53,9 @@ pub fn main() -> std::process::ExitCode {
             "{error}\n\nSupport logs: {}",
             support::log_directory().display()
         );
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         show_startup_error(&message);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(windows))]
         eprintln!("{message}");
     }
     let success = result.is_ok() && !support::startup_failed();
@@ -67,7 +67,7 @@ pub fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 fn show_startup_error(message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
@@ -119,7 +119,7 @@ fn run() -> eframe::Result {
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
     let options_began = web_time::Instant::now();
     let setup = egui_wgpu::WgpuSetupCreateNew {
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         instance_descriptor: foveonic::gpu_instance_descriptor(),
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("Shared GUI/image device"),
@@ -141,11 +141,11 @@ fn run() -> eframe::Result {
         .with_min_inner_size([1000., 600.]);
     // macOS takes the Dock icon, with its dark appearance, from the app bundle.
     // An empty icon tells eframe not to replace it with egui's own.
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     {
         viewport = viewport.with_icon(egui::IconData::default());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(macos))]
     {
         viewport = viewport.with_icon(crate::icon::window_icon());
     }
@@ -154,14 +154,14 @@ fn run() -> eframe::Result {
             .with_active(false)
             .with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     let event_loop_builder = background.then(|| {
         Box::new(|builder: &mut eframe::EventLoopBuilder<_>| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;
             builder.with_activate_ignoring_other_apps(false);
         }) as eframe::EventLoopBuilderHook
     });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(macos))]
     let event_loop_builder = None;
     let workspace_viewport = Arc::new(foveonic::platform::sync::Mutex::new(None));
     let surface_gate = display::SurfaceGate::default();

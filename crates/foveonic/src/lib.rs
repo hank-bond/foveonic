@@ -1,7 +1,7 @@
 //! Shares X3F decoding and GPU photo processing between photographic and DNG exports.
 // In a browser, `std::fs::File` is a placeholder without a destructor.
 // Native code drops real handles explicitly at a known point.
-#![cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
+#![cfg_attr(browser, allow(clippy::drop_non_drop))]
 
 mod capture_metadata;
 pub mod color_space;

@@ -1,6 +1,6 @@
 //! Connects GUI tasks, native drawing and existing measurements to the shared Perfetto capture.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 use eframe::egui_wgpu;
 use foveonic::platform::sync::OnceLock;
 use foveonic::{diagnostics as trace, profile::Mode};
@@ -18,7 +18,7 @@ static REQUESTED: OnceLock<Option<trace::Mode>> = OnceLock::new();
 static GPU_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static NEXT_DRAW: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub fn configure() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mode = match std::env::var("FOVEONIC_PROFILE") {
         Ok(value) => value.parse::<Mode>()?,
@@ -141,7 +141,7 @@ pub fn pointer_input(input: &eframe::egui::RawInput, pointer_tool: bool) {
         }
     }
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub fn paint_stage(timing: egui_wgpu::PaintTiming) {
     let name = match timing.stage {
         egui_wgpu::PaintStage::SurfaceAcquire => "presentation.surface_acquire",

@@ -22,10 +22,11 @@ The browser build runs the desktop interface and the shared engine in a browser 
 - `platform::CAPABILITIES` is one constant per target that states what the build supports. Shared code reads it instead of checking the target.
 - `platform::thread`, `platform::sync`, `platform::files` and `platform::storage` are the only paths to threads, locks, channels, original files, exports and small records. Native targets re-export or wrap the standard library unchanged.
 - A Clippy configuration in `platform`, applied to the browser build by the change gate, rejects direct use of standard threads, locks, channels, clocks, crossbeam channels and file opens elsewhere. Work that runs only natively, such as the disk cache and support logs, allows file opens where it is declared.
-- Conditional compilation on the target stays inside `platform` and inside modules that exist only for one target. Such a module is selected where it is declared, such as the Perfetto trace backend, the JPEG XL encoder, the system inventory and the interface's `host` module.
-- The interface's `host` module owns the entry point, dialogs and the storage location for each target. Until the owner decides where the interface's window code belongs, its native-only startup watch, support-log runtime, paint timing and window icon are compiled out of the browser build item by item.
+- Code checks the target only through the names `macos`, `windows`, `linux` and `browser`, so one search finds all target-specific code. `platform/targets.rs` defines them once and each crate's build script declares them. `windows` is Rust's own name. Cargo manifests cannot see these names and keep raw target checks. Checking the processor, such as Apple silicon against Intel, is not a target check.
+- A module that exists only for one target is selected where it is declared, such as the Perfetto trace backend, the JPEG XL encoder, the system inventory and the interface's `host` module.
+- The interface's `host` module owns the entry point, dialogs and the storage location for each target.
 
-`platform` also owns operating-system services that shared code asks for: a thread's scheduling urgency and the machine's boot identity. Code tied to a GPU backend, such as the device-memory readers and Metal's failed-command count, stays in the `gpu` module, and the interface's window, display and packaging code checks `target_os` in the interface.
+`platform` also owns operating-system services that shared code asks for: a thread's scheduling urgency and the machine's boot identity. Other subsystems keep their own per-target code where it serves them: the `gpu` module's device-memory readers and Metal's failed-command count, and the interface's window, display, startup watch, support log, icon and Finder-preview code.
 
 ### Capabilities
 

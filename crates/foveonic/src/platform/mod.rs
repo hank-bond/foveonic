@@ -5,14 +5,14 @@
 //! so native behavior does not depend on this module. Browser stand-ins run
 //! every spawned thread as a cooperative task on the page's one thread.
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 mod browser;
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 pub use browser::{block_on, boot_id, files, page, process_id, storage, sync, thread};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 mod native;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub use native::{block_on, boot_id, files, process_id, storage, sync, thread};
 
 /// What `files::metadata` reports about a path.
@@ -69,11 +69,7 @@ pub enum Threads {
     Cooperative,
 }
 
-pub const CAPABILITIES: Capabilities = if cfg!(target_arch = "wasm32") {
-    BROWSER
-} else {
-    NATIVE
-};
+pub const CAPABILITIES: Capabilities = if cfg!(browser) { BROWSER } else { NATIVE };
 
 pub(crate) const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
@@ -100,13 +96,13 @@ pub(crate) const BROWSER: Capabilities = Capabilities {
 };
 
 /// `Send` on native targets. Browser tasks share one thread, so there it holds for every type.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub trait MaybeSend: Send {}
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 impl<T: Send + ?Sized> MaybeSend for T {}
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 pub trait MaybeSend {}
-#[cfg(target_arch = "wasm32")]
+#[cfg(browser)]
 impl<T: ?Sized> MaybeSend for T {}
 
 /// A value each thread sees its own copy of. Browser tasks share one thread,
@@ -118,23 +114,23 @@ macro_rules! task_local {
         mod $name {
             #[allow(unused_imports)]
             use super::*;
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(browser))]
             std::thread_local! {
                 static VALUE: std::cell::RefCell<$type> = std::cell::RefCell::default();
             }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(browser)]
             static VALUE: std::sync::LazyLock<$crate::platform::thread::TaskLocal<$type>> =
                 std::sync::LazyLock::new(Default::default);
             pub fn get() -> $type {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(browser))]
                 return VALUE.with(|value| value.borrow().clone());
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(browser)]
                 VALUE.get()
             }
             pub fn replace(next: $type) -> $type {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(browser))]
                 return VALUE.with(|value| value.replace(next));
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(browser)]
                 VALUE.replace(next)
             }
         }

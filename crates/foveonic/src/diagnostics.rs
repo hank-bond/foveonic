@@ -3,7 +3,7 @@
 pub use crate::profile::Mode;
 
 pub(crate) mod io;
-#[cfg_attr(target_arch = "wasm32", path = "diagnostics/perfetto_unavailable.rs")]
+#[cfg_attr(browser, path = "diagnostics/perfetto_unavailable.rs")]
 mod perfetto;
 
 use std::{

@@ -306,7 +306,7 @@ pub fn device_features(supported: wgpu::Features) -> wgpu::Features {
 /// Keep Windows GUI and headless processing on the packaged DX12 compiler, and a
 /// browser on WebGPU, which the engine's compute needs.
 pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
         wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -320,14 +320,14 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(browser)]
     {
         wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
     }
-    #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+    #[cfg(not(any(windows, browser)))]
     {
         wgpu::InstanceDescriptor::new_without_display_handle()
     }
@@ -731,7 +731,7 @@ impl Gpu {
 
     /// Make the submission `ahead` of the next one on this device fail when
     /// it completes, as an aborted command buffer does, counting the next as one.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, macos))]
     pub(crate) fn fail_submission(&self, ahead: u64) {
         // SAFETY: the raw queue is only asked to mark a later submission.
         unsafe { self.queue.as_hal::<wgpu::hal::api::Metal>() }
@@ -2281,7 +2281,7 @@ mod scheduling_tests {
     /// so a fence value read ahead of the count would be seen.
     #[test]
     #[ignore = "requires a working GPU adapter"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn a_failed_submission_is_marked_failed_before_it_retires() {
         const ROUNDS: usize = 300;
         let gpu = Gpu::new().unwrap();
@@ -2312,7 +2312,7 @@ mod scheduling_tests {
     /// staging buffer held. The next readback of the same storage succeeds.
     #[test]
     #[ignore = "requires a working GPU adapter"]
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     fn a_readback_whose_copy_failed_fails() {
         let gpu = Gpu::new().unwrap();
         let samples = [1_u32, 2, 3, 4];

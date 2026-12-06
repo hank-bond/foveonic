@@ -1,7 +1,7 @@
 //! Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
 
 use crate::{diagnostics, display, preferences, timing, widgets, App};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 use eframe::wgpu;
 use eframe::{egui, egui_wgpu};
 use foveonic::diagnostics as trace;
@@ -20,14 +20,14 @@ use web_time::Instant;
 #[path = "startup_test.rs"]
 mod tests;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
 
 /// Launches on the test hosts reached the workspace within 1.7 s, and the slowest
 /// known host builds its pipelines in about 4 s. A launch still not ready after
 /// this is waiting for something that is not coming, such as frames from a
 /// compositor that has stopped asking for them, so it fails rather than waits.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 const READY_LIMIT: Duration = Duration::from_secs(10);
 
 // Eframe 0.32 writes this opaque value before App::save. Preserve it while the
@@ -171,7 +171,7 @@ fn fit_within(window: egui::Rect, area: egui::Rect) -> egui::Rect {
 
 /// The free area, in points, of the monitor nearest to a window rectangle.
 /// Tests supply their own area so results do not depend on the test machine's monitor.
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(all(windows, not(test)))]
 fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
     use windows_sys::Win32::{
         Foundation::RECT,
@@ -215,13 +215,13 @@ fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
 }
 
 /// Placement on other platforms is unchanged.
-#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(any(not(windows), test))]
 fn work_area(_pixels_per_point: f32, _window: egui::Rect) -> Option<egui::Rect> {
     None
 }
 
 /// The native hook receives the already restored and monitor-clamped workspace.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub fn compact_window(workspace: egui::ViewportBuilder) -> egui::ViewportBuilder {
     workspace
         .with_inner_size(WINDOW_SIZE)
@@ -349,10 +349,10 @@ pub(crate) struct Observations {
     readiness: Mutex<Readiness>,
     readiness_changed: Condvar,
     // Read only by the native host; the browser has no window or startup surface.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(browser, allow(dead_code))]
     surface_problem: Mutex<Option<String>>,
     // Read only by the native host; the browser has no window or startup surface.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(browser, allow(dead_code))]
     last_paint_stage: Mutex<Option<egui_wgpu::PaintStage>>,
     recording_paint: AtomicBool,
     paint_samples: Mutex<Vec<egui_wgpu::PaintTiming>>,
@@ -396,7 +396,7 @@ impl Observations {
             });
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn setup(&self, value: egui_wgpu::SetupTiming) {
         let name = match value.stage {
             egui_wgpu::SetupStage::Instance => "startup.graphics_instance",
@@ -411,14 +411,14 @@ impl Observations {
     }
     /// Called only when the surface gave no frame. Occluded means the window cannot be seen, for
     /// example behind the macOS lock screen, so startup has nothing to wait for.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn surface_status(&self, status: &wgpu::CurrentSurfaceTexture) {
         if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) {
             self.occluded.store(true, Ordering::Release);
         }
         *self.surface_problem.lock().unwrap() = Some(format!("{status:?}"));
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     pub fn paint(&self, value: egui_wgpu::PaintTiming) {
         timing::paint_stage(value);
         if value.viewport == egui::ViewportId::ROOT {
@@ -458,7 +458,7 @@ impl Observations {
         self.settle(Readiness::Ended);
     }
     /// Waits until `limit` after launch. Returns what startup had seen if it was still waiting.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(browser))]
     fn wait_ready(&self, limit: Duration) -> Option<serde_json::Value> {
         let readiness = self.readiness.lock().unwrap();
         let remaining = limit.saturating_sub(self.began.elapsed());
@@ -501,7 +501,7 @@ impl Observations {
 /// Fails a launch that is not ready within [`READY_LIMIT`] of process entry.
 /// Nothing else ends a startup whose window never draws, and the waiting UI
 /// thread cannot check. The watch ends when the returned guard drops.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
     watch_with(observations, READY_LIMIT, |seen| {
         crate::support::fail_and_exit(|| {
@@ -514,7 +514,7 @@ pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
         });
     })
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 fn watch_with(
     observations: Arc<Observations>,
     limit: Duration,
@@ -536,9 +536,9 @@ fn watch_with(
 /// Ends the startup watch when native startup returns, for example while a
 /// startup error is shown before exit.
 #[must_use = "dropping the guard ends the watch"]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 pub(crate) struct Watch(Arc<Observations>);
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(browser))]
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.end_watch();

@@ -123,7 +123,7 @@ pub fn configure(
     config.on_queue_operation = Some(std::sync::Arc::new(move |operation: &mut dyn FnMut()| {
         surface.outside_engine(operation)
     }));
-    if cfg!(target_os = "macos") {
+    if cfg!(macos) {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
         // The viewport and egui write encoded sRGB, extended beyond 0..1.
         config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
@@ -134,7 +134,7 @@ pub fn configure(
 pub struct Host {
     pub target: Target,
     last_refresh_error: Option<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     platform: macos::LayerColor,
 }
 
@@ -158,7 +158,7 @@ impl Host {
         let target = Target::for_format(format);
         let context = display_context(format);
         foveonic::support::update_context("display", context.clone());
-        let fallback = warns_srgb_fallback(target, cfg!(target_os = "macos"));
+        let fallback = warns_srgb_fallback(target, cfg!(macos));
         foveonic::support::event(
             if fallback {
                 foveonic::support::Level::Warning
@@ -173,14 +173,14 @@ impl Host {
             },
             context,
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(macos)]
         let mut platform = macos::LayerColor::new(target.managed())?;
-        #[cfg(target_os = "macos")]
+        #[cfg(macos)]
         platform.refresh(cc)?;
         Ok(Self {
             target,
             last_refresh_error: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(macos)]
             platform,
         })
     }
@@ -189,9 +189,9 @@ impl Host {
     /// each frame so a configuration that disagrees is reported. ColorSync
     /// handles monitor changes itself.
     pub fn refresh(&mut self, frame: &eframe::Frame) -> Result<()> {
-        #[cfg(target_os = "macos")]
+        #[cfg(macos)]
         let result = self.platform.refresh(frame);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(macos))]
         let result: Result<()> = {
             let _ = frame;
             Ok(())
@@ -219,7 +219,7 @@ impl Host {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 mod macos {
     use super::Result;
     use objc2::{

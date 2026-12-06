@@ -379,7 +379,7 @@ fn missing_parent_or_unreadable_destination_cannot_create_a_recipe() {
     assert!(save(&directory.input(), &edited()).is_err());
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn save_keeps_a_recipe_file_it_cannot_read() {
     use std::os::unix::fs::PermissionsExt;
@@ -396,7 +396,7 @@ fn save_keeps_a_recipe_file_it_cannot_read() {
     assert_eq!(load(&input).unwrap().settings(), Some(edited()));
 }
 
-#[cfg(unix)]
+#[cfg(any(macos, linux))]
 #[test]
 fn sidecar_paths_preserve_non_utf8_filenames() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

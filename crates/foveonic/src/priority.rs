@@ -866,7 +866,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     #[test]
     fn contextless_decode_and_inherited_contexts_set_native_qos() {
         use crate::platform::thread::{QOS_BACKGROUND, QOS_USER_INITIATED, QOS_UTILITY};

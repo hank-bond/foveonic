@@ -687,7 +687,7 @@ fn a_reservation_bounds_what_releasing_it_frees() {
 
 /// The process's physical footprint and its peak so far. On macOS it counts
 /// Metal memory, so it covers both the CPU and GPU sides of the target.
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 fn footprint() -> (u64, u64) {
     // SAFETY: the buffer is a zeroed rusage_info_v4, which this flavor fills.
     unsafe {
@@ -707,7 +707,7 @@ fn footprint() -> (u64, u64) {
 /// are edited in turn past a 3 GiB target, so trimming evicts. The peak during
 /// a render is printed: it is a measurement, not a limit.
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(macos)]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR; run alone, since it reads the process footprint"]
 fn counted_memory_matches_the_process_footprint() {
     const GIB: f64 = (1u64 << 30) as f64;

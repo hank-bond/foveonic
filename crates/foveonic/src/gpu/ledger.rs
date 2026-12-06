@@ -725,7 +725,7 @@ impl Ledger {
 /// that finishes a submission it could not run: on Vulkan and DX12 the device
 /// is lost, which fails every wait.
 fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
-    #[cfg(target_os = "macos")]
+    #[cfg(macos)]
     // SAFETY: the raw queue is only read, never destroyed.
     if let Some(queue) = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() } {
         return queue.failed_command_buffers();

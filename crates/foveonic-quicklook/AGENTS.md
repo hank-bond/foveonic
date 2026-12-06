@@ -14,4 +14,8 @@ Follow the [Quick Look preview requirements](../../docs/specs/quick-look-preview
 
 - **[src/](./src/AGENTS.md)** The library selects the preview recipe and working scale, falls back to embedded images, and exposes owned pixels to Swift.
 
+### Source files
+
+- **[build.rs](./build.rs)** Declares the shared target names.
+
 <!-- INDEX:END -->
