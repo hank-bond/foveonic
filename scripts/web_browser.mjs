@@ -43,6 +43,8 @@ const DRAG_STEPS = 12;
 const POINTER_PACE_MS = 30;
 const DOWNLOAD_POLL_MS = 250;
 const UNTIL_POLL_MS = 100;
+const PROFILE_REMOVAL_RETRIES = 10;
+const PROFILE_REMOVAL_DELAY_MS = 200;
 const COMPARED_BYTE_STRIDE = 5;
 
 // The photos are also served by name under /photos/, so a step can place them in the page's own storage.
@@ -257,7 +259,8 @@ socket.close();
 const exited = new Promise((done) => child.once("exit", done));
 child.kill();
 await exited;
-rmSync(profile, { recursive: true, force: true });
+// Chrome's helper processes can still be writing to the profile after the browser exits.
+rmSync(profile, { recursive: true, force: true, maxRetries: PROFILE_REMOVAL_RETRIES, retryDelay: PROFILE_REMOVAL_DELAY_MS });
 server.close();
 const problems = consoleLines.filter((line) => /^(error|EXCEPTION)/.test(line) && !line.includes("404"));
 console.log(`${consoleLines.length} console lines, ${problems.length} errors`);

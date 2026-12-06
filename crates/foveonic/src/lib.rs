@@ -8,11 +8,9 @@ pub mod color_space;
 pub mod crop;
 mod decode_pool;
 pub mod diagnostics;
-// The browser build keeps no disk cache, so the cache opens files directly.
+// Only builds with a temporary directory keep a disk cache, so it opens files itself.
 #[allow(clippy::disallowed_methods)]
 pub mod disk_cache;
-// DNG export is unavailable in the browser build.
-#[allow(clippy::disallowed_methods)]
 pub mod dng;
 mod file_permissions;
 mod gpu;

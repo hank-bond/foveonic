@@ -5,6 +5,8 @@ use crate::{render::TiffColorSpace, source::Result};
 use jxl_sys::*;
 use std::{ffi::c_void, io::Write, ptr::NonNull};
 
+pub(super) const AVAILABLE: bool = true;
+
 struct Encoder(NonNull<JxlEncoder>);
 impl Drop for Encoder {
     fn drop(&mut self) {

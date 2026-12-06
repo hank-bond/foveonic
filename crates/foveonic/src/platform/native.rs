@@ -109,6 +109,56 @@ pub mod files {
         drop(file);
         Ok(())
     }
+
+    /// Where the disk cache keeps its files.
+    pub fn temporary_directory() -> Option<PathBuf> {
+        Some(std::env::temp_dir())
+    }
+
+    /// An output written in a temporary folder beside its destination, so a
+    /// failure leaves the destination as it was. Dropping it removes the folder.
+    pub struct Staged {
+        _folder: tempfile::TempDir,
+        path: PathBuf,
+    }
+    pub fn stage(destination: &Path) -> io::Result<Staged> {
+        let parent = destination
+            .parent()
+            .ok_or_else(|| io::Error::other("destination has no parent"))?;
+        let name = destination
+            .file_name()
+            .ok_or_else(|| io::Error::other("destination has no filename"))?;
+        let folder = tempfile::tempdir_in(parent)?;
+        let path = folder.path().join(name);
+        Ok(Staged {
+            _folder: folder,
+            path,
+        })
+    }
+    impl Staged {
+        /// Where to write the output.
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+        pub fn sync(&self) -> io::Result<()> {
+            // Windows requires write access when flushing the completed output.
+            File::options().write(true).open(&self.path)?.sync_all()
+        }
+        /// A replacement keeps the permissions of the file it replaces.
+        pub fn keep_permissions(&self, destination: &Path) -> io::Result<()> {
+            crate::file_permissions::keep_permissions(&self.path, destination)
+        }
+        /// Move the output to `destination`, replacing a file there only when `replace` is set.
+        pub fn publish(self, destination: &Path, replace: bool) -> io::Result<()> {
+            let temporary = tempfile::TempPath::try_from_path(&self.path)?;
+            let published = if replace {
+                temporary.persist(destination)
+            } else {
+                temporary.persist_noclobber(destination)
+            };
+            published.map_err(|error| error.error)
+        }
+    }
 }
 
 /// Small records, such as settings and editing recipes, kept as files.

@@ -55,21 +55,23 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: available(),
             max_bytes: DEFAULT_BUDGET,
             prefetch_behind: DEFAULT_PREFETCH_BEHIND,
             prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
         }
     }
 }
+/// Whether the build has a temporary directory to keep a disk cache in.
+/// Without one the cache starts disabled and offers no control.
+pub fn available() -> bool {
+    crate::platform::files::temporary_directory().is_some()
+}
+
 impl Settings {
     /// Whether the cache keeps and serves entries, for every camera family.
     pub fn active(&self) -> bool {
-        self.active_for(&crate::platform::CAPABILITIES)
-    }
-    /// A build without a disk cache keeps no entries, so it prepares none either.
-    fn active_for(&self, capabilities: &crate::platform::Capabilities) -> bool {
-        capabilities.disk_cache && self.enabled && self.max_bytes > 0
+        self.enabled && self.max_bytes > 0
     }
 }
 
@@ -167,12 +169,11 @@ impl Cache {
     /// A cache whose work follows `gate`. The app gives it the gate of the
     /// GPU device, so decoding, rendering and display motion share one order.
     pub fn sharing(gate: Arc<Gate>) -> Self {
-        // A target without a disk cache has no temporary directory to ask for.
-        // The root is only a name there, since `Settings::active` is false.
-        let root = if crate::platform::CAPABILITIES.disk_cache {
-            std::env::temp_dir().join(NAMESPACE).join(boot_key())
-        } else {
-            PathBuf::from(NAMESPACE)
+        // Without a temporary directory the cache starts disabled and the
+        // root is only a name.
+        let root = match crate::platform::files::temporary_directory() {
+            Some(directory) => directory.join(NAMESPACE).join(boot_key()),
+            None => PathBuf::from(NAMESPACE),
         };
         let namespace = std::env::var_os("FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE");
         Self::at_sharing(

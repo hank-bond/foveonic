@@ -32,6 +32,7 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - [x] Open a chosen folder's subfolders, and a chosen folder with no photos. The check opens a card's root.
 - [x] Report each graphics program as it builds, so startup progress advances where spawned work runs inline.
 - [x] Record frame pacing per interaction in the check. See the check measurements below. The heap now peaks at 610 MiB over the eight large photos.
+- [x] Slim `Capabilities` to threads and memory limits. Export staging, the disk cache's temporary directory and JPEG XL availability belong to `platform::files`, the cache and the encoder. DNG export now works in the browser: a Classic DNG matched the native file's size and differed in 1297 of 29.7 million bytes.
 - [ ] Owner trial, second round.
 
 ## Follow-ups
@@ -42,7 +43,6 @@ Implements [the web build specification](../docs/specs/web-build.md). It follows
 - The combination from the browser capabilities through `Gpu::memory_now` to the scheduler is tested in two halves; `Gpu::report_memory` bypasses the build step.
 - Remaining long frame gaps: the shown photo's first render runs 70 to 90 ms before its first checkpoint, and each capture summary decodes camera metadata in one 20 to 26 ms piece. A card of several hundred photos gives one such gap per photo while its summaries load.
 - Measure in Chrome as well as Chrome for Testing; this Mac has only Chrome for Testing.
-- The interface's rendered-preview jobs, which exist only for the disk cache, still check `Capabilities::disk_cache` themselves. Asking the cache whether it is active would make it the one owner and would also skip them natively when the person turns the cache off, a native change for the owner to decide.
 - Startup progress now reaches native builds in small bursts, since the caller reports helpers' kernels between its own builds. Each kernel is still counted once.
 - Frame pacing shows the old stalls only with the whole example folder; the fourteen owner photographs or a dozen mixed ones did not. Why the folder size matters is not investigated.
 

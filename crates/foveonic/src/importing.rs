@@ -263,41 +263,24 @@ pub enum ConflictPolicy {
 /// Render beside the destination and publish only a complete, synced output.
 /// Overwrite replaces atomically and keeps the replaced file's permissions.
 /// Rename refuses a collision at publication.
-// Exports reach this staging only on native builds; see the download check below.
-#[allow(clippy::disallowed_methods)]
 pub fn write_output(
     destination: &Path,
     conflict: ConflictPolicy,
     write: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    // A download arrives whole, so it needs no staging.
-    if crate::platform::CAPABILITIES.exports == crate::platform::Exports::Downloads {
-        return write(destination);
-    }
     let mut phase = "create-temporary-directory";
     let mut temporary_path = None;
     let result = (|| {
-        let directory =
-            tempfile::tempdir_in(destination.parent().ok_or("destination has no parent")?)?;
-        let temporary = directory.path().join(
-            destination
-                .file_name()
-                .ok_or("destination has no filename")?,
-        );
-        temporary_path = Some(temporary.clone());
+        let staged = crate::platform::files::stage(destination)?;
+        temporary_path = Some(staged.path().to_owned());
         phase = "encode-output";
-        write(&temporary)?;
+        write(staged.path())?;
         phase = "sync-output";
-        // Windows requires write access when flushing the completed output.
-        File::options().write(true).open(&temporary)?.sync_all()?;
+        staged.sync()?;
         phase = "keep-permissions";
-        crate::file_permissions::keep_permissions(&temporary, destination)?;
+        staged.keep_permissions(destination)?;
         phase = "publish-output";
-        let temporary = tempfile::TempPath::try_from_path(temporary)?;
-        match conflict {
-            ConflictPolicy::Overwrite => temporary.persist(destination)?,
-            ConflictPolicy::Rename => temporary.persist_noclobber(destination)?,
-        }
+        staged.publish(destination, conflict == ConflictPolicy::Overwrite)?;
         Ok(())
     })();
     result.map_err(|error| {

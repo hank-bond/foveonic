@@ -760,6 +760,36 @@ pub mod files {
     pub fn finish(file: NewFile) -> io::Result<()> {
         page::download_file(&file.path, file.bytes.get_ref())
     }
+
+    /// The page has no file system for a disk cache.
+    pub fn temporary_directory() -> Option<PathBuf> {
+        None
+    }
+
+    /// A download arrives whole, so an output is written at its destination
+    /// and needs no staging.
+    pub struct Staged {
+        path: PathBuf,
+    }
+    pub fn stage(destination: &Path) -> io::Result<Staged> {
+        Ok(Staged {
+            path: destination.to_owned(),
+        })
+    }
+    impl Staged {
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+        pub fn sync(&self) -> io::Result<()> {
+            Ok(())
+        }
+        pub fn keep_permissions(&self, _destination: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        pub fn publish(self, _destination: &Path, _replace: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
     impl Write for NewFile {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
             self.bytes.write(buffer)

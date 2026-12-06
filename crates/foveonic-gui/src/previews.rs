@@ -128,11 +128,6 @@ impl Previews {
                     state.revision = state.revision.wrapping_add(1);
                     job
                 };
-                // The prepared preview is for the disk cache.
-                if !foveonic::platform::CAPABILITIES.disk_cache {
-                    worker.0.lock().unwrap().active = None;
-                    continue;
-                }
                 let _context = trace::enabled().then(|| {
                     trace::enter(crate::timing::context_for(
                         job.diagnostic_task.id,

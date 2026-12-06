@@ -40,6 +40,12 @@ STARTED = [
     {"evaluate": "window.foveonicObserve()", "label": "observe controls"},
     {"until": "window.foveonicControls()?.buttons.length"},
 ]
+# Exports default to DNG, and the comparisons decode JPEG, so the page starts
+# again with JPEG chosen in its stored settings. Clearing the ready flag makes
+# the next wait see the reloaded page rather than the old one.
+SETTINGS_KEY = "foveonic:/foveonic/settings.json"
+CHOOSE_JPEG = f"localStorage.setItem({json.dumps(SETTINGS_KEY)}, {json.dumps(json.dumps({'browse_processing': {'format': 'Jpeg'}}))}); window.foveonicReady = false"
+STARTED_FOR_JPEG = [*STARTED, {"evaluate": CHOOSE_JPEG, "label": "choose JPEG"}, {"reload": True}, *STARTED]
 DESTINATION = "Destination…"
 PROCESS = "Process"
 SCOPES = "Scopes"
@@ -174,12 +180,12 @@ def steps(native: pathlib.Path) -> list[dict]:
             {"download": export, "timeout": EXPORT_TIMEOUT_MS},
             {"compare": export, "with": str(native / export), "differing": differing, "largest": largest},
         ]
-    return [*STARTED, {"files": True}, {"press": DESTINATION}, *checks]
+    return [*STARTED_FOR_JPEG, {"files": True}, {"press": DESTINATION}, *checks]
 
 
 def card_steps() -> list[dict]:
     return [
-        *STARTED,
+        *STARTED_FOR_JPEG,
         {"evaluate": CARD, "label": "card"},
         shown(CARD_PHOTO_NAME),
         {"press": DESTINATION},

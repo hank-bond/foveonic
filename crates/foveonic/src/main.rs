@@ -453,12 +453,18 @@ fn run() -> Result<()> {
                     serde_json::json!({"operation":operation}),
                 );
                 let mut profile = Profile::new(profiling);
-                foveonic::dng::write_source(
-                    &engine,
-                    &source,
-                    &settings,
+                foveonic::importing::write_output(
                     &destination,
-                    &mut profile,
+                    foveonic::importing::ConflictPolicy::Overwrite,
+                    |staged| {
+                        foveonic::dng::write_source(
+                            &engine,
+                            &source,
+                            &settings,
+                            staged,
+                            &mut profile,
+                        )
+                    },
                 )
                 .map_err(|error| {
                     foveonic::support::reported_error("cli.export_dng", error, operation.clone())

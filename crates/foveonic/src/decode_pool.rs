@@ -41,7 +41,10 @@ pub(crate) fn available_workers() -> usize {
 /// work also must not interleave: a task that gives way inside pool work would
 /// leave its unfinished jobs on the deque that the next task's work waits on.
 fn runs_inline() -> bool {
-    crate::platform::CAPABILITIES.threads == crate::platform::Threads::Cooperative
+    runs_inline_for(&crate::platform::CAPABILITIES)
+}
+fn runs_inline_for(capabilities: &crate::platform::Capabilities) -> bool {
+    capabilities.threads == crate::platform::Threads::Cooperative
 }
 
 /// All processing CPU tasks share this persistent pool. It is

@@ -45,19 +45,6 @@ pub struct Capabilities {
     /// this target leaves the rest of it free. A build with one keeps CPU and
     /// GPU totals apart, since the heap does not hold GPU memory.
     pub cpu_memory_bytes: Option<u64>,
-    /// Decoded originals and previews kept on disk between sessions.
-    pub disk_cache: bool,
-    pub jpeg_xl_export: bool,
-    pub exports: Exports,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Exports {
-    /// Exports are staged beside their destination and renamed into place.
-    Folders,
-    /// Each finished export is offered as a download. There is no folder to
-    /// stage in, and DNG export, which rewrites its file in place, is unavailable.
-    Downloads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +68,6 @@ pub(crate) const NATIVE: Capabilities = Capabilities {
     threads: Threads::Native,
     gpu_memory_bytes: None,
     cpu_memory_bytes: None,
-    disk_cache: true,
-    jpeg_xl_export: true,
-    exports: Exports::Folders,
 };
 
 /// A WebAssembly module addresses at most 4 GiB.
@@ -100,9 +84,6 @@ pub(crate) const BROWSER: Capabilities = Capabilities {
     threads: Threads::Cooperative,
     gpu_memory_bytes: Some(BROWSER_GPU_BYTES),
     cpu_memory_bytes: Some(BROWSER_HEAP_BYTES - BROWSER_HEAP_MARGIN_BYTES),
-    disk_cache: false,
-    jpeg_xl_export: false,
-    exports: Exports::Downloads,
 };
 
 /// `Send` on native targets. Browser tasks share one thread, so there it holds for every type.

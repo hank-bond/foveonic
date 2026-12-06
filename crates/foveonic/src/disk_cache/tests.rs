@@ -145,13 +145,6 @@ fn obsolete_decode_thread_preference_does_not_limit_processing_workers() {
 }
 
 #[test]
-fn a_browser_keeps_no_cache_so_its_cache_prepares_nothing() {
-    let settings = Settings::default();
-    assert!(settings.active_for(&crate::platform::NATIVE));
-    assert!(!settings.active_for(&crate::platform::BROWSER));
-}
-
-#[test]
 fn defaults_cache_every_family_with_ten_decimal_gigabytes_and_ignore_family_switches() {
     let settings = Settings::default();
     assert_eq!(settings.max_bytes, 10_000_000_000);

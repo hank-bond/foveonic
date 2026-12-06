@@ -193,3 +193,9 @@ fn cached_pool_failure_preserves_first_report_and_typed_cause() {
         Some(13)
     );
 }
+
+#[test]
+fn only_cooperative_tasks_run_pool_work_inline() {
+    assert!(!runs_inline_for(&crate::platform::NATIVE));
+    assert!(runs_inline_for(&crate::platform::BROWSER));
+}

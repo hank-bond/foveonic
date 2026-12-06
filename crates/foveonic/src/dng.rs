@@ -66,10 +66,16 @@ pub fn write_file(
                 },
             )
         })?;
-    write_source(engine, &source, settings, destination, profile)
+    crate::importing::write_output(
+        destination,
+        crate::importing::ConflictPolicy::Overwrite,
+        |staged| write_source(engine, &source, settings, staged, profile),
+    )
 }
 
 /// Use the decoded original so export cannot inherit a cached display look.
+/// Writes a new file at `destination`; callers that replace a file stage it
+/// through `importing::write_output`.
 pub fn write_source(
     engine: &Engine,
     source: &Source,
@@ -78,14 +84,7 @@ pub fn write_source(
     profile: &mut Profile,
 ) -> Result<()> {
     let mut phase = "validate-destination";
-    let mut temporary_path = None;
-    let mut cleanup = "not-needed";
     let result = (|| -> Result<()> {
-        use std::{
-            fs::{self, OpenOptions},
-            sync::atomic::{AtomicU64, Ordering},
-        };
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         if destination
             .extension()
             .is_none_or(|x| !x.eq_ignore_ascii_case("dng"))
@@ -116,68 +115,29 @@ pub fn write_source(
         phase = "compose-appearance";
         let presentation =
             profile.measure("DNG appearance composition", || prepared.finish(scale))?;
-        let mut name = destination.as_os_str().to_os_string();
-        name.push(format!(
-            ".{}.{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temporary = std::path::PathBuf::from(name);
-        temporary_path = Some(temporary.clone());
-        phase = "open-dng-temporary";
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        let result: Result<()> = (|| {
-            phase = "package-dng";
-            profile.measure("DNG uncompressed packaging", || {
-                writer::write(
-                    &mut file,
-                    &packed,
-                    size,
-                    &prepared,
-                    &presentation,
-                    &source.metadata,
-                    (settings, scale),
-                )
-            })?;
-            phase = "sync-dng";
-            file.sync_all()?;
-            phase = "publish-dng";
-            fs::rename(&temporary, destination)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            match fs::remove_file(&temporary) {
-                Ok(()) => cleanup = "removed",
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    cleanup = "already-absent"
-                }
-                Err(error) => {
-                    cleanup = "failed";
-                    crate::support::report_error(
-                        "dng.cleanup",
-                        &error,
-                        crate::support::OperationContext {
-                            component: Some("export".into()),
-                            phase: Some("remove-temporary".into()),
-                            destination: Some(temporary.to_string_lossy().into_owned()),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-        }
-        result
+        phase = "package-dng";
+        let mut file = crate::platform::files::create_new(destination)?;
+        profile.measure("DNG uncompressed packaging", || {
+            writer::write(
+                &mut file,
+                &packed,
+                size,
+                &prepared,
+                &presentation,
+                &source.metadata,
+                (settings, scale),
+            )
+        })?;
+        phase = "finish-dng";
+        crate::platform::files::finish(file)?;
+        Ok(())
     })();
     result.map_err(|error| {
         let context = crate::support::OperationContext {
             component: Some("export".into()), phase: Some(phase.into()),
             destination: Some(destination.to_string_lossy().into_owned()),
             settings: Some(serde_json::json!({"requested":crate::support::settings_snapshot(settings),"export_recipe":crate::support::settings_snapshot(&settings.for_export()),
-                "camera":source.metadata.record.properties.get("CAMMODEL"),"extent":[source.metadata.width(),source.metadata.height()],
-                "temporary":temporary_path.as_ref().map(|path|path.to_string_lossy()),"cleanup":cleanup})), ..Default::default()
+                "camera":source.metadata.record.properties.get("CAMMODEL"),"extent":[source.metadata.width(),source.metadata.height()]})), ..Default::default()
         };
         crate::support::reported_error("dng.write", error, context)
     })

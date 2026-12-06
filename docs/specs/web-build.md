@@ -34,11 +34,13 @@ Code that differs between native operating systems still checks `target_os` wher
 | Threads | Operating-system threads | Cooperative tasks on the page's one thread. The build has no worker threads. |
 | GPU memory limit where the device reports none | none | 2 GiB |
 | System-memory target | Automatic default | 3 GiB at most: the 4 GiB module heap less 1 GiB for what the ledger does not count, such as code, stacks, the interface and decoded originals |
-| Disk cache | yes | no |
-| JPEG XL export | yes | no |
-| Exports | Staged in the destination folder and renamed into place | Offered as downloads. DNG export is unavailable. |
 
-`gpu::instance_descriptor` chooses the GPU backends for every target, WebGPU in a browser.
+Other differences belong to the module they concern:
+
+- `gpu::instance_descriptor` chooses the GPU backends for every target, WebGPU in a browser.
+- `platform::files::stage` writes an export beside its destination and publishes it whole. In a browser it writes at the destination, since a download arrives whole.
+- The disk cache needs `platform::files::temporary_directory`. Without one, as in a browser, the cache starts disabled and the settings offer no control for it.
+- The JPEG XL encoder says whether the build has it. libjxl does not build for browsers.
 
 The browser's stand-in types claim `Send` and `Sync` because the build has no worker threads. Adding a worker thread to the browser build requires replacing them first.
 
@@ -59,12 +61,12 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 - The person chooses a folder or files. The page registers each chosen X3F file under a path, and the engine reads byte ranges of it through `platform::files`. A chosen folder includes its subfolders, so a memory card's root opens with the photos in `DCIM`. A chosen folder opens even when it holds no photos.
 - Editing recipes, ratings, settings and import history are kept in the page's local storage under their native paths, through `json_file`.
-- Process offers each export as a download. The destination reads "downloads".
+- Process offers each export as a download, in any format but JPEG XL. As natively, DNG is the default. The destination reads "downloads".
 - The disk cache is off. Previews and decoded originals are not kept between sessions.
 
 ## Reduced on the web
 
-- No disk cache, JPEG XL export, DNG export, import copies, Perfetto trace capture, system inventory or support-log files.
+- No disk cache, JPEG XL export, import copies, Perfetto trace capture, system inventory or support-log files.
 - Noise calibration cannot choose files.
 - Memory follows the one ledger with separate CPU and GPU totals, whatever the hardware shares, because the module heap does not hold GPU memory. Automatic means 3 GiB of system memory and 2 GiB of GPU memory. A memory preference can lower either total but not raise them. The 2 GiB GPU limit is a fixed default, and the out-of-memory retry remains the backstop.
 
@@ -72,7 +74,7 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 
 `scripts/web_check.py` builds the browser interface, runs it in headless Chrome for Testing, opens one Merrill, one Quattro and one Classic file, processes them to JPEG downloads and compares each with a native CLI export of the same file. It also opens a memory card's folder tree and measures frame pacing and the heap, described below. It finds the newest Chrome for Testing that Playwright installed, unless `--browser` or `FOVEONIC_CHROME` names one.
 
-The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check.
+The check drives the page through the interface's automation snapshot rather than screen positions. It presses buttons by their label and waits for conditions, such as the photo it opened being shown with its view no longer loading, instead of fixed delays. The page exposes the snapshot, the heap size and the build's system-memory limit to the check. Since exports default to DNG, the check chooses JPEG in the page's stored settings and reloads it.
 
 The comparison decodes both JPEGs without color conversion and compares every fifth pixel byte, skipping alpha. Browser and native shader compilers round differently, so the check allows these levels. They are measured baselines for the owner to confirm.
 
