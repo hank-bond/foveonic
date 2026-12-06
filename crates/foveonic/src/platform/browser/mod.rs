@@ -844,8 +844,8 @@ pub mod files {
     }
 }
 
-/// Small records, such as settings and editing recipes, kept in the page's
-/// storage under their native paths.
+/// Small records, such as settings and editing recipes, under their native
+/// paths. The page keeps each in page storage or in the chosen folder.
 pub mod storage {
     use super::page;
     use std::io;

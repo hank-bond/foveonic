@@ -17,16 +17,23 @@ class Storage {
   getItem(key) { return this.values.get(key) ?? null; }
   setItem(key, value) { this.values.set(key, value); }
 }
+// The first ratings write closes last, so only ordered writes leave the second.
+const ratingsCloseDelays = [20, 0];
 class Directory {
   entries = new Map();
+  failing = false;
   async getDirectoryHandle(name) {
+    if (this.failing) throw new Error("the folder went away");
     if (!this.entries.has(name)) this.entries.set(name, new Directory());
     return this.entries.get(name);
   }
   async getFileHandle(name) {
+    if (this.failing) throw new Error("the folder went away");
     return { createWritable: async () => {
       let text = "";
-      return { write: async (value) => { text = value; }, close: async () => { this.entries.set(name, text); } };
+      const delay = name === "ratings.json" ? ratingsCloseDelays.shift() : 0;
+      return { write: async (value) => { text = value; },
+               close: () => new Promise((done) => setTimeout(() => { this.entries.set(name, text); done(); }, delay)) };
     } };
   }
 }
@@ -34,27 +41,42 @@ const storage = new Storage();
 const folder = new Directory();
 const out = {};
 
-records.chooseFolder("/chosen/card", folder);
-records.addRecord("/chosen/card/foveonic/a.x3f.foveonic.json", "card recipe");
+records.chooseFolder("/chosen/card", folder, new Map([["/chosen/card/foveonic/a.x3f.foveonic.json", "card recipe"]]));
 storage.setItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json", "stale page copy");
 out.writableRead = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
 await records.writeRecord("/chosen/card/foveonic/a.x3f.foveonic.json", "edited", storage);
 records.writeRecord("/chosen/card/foveonic/ratings.json", "first", storage);
-await records.writeRecord("/chosen/card/foveonic/ratings.json", "second", storage);
+records.writeRecord("/chosen/card/foveonic/ratings.json", "second", storage);
+await records.writesFinished("/chosen/card");
+// Unordered writes would still be closing.
+await new Promise((done) => setTimeout(done, 50));
 out.writableFile = folder.entries.get("foveonic").entries.get("a.x3f.foveonic.json");
 out.writableRatings = folder.entries.get("foveonic").entries.get("ratings.json");
 out.writableReread = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", storage);
 out.writablePageCopy = storage.getItem("foveonic:/chosen/card/foveonic/a.x3f.foveonic.json");
 
-records.chooseFolder("/chosen/files", null);
-records.addRecord(`/chosen/files/${records.pickedPath("b.x3f.foveonic.json")}`, "picked recipe");
+records.chooseFolder("/chosen/files", null, new Map([[`/chosen/files/${records.pickedPath("b.x3f.foveonic.json")}`, "picked recipe"]]));
 out.pickedRead = records.readRecord("/chosen/files/foveonic/b.x3f.foveonic.json", storage);
 records.writeRecord("/chosen/files/foveonic/b.x3f.foveonic.json", "edited", storage);
 out.pickedReread = records.readRecord("/chosen/files/foveonic/b.x3f.foveonic.json", storage);
 out.pickedPageCopy = storage.getItem("foveonic:/chosen/files/foveonic/b.x3f.foveonic.json");
 
-records.chooseFolder("/chosen/card", null);
+records.chooseFolder("/chosen/card", null, new Map());
 out.choosingAgainForgets = records.readRecord("/chosen/card/foveonic/a.x3f.foveonic.json", new Storage());
+
+const lost = new Directory();
+lost.failing = true;
+const errors = [];
+console.error = (message) => errors.push(message);
+records.chooseFolder("/chosen/lost", lost, new Map());
+await records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "first edit", storage);
+records.writeRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", "second edit", storage);
+out.failedWriteKept = storage.getItem("foveonic:/chosen/lost/foveonic/c.x3f.foveonic.json");
+out.failedWriteRead = records.readRecord("/chosen/lost/foveonic/c.x3f.foveonic.json", storage);
+out.failedWriteReported = errors.length;
+records.chooseFolder("/chosen/other", folder, new Map());
+records.writeRecord("/chosen/other/notes.json", "not a record", storage);
+out.otherFilesStayInPage = storage.getItem("foveonic:/chosen/other/notes.json");
 
 records.writeRecord("/foveonic/settings.json", "settings", storage);
 out.settings = storage.getItem("foveonic:/foveonic/settings.json");
@@ -87,6 +109,14 @@ class RecordsTests(unittest.TestCase):
 
     def test_choosing_a_folder_again_forgets_its_earlier_records(self):
         self.assertIsNone(self.out["choosingAgainForgets"])
+
+    def test_a_failed_folder_write_keeps_edits_in_page_storage(self):
+        self.assertEqual(self.out["failedWriteKept"], "second edit")
+        self.assertEqual(self.out["failedWriteRead"], "second edit")
+        self.assertEqual(self.out["failedWriteReported"], 1)
+
+    def test_only_recipes_and_ratings_reach_the_folder(self):
+        self.assertEqual(self.out["otherFilesStayInPage"], "not a record")
 
     def test_settings_stay_in_page_storage(self):
         self.assertEqual(self.out["settings"], "settings")

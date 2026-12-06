@@ -2,7 +2,7 @@
 // `main.js` loads it once the browser has the features it needs.
 import init, { controls, folder_chosen, memory_limit_bytes, observe_controls, register_file } from "./pkg/foveonic-gui.js";
 import { addFile, attach } from "./event_loop.js";
-import { addRecord, chooseFolder, isRecord, pickedPath } from "./records.js";
+import { chooseFolder, isRecord, pickedPath, writesFinished } from "./records.js";
 
 // Chosen files appear to the interface under this made-up folder path.
 const ROOT = "/chosen";
@@ -11,10 +11,18 @@ const PHOTO = /\.x3f$/i;
 // given when the page may write the folder.
 async function choose(name, entries, directory = null) {
   const folder = `${ROOT}/${name}`;
-  chooseFolder(folder, directory);
+  const records = new Map();
+  for (const [path, file] of entries) {
+    if (!isRecord(path)) continue;
+    try {
+      records.set(`${folder}/${path}`, await file.text());
+    } catch (error) {
+      console.warn(`skipped ${path}`, error);
+    }
+  }
+  chooseFolder(folder, directory, records);
   for (const [path, file] of entries) {
     if (PHOTO.test(file.name)) register_file(`${folder}/${path}`, addFile(file), file.size, file.lastModified);
-    else if (isRecord(path)) addRecord(`${folder}/${path}`, await file.text());
   }
   folder_chosen(folder);
 }
@@ -41,6 +49,7 @@ async function photosWithin(directory, prefix = "") {
 }
 // Checks open a folder made in the page's private storage, since nothing can answer the picker for them.
 window.foveonicOpenDirectory = async (directory) => {
+  await writesFinished(`${ROOT}/${directory.name}`);
   const writable = (await directory.queryPermission?.({ mode: "readwrite" })) === "granted";
   await choose(directory.name, await photosWithin(directory), writable ? directory : null);
 };
@@ -48,9 +57,12 @@ window.foveonicOpenDirectory = async (directory) => {
 // The interface calls this when its folder button is pressed.
 window.foveonicPickFolder = async () => {
   if (!window.showDirectoryPicker) return document.getElementById("files").click();
-  // Asking to write when the folder is chosen lets edits reach its recipe files.
-  const directory = await window.showDirectoryPicker({ mode: "readwrite" }).catch(() => null);
-  if (directory) await window.foveonicOpenDirectory(directory);
+  const directory = await window.showDirectoryPicker().catch(() => null);
+  if (!directory) return;
+  // Edits reach the folder's recipe files only if the person lets the page
+  // write it. Declining, or a browser that will not ask, opens it read-only.
+  await directory.requestPermission?.({ mode: "readwrite" }).catch(() => null);
+  await window.foveonicOpenDirectory(directory);
 };
 // Browsers without a folder picker, and test drivers, supply files through this input.
 document.getElementById("files").addEventListener("change", (event) => choose("files", [...event.target.files].map((file) => [pickedPath(file.name), file])));
