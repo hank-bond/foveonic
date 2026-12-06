@@ -37,6 +37,7 @@ pub struct Painter {
     // Per viewport/window:
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
+    composition_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
 }
 
@@ -77,6 +78,7 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+            composition_view: Default::default(),
         }
     }
 
@@ -136,11 +138,11 @@ impl Painter {
 
         let mut surf_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: render_state.target_format,
+            format: render_state.surface_format,
             color_space: render_state.target_color_space,
             present_mode,
             alpha_mode: surface_state.alpha_mode,
-            view_formats: vec![render_state.target_format],
+            view_formats: vec![render_state.surface_format],
             ..surface_state
                 .surface
                 .get_default_config(&render_state.adapter, width, height)
@@ -392,6 +394,31 @@ impl Painter {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[depth_format],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+            );
+        }
+
+        if let Some(pass) = &self.config.final_pass {
+            let format = pass.composition_format;
+            self.composition_view.insert(
+                viewport_id,
+                render_state
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("egui_composition_texture"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[format],
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );
@@ -706,7 +733,7 @@ impl Painter {
                             height: surface_state.height,
                             depth_or_array_layers: 1,
                         },
-                        render_state.target_format,
+                        render_state.surface_format,
                     ),
                 };
                 if size.width == 0 || size.height == 0 {
@@ -716,7 +743,14 @@ impl Painter {
 
                 let capture_state = self
                     .screen_capture_state
-                    .get_or_insert_with(|| CaptureState::new(&render_state.device, size, format));
+                    .get_or_insert_with(|| {
+                        CaptureState::for_color_space(
+                            &render_state.device,
+                            size,
+                            format,
+                            render_state.target_color_space,
+                        )
+                    });
                 capture_state.update(&render_state.device, size);
 
                 &capture_state.texture
@@ -728,12 +762,19 @@ impl Painter {
                 return vsync_sec;
             };
             let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let output_format = target_texture.format();
+            let final_pass = self
+                .config
+                .final_pass
+                .as_ref()
+                .zip(self.composition_view.get(&viewport_id));
+            let egui_view = final_pass.map_or(&target_view, |(_, composition)| composition);
 
             let (view, resolve_target) = (self.options.msaa_samples > 1)
                 .then_some(self.msaa_texture_view.get(&viewport_id))
                 .flatten()
-                .map_or((&target_view, None), |texture_view| {
-                    (texture_view, Some(&target_view))
+                .map_or((egui_view, None), |texture_view| {
+                    (texture_view, Some(egui_view))
                 });
 
             let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -792,6 +833,17 @@ impl Painter {
                 clipped_primitives,
                 &screen_descriptor,
             );
+
+            if let Some((pass, composition)) = final_pass {
+                (pass.draw)(crate::FinalPassFrame {
+                    device: &render_state.device,
+                    encoder: &mut encoder,
+                    composition,
+                    output: &target_view,
+                    output_format,
+                    output_color_space: render_state.target_color_space,
+                });
+            }
 
             if capture && let Some(capture_state) = &mut self.screen_capture_state {
                 capture_buffer = Some(capture_state.copy_textures(
@@ -866,6 +918,8 @@ impl Painter {
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
         self.msaa_texture_view
+            .retain(|id, _| active_viewports.contains(id));
+        self.composition_view
             .retain(|id, _| active_viewports.contains(id));
     }
 

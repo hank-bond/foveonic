@@ -19,17 +19,16 @@ The application settings must offer Monitor, sRGB, Adobe RGB and ProPhoto RGB (R
 
 ## Other hosts
 
-This section records the approved direction for Windows, Linux and the browser ([issue #5](https://github.com/hank-bond/foveonic/issues/5)). Its open questions and evidence live in the [plan](../../plans/display-color-management.md#host-adapters-and-issue-5). Requirements may change as those questions are answered.
+This section records the owner-approved design for Windows, Linux and the browser ([issue #5](https://github.com/hank-bond/foveonic/issues/5)). The evidence behind it lives in the [plan](../../plans/display-color-management.md#host-adapters-and-issue-5).
 
 Each platform host adapter answers two questions for the window's current monitor. First, what the window can be tagged as, and whether the system then converts it to the monitor profile. Second, when the system does not convert, which destination profile the app converts to. Together the answers form one presentation value: surface format, tag and optional destination profile. The app must re-evaluate it when the window moves to another monitor or the host's color settings change.
 
 - macOS: floating extended sRGB. macOS converts.
-- Windows with Advanced Color active for the monitor (Auto Color Management or HDR): floating scRGB. Windows converts.
-- Windows without Advanced Color, including Windows 10: untagged sRGB. The app converts to the monitor's ICC profile.
-- Wayland with `wp_color_manager_v1`: a described window, scRGB with floating buffers where the compositor supports it, otherwise sRGB. The compositor converts.
-- X11, or Wayland without that protocol: untagged sRGB. The app converts to the `_ICC_PROFILE` root-window profile.
+- Windows: floating scRGB where the surface offers it, otherwise untagged sRGB. With Advanced Color active for the monitor (Auto Color Management or HDR), Windows converts. Under HDR the app places scRGB white at the user's SDR white level. Otherwise the app converts to the monitor's profile. That is the per-monitor WCS default in the scope the user chose (`WcsGetUsePerUserProfiles`), with `GetICMProfileW` only as a fallback.
+- Wayland: the app never creates a color-management surface object itself. It chooses the color space through wgpu, scRGB with floating buffers where offered, and the Vulkan driver owns the surface's description. The app may read preferences through `get_surface_feedback`.
+- Linux: no automatic destination profile, except the `_ICC_PROFILE` root-window profile on X11. There is no per-compositor detection.
 - Browser: the canvas color space. The browser converts.
 
-When the host does not convert and offers no profile, a Display profile setting lets the user choose an ICC file. It applies only while the host does not convert. Otherwise the setting says that the system manages color.
+A Display profile setting lets the user choose an ICC file. It applies only while the host does not convert, and then takes precedence over the profile the host reports. When the host converts, the setting says that the system manages color. On Linux it notes that it should stay empty when the desktop already applies the monitor profile, as KDE Plasma does.
 
-All hosts share one linear wide-gamut render, one encoder per tag and one final full-window pass. That pass applies a 3D LUT built with moxcms when a destination profile is set.
+All hosts share one composition and one final full-window pass. The composition stays encoded extended sRGB in a floating texture, which keeps egui's UI blending. macOS and the browser present it directly. On other hosts the final pass applies a 3D LUT built with moxcms when a destination profile is set, then encodes for the surface tag.

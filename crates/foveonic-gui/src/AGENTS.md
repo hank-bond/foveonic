@@ -28,6 +28,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[comparison_view/](./comparison_view/AGENTS.md)** Comparison layout packs saved photograph aspects while keeping viewport gestures and identity stable.
 - **[controls/](./controls/AGENTS.md)** Family panels compose shared editing widgets while the processor defines supported controls.
 - **[crop_tool/](./crop_tool/AGENTS.md)** Crop interaction separates pointer geometry and aspect-ratio preferences from the shared image view.
+- **[display/](./display/AGENTS.md)** Display presentation submodules convert the window's composition to a destination profile where the host does not, and ask each host whether it converts.
 - **[editor/](./editor/AGENTS.md)** Editor workflow separates scoped settings, application presets and defaults from authored photos and transient comparisons.
 - **[host/](./host/AGENTS.md)** The host starts the interface in a native window or a browser page and owns the dialogs and storage location for each.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Calibration separates capture storage and availability, background job control, and shared-metadata presentation.
@@ -47,7 +48,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[controls.rs](./controls.rs)** Selects the camera family's editing panel and shares numerical editing widgets.
 - **[crop_tool.rs](./crop_tool.rs)** Owns crop gestures and aspect options within the shared photograph-tool lifecycle.
 - **[diagnostics.rs](./diagnostics.rs)** Controls bounded manual and scripted captures through the shared background recorder.
-- **[display.rs](./display.rs)** Declares the window's display encoding and checks that its native Metal layer presents in the matching color space.
+- **[display.rs](./display.rs)** Declares the window's presentation: its encoding, whether the host converts it to the monitor profile, and the profile the app converts to otherwise.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
 - **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
 - **[export.rs](./export.rs)** Shares Quality photographic and DNG exports between interactive and batch workers.

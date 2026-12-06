@@ -17,6 +17,8 @@ use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 /// be captured.
 pub struct CaptureState {
     padding: BufferPadding,
+    /// Float captures of an scRGB surface hold linear values, others encoded ones.
+    linear: bool,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -25,6 +27,16 @@ pub struct CaptureState {
 impl CaptureState {
     /// `size` and `format` are those of the surface we would otherwise render to.
     pub fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> Self {
+        Self::for_color_space(device, size, format, wgpu::SurfaceColorSpace::Auto)
+    }
+
+    /// Like [`Self::new`], for a surface configured with `color_space`.
+    pub fn for_color_space(
+        device: &wgpu::Device,
+        size: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+        color_space: wgpu::SurfaceColorSpace,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("texture_copy.wgsl"));
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -59,6 +71,7 @@ impl CaptureState {
 
         Self {
             padding,
+            linear: color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear,
             texture,
             pipeline,
             bind_group,
@@ -198,6 +211,7 @@ impl CaptureState {
         let format = self.texture.format();
         let tex_extent = self.texture.size();
         let padding = self.padding;
+        let linear = self.linear;
         let to_rgba = match format {
             wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2, 3],
             wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0, 3],
@@ -227,14 +241,19 @@ impl CaptureState {
             for padded_row in mapped_range.chunks(padding.padded_bytes_per_row as usize) {
                 let row = &padded_row[..padding.unpadded_bytes_per_row as usize];
                 for pixel in row.chunks(padding.bytes_per_pixel as usize) {
-                    // Foveonic's float window carries extended, gamma-encoded
-                    // sRGB. Screenshots remain ordinary bounded sRGB8.
+                    // Foveonic's float windows carry extended sRGB, gamma-encoded
+                    // or linear (scRGB). Screenshots remain ordinary bounded sRGB8.
                     let converted;
                     let color = if format == wgpu::TextureFormat::Rgba16Float {
                         converted = std::array::from_fn::<_, 4, _>(|channel| {
                             let offset = channel * std::mem::size_of::<u16>();
                             let value = half::f16::from_le_bytes([pixel[offset], pixel[offset + 1]])
                                 .to_f32();
+                            let value = if linear && channel < 3 {
+                                srgb_encode(value.clamp(0.0, 1.0))
+                            } else {
+                                value
+                            };
                             (value.clamp(0.0, 1.0) * 255.0).round() as u8
                         });
                         converted.as_slice()
@@ -260,6 +279,14 @@ impl CaptureState {
                 callback.complete(Arc::clone(&image));
             }
         });
+    }
+}
+
+fn srgb_encode(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
     }
 }
 

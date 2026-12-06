@@ -125,8 +125,13 @@ pub struct RenderState {
     /// Wgpu queue used for rendering, created from the adapter.
     pub queue: wgpu::Queue,
 
-    /// The target texture format used for presenting to the window.
+    /// The format egui and paint callbacks draw into. Without a
+    /// [`FinalPass`] that is the window's surface itself.
     pub target_format: wgpu::TextureFormat,
+
+    /// The format of the window's surface. It differs from `target_format`
+    /// only with a [`FinalPass`].
+    pub surface_format: wgpu::TextureFormat,
 
     /// The color space the window's surface is configured with.
     pub target_color_space: wgpu::SurfaceColorSpace,
@@ -289,9 +294,13 @@ impl RenderState {
                 _ => surface_formats.contains(format),
             }
         });
-        let target_format = preferred
+        let surface_format = preferred
             .map(Ok)
             .unwrap_or_else(|| crate::preferred_framebuffer_format(&surface_formats))?;
+        let target_format = config
+            .final_pass
+            .as_ref()
+            .map_or(surface_format, |pass| pass.composition_format);
         let target_color_space = if preferred.is_some() {
             config.preferred_color_space
         } else {
@@ -314,6 +323,7 @@ impl RenderState {
             device,
             queue,
             target_format,
+            surface_format,
             target_color_space,
             renderer: Arc::new(RwLock::new(renderer)),
         })
@@ -468,6 +478,33 @@ pub struct WgpuConfiguration {
     /// function once. Another user of the device can keep its own queue
     /// operations in order with these.
     pub on_queue_operation: Option<QueueOperation>,
+
+    /// Optional pass from egui's composition to the surface. With it, egui and
+    /// paint callbacks draw into a texture of the pass's composition format,
+    /// and the pass draws that texture into the surface or a capture.
+    pub final_pass: Option<FinalPass>,
+}
+
+/// Draws egui's composition into the window. See [`WgpuConfiguration::final_pass`].
+#[derive(Clone)]
+pub struct FinalPass {
+    /// The format egui and paint callbacks draw into.
+    pub composition_format: wgpu::TextureFormat,
+
+    /// Records the pass. Called once for each painted frame.
+    pub draw: Arc<dyn Fn(FinalPassFrame<'_>) + Send + Sync>,
+}
+
+/// What a [`FinalPass`] draws from and into.
+pub struct FinalPassFrame<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// egui's composition, the size of the window's surface.
+    pub composition: &'a wgpu::TextureView,
+    /// The surface texture, or a capture texture of the same format.
+    pub output: &'a wgpu::TextureView,
+    pub output_format: wgpu::TextureFormat,
+    pub output_color_space: wgpu::SurfaceColorSpace,
 }
 
 /// Wraps a surface configuration; see [`WgpuConfiguration::on_surface_configure`].
@@ -504,12 +541,17 @@ impl core::fmt::Debug for WgpuConfiguration {
             on_setup_stage: _,
             on_surface_configure: _,
             on_queue_operation: _,
+            final_pass,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("preferred_framebuffer_format", preferred_framebuffer_format)
             .field("preferred_color_space", preferred_color_space)
             .field("surface", &surface)
             .field("wgpu_setup", &wgpu_setup)
+            .field(
+                "final_pass",
+                &final_pass.as_ref().map(|pass| pass.composition_format),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -532,6 +574,7 @@ impl Default for WgpuConfiguration {
             on_setup_stage: None,
             on_surface_configure: None,
             on_queue_operation: None,
+            final_pass: None,
 
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.

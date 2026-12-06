@@ -36,6 +36,12 @@ pub fn pick_files(filter: &str, extensions: &[&str]) -> Option<Vec<PathBuf>> {
         .pick_files()
 }
 
+pub fn pick_file(filter: &str, extensions: &[&str]) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(filter, extensions)
+        .pick_file()
+}
+
 fn dialog(title: &str, start: Option<&Path>) -> rfd::FileDialog {
     let dialog = rfd::FileDialog::new().set_title(title);
     match start {
@@ -165,6 +171,7 @@ fn run() -> eframe::Result {
     let event_loop_builder = None;
     let workspace_viewport = Arc::new(foveonic::platform::sync::Mutex::new(None));
     let surface_gate = display::SurfaceGate::default();
+    let final_pass = display::FinalPass::default();
     let options = eframe::NativeOptions {
         window_builder: Some({
             let workspace = workspace_viewport.clone();
@@ -201,6 +208,7 @@ fn run() -> eframe::Result {
                 ..Default::default()
             },
             &surface_gate,
+            &final_pass,
         ),
         ..Default::default()
     };
@@ -231,6 +239,7 @@ fn run() -> eframe::Result {
                 startup_observations,
                 workspace,
                 surface_gate,
+                final_pass,
             )?))
         }),
     )

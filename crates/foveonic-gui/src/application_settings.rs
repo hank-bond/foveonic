@@ -10,6 +10,8 @@ const BUDGET_DRAG_STEP_GB: f64 = 0.5;
 const STATUS_REFRESH: std::time::Duration = std::time::Duration::from_millis(250);
 const WINDOW_WIDTH: f32 = 360.;
 const DISPLAY_GAMUT_WIDTH: f32 = 180.;
+const LINUX_PROFILE_NOTE: &str =
+    "Leave this empty if your desktop already applies your monitor profile (KDE Plasma does).";
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
 /// Centers the window on the part of `ui` that panels have not taken.
@@ -18,15 +20,13 @@ pub fn show(
     open: &mut bool,
     preferences: &mut preferences::Preferences,
     cache: &Cache,
-    managed: bool,
+    display: &crate::display::Status,
     memory: crate::rendering::worker::MemoryStatus,
     diagnostics: &mut crate::diagnostics::Controller,
 ) -> Option<crate::diagnostics::Action> {
     let ctx = ui.ctx();
     let available = ui.available_rect_before_wrap();
     let mut capture_action = None;
-    let settings = &mut preferences.disk_cache;
-    let gamut = &mut preferences.display_gamut;
     egui::Window::new("Settings")
         .open(open)
         .resizable(false)
@@ -35,6 +35,7 @@ pub fn show(
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height((available.height()-100.).max(200.)).show(ui, |ui| {
             ui.heading("Display");
+            let gamut = &mut preferences.display_gamut;
             ui.horizontal(|ui| {
                 ui.label("Gamut");
                 let combo = egui::ComboBox::from_id_salt("display-gamut")
@@ -48,7 +49,7 @@ pub fn show(
             ui.weak("Monitor uses the display's active color profile.");
             ui.weak("The other choices limit photo colors before display.")
                 .on_hover_text("Applies to the viewport, navigator and browser previews. Saved edits and TIFF/DNG output are unchanged.");
-            if !managed { ui.weak("This window uses the sRGB display fallback."); }
+            display_profile(ui, &mut preferences.display_profile, display);
             ui.separator();
             ui.heading("Memory");
             ui.horizontal(|ui| {
@@ -88,6 +89,7 @@ pub fn show(
                 .on_hover_text("Prepare the rest of a zoomed photograph only after viewport, navigator, scopes and browser thumbnails finish. Turn this off to reduce battery use.");
             // Without a temporary directory, as in a browser, there is no disk cache to configure.
             if foveonic::disk_cache::available() {
+                let settings = &mut preferences.disk_cache;
                 ui.separator();
                 ui.heading("Disk");
                 widgets::checkbox(ui, &mut settings.enabled, "Enable disk cache");
@@ -272,6 +274,56 @@ pub fn adaptive(ctx: &egui::Context, preferences: &mut preferences::Preferences)
 #[cfg(test)]
 #[path = "application_settings_test.rs"]
 mod tests;
+
+/// The Display profile applies only while the host does not convert the window.
+fn display_profile(
+    ui: &mut egui::Ui,
+    profile: &mut Option<std::path::PathBuf>,
+    display: &crate::display::Status,
+) {
+    if display.system_converts {
+        ui.weak("Color is managed by the system.");
+        // A floating surface keeps colors outside sRGB for the system to convert.
+        if display.presentation.format != eframe::wgpu::TextureFormat::Rgba16Float {
+            ui.weak("This window uses the sRGB display fallback.");
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Display profile");
+        let name = profile
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map_or("None".into(), |name| name.to_string_lossy());
+        ui.label(name).on_hover_text(
+            profile
+                .as_deref()
+                .map_or("".into(), |path| path.display().to_string()),
+        );
+        if ui.button("Choose…").clicked() {
+            if let Some(path) = crate::host::pick_file("ICC profile", &["icc", "icm"]) {
+                *profile = Some(path);
+            }
+        }
+        if profile.is_some() && ui.button("Clear").clicked() {
+            *profile = None;
+        }
+    });
+    if cfg!(linux) {
+        ui.weak(LINUX_PROFILE_NOTE);
+    }
+    match (&display.presentation.convert_to, &display.error) {
+        (_, Some(error)) => {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        (Some(converted), None) => {
+            ui.weak(format!("Converting to {}.", converted.description));
+        }
+        (None, None) => {
+            ui.weak("No display profile. Colors are shown as sRGB.");
+        }
+    }
+}
 
 /// What Automatic means depends on whether the build has its own memory ceiling.
 fn memory_help(capabilities: &foveonic::platform::Capabilities) -> String {

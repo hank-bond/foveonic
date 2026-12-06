@@ -1,6 +1,7 @@
 //! Compares extended photographic colors, sRGB clipping, neutral ramps and ordinary egui output in a managed window.
 
 #[path = "../src/display.rs"]
+#[allow(dead_code, reason = "the probe needs only the window's presentation")]
 mod display;
 use eframe::{egui, egui_wgpu, wgpu};
 
@@ -24,8 +25,9 @@ impl egui_wgpu::CallbackTrait for Paint {
 impl Probe {
     fn new(
         cc: &eframe::CreationContext<'_>,
+        final_pass: display::FinalPass,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let host = display::Host::new(cc)?;
+        let host = display::Host::new(cc, final_pass)?;
         let rs = cc
             .wgpu_render_state
             .as_ref()
@@ -63,11 +65,12 @@ impl Probe {
             .write()
             .callback_resources
             .insert(Resources(pipeline));
+        let target = display::Target::for_format(rs.target_format);
         eprintln!(
-            "display probe: format={:?}, target={:?}",
-            rs.target_format, host.target
+            "display probe: format={:?}, target={target:?}",
+            rs.target_format
         );
-        if !host.target.managed() {
+        if !target.managed() {
             return Err("extended floating presentation is unavailable".into());
         }
         Ok(Self {
@@ -79,7 +82,7 @@ impl Probe {
 impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.host
-            .refresh(frame)
+            .refresh(frame, None)
             .expect("managed layer must remain tagged");
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Managed color experiment");
@@ -107,6 +110,7 @@ impl eframe::App for Probe {
     }
 }
 fn main() -> eframe::Result {
+    let final_pass = display::FinalPass::default();
     let isolation =
         tempfile::tempdir().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let options = eframe::NativeOptions {
@@ -115,17 +119,21 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("foveonic-color-probe")
             .with_inner_size([1000., 600.]),
-        wgpu_options: display::configure(Default::default(), &{
-            // The probe has no engine; its own gate still wraps each configuration.
-            let surface = display::SurfaceGate::default();
-            surface.attach(Default::default());
-            surface
-        }),
+        wgpu_options: display::configure(
+            Default::default(),
+            &{
+                // The probe has no engine; its own gate still wraps each configuration.
+                let surface = display::SurfaceGate::default();
+                surface.attach(Default::default());
+                surface
+            },
+            &final_pass,
+        ),
         ..Default::default()
     };
     eframe::run_native(
         "Foveonic color probe",
         options,
-        Box::new(|cc| Ok(Box::new(Probe::new(cc)?))),
+        Box::new(|cc| Ok(Box::new(Probe::new(cc, final_pass)?))),
     )
 }

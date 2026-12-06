@@ -6,10 +6,12 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn display_context_and_refresh_transitions_are_stable() {
-    let extended = display_context(wgpu::TextureFormat::Rgba16Float);
+    let float = wgpu::TextureFormat::Rgba16Float;
+    let extended = display_context(float, float, wgpu::SurfaceColorSpace::ExtendedSrgb);
     assert_eq!(extended["surface_format"], "Rgba16Float");
     assert_eq!(extended["presentation"], "extended encoded sRGB");
-    let fallback = display_context(wgpu::TextureFormat::Bgra8UnormSrgb);
+    let srgb = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let fallback = display_context(srgb, srgb, wgpu::SurfaceColorSpace::Auto);
     assert_eq!(fallback["presentation"], "linear input to sRGB attachment");
     assert!(!Target::for_format(wgpu::TextureFormat::Bgra8UnormSrgb).managed());
     assert!(warns_srgb_fallback(Target::SrgbLinear, true));
@@ -32,7 +34,7 @@ fn display_context_and_refresh_transitions_are_stable() {
     assert_eq!(failure_change(&mut error, None), FailureChange::Unchanged);
 }
 
-fn device() -> (wgpu::Device, wgpu::Queue) {
+pub(crate) fn device() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     pollster::block_on(adapter.request_device(&Default::default())).unwrap()
@@ -87,7 +89,7 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         half::f16::from_bits(u16::from_le_bytes([data[i * 2], data[i * 2 + 1]])).to_f32()
     })
 }
-fn encode(v: f32) -> f32 {
+pub(crate) fn encode(v: f32) -> f32 {
     let a = v.abs();
     v.signum()
         * if a <= 0.0031308 {

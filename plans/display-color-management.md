@@ -72,7 +72,7 @@ After cleanup, six focused GPU tests passed, covering photographic mapping, nati
 - [x] Run it on Windows (`gaming-box-win`) with Auto Color Management off. Attempt to turn it on.
 - [ ] Run it on Linux Wayland (`media-box`, Plasma 6.6.6, NVIDIA 595.71.05) with `WAYLAND_DEBUG=client`, with and without `FOVEONIC_PROBE_SURFACE=scrgb`, and confirm who owns the surface's color description. The host dropped off the network during the probe's first build on 2026-12-06, so this is still pending.
 - [ ] Confirm Advanced Color behavior on a Windows display where Auto Color Management activates.
-- [ ] Agree the next slice with the owner.
+- [x] Agree the next slice with the owner.
 
 ### Probe
 
@@ -99,8 +99,29 @@ Linux, from source. The sources and versions are recorded with each point:
 - Mutter implements the protocol since GNOME 48. It uses a selected ICC profile only for its calibration curves and does not convert windows to it. It does not expose the profile either.
 - winit 0.30.13 and wgpu 30.0.2 create no color-management objects.
 
-### Design questions for the owner
+### Decisions
 
-- Wayland ownership: the approved direction attaches a description to our `wl_surface`. Mesa and possibly NVIDIA already own that object, so the adapter should instead choose the Vulkan color space (scRGB float where offered) and read preferences only through surface feedback.
-- Compositor conversion: KWin converts to the user's ICC, Mutter does not, and neither tells the app the profile. A compositor with the protocol therefore does not imply conversion to the user's profile. The Display profile setting may need to apply on GNOME too, or the adapter needs a per-compositor rule.
-- Windows profile source: use the per-monitor WCS default in the scope the user chose, and treat `GetICMProfileW` as a fallback.
+The owner approved three design points on 2026-12-06. They are recorded in the [specification](../docs/specs/display-color-management.md#other-hosts).
+
+- Wayland: the app never calls `get_surface`. It chooses the color space through wgpu, scRGB float where offered, and the Vulkan driver owns the surface description. `get_surface_feedback` may read preferences.
+- Linux profile source: none by default, plus the manual Display profile setting with a note to leave it empty where the desktop applies the monitor profile (KDE Plasma). No per-compositor detection. X11 also reads `_ICC_PROFILE`.
+- Windows profile source: the per-monitor WCS default in the scope from `WcsGetUsePerUserProfiles`. `GetICMProfileW` stands in only when WCS fails. WCS reporting no association (`ERROR_FILE_NOT_FOUND`) means no profile, because the probe showed `GetICMProfileW` naming another monitor's profile.
+
+### Presentation slice
+
+- [x] Vendored egui-wgpu: optional `final_pass`. egui composes into a per-viewport texture, and the client's pass draws it into the surface or capture. `RenderState::surface_format` names the surface. Linear scRGB captures read back as sRGB8.
+- [x] `display::Presentation` (surface format, tag, `convert_to`) and `display::Status` for the settings. macOS and the browser report that the system converts and skip the final pass, so their output is unchanged.
+- [x] Final pass: decode the composition, convert to Rec. 2020 sRGB-encoded coordinates, look up a 33-point moxcms LUT (relative colorimetric), then encode for the tag. scRGB and sRGB formats take linear values, other formats encoded ones.
+- [x] Watcher thread: polls the host every 2 s and on monitor or setting changes, builds the profile and keeps it while the file is unchanged. Frame code passes inputs and reads the latest answer only.
+- [x] Windows: float scRGB preferred, Advanced Color (`GET_ADVANCED_COLOR_INFO_2` mode, or the older HDR flag) means Windows converts, otherwise the WCS or fallback profile. Under HDR, scRGB 1.0 is 80 nits, so the pass scales linear output to the user's SDR white level (`DISPLAYCONFIG_SDR_WHITE_LEVEL`). When the display path cannot be found, the Advanced Color state is unknown. The app then reports that and does not convert, which avoids converting twice.
+- [x] Linux: the manual setting, plus `_ICC_PROFILE` in X11 sessions. The surface stays 8-bit until the Wayland float path runs on `media-box`.
+- [x] Display profile setting: file chooser, Clear, "Color is managed by the system" when the host converts, and the Linux note.
+- [x] Tests: LUT neutral ramp and sRGB red against Adobe RGB, watcher precedence and caching, GPU final-pass checks for untagged, scRGB and converted output, and display smoke steps that apply an Adobe RGB profile and compare screenshot saturation.
+- [x] Windows build, workspace tests and display smoke on `gaming-box-win` (Auto Color Management off, dummy display without a profile).
+- [ ] Windows HDR and Auto Color Management on a display where they activate.
+- [ ] Linux compile and run. `media-box` is offline and `gaming-box` runs Windows, so no Linux host has built this slice.
+- [ ] Wayland float scRGB, after the `media-box` probe run.
+
+### Discoveries
+
+A 33-point LUT spaced by the sRGB curve misses sRGB red's zero green and blue by about 0.04 when the output is gamma-encoded Adobe RGB. That is about 0.001 in linear light, so the tests compare saturated colors in light. Neutrals stay within 0.002 encoded.

@@ -16,6 +16,7 @@ mod capture;
 mod choices;
 mod collection;
 mod damaged;
+mod display_profile;
 mod journey;
 mod lifecycle;
 mod loupe;
@@ -192,6 +193,9 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "gamut-srgb",
     "gamut-romm",
     "gamut-monitor-again",
+    "profile-adobe",
+    "profile-settings",
+    "profile-cleared",
     "gamut-settings",
     "finder-settings",
 ];
@@ -498,6 +502,8 @@ pub struct Smoke {
     smart_scrub_checked: bool,
     smart_reopen: Option<SmartReopen>,
     display_revision: Option<u64>,
+    /// The display check's screenshot without a Display profile.
+    display_baseline: Option<display_profile::Baseline>,
     authored: Option<foveonic::render::Settings>,
     name_revision: Option<u64>,
     current_texture: Option<std::sync::Arc<foveonic::image::ImageTexture>>,
@@ -680,6 +686,7 @@ impl Smoke {
             smart_scrub_checked: false,
             smart_reopen: None,
             display_revision: None,
+            display_baseline: None,
             authored: None,
             name_revision: None,
             current_texture: None,
@@ -1704,9 +1711,20 @@ impl App {
                         "display choice submitted photographic work"
                     );
                     assert!(!self.busy);
+                    let step = smoke.targets[smoke.index];
+                    if step == display_profile::BASELINE {
+                        smoke.display_baseline = Some(display_profile::Baseline::new(
+                            image.clone(),
+                            &self.display_status,
+                        ));
+                    }
+                    let profile = display_profile::STEPS.contains(&step).then(|| {
+                        let baseline = smoke.display_baseline.as_ref().expect("baseline captured");
+                        display_profile::check(step, &self.display_status, &image, baseline)
+                    });
                     let report = serde_json::json!({"gamut":self.preferences.value.display_gamut,
                     "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),
-                    "format":format!("{:?}",self.render_state.target_format)});
+                    "format":format!("{:?}",self.render_state.target_format),"display_profile":profile});
                     std::fs::write(
                         smoke
                             .directory
@@ -2514,6 +2532,14 @@ impl App {
                             _ => crate::preferences::DisplayGamut::Monitor,
                         };
                     }
+                    step @ ("profile-adobe" | "profile-settings" | "profile-cleared") => {
+                        display_profile::apply(
+                            step,
+                            &smoke.directory,
+                            &mut self.preferences.value,
+                            &mut self.settings_open,
+                        );
+                    }
                     "gamut-settings" => self.settings_open = true,
                     "finder-settings" => {
                         // The settings window opens over the middle of the screen.
@@ -3244,6 +3270,13 @@ impl App {
                             smoke,
                             self.smoke_recipe(),
                             self.active_image().filter(|f| self.shows_current_view(f)),
+                        ));
+                let ready = ready
+                    && (smoke.targets != DISPLAY_COLOR_TARGETS
+                        || !display_profile::STEPS.contains(&smoke.targets[smoke.index])
+                        || display_profile::ready(
+                            smoke.targets[smoke.index],
+                            &self.display_status,
                         ));
                 // The error targets open a missing folder on the folder loader's thread. Its
                 // error reaches the activity log only when that open finishes.
