@@ -183,6 +183,7 @@ def command(job, args, out):
         if len(args.source) < job['minimum']:
             raise ValueError('requires at least %d --source inputs' % job['minimum'])
         sources = [Path(s).resolve(strict=True) for s in args.source[:job['minimum']]]
+        # Callers pass each prepared smoke source as --REQUIREMENT-source, so these flags follow that name.
         if job.get('source_requirement') == 'tiger':
             require('tiger_source')
             sources = [Path(args.tiger_source).resolve(strict=True)]

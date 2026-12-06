@@ -138,6 +138,18 @@ class HostToolTests(unittest.TestCase):
         self.assertEqual(argv[argv.index('--directory') + 1], str(self.run_folder / 'acceptance/slider-matrix.2-of-10'))
         self.assertEqual(argv[-2:], ['--trace-processor', str(Path.home() / 'tools/tp')])
 
+    def test_acceptance_passes_no_smoke_sources_for_a_revision_that_prepares_none(self):
+        runner = self.checkout / 'scripts/profiling/acceptance.py'
+        runner.parent.mkdir(parents=True)
+        runner.write_text(PRINT_ARGUMENTS)
+        inputs = self.run_folder / 'inputs'
+        inputs.mkdir()
+        (inputs / 'scenario-cases.json').write_text(json.dumps([{'source': 'a.x3f'}]))
+        result = self.tool('acceptance', 'smoke-workspace', 'smoke-workspace', environment=UNCOORDINATED)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(result.stdout)
+        self.assertEqual([argument for argument in argv if argument.endswith('-source')], ['--source'])
+
     def test_a_group_reports_its_test_count_and_failures_under_the_run(self):
         # With --nocapture a test's own output comes between its name and its outcome.
         outcomes = ('print("test a ... ok"); print("test b ... ", end=""); print("noise"); print("FAILED");'
