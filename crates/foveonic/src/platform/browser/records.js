@@ -149,4 +149,4 @@ async function writeFile(directory, names, text) {
 }
 
 // The page reaches these through the module, which holds this file's one copy.
-export const page = { chooseFolder, isRecord, pickedPath, writesFinished };
+export const records = { chooseFolder, isRecord, pickedPath, writesFinished };

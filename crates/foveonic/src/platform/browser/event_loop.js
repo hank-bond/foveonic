@@ -18,16 +18,23 @@ const channel = new MessageChannel();
 const turns = [];
 channel.port1.onmessage = () => turns.shift()();
 
+// Addresses arrive as signed 32-bit values, and a 4 GiB heap has addresses
+// above 2 GiB, so each is read back as unsigned before use.
+const address = (value) => value >>> 0;
+const stackPointer = () => address(wasm.__stack_pointer.value);
+
 // The module calls this once at start, before any task starts.
 export function attach(exports) {
+  // A RUSTFLAGS variable replaces the build's link flags, which export it.
+  if (!exports.__stack_pointer) throw new Error("the module does not export __stack_pointer; build it without RUSTFLAGS");
   wasm = exports;
-  hostStack = wasm.__stack_pointer.value;
+  hostStack = stackPointer();
   runTask = WebAssembly.promising(wasm.foveonic_task_run);
 }
 
 // Only tasks suspend; the module checks that before calling in here.
 function leave(task) {
-  const pointer = wasm.__stack_pointer.value;
+  const pointer = stackPointer();
   const stack = stacks.get(task);
   if (pointer > stack.top || pointer <= stack.top - stack.bytes || !canaryIntact(stack)) {
     // Whatever runs before the task's promise settles must not use its stack.
@@ -69,7 +76,7 @@ export const read_file = new WebAssembly.Suspending(async (task, handle, offset,
   leave(task);
   try {
     const range = await files[handle].slice(offset, offset + bytes).arrayBuffer();
-    new Uint8Array(wasm.memory.buffer, target, range.byteLength).set(new Uint8Array(range));
+    new Uint8Array(wasm.memory.buffer, address(target), range.byteLength).set(new Uint8Array(range));
     return range.byteLength;
   } catch (error) {
     console.error("file read failed", error);
@@ -114,7 +121,7 @@ export function restore_stack(task) {
 export function spawn(task, stackBytes) {
   // The caller is still running on its own stack, so the task starts once it gives way.
   queueMicrotask(() => {
-    const top = wasm.foveonic_stack_alloc(stackBytes);
+    const top = address(wasm.foveonic_stack_alloc(stackBytes));
     const stack = { top, bytes: stackBytes };
     new DataView(wasm.memory.buffer).setUint32(top - stackBytes, STACK_CANARY, true);
     stacks.set(task, stack);

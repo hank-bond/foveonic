@@ -852,7 +852,7 @@ pub mod storage {
     use std::path::Path;
 
     pub fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
-        let Some(bytes) = page::stored(&path.to_string_lossy()) else {
+        let Some(bytes) = page::stored(&path.to_string_lossy())? else {
             return Ok(None);
         };
         if bytes.len() as u64 > limit {

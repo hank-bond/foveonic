@@ -22,12 +22,13 @@ extern "C" {
 }
 #[wasm_bindgen(module = "/src/platform/browser/records.js")]
 extern "C" {
-    #[wasm_bindgen(js_name = readRecord)]
-    fn read_record(path: &str) -> Option<String>;
+    // Page storage can refuse to be read or written, so both catch.
+    #[wasm_bindgen(js_name = readRecord, catch)]
+    fn read_record(path: &str) -> Result<Option<String>, JsValue>;
     #[wasm_bindgen(js_name = writeRecord, catch)]
-    fn write_record(path: &str, text: &str) -> Result<JsValue, JsValue>;
+    fn write_record(path: &str, text: &str) -> Result<(), JsValue>;
     /// What the page calls when the person chooses files.
-    #[wasm_bindgen(thread_local_v2, js_name = page)]
+    #[wasm_bindgen(thread_local_v2, js_name = records)]
     pub static RECORDS: JsValue;
 }
 
@@ -117,15 +118,21 @@ pub(super) fn read(file: &Chosen, offset: u64, buffer: &mut [u8]) -> io::Result<
     Ok(read as usize)
 }
 
-pub(super) fn stored(key: &str) -> Option<Vec<u8>> {
-    read_record(key).map(String::into_bytes)
+pub(super) fn stored(key: &str) -> io::Result<Option<Vec<u8>>> {
+    read_record(key)
+        .map(|text| text.map(String::into_bytes))
+        .map_err(|error| {
+            io::Error::other(format!("the browser could not read the record: {error:?}"))
+        })
 }
 pub(super) fn store(key: &str, value: &[u8]) -> io::Result<()> {
     let text = std::str::from_utf8(value)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a record must be text"))?;
-    write_record(key, text)
-        .map(drop)
-        .map_err(|_| io::Error::other("the browser refused to store the record"))
+    write_record(key, text).map_err(|error| {
+        io::Error::other(format!(
+            "the browser refused to store the record: {error:?}"
+        ))
+    })
 }
 
 /// Offer `bytes` as a download named after the file name of `path`.
