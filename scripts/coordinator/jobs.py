@@ -143,7 +143,9 @@ def fixed_jobs(settings):
             Step('browser-lint', tuple(lint['argv']), lint['environment'])], change_gate=True))
     # The browser check runs headless Chrome for Testing, which Playwright installs on the macOS
     # host. Its heap readings are written last, so their return shows the whole check finished.
-    # The inputs stage ships the example originals it opens.
+    # The inputs stage stands in for shipping the example originals it opens, which only that
+    # stage does; the macOS gate runs it for the acceptance jobs anyway. Only heap.json comes
+    # back; the frame measurements stay on the host.
     if script := settings.get('web_check'):
         jobs.append(Job('web-check', frozenset({'macos'}), frozenset({'gpu'}), lambda host: [
             Step('web-check', host_tool(host, 'web-check', script))],

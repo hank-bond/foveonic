@@ -77,11 +77,7 @@ else
   change "rustup target add wasm32-unknown-unknown" "$rustup" target add wasm32-unknown-unknown
 fi
 # The change gate's browser check drives Chrome for Testing from Node.
-if [ -x /opt/homebrew/bin/node ]; then
-  ok "Homebrew Node"
-else
-  change "brew install node" "$BREW" install node
-fi
+brew_tool node node
 if ls -d "$HOME"/Library/Caches/ms-playwright/chromium-* >/dev/null 2>&1; then
   ok "Chrome for Testing from Playwright"
 else

@@ -436,9 +436,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     handlers = {'check-tools': check_tools, 'init': init, 'checkout': checkout, 'reset': reset,
-                'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'web-check': web_check, 'plan': plan, 'group': group,
-                'acceptance': acceptance, 'state': state, 'prune': prune, 'clean': clean, 'base-build': base_build,
-                'compare': compare}
+                'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'web-check': web_check,
+                'plan': plan, 'group': group, 'acceptance': acceptance, 'state': state, 'prune': prune, 'clean': clean,
+                'base-build': base_build, 'compare': compare}
     parsers = {name: commands.add_parser(name) for name in handlers}
     parsers['checkout'].add_argument('revision')
     parsers['group'].add_argument('group')

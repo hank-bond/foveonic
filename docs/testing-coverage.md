@@ -222,7 +222,7 @@ It runs these steps in order and stops at the first failure:
 
 - The three Python test suites.
 - Clippy for the browser build, the core library and the interface, with the lints that send threads, locks, channels, clocks and file opens through `foveonic::platform`. Its command and the `CLIPPY_CONF_DIR` that selects those lints are `browser_lint` in the gate's settings. The lints apply only to the browser build, where `platform` has its own types. Natively, `platform` re-exports the standard library, so the same lints would flag every use of it.
-- The [browser check](./specs/web-build.md#checks), `web_check` in the gate's settings: it builds the browser app and drives it in headless Chrome for Testing with the example originals in `.local/example-photographs`.
+- The [browser check](./specs/web-build.md#checks), `web_check` in the gate's settings: it builds the browser app and drives it in headless Chrome for Testing with the example originals in `.local/example-photographs`. Its first run needs the network, to install the `wasm-bindgen` CLI that matches `Cargo.lock`.
 - A release build of the app and the renderer example.
 - Ordinary workspace tests and the renderer example's tests, both in release mode.
 - The structural GPU groups marked `change_gate` in the [inventory](#ignored-rust-test-inventory). The gate prepares the inventory's full-copy fixtures in its output directory and deletes them after these groups.

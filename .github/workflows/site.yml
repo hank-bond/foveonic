@@ -13,6 +13,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
+      - 'vendor/**'
       - 'scripts/web_build.py'
   workflow_dispatch:
 
@@ -49,6 +50,16 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
+      # Dependencies and the matching wasm-bindgen CLI change only with the lockfile.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            .local/tools
+          key: web-${{ runner.os }}-${{ hashFiles('Cargo.lock', '.cargo/**') }}
+          restore-keys: web-${{ runner.os }}-
       # The build installs the wasm-bindgen CLI that matches Cargo.lock. Its
       # pages use relative addresses, so the app works under /try/.
       - name: Build the browser app
