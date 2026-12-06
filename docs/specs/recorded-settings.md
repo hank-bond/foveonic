@@ -14,7 +14,7 @@ Raw files often record picture settings beside the sensor data: sharpness, contr
 - A recorded setting **must** become the Auto value of the editing control it corresponds to. Each camera family owns one mapping table from recorded fields to controls. A field is mapped only where its meaning matches the control closely enough to approximate the camera's intent. Fields with no fitting control are listed as not mapped rather than forced onto a nearby control.
 - Each control's Auto value **must** come from one source per photo, in this order: the file's recorded setting, then an estimate from the photo itself (such as the highlight threshold or Exposure's recorded compensation), then the camera family's fixed default.
 - The control's help **must** name that source in its Auto section, for example the camera's Sharpness setting and its value, an estimate from the photo's highlights, or the camera's default.
-- Sigma files are read through one path whether the values were set in the camera or written later by Sigma Photo Pro. The app does not try to tell them apart.
+- X3F files are read through one path whether the values were set in the camera or written later by the original desktop software. The app does not try to tell them apart.
 - Manual values always win. Auto stays a mode the user chooses per control, as described in [automatic rows](./editor-workflow.md).
 - Applying the file's settings is what Auto means. There is no separate setting to turn it off.
 - Photos whose Auto controls change appearance because a recorded value is now honoured **must** be called out in the changelog of the release that introduces the mapping.
