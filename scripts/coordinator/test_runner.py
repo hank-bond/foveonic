@@ -20,7 +20,7 @@ from coordinator.layout import (BUILDS, CHECKOUT, TARGET, TEMPORARY, FIXTURES, I
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (CLOCK_TOLERANCE_SECONDS, RUN_FILES, RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
+                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap, move)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -273,6 +273,37 @@ class HostRunTests(unittest.TestCase):
         self.assertIn('abandoned run dead left things behind', report['reason'])
         self.assertEqual(report['reclaimed']['left_behind'], {'teardown': [['sh', '-c', 'exit 3']]})
         self.assertIsNone(report['left_behind'])
+
+    def race(self, first_moves):
+        """Another run reads the abandoned owner, then `first_moves` runs before it goes on. Return that
+        run's report."""
+        self.hold_abandoned_lock()
+        second = HostRun(self.host, self.rex, self.home / 'second', 'run2', log=lambda line: None, sleep=self.sleep,
+                         clock=lambda: self.now)
+        reading = second.lock_holder
+
+        def read_then_lose_the_race(name=LOCK_OWNER):
+            holder = reading(name)
+            if name == LOCK_OWNER:
+                first_moves()
+            return holder
+        second.lock_holder = read_then_lose_the_race
+        second.take_lock(second.session(PREPARE), {'run': 'run2'})
+        return second.report
+
+    def test_a_run_that_read_the_abandoned_owner_after_another_run_reclaimed_the_lock_is_busy(self):
+        first = self.host_run(self.host)
+        report = self.race(lambda: self.assertTrue(first.take_lock(first.session(PREPARE), {'run': 'run1'})))
+        self.assertEqual((report['status'], report['reclaimed']), ('busy', None))
+        self.assertEqual(json.loads((self.work / LOCK / LOCK_OWNER).read_text()), {'run': 'run1'})
+        self.assertEqual(first.report['reclaimed']['run'], 'dead')
+
+    def test_a_run_that_read_the_abandoned_owner_while_another_run_claims_it_is_busy(self):
+        owner = self.work / LOCK / LOCK_OWNER
+        report = self.race(lambda: owner.rename(owner.with_name('reclaiming-run1.json')))
+        self.assertEqual((report['status'], report['reclaimed']), ('busy', None))
+        self.assertEqual(sorted(path.name for path in (self.work / LOCK).iterdir()), ['reclaiming-run1.json'])
+        self.assertIn('Move-Item -ErrorAction Stop', move('windows', 'a', 'b')[-1])
 
     def test_a_lock_held_by_a_live_or_remote_coordinator_or_an_unreadable_owner_stays_busy(self):
         here = socket.gethostname()

@@ -105,6 +105,14 @@ def abandoned_run(holder):
     return None
 
 
+def move(platform, source, target):
+    """Rename a file relative to home with the host's own shell, failing when `source` is gone."""
+    if platform == 'windows':
+        return ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                f'Move-Item -ErrorAction Stop {source} {target}']
+    return ['mv', source, target]
+
+
 def reported_passed(report):
     """Whether a copied-back acceptance report says all its jobs passed."""
     try:
@@ -264,11 +272,11 @@ class HostRun:
         for name, source in (*TOOL_FILES, *self.host.files):
             self.rex.copy_to(in_work_folder(TOOLS, name), source)
 
-    def lock_holder(self):
-        """The held lock's owner file, as text, or None when it cannot be read."""
+    def lock_holder(self, name=LOCK_OWNER):
+        """The held lock's owner file, or another file `name` in the lock, as text, or None when it cannot be read."""
         local = self.directory / 'lock-owner.json'
         try:
-            self.rex.copy_from(in_work_folder(LOCK, LOCK_OWNER), local)
+            self.rex.copy_from(in_work_folder(LOCK, name), local)
         except RexError:
             return None
         return local.read_text().strip()
@@ -377,6 +385,17 @@ class HostRun:
         """Put the host back for a run whose coordinator ended without doing so, as that run would have, then
         take the lock.
         """
+        # Renaming the owner file claims the lock: only one run's rename succeeds, and the lock stays held.
+        # The owner read before may be out of date, so the claimed file must still name the abandoned run.
+        results, platform = self.report['prepare'], self.host.platform
+        claim = f'reclaiming-{self.run_id}.json'
+        owner_file, claimed = in_work_folder(LOCK, LOCK_OWNER), in_work_folder(LOCK, claim)
+        results.append(self.step(session, PREPARE, 'claim', move(platform, owner_file, claimed)))
+        if results[-1]['returncode']:
+            return self.stop('busy', f'another run claimed the lock abandoned by run {abandoned}')
+        if abandoned_run(self.lock_holder(claim)) != abandoned:
+            results.append(self.step(session, PREPARE, 'unclaim', move(platform, claimed, owner_file)))
+            return self.stop('busy', f'another run reclaimed the lock abandoned by run {abandoned}')
         self.log(f'[{self.host.name}] reclaiming the lock abandoned by run {abandoned}, whose coordinator on this '
                  f'machine has ended')
         # A run of its own, so the abandoned run's sessions are the ones killed and its logs stay apart.
