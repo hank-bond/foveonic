@@ -1836,5 +1836,15 @@
         "exposure_auto": false
       }
     }
+  ],
+  "smoke_sources": [
+    {
+      "source_requirement": "dehaze",
+      "source": "merrill-hazy-coast.x3f"
+    },
+    {
+      "source_requirement": "tiger",
+      "source": "sd-quattro-h.x3f"
+    }
   ]
 }

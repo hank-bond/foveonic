@@ -31,6 +31,7 @@ class PrepareInputTests(unittest.TestCase):
                        'choice_cases': [{'source': 'second.x3f', 'settings': {'white_balance': 'Sunlight'}}],
                        'native_zoom_cases': [{'source': 'camera.x3f', 'settings': {'exposure': 0.}},
                                              {'source': 'second.x3f', 'settings': {'exposure': 0.}}],
+                       'smoke_sources': [{'source_requirement': 'tiger', 'source': 'second.x3f'}],
                        'fixtures': [{'name': 'tiger', 'family': 'tiger', 'sources': ['camera.x3f', 'second.x3f']}]}
         return source, definitions
 
@@ -136,6 +137,8 @@ class PrepareInputTests(unittest.TestCase):
             self.assertEqual(regional[0]['settings']['rotation'], {'degrees': 17.})
             fixture = json.loads(outputs['fixtures.json'].read_text())[0]
             self.assertEqual(fixture['sources'], [str(source / 'camera.x3f'), str(alias)])
+            self.assertEqual(json.loads(outputs['smoke-sources.json'].read_text()),
+                             [{'source_requirement': 'tiger', 'source': str(alias)}])
             self.assertEqual(definitions, before)
             self.assertEqual(set(source.iterdir()), {source / 'camera.x3f', sidecar.parent})
             self.assertEqual(sidecar.read_text(), '{"settings":{"exposure":99}}')
