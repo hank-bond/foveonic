@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from coordinator.layout import (BUILDS, CHECKOUT, TARGET, TEMPORARY, FIXTURES, I
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (CLOCK_TOLERANCE_SECONDS, RUN_FILES, RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap)
+                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap, move)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -234,6 +235,92 @@ class HostRunTests(unittest.TestCase):
         self.assertEqual((report['status'], report['reason']),
                          ('busy', 'the host lock is held: its owner is not recorded yet'))
         self.assertTrue((self.work / LOCK).is_dir())
+
+    def hold_lock(self, owner):
+        lock = self.work / LOCK
+        lock.mkdir(parents=True)
+        (lock / LOCK_OWNER).write_text(owner + '\n')
+        return lock
+
+    def hold_abandoned_lock(self):
+        ended = subprocess.Popen(['true'])
+        ended.wait()
+        self.hold_lock(json.dumps({'run': 'dead', 'coordinator': socket.gethostname(), 'pid': ended.pid}))
+
+    def test_a_lock_left_by_a_dead_coordinator_on_this_machine_is_reclaimed_and_the_run_goes_on(self):
+        self.hold_abandoned_lock()
+        fixtures = self.work / 'run/inputs/rust-fixtures'
+        fixtures.mkdir(parents=True)
+        self.rex.open = {'coord-dead-local': 'coord-dead-local', 'coord-other-prepare': 'coord-other-prepare'}
+        lines = []
+        run = HostRun(self.host, self.rex, self.home / 'results', 'run1', log=lines.append, sleep=self.sleep,
+                      clock=lambda: self.now)
+        # The job sees the lock recorded as this run's.
+        report = self.jobs_run([job(Step('mine', ('grep', '-q', 'run1', f'../{LOCK}/{LOCK_OWNER}')))], run=run)
+        self.assertEqual((report['status'], report['jobs'][0]['outcome']), ('ran', 'passed'))
+        self.assertEqual((report['reclaimed']['run'], report['reclaimed']['left_behind']), ('dead', None))
+        self.assertEqual(report['reclaimed']['restore']['killed'], ['coord-dead-local'])
+        self.assertIn('coord-other-prepare', self.rex.open)
+        self.assertFalse(fixtures.exists() or (self.work / LOCK).exists())
+        self.assertIsNone(report['left_behind'])
+        self.assertIn('[mac] reclaimed the lock abandoned by run dead', lines)
+
+    def test_a_reclaim_that_cannot_put_the_host_back_stops_the_host(self):
+        self.hold_abandoned_lock()
+        run = self.host_run(dataclasses.replace(self.host, teardown=(('sh', '-c', 'exit 3'),)))
+        report = self.jobs_run([job(step('never'))], run=run)
+        self.assertEqual((report['status'], report['jobs']), ('error', []))
+        self.assertIn('abandoned run dead left things behind', report['reason'])
+        self.assertEqual(report['reclaimed']['left_behind'], {'teardown': [['sh', '-c', 'exit 3']]})
+        self.assertIsNone(report['left_behind'])
+
+    def race(self, first_moves):
+        """Another run reads the abandoned owner, then `first_moves` runs before it goes on. Return that
+        run's report."""
+        self.hold_abandoned_lock()
+        second = HostRun(self.host, self.rex, self.home / 'second', 'run2', log=lambda line: None, sleep=self.sleep,
+                         clock=lambda: self.now)
+        reading = second.lock_holder
+
+        def read_then_lose_the_race(name=LOCK_OWNER):
+            holder = reading(name)
+            if name == LOCK_OWNER:
+                first_moves()
+            return holder
+        second.lock_holder = read_then_lose_the_race
+        second.take_lock(second.session(PREPARE), {'run': 'run2'})
+        return second.report
+
+    def test_a_run_that_read_the_abandoned_owner_after_another_run_reclaimed_the_lock_is_busy(self):
+        first = self.host_run(self.host)
+        report = self.race(lambda: self.assertTrue(first.take_lock(first.session(PREPARE), {'run': 'run1'})))
+        self.assertEqual((report['status'], report['reclaimed']), ('busy', None))
+        self.assertEqual(json.loads((self.work / LOCK / LOCK_OWNER).read_text()), {'run': 'run1'})
+        self.assertEqual(first.report['reclaimed']['run'], 'dead')
+
+    def test_a_run_that_read_the_abandoned_owner_while_another_run_claims_it_is_busy(self):
+        owner = self.work / LOCK / LOCK_OWNER
+        report = self.race(lambda: owner.rename(owner.with_name('reclaiming-run1.json')))
+        self.assertEqual((report['status'], report['reclaimed']), ('busy', None))
+        self.assertEqual(sorted(path.name for path in (self.work / LOCK).iterdir()), ['reclaiming-run1.json'])
+        self.assertIn('Move-Item -ErrorAction Stop', move('windows', 'a', 'b')[-1])
+
+    def test_a_lock_held_by_a_live_or_remote_coordinator_or_an_unreadable_owner_stays_busy(self):
+        here = socket.gethostname()
+        owners = [('live here', json.dumps({'run': 'other', 'coordinator': here, 'pid': os.getpid()})),
+                  ('elsewhere', json.dumps({'run': 'other', 'coordinator': 'another-machine', 'pid': 2 ** 22 + 1})),
+                  ('no pid', json.dumps({'run': 'other', 'coordinator': here})),
+                  ('pid out of range', json.dumps({'run': 'other', 'coordinator': here, 'pid': 2 ** 64})),
+                  ('not an object', '[]'),
+                  ('not JSON', 'not json')]
+        for name, owner in owners:
+            with self.subTest(name):
+                shutil.rmtree(self.work / LOCK, ignore_errors=True)
+                lock = self.hold_lock(owner)
+                report = self.host_run(self.host).run([job(step('never'))], self.shipment, {'run': 'run1'},
+                                                      ShardPool([]))
+                self.assertEqual((report['status'], report['jobs'], report['reclaimed']), ('busy', [], None))
+                self.assertEqual((lock / LOCK_OWNER).read_text(), owner + '\n')
 
     def test_a_lock_that_cannot_be_created_is_an_error_not_busy(self):
         # The work folder exists but refuses new folders.
