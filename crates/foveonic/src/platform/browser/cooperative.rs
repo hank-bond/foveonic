@@ -39,6 +39,8 @@ thread_local! {
     /// When a task last returned control to the page. Wakes resume tasks as
     /// microtasks, which give the page no turn, so only `yield_turn` restarts it.
     static SLICE_BEGAN: Cell<Option<web_time::Instant>> = const { Cell::new(None) };
+    /// Every task-local in use, so a finished task's values can be dropped.
+    static TASK_LOCALS: RefCell<Vec<&'static dyn Forget>> = RefCell::default();
 }
 
 /// The running task, or `HOST` outside any task.
@@ -69,10 +71,22 @@ pub(super) fn suspend() -> u32 {
 
 /// Restores this task's stack pointer and identity. Call it directly after the
 /// suspending import returns, before any other call can allocate stack.
+/// Inlined so that it has no frame of its own on the host stack it starts on.
+#[inline(always)]
 pub(super) fn resumed(task: u32) {
     // SAFETY: the import only assigns the stack pointer saved for this task.
     unsafe { restore_stack(task) };
     CURRENT.store(task, Ordering::Relaxed);
+}
+
+/// The page's own calls cannot suspend, so only a task can wait.
+#[track_caller]
+pub fn assert_task() {
+    assert_ne!(
+        current(),
+        HOST,
+        "the page's own call would block; only a task can wait"
+    );
 }
 
 /// Let the browser run one event-loop turn, then continue.
@@ -103,11 +117,7 @@ pub fn yield_if_due() {
 /// spurious, so callers recheck their condition.
 #[track_caller]
 pub fn wait(timeout: Option<Duration>) {
-    assert_ne!(
-        current(),
-        HOST,
-        "the page's own call would block; only a task can wait"
-    );
+    assert_task();
     let task = suspend();
     let milliseconds = timeout.map_or(-1., |timeout| timeout.as_secs_f64() * 1000.);
     // SAFETY: the import suspends this call stack until woken or timed out.
@@ -138,29 +148,58 @@ pub extern "C" fn foveonic_task_run(task: u32) {
     if let Some(body) = body {
         body();
     }
+    let locals = TASK_LOCALS.with_borrow(Vec::clone);
+    for local in locals {
+        local.forget(task);
+    }
     CURRENT.store(HOST, Ordering::Relaxed);
 }
 
+/// A task-local that drops a finished task's value.
+trait Forget {
+    fn forget(&self, task: u32);
+}
+
 /// A value each task sees its own copy of, standing in for a thread-local.
-pub struct TaskLocal<T>(RefCell<HashMap<u32, T>>);
+/// A task's value is dropped when the task finishes.
+pub struct TaskLocal<T> {
+    values: RefCell<HashMap<u32, T>>,
+    registered: Cell<bool>,
+}
 // SAFETY: the browser build has no worker threads; see the module notes in `browser`.
 unsafe impl<T> Sync for TaskLocal<T> {}
 unsafe impl<T> Send for TaskLocal<T> {}
-impl<T: Clone + Default> TaskLocal<T> {
+impl<T: Clone + Default + 'static> TaskLocal<T> {
     pub fn get(&self) -> T {
-        self.0.borrow().get(&current()).cloned().unwrap_or_default()
+        self.values
+            .borrow()
+            .get(&current())
+            .cloned()
+            .unwrap_or_default()
     }
     /// Store a value and return the one it replaces.
-    pub fn replace(&self, value: T) -> T {
-        self.0
+    pub fn replace(&'static self, value: T) -> T {
+        if !self.registered.replace(true) {
+            TASK_LOCALS.with_borrow_mut(|locals| locals.push(self));
+        }
+        self.values
             .borrow_mut()
             .insert(current(), value)
             .unwrap_or_default()
     }
 }
+impl<T> Forget for TaskLocal<T> {
+    fn forget(&self, task: u32) {
+        let value = self.values.borrow_mut().remove(&task);
+        drop(value);
+    }
+}
 impl<T> Default for TaskLocal<T> {
     fn default() -> Self {
-        Self(RefCell::default())
+        Self {
+            values: RefCell::default(),
+            registered: Cell::new(false),
+        }
     }
 }
 

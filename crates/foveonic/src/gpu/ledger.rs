@@ -416,6 +416,8 @@ pub(super) trait Waiter {
 /// shared by its executors.
 pub(crate) struct Ledger {
     books: Mutex<Books>,
+    /// Waits pause here between polls, and each retirement ends the pause.
+    pause: crate::platform::sync::PollPause,
     device: wgpu::Device,
     queue: wgpu::Queue,
     gate: Arc<Gate>,
@@ -453,6 +455,7 @@ impl Retire {
             ledger
                 .books()
                 .retired(self.id, Instant::now(), device_failures);
+            ledger.pause.wake();
         }
     }
 }
@@ -464,6 +467,7 @@ impl Drop for Retire {
         }
         if let Some(ledger) = self.ledger.upgrade() {
             ledger.books().failed(self.id, Instant::now());
+            ledger.pause.wake();
         }
     }
 }
@@ -614,6 +618,7 @@ impl Ledger {
         gate.count_failed_command_buffers(device_failures(&queue));
         Self {
             books: Default::default(),
+            pause: Default::default(),
             device,
             queue,
             gate,
@@ -708,6 +713,7 @@ impl Ledger {
     pub(super) fn waiter(&self, tier: Priority) -> DeviceWaiter<'_> {
         DeviceWaiter {
             device: &self.device,
+            pause: &self.pause,
             gate: &self.gate,
             tier,
         }
@@ -730,6 +736,7 @@ fn device_failures(queue: &wgpu::Queue) -> Arc<AtomicU64> {
 /// Waits on the real device and the priority gate.
 pub(super) struct DeviceWaiter<'a> {
     device: &'a wgpu::Device,
+    pause: &'a crate::platform::sync::PollPause,
     gate: &'a Gate,
     tier: Priority,
 }
@@ -768,7 +775,7 @@ impl Waiter for DeviceWaiter<'_> {
     }
 
     fn pause(&mut self, waited: Duration) {
-        crate::platform::thread::sleep(super::completion::poll_interval(waited));
+        self.pause.wait(super::completion::poll_interval(waited));
     }
 }
 

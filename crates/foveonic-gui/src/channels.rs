@@ -18,55 +18,64 @@ pub use browser::*;
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use super::{RecvError, RecvTimeoutError, SendError, TryRecvError, TrySendError};
-    pub use crossbeam_channel::{Select, SelectedOperation};
     use foveonic::platform::sync::Waiters;
-    use std::ops::Deref;
+    use std::sync::Arc;
     use std::time::Duration;
 
-    pub struct Sender<T>(crossbeam_channel::Sender<T>);
-    pub struct Receiver<T>(crossbeam_channel::Receiver<T>);
+    /// Each channel has its own waiters, which a send, receive or drop on it wakes.
+    pub struct Sender<T> {
+        channel: crossbeam_channel::Sender<T>,
+        waiters: Arc<Waiters>,
+    }
+    pub struct Receiver<T> {
+        channel: crossbeam_channel::Receiver<T>,
+        waiters: Arc<Waiters>,
+    }
     impl<T> Clone for Sender<T> {
         fn clone(&self) -> Self {
-            Self(self.0.clone())
+            Self {
+                channel: self.channel.clone(),
+                waiters: self.waiters.clone(),
+            }
         }
     }
     impl<T> Clone for Receiver<T> {
         fn clone(&self) -> Self {
-            Self(self.0.clone())
+            Self {
+                channel: self.channel.clone(),
+                waiters: self.waiters.clone(),
+            }
         }
     }
-    // Length queries and selection use the real channel underneath.
-    impl<T> Deref for Sender<T> {
-        type Target = crossbeam_channel::Sender<T>;
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-    impl<T> Deref for Receiver<T> {
-        type Target = crossbeam_channel::Receiver<T>;
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
+    fn pair<T>(
+        (channel, receiving): (crossbeam_channel::Sender<T>, crossbeam_channel::Receiver<T>),
+    ) -> (Sender<T>, Receiver<T>) {
+        let waiters = Arc::new(Waiters::new());
+        (
+            Sender {
+                channel,
+                waiters: waiters.clone(),
+            },
+            Receiver {
+                channel: receiving,
+                waiters,
+            },
+        )
     }
     pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-        let (sender, receiver) = crossbeam_channel::bounded(capacity);
-        (Sender(sender), Receiver(receiver))
+        pair(crossbeam_channel::bounded(capacity))
     }
     pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-        let (sender, receiver) = crossbeam_channel::unbounded();
-        (Sender(sender), Receiver(receiver))
+        pair(crossbeam_channel::unbounded())
     }
-    /// Every channel shares one waiter list. A send or receive on any channel
-    /// wakes all blocked channel calls, which recheck their own channel.
-    static WAITERS: Waiters = Waiters::new();
 
     impl<T> Sender<T> {
         pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-            let sent = self.0.try_send(value);
+            let sent = self.channel.try_send(value);
             // Only a send changes what waiters see. Waking on a full channel
             // would let two blocked senders wake each other without end.
             if sent.is_ok() {
-                WAITERS.wake_all();
+                self.waiters.wake_all();
             }
             sent
         }
@@ -78,21 +87,24 @@ mod browser {
                     Err(TrySendError::Disconnected(value)) => return Err(SendError(value)),
                     Err(TrySendError::Full(returned)) => value = returned,
                 }
-                WAITERS.wait(None);
+                self.waiters.wait(None);
             }
         }
     }
     impl<T> Drop for Sender<T> {
         fn drop(&mut self) {
             // The last sender's drop disconnects the channel for waiting receivers.
-            WAITERS.wake_all();
+            self.waiters.wake_all();
         }
     }
     impl<T> Receiver<T> {
+        pub fn is_empty(&self) -> bool {
+            self.channel.is_empty()
+        }
         pub fn try_recv(&self) -> Result<T, TryRecvError> {
-            let received = self.0.try_recv();
+            let received = self.channel.try_recv();
             if received.is_ok() {
-                WAITERS.wake_all();
+                self.waiters.wake_all();
             }
             received
         }
@@ -105,7 +117,7 @@ mod browser {
                 match self.try_recv() {
                     Ok(value) => return Ok(value),
                     Err(TryRecvError::Disconnected) => return Err(RecvError),
-                    Err(TryRecvError::Empty) => WAITERS.wait(None),
+                    Err(TryRecvError::Empty) => self.waiters.wait(None),
                 }
             }
         }
@@ -121,25 +133,61 @@ mod browser {
                 let Some(left) = timeout.checked_sub(began.elapsed()) else {
                     return Err(RecvTimeoutError::Timeout);
                 };
-                WAITERS.wait(Some(left));
+                self.waiters.wait(Some(left));
             }
         }
     }
     impl<T> Drop for Receiver<T> {
         fn drop(&mut self) {
-            WAITERS.wake_all();
+            self.waiters.wake_all();
         }
     }
-    /// The caller completes the operation before this task next gives way, so
-    /// waking now is soon enough for a sender waiting on the room it makes.
+
+    /// Selection over these channels, which waits on the waiters of each one.
+    pub struct Select<'a> {
+        select: crossbeam_channel::Select<'a>,
+        waiters: Vec<&'a Waiters>,
+    }
+    impl<'a> Select<'a> {
+        pub fn new() -> Self {
+            Self {
+                select: crossbeam_channel::Select::new(),
+                waiters: Vec::new(),
+            }
+        }
+        pub fn recv<T>(&mut self, receiver: &'a Receiver<T>) -> usize {
+            self.waiters.push(&receiver.waiters);
+            self.select.recv(&receiver.channel)
+        }
+        pub fn send<T>(&mut self, sender: &'a Sender<T>) -> usize {
+            self.waiters.push(&sender.waiters);
+            self.select.send(&sender.channel)
+        }
+    }
+    /// A ready operation. Completing it wakes that channel's other waiters.
+    pub struct SelectedOperation<'a>(crossbeam_channel::SelectedOperation<'a>);
+    impl SelectedOperation<'_> {
+        pub fn index(&self) -> usize {
+            self.0.index()
+        }
+        pub fn recv<T>(self, receiver: &Receiver<T>) -> Result<T, RecvError> {
+            let received = self.0.recv(&receiver.channel);
+            receiver.waiters.wake_all();
+            received
+        }
+        pub fn send<T>(self, sender: &Sender<T>, value: T) -> Result<(), SendError<T>> {
+            let sent = self.0.send(&sender.channel, value);
+            sender.waiters.wake_all();
+            sent
+        }
+    }
     #[track_caller]
     pub fn select<'a>(select: &mut Select<'a>) -> SelectedOperation<'a> {
         loop {
-            if let Ok(operation) = select.try_select() {
-                WAITERS.wake_all();
-                return operation;
+            if let Ok(operation) = select.select.try_select() {
+                return SelectedOperation(operation);
             }
-            WAITERS.wait(None);
+            Waiters::wait_any(&select.waiters, None);
         }
     }
 }

@@ -32,8 +32,20 @@ impl Waiters {
     /// Park the running task until woken or until `timeout` passes.
     #[track_caller]
     pub fn wait(&self, timeout: Option<Duration>) {
-        self.0.lock().unwrap().push(cooperative::current());
+        Self::wait_any(&[self], timeout);
+    }
+    /// Park the running task until any of `lists` wakes it or until `timeout` passes.
+    #[track_caller]
+    pub fn wait_any(lists: &[&Self], timeout: Option<Duration>) {
+        let task = cooperative::current();
+        for list in lists {
+            list.0.lock().unwrap().push(task);
+        }
         cooperative::wait(timeout);
+        // Lists that did not wake this task, or a timeout, leave it listed.
+        for list in lists {
+            list.0.lock().unwrap().retain(|&waiting| waiting != task);
+        }
     }
     pub fn wake_all(&self) {
         let waiting = std::mem::take(&mut *self.0.lock().unwrap());
@@ -57,6 +69,7 @@ pub fn boot_id() -> Option<Vec<u8>> {
 /// Only a task can wait, since the page's own calls cannot suspend.
 #[track_caller]
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    cooperative::assert_task();
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
@@ -173,12 +186,10 @@ pub mod thread {
     pub fn spawn<F: FnOnce() -> T + 'static, T: 'static>(body: F) -> JoinHandle<T> {
         Builder::new().spawn(body).unwrap()
     }
-    /// The page's own calls cannot sleep, so there this returns at once.
+    /// Only a task can sleep, since the page's own calls cannot suspend.
     #[track_caller]
     pub fn sleep(duration: std::time::Duration) {
-        if cooperative::current() == cooperative::HOST {
-            return;
-        }
+        cooperative::assert_task();
         let until = web_time::Instant::now() + duration;
         loop {
             let now = web_time::Instant::now();
@@ -201,6 +212,22 @@ pub mod sync {
     use std::ops::{Deref, DerefMut};
     use std::sync::{LockResult, TryLockError, TryLockResult};
     use std::time::Duration;
+
+    /// A pause between polls for GPU completions. Completion callbacks run
+    /// only between the page's turns, and a timer cannot wake sooner than about
+    /// a millisecond, so the pause parks until a completion wakes it, with the
+    /// interval as a fallback.
+    #[derive(Default)]
+    pub struct PollPause(Waiters);
+    impl PollPause {
+        #[track_caller]
+        pub fn wait(&self, interval: Duration) {
+            self.0.wait(Some(interval));
+        }
+        pub fn wake(&self) {
+            self.0.wake_all();
+        }
+    }
 
     /// Take a lock through `attempt`, parking on `waiters` while another task holds it.
     #[track_caller]

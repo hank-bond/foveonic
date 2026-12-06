@@ -71,6 +71,18 @@ pub mod thread {
 pub mod sync {
     pub use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock, WaitTimeoutResult};
 
+    /// A pause between polls for GPU completions. A native poll runs the
+    /// completion callbacks itself, so the pause is a plain sleep and a wake
+    /// does nothing.
+    #[derive(Debug, Default)]
+    pub struct PollPause;
+    impl PollPause {
+        pub fn wait(&self, interval: std::time::Duration) {
+            std::thread::sleep(interval)
+        }
+        pub fn wake(&self) {}
+    }
+
     pub mod mpsc {
         pub use std::sync::mpsc::*;
 

@@ -6,6 +6,12 @@ let hostStack = 0;
 let runTask = null;
 const savedStacks = new Map();
 const waiting = new Map();
+// Each task's stack region, and a word written at its lowest address. A task
+// that runs past its region overwrites that word or leaves the pointer outside
+// the region, which would otherwise corrupt memory without a trace.
+const stacks = new Map();
+const STACK_CANARY = 0x5ca1ab1e;
+const canaryIntact = ({ top, bytes }) => new DataView(wasm.memory.buffer).getUint32(top - bytes, true) === STACK_CANARY;
 
 // A message channel avoids the timer clamp on nested timeouts.
 const channel = new MessageChannel();
@@ -22,7 +28,12 @@ export function attach(exports) {
 // Task 0 is the page's own suspendable call, which stays on the host stack.
 function leave(task) {
   if (!task) return;
-  savedStacks.set(task, wasm.__stack_pointer.value);
+  const pointer = wasm.__stack_pointer.value;
+  const stack = stacks.get(task);
+  if (pointer > stack.top || pointer <= stack.top - stack.bytes || !canaryIntact(stack)) {
+    throw new Error(`task ${task} ran outside its stack`);
+  }
+  savedStacks.set(task, pointer);
   wasm.__stack_pointer.value = hostStack;
 }
 
@@ -126,6 +137,9 @@ export function spawn(task, stackBytes) {
   // The caller is still running on its own stack, so the task starts once it gives way.
   queueMicrotask(() => {
     const top = wasm.foveonic_stack_alloc(stackBytes);
+    const stack = { top, bytes: stackBytes };
+    new DataView(wasm.memory.buffer).setUint32(top - stackBytes, STACK_CANARY, true);
+    stacks.set(task, stack);
     wasm.__stack_pointer.value = top;
     const finished = runTask(task);
     wasm.__stack_pointer.value = hostStack;
@@ -133,6 +147,8 @@ export function spawn(task, stackBytes) {
       .catch((error) => console.error(`task ${task} stopped`, error))
       .finally(() => {
         wasm.__stack_pointer.value = hostStack;
+        if (!canaryIntact(stack)) console.error(`task ${task} ran past its stack`);
+        stacks.delete(task);
         savedStacks.delete(task);
         wasm.foveonic_stack_free(top, stackBytes);
       });

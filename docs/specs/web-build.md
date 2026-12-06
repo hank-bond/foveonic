@@ -49,7 +49,10 @@ The browser's stand-in types claim `Send` and `Sync` because the build has no wo
 - Each spawned thread runs as a cooperative task with its own stack. A task suspends through JSPI, so no engine function is asynchronous.
 - A task gives way at a priority checkpoint once it has run for 8 ms, half a 60 Hz frame, so the page can draw.
 - Blocking waits park the task until a send, receive, unlock, notification or timeout wakes it. Locks, condition variables and channels do not poll.
-- GPU completion waits still wake on a short timeout as well as on the callback, because they also watch for a lost device and cancellation.
+- GPU submission waits park until a submission retires, with the short poll interval as a fallback, because they also watch for a lost device and cancellation. Each crossbeam channel in the interface wakes only the tasks waiting on it.
+- Only a task can wait, sleep or block on a future; the page's own calls assert they do not.
+- The page checks, whenever a task gives way and when it finishes, that its stack pointer is inside its stack region and that a word written at the region's lowest address is intact. A task that ran past its stack stops with an error on the console.
+- A finished task's task-local values are dropped.
 - The time slice counts from the task's last turn back to the page. Wakes resume tasks without giving the page a turn, so they do not restart it.
 - A task never suspends while it holds a lock. Time-slice yields are skipped while a lock is held. A blocking wait under a lock writes an error with its location to the page's console, and the headless check fails on console errors. The page's own calls, such as drawing a frame, therefore never find a lock held by a suspended task.
 - CPU pool work runs inline on the calling task. A pool adds no capacity on one thread, and pool jobs from different tasks must not interleave on one deque.
