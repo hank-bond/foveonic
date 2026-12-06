@@ -95,6 +95,8 @@ impl Service {
         !self.captures.is_empty()
     }
 
+    // Diagnostic image captures write files on native builds only.
+    #[allow(clippy::disallowed_methods)]
     pub fn capture_one(&self, engine: &Engine) -> bool {
         let Ok(capture) = self.captures.try_recv() else {
             return false;

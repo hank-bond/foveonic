@@ -70,6 +70,12 @@ if [ -x "$rustup" ] && "$rustup" toolchain list | grep -q '^stable-'; then
 else
   change "rustup toolchain install stable" "$rustup" toolchain install stable
 fi
+# The change gate lints the browser build.
+if [ -x "$rustup" ] && "$rustup" target list --installed | grep -q '^wasm32-unknown-unknown$'; then
+  ok "the wasm32-unknown-unknown Rust target"
+else
+  change "rustup target add wasm32-unknown-unknown" "$rustup" target add wasm32-unknown-unknown
+fi
 
 rex=$(command -v rex || true)
 if [ -z "$rex" ]; then

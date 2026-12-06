@@ -1,5 +1,8 @@
 //! Embeds checked-in photographic help assets and rejects missing rendered images during offline builds.
 
+// Runs on the build host, not the target.
+#![allow(clippy::disallowed_methods)]
+
 mod build_support;
 
 fn main() {

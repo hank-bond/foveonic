@@ -95,9 +95,15 @@ class PlanTests(unittest.TestCase):
         mac = {job for name, job in assigned if name == 'mac'}
         self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none'})
         self.assertIn('slider-matrix-change-gate', mac)
+        self.assertIn('browser-lint', mac)
         self.assertNotIn('slider-matrix', mac)
         on_win = {job for _, job in pairs(plan(DESKTOPS, [CHANGE_GATE + '@win'], JOBS))}
         self.assertEqual(on_win, windows | {'core_synthetic-none'})
+
+    def test_the_browser_lint_runs_the_gate_settings_command_with_its_environment(self):
+        settings = json.loads((ROOT / GATE_SETTINGS).read_text())['browser_lint']
+        [step] = JOBS['browser-lint'].steps(REGISTRY.hosts[0])
+        self.assertEqual((step.argv, step.environment), (tuple(settings['argv']), settings['environment']))
 
     def test_the_change_gate_on_a_host_that_can_run_none_of_it_places_nothing(self):
         planned = plan(registry(host('win', 'windows')), [CHANGE_GATE + '@win'], {'smoke': JOBS['smoke-workspace']})

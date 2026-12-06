@@ -21,8 +21,8 @@ pub fn startup_failed() -> bool {
 }
 
 // The startup watch can end the process, so it shuts support down here too.
-static RUNTIME: std::sync::Mutex<Option<foveonic::support::Application>> =
-    std::sync::Mutex::new(None);
+static RUNTIME: foveonic::platform::sync::Mutex<Option<foveonic::support::Application>> =
+    foveonic::platform::sync::Mutex::new(None);
 
 pub fn initialize() {
     let runtime = foveonic::support::start_application(Config {

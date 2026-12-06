@@ -179,6 +179,8 @@ pub fn available_name(
 /// Copy with the selected conflict policy, publishing only a completed file.
 /// The original's modification time is preserved. Creation time is platform-specific.
 /// A replaced copy keeps its permissions.
+// Import copies are unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 pub fn copy_original(
     source: &Path,
     destination: &Path,
@@ -258,6 +260,8 @@ pub enum ConflictPolicy {
 /// Render beside the destination and publish only a complete, synced output.
 /// Overwrite replaces atomically and keeps the replaced file's permissions.
 /// Rename refuses a collision at publication.
+// Exports reach this staging only on native builds; see the download check below.
+#[allow(clippy::disallowed_methods)]
 pub fn write_output(
     destination: &Path,
     conflict: ConflictPolicy,

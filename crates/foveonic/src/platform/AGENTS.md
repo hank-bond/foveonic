@@ -8,6 +8,8 @@ Follow the [web build requirements](../../../../docs/specs/web-build.md). Shared
 
 `native.rs` re-exports or wraps the standard library, so native behavior does not depend on this module. `browser/` runs each spawned thread as a cooperative task on the page's one thread. Its `Send` and `Sync` claims hold only because the browser build has no worker threads. A task there must not suspend while it holds a lock.
 
+`clippy.toml` lists the standard library and crossbeam items that only `platform` and the interface's `channels` module may use. The change gate applies it to the browser build through `CLIPPY_CONF_DIR`. Native-only work that opens files itself, such as the disk cache, support logs, trace capture, DNG export, import copies and the smoke scenarios, allows those calls where its module or function is declared, with the reason.
+
 <!-- INDEX:START -->
 
 <!-- Generated from source summaries and document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->

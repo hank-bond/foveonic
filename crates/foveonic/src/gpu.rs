@@ -420,7 +420,7 @@ pub struct Gpu {
     pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
     /// Tests report this device memory instead of reading the device.
     #[cfg(test)]
-    reported_memory: std::sync::Arc<std::sync::Mutex<Option<DeviceMemory>>>,
+    reported_memory: std::sync::Arc<crate::platform::sync::Mutex<Option<DeviceMemory>>>,
     /// Tests make the device's next submission, from any executor, also run
     /// a kernel of this many iterations per invocation, long enough for the
     /// driver to abort the command buffer.

@@ -8,7 +8,11 @@ pub mod color_space;
 pub mod crop;
 mod decode_pool;
 pub mod diagnostics;
+// The browser build keeps no disk cache, so the cache opens files directly.
+#[allow(clippy::disallowed_methods)]
 pub mod disk_cache;
+// DNG export is unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 pub mod dng;
 mod file_permissions;
 mod gpu;
@@ -33,6 +37,7 @@ mod nodes;
 pub mod noise_calibration;
 pub use nodes::color::noise;
 pub mod output;
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 pub mod platform;
 pub mod preview;
 pub mod profile;
@@ -44,6 +49,8 @@ pub mod scopes;
 pub mod shared_settings;
 pub mod sidecar;
 pub mod source;
+// The browser build writes no support logs.
+#[allow(clippy::disallowed_methods)]
 pub mod support;
 mod x3f;
 

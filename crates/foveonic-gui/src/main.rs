@@ -14,6 +14,7 @@ mod application_settings;
 mod automation;
 mod batch;
 mod browser;
+#[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod channels;
 mod host;
 use host::main;
@@ -57,6 +58,8 @@ mod scopes;
 mod sections;
 mod shortcuts;
 mod sidecars;
+// Smoke scenarios drive the native app only.
+#[allow(clippy::disallowed_methods)]
 mod smoke;
 mod startup;
 mod support;

@@ -838,6 +838,8 @@ fn export_photo(
     }
 }
 
+// Import copies are unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 fn import_photo(
     engine: &Engine,
     photo: &Photo,

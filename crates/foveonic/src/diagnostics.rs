@@ -11,13 +11,12 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     marker::PhantomData,
     rc::Rc,
-    sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
-        RwLock,
-    },
+    sync::atomic::{AtomicU64, AtomicU8, Ordering},
 };
 use web_time::Instant;
 
+// Trace capture is unavailable in the browser build.
+#[allow(clippy::disallowed_methods)]
 #[path = "diagnostics_capture.rs"]
 mod capture;
 pub use capture::{CaptureConfig, Recorder, SavedCapture};
@@ -40,7 +39,7 @@ pub enum Category {
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static EMISSION: RwLock<()> = RwLock::new(());
+static EMISSION: crate::platform::sync::RwLock<()> = crate::platform::sync::RwLock::new(());
 static TRANSITION_DROPS: AtomicU64 = AtomicU64::new(0);
 
 pub fn active_mode() -> Mode {

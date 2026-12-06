@@ -21,6 +21,7 @@ The browser build runs the desktop interface and the shared engine in a browser 
 
 - `platform::CAPABILITIES` is one constant per target that states what the build supports. Shared code reads it instead of checking the target.
 - `platform::thread`, `platform::sync`, `platform::files` and `platform::storage` are the only paths to threads, locks, channels, original files, exports and small records. Native targets re-export or wrap the standard library unchanged.
+- A Clippy configuration in `platform`, applied to the browser build by the change gate, rejects direct use of standard threads, locks, channels, clocks, crossbeam channels and file opens elsewhere. Work that runs only natively, such as the disk cache and support logs, allows file opens where it is declared.
 - Conditional compilation on the target stays inside `platform` and inside modules that exist only for one target. Such a module is selected where it is declared, such as the Perfetto trace backend, the JPEG XL encoder, the system inventory and the interface's `host` module.
 - The interface's `host` module owns the entry point, dialogs and the storage location for each target.
 

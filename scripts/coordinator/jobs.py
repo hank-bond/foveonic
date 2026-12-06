@@ -118,7 +118,7 @@ def stage_order(jobs):
 def fixed_jobs(settings):
     """Jobs the coordinator defines itself, with the tested revision's change-gate suites and stack."""
     stack = {'RUST_MIN_STACK': settings['test_stack']}
-    return [
+    jobs = [
         # The profiling and scripts suites fail on Windows (see the Windows release plan).
         Job('python-suites', UNIX, frozenset(), lambda host: [
             Step('python-' + suite.replace('/', '-'),
@@ -136,6 +136,12 @@ def fixed_jobs(settings):
                                           '--test-threads=1'), stack)],
             stages=('app-build',), change_gate=True),
     ]
+    # Revisions before the browser build have no browser lint. Only the macOS install script
+    # adds the browser target.
+    if lint := settings.get('browser_lint'):
+        jobs.append(Job('browser-lint', frozenset({'macos'}), frozenset(), lambda host: [
+            Step('browser-lint', tuple(lint['argv']), lint['environment'])], change_gate=True))
+    return jobs
 
 
 def group_jobs(inventory, settings):

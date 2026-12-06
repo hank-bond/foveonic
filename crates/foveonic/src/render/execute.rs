@@ -360,6 +360,8 @@ fn gpu_memory_log() -> Option<&'static std::path::Path> {
         .as_deref()
 }
 
+// A developer log named by an environment variable, which only native builds read.
+#[allow(clippy::disallowed_methods)]
 fn log_gpu_memory(
     path: &std::path::Path,
     targets: &[&'static str],

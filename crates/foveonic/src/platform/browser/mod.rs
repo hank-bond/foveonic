@@ -192,6 +192,34 @@ pub mod sync {
     use std::sync::{LockResult, TryLockError, TryLockResult};
     use std::time::Duration;
 
+    /// Take a lock through `attempt`, parking on `waiters` while another task holds it.
+    #[track_caller]
+    fn acquire<G>(waiters: &Waiters, mut attempt: impl FnMut() -> Option<G>) -> G {
+        loop {
+            if let Some(guard) = attempt() {
+                return guard;
+            }
+            // No task suspends while it holds a lock, so the page's own calls
+            // can only meet one they hold themselves.
+            assert_ne!(
+                cooperative::current(),
+                cooperative::HOST,
+                "the page's own call met a lock it already holds, at {}",
+                std::panic::Location::caller()
+            );
+            waiters.wait(None);
+        }
+    }
+
+    /// The guard `try_lock` gives, or `None` when the lock is held. Poisoning is ignored.
+    fn taken<G>(attempt: Result<G, TryLockError<G>>) -> Option<G> {
+        match attempt {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// A lock whose contended waiters park until it is released.
     #[derive(Default, Debug)]
     pub struct Mutex<T> {
@@ -214,25 +242,10 @@ pub mod sync {
         }
         #[track_caller]
         pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
-            loop {
-                match self.try_lock() {
-                    Ok(guard) => return Ok(guard),
-                    // No task suspends while it holds a lock, so the page's
-                    // own calls can only meet one they hold themselves.
-                    Err(_) if cooperative::current() == cooperative::HOST => panic!(
-                        "the page's own call met a lock it already holds, at {}",
-                        std::panic::Location::caller()
-                    ),
-                    Err(_) => self.waiters.wait(None),
-                }
-            }
+            Ok(acquire(&self.waiters, || self.try_lock().ok()))
         }
         pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
-            let guard = match self.value.try_lock() {
-                Ok(guard) => guard,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => return Err(TryLockError::WouldBlock),
-            };
+            let guard = taken(self.value.try_lock()).ok_or(TryLockError::WouldBlock)?;
             cooperative::lock_acquired();
             Ok(MutexGuard {
                 guard: Some(guard),
@@ -276,6 +289,74 @@ pub mod sync {
     }
     impl<T> DerefMut for MutexGuard<'_, T> {
         fn deref_mut(&mut self) -> &mut T {
+            self.guard.as_mut().unwrap()
+        }
+    }
+
+    /// A reader-writer lock whose contended callers park until it is released.
+    #[derive(Default, Debug)]
+    pub struct RwLock<T> {
+        value: std::sync::RwLock<T>,
+        waiters: super::Waiters,
+    }
+    // SAFETY: the browser build has no worker threads; see the module notes.
+    unsafe impl<T> Send for RwLock<T> {}
+    unsafe impl<T> Sync for RwLock<T> {}
+    /// Holds a read or write guard and wakes the lock's waiters when dropped.
+    pub struct RwLockGuard<'a, G> {
+        guard: Option<G>,
+        waiters: &'a super::Waiters,
+    }
+    pub type RwLockReadGuard<'a, T> = RwLockGuard<'a, std::sync::RwLockReadGuard<'a, T>>;
+    pub type RwLockWriteGuard<'a, T> = RwLockGuard<'a, std::sync::RwLockWriteGuard<'a, T>>;
+    impl<T> RwLock<T> {
+        pub const fn new(value: T) -> Self {
+            Self {
+                value: std::sync::RwLock::new(value),
+                waiters: super::Waiters::new(),
+            }
+        }
+        fn guard<G>(
+            &self,
+            attempt: Result<G, TryLockError<G>>,
+        ) -> TryLockResult<RwLockGuard<'_, G>> {
+            let guard = taken(attempt).ok_or(TryLockError::WouldBlock)?;
+            cooperative::lock_acquired();
+            Ok(RwLockGuard {
+                guard: Some(guard),
+                waiters: &self.waiters,
+            })
+        }
+        pub fn try_read(&self) -> TryLockResult<RwLockReadGuard<'_, T>> {
+            self.guard(self.value.try_read())
+        }
+        pub fn try_write(&self) -> TryLockResult<RwLockWriteGuard<'_, T>> {
+            self.guard(self.value.try_write())
+        }
+        #[track_caller]
+        pub fn read(&self) -> LockResult<RwLockReadGuard<'_, T>> {
+            Ok(acquire(&self.waiters, || self.try_read().ok()))
+        }
+        #[track_caller]
+        pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {
+            Ok(acquire(&self.waiters, || self.try_write().ok()))
+        }
+    }
+    impl<G> Drop for RwLockGuard<'_, G> {
+        fn drop(&mut self) {
+            drop(self.guard.take());
+            cooperative::lock_released();
+            self.waiters.wake_all();
+        }
+    }
+    impl<G: Deref> Deref for RwLockGuard<'_, G> {
+        type Target = G::Target;
+        fn deref(&self) -> &G::Target {
+            self.guard.as_ref().unwrap()
+        }
+    }
+    impl<G: DerefMut> DerefMut for RwLockGuard<'_, G> {
+        fn deref_mut(&mut self) -> &mut G::Target {
             self.guard.as_mut().unwrap()
         }
     }
