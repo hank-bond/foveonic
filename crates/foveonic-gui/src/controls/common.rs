@@ -282,16 +282,58 @@ pub(super) fn nudged(
     next.clamp(bounds[0], bounds[1])
 }
 
-/// Auto follows the photo's automatic value and stays editable: moving the
-/// value makes it manual, and Auto returns to the automatic value.
-pub(super) struct Automatic<'a> {
-    active: &'a mut bool,
-    calculated: Option<f64>,
+/// What an automatic row shows for every editing photo.
+struct AutomaticState {
+    /// Every photo is in Auto.
+    on: bool,
+    /// Some photos are in Auto and some are not.
+    mixed: bool,
+    /// Every photo's automatic value is known, so Auto can be turned on.
+    known: bool,
+    /// The automatic value every photo shares, for the slider's mark.
+    mark: Option<f64>,
+}
+impl AutomaticState {
+    /// The store's record for the current row. Without one, as while photos
+    /// load, the row shows no Auto and offers none.
+    fn new(ctx: &egui::Context) -> Self {
+        let photos = crate::multi_edit_controls::automatic_photos(ctx).unwrap_or_default();
+        let known = !photos.is_empty() && photos.iter().all(|photo| photo.value.is_some());
+        let first = photos.first().and_then(|photo| photo.value);
+        Self {
+            on: !photos.is_empty() && photos.iter().all(|photo| photo.on),
+            mixed: photos.iter().any(|photo| photo.on) && photos.iter().any(|photo| !photo.on),
+            known,
+            mark: first.filter(|_| known && photos.iter().all(|photo| photo.value == first)),
+        }
+    }
+}
+
+/// Typed text that asks for Auto.
+fn is_automatic_text(text: &str) -> bool {
+    let text = text.trim();
+    text.eq_ignore_ascii_case(crate::widgets::AUTOMATIC_TEXT) || text.eq_ignore_ascii_case("a")
+}
+
+/// A copy of egui's default number parser, which setting a custom parser drops.
+fn parse_number(text: &str) -> Option<f64> {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 #[derive(Default)]
 pub(super) struct RowControls<'a> {
-    pub(super) automatic: Option<Automatic<'a>>,
+    /// Rows with Auto receive the mode the row asks for: `Some(true)` turns
+    /// Auto on for every editing photo and `Some(false)` makes them manual.
+    /// Auto follows each photo's automatic value and stays editable. Moving
+    /// the value makes it manual. A modifier-click on the value box, or typing
+    /// `auto` there, turns Auto on. A modifier-click in Auto keeps each photo's
+    /// automatic value as its manual one.
+    pub(super) automatic: Option<&'a mut Option<bool>>,
     pub(super) enabled: Option<&'a mut bool>,
     pub(super) step: Option<f64>,
     /// Grid origin for stepped values. Zero preserves the ordinary slider grid.
@@ -310,7 +352,7 @@ pub fn automatic_adjustment<T: egui::emath::Numeric>(
     controls: RowControls<'_>,
 ) -> bool {
     let before = manual.map(|v| v.to_f64());
-    let mut automatic = manual.is_none();
+    let mut request = None;
     let mut value = manual.or(calculated).unwrap_or(default);
     let changed = adjustment_row(
         ui,
@@ -319,18 +361,16 @@ pub fn automatic_adjustment<T: egui::emath::Numeric>(
         range,
         default,
         RowControls {
-            automatic: Some(Automatic {
-                active: &mut automatic,
-                calculated: calculated.map(|v| v.to_f64()),
-            }),
+            automatic: Some(&mut request),
             ..controls
         },
     );
-    *manual = (!automatic).then_some(value);
-    if before.is_none() != automatic {
-        crate::multi_edit_controls::optional_current(ui.ctx(), !automatic);
+    if let Some(on) = request {
+        // The store gives each photo leaving Auto its own automatic value.
+        crate::multi_edit_controls::optional_current(ui.ctx(), !on);
     }
-    changed || before != manual.map(|v| v.to_f64())
+    *manual = (!request.unwrap_or(manual.is_none())).then_some(value);
+    changed || request.is_some() || before != manual.map(|v| v.to_f64())
 }
 
 pub(super) fn adjustment_row<T: egui::emath::Numeric>(
@@ -359,6 +399,11 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
         |(text, _)| text,
     );
     let label_width = label_override.map(|(_, column)| column.width_at(ui));
+    let automatic_state = automatic.as_ref().map(|_| AutomaticState::new(ui.ctx()));
+    // Any photo in Auto leaves it when the row's value is edited.
+    let any_on = automatic_state
+        .as_ref()
+        .is_some_and(|state| state.on || state.mixed);
     let before = value.to_f64();
     let mut toggled = false;
     ui.push_id(label, |ui| {
@@ -375,15 +420,9 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                 true
             };
             ui.add_enabled_ui(enabled, |ui| {
-                let auto_width = if automatic.is_some() {
-                    crate::widgets::ControlSize::Large.side() + ui.spacing().item_spacing.x
-                } else {
-                    0.
-                };
                 let value_width = crate::widgets::numeric_field_width(ui, &range);
                 ui.spacing_mut().slider_width =
-                    (ui.available_width() - value_width - ui.spacing().item_spacing.x - auto_width)
-                        .max(35.);
+                    (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(35.);
                 let slider_response = ui
                     .add_enabled_ui(crate::multi_edit_controls::numeric_ready(ui.ctx()), |ui| {
                         // Apply to every editing slider while leaving adjacent
@@ -397,34 +436,25 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                             range.clone(),
                             default,
                             step,
+                            automatic_state
+                                .as_ref()
+                                .map_or_else(Default::default, |state| {
+                                    crate::multi_edit_controls::AutomaticMark {
+                                        on: state.on,
+                                        value: state.mark,
+                                    }
+                                }),
                         );
-                        if response.changed() || before_slider != value.to_f64() {
-                            if let Some(auto) = automatic.as_mut() {
-                                *auto.active = false;
+                        if any_on && (response.changed() || before_slider != value.to_f64()) {
+                            if let Some(request) = automatic.as_mut() {
+                                **request = Some(false);
                             }
                         }
                         help::control(response, label)
                     })
                     .inner;
-                if let Some(auto) = &mut automatic {
-                    let response = ui
-                        .add_enabled_ui(
-                            !*auto.active
-                                || crate::multi_edit_controls::optional_current_ready(ui.ctx()),
-                            |ui| crate::widgets::auto_button(ui, *auto.active),
-                        )
-                        .inner;
-                    if help::attach(response, help::automatic(label).unwrap()).clicked() {
-                        // Leaving Auto keeps the shown value as the manual one.
-                        *auto.active = !*auto.active;
-                        if let Some(calculated) = auto.calculated.filter(|_| *auto.active) {
-                            *value = T::from_f64(calculated);
-                        }
-                    }
-                }
-                let unresolved = automatic
-                    .as_ref()
-                    .is_some_and(|a| *a.active && a.calculated.is_none());
+                let auto_on = automatic_state.as_ref().is_some_and(|state| state.on);
+                let typed_automatic = std::cell::Cell::new(None);
                 // DragValue handles keys while drawing. Find its stable ID first so our
                 // focused nudge can run without changing the row's layout.
                 let mixed = crate::multi_edit_controls::number_mixed(ui.ctx());
@@ -434,8 +464,8 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                             egui::vec2(value_width, ROW_HEIGHT),
                             egui::Layout::centered_and_justified(ui.layout().main_dir()),
                             |ui| {
-                                if unresolved {
-                                    return ui.add(egui::Label::new("Auto"));
+                                if auto_on {
+                                    crate::widgets::select_widgets(ui);
                                 }
                                 let id = ui.next_auto_id();
                                 let focused = ui.memory(|memory| memory.has_focus(id));
@@ -477,8 +507,31 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                                     // Show the new value instead of the text being edited.
                                     ui.data_mut(|data| data.remove::<String>(id));
                                 }
+                                let mixed = mixed
+                                    || automatic_state.as_ref().is_some_and(|state| state.mixed);
+                                let word = if auto_on {
+                                    Some(crate::widgets::AUTOMATIC_TEXT)
+                                } else {
+                                    (mixed && !focused).then_some("Multi")
+                                };
+                                let mut field = crate::widgets::worded_drag_value(value, word);
+                                if automatic.is_some() {
+                                    field = field.custom_parser(|text| {
+                                        let automatic = is_automatic_text(text);
+                                        // egui parses again the frame after entry ends,
+                                        // even after Escape. Only typing counts.
+                                        if focused {
+                                            typed_automatic.set(Some(automatic));
+                                        }
+                                        if automatic {
+                                            None
+                                        } else {
+                                            parse_number(text)
+                                        }
+                                    });
+                                }
                                 let mut response = ui.add(
-                                    crate::widgets::mixed_drag_value(value, mixed && !focused)
+                                    field
                                         .range(range.clone())
                                         // Drawing a stored value must never change it.
                                         .clamp_existing_to_range(false)
@@ -495,9 +548,34 @@ pub(super) fn adjustment_row<T: egui::emath::Numeric>(
                         .inner
                     })
                     .inner;
-                if response.changed() {
-                    if let Some(auto) = automatic.as_mut() {
-                        *auto.active = false;
+                if let (Some(request), Some(state)) = (automatic.as_mut(), &automatic_state) {
+                    let command_click =
+                        response.clicked() && ui.input(|input| input.modifiers.command);
+                    if command_click {
+                        // The click toggles Auto instead of starting text entry.
+                        ui.memory_mut(|memory| memory.surrender_focus(response.id));
+                    }
+                    // Typed text applies when entry ends, as numbers do. Whether
+                    // it asked for Auto is kept until then.
+                    let typed_id = response.id.with("typed auto");
+                    if let Some(typed) = typed_automatic.get() {
+                        ui.data_mut(|data| data.insert_temp(typed_id, typed));
+                    }
+                    let typed = (response.lost_focus()
+                        && !ui.input(|input| input.key_pressed(egui::Key::Escape)))
+                    .then(|| ui.data(|data| data.get_temp::<bool>(typed_id)))
+                    .flatten();
+                    if response.lost_focus() {
+                        ui.data_mut(|data| data.remove::<bool>(typed_id));
+                    }
+                    if any_on && (response.changed() || typed == Some(false)) {
+                        // A typed number leaves Auto even when it equals the automatic value.
+                        **request = Some(false);
+                    } else if state.known && command_click {
+                        // In Auto, the click keeps each photo's automatic value as manual.
+                        **request = Some(!state.on);
+                    } else if state.known && typed == Some(true) && !state.on {
+                        **request = Some(true);
                     }
                 }
                 if response.changed() {
@@ -822,8 +900,8 @@ fn exposure_row(
     compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
     let calculated = compensation.and_then(|c| settings.exposure_auto_compensation.inverse(c));
-    let mut automatic = settings.exposure_auto;
-    let mut value = if automatic {
+    let mut request = None;
+    let mut value = if settings.exposure_auto {
         calculated.unwrap_or(0.)
     } else {
         settings.exposure
@@ -838,24 +916,20 @@ fn exposure_row(
             range,
             0.,
             RowControls {
-                automatic: Some(Automatic {
-                    active: &mut automatic,
-                    calculated: calculated.map(f64::from),
-                }),
+                automatic: Some(&mut request),
                 ..column.row_controls("Exposure")
             },
         )
     });
     // The store gives each photo leaving Auto its own calculated exposure.
-    let toggled = automatic != settings.exposure_auto;
-    if toggled {
+    if let Some(on) = request {
         crate::multi_edit_controls::set(
             ui.ctx(),
             crate::multi_edit_controls::field::EXPOSURE_AUTO,
-            &automatic,
+            &on,
         );
     }
-    changed || toggled
+    changed || request.is_some()
 }
 
 fn tone_rows(

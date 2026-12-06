@@ -167,6 +167,46 @@ fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     }
 }
 
+/// A press or release with Command on macOS, or Ctrl elsewhere.
+fn command_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::COMMAND,
+    }
+}
+
+/// `events` after the platform reports the modifiers of their pointer button,
+/// which egui keeps until they change.
+fn held(mut events: Vec<egui::Event>) -> Vec<egui::Event> {
+    let modifiers = events.iter().find_map(|event| match event {
+        egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+        _ => None,
+    });
+    if let Some(modifiers) = modifiers {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+    }
+    events
+}
+
+/// Centers of the automatic marks drawn on slider tracks.
+fn automatic_marks(output: &egui::FullOutput) -> Vec<egui::Pos2> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if points[0].x == points[1].x
+                    && stroke.width == crate::multi_edit_controls::AUTOMATIC_MARK_WIDTH =>
+            {
+                Some(points[0].lerp(points[1], 0.5))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn directional_band_groups_follow_capture_orientation_and_preserve_saved_values() {
     for rotation in [0_u32, 90, 180, 270] {
@@ -1143,11 +1183,12 @@ fn color_field_controls_preserve_edits_and_remain_distinct_from_stock_threshold(
             assert!(shown("Highlights"));
             let y = text_centers(&output, "Threshold").last().unwrap().y;
             assert_eq!(
-                text_centers(&output, "A")
+                automatic_marks(&output)
                     .iter()
                     .filter(|position| (position.y - y).abs() < 2.)
                     .count(),
-                if mode == HighlightMode::Classic { 1 } else { 0 }
+                if mode == HighlightMode::Classic { 1 } else { 0 },
+                "only Classic marks its automatic threshold"
             );
             assert!(
                 text_centers(&output, "Highlights").last().unwrap().y
@@ -1196,7 +1237,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
                             egui::vec2(600., 2000.),
                         )),
                         time: Some(time),
-                        events,
+                        events: held(events),
                         ..Default::default()
                     },
                     |ui| {
@@ -1211,19 +1252,19 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
         let (output, changed) = frame(0., Vec::new(), &mut settings);
         assert!(!changed);
         let y = text_centers(&output, "Threshold").last().unwrap().y;
-        let auto = text_centers(&output, "A")
+        let auto = text_centers(&output, "auto")
             .into_iter()
             .find(|position| (position.y - y).abs() < 2.);
         if mode == HighlightMode::Classic {
-            assert_eq!(amount(&settings), None, "Classic starts in A");
-            let auto = auto.expect("Classic retains A");
+            assert_eq!(amount(&settings), None, "Classic starts in Auto");
+            let auto = auto.expect("Classic's value box reads auto");
             let mut requested = false;
             for (time, pressed) in [(0.1, true), (0.2, false)] {
                 requested |= frame(
                     time,
                     vec![
                         egui::Event::PointerMoved(auto),
-                        pointer_button(auto, pressed),
+                        command_button(auto, pressed),
                     ],
                     &mut settings,
                 )
@@ -1232,7 +1273,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
             assert!(requested);
             assert_eq!(amount(&settings), Some(reset));
         } else {
-            assert!(auto.is_none(), "{label} has no redundant A button");
+            assert!(auto.is_none(), "{label} has no Auto");
             assert_eq!(amount(&settings), Some(0.), "Color Field starts at zero");
         }
         frame(0.6, Vec::new(), &mut settings);
@@ -1288,7 +1329,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
                     time,
                     vec![
                         egui::Event::PointerMoved(auto),
-                        pointer_button(auto, pressed),
+                        command_button(auto, pressed),
                     ],
                     &mut settings,
                 );
@@ -1296,7 +1337,7 @@ fn all_highlight_methods_share_manual_reset_and_enabled_pointer_behavior() {
             assert_eq!(
                 amount(&settings),
                 None,
-                "Classic A restores automatic behavior"
+                "a modifier-click restores automatic behavior"
             );
         }
         settings.highlight_restoration = false;
@@ -1418,7 +1459,10 @@ fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row
                     )
                 })
                 .count();
-            assert_eq!(auto_buttons, 4);
+            assert_eq!(
+                auto_buttons, 1,
+                "only Dehaze's shadow tone keeps an A button"
+            );
             let advanced_headers = disclosure_centers(&output).len();
             assert_eq!(advanced_headers, 2);
             if reconstruction {
@@ -1432,7 +1476,7 @@ fn colordq_stays_inside_collapsed_noise_advanced_and_repair_has_no_parameter_row
 }
 
 #[test]
-fn automatic_buttons_replace_checkboxes_and_noise_explanation_is_not_inline() {
+fn automatic_rows_replace_checkboxes_and_noise_explanation_is_not_inline() {
     for manual in [false, true] {
         let ctx = egui::Context::default();
         let mut settings = Settings::new("Sunlight", "Standard");
@@ -1466,7 +1510,11 @@ fn automatic_buttons_replace_checkboxes_and_noise_explanation_is_not_inline() {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts.iter().filter(|text| **text == "A").count(), 5);
+        assert_eq!(
+            texts.iter().filter(|text| **text == "A").count(),
+            1,
+            "only Dehaze's shadow tone keeps an A button"
+        );
         assert!(!texts.contains(&"No estimate"));
         assert!(texts.contains(&"ColorDQ gain"));
         assert!(help::automatic("ColorDQ gain").is_some());
@@ -1478,106 +1526,345 @@ fn automatic_buttons_replace_checkboxes_and_noise_explanation_is_not_inline() {
     }
 }
 
-#[test]
-fn automatic_rows_stay_editable_and_auto_returns_to_the_calculated_value() {
-    for (label, calculated) in ["ColorDQ gain", "Sharpen"].into_iter().flat_map(|label| {
-        [Some(1.4_f32), None]
-            .into_iter()
-            .map(move |calculated| (label, calculated))
-    }) {
+/// Start the store for one editing photo whose `pointer` holds `manual`, or
+/// is in Auto, with the automatic value `calculated`, as the runtime does.
+fn automatic_store(
+    ctx: &egui::Context,
+    pointer: &str,
+    manual: Option<f32>,
+    calculated: Option<f32>,
+) {
+    let with = |value: Option<f32>| {
+        let mut settings = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
+        *settings.pointer_mut(pointer).unwrap() = serde_json::json!(value);
+        serde_json::from_value(settings).unwrap()
+    };
+    crate::multi_edit_controls::begin_with_numeric(
+        ctx,
+        vec![with(manual)],
+        vec![with(manual.or(calculated))],
+    );
+    crate::multi_edit_controls::set_automatic(
+        ctx,
+        pointer,
+        vec![crate::multi_edit_controls::AutomaticValue {
+            on: manual.is_none(),
+            value: calculated.map(f64::from),
+        }],
+    );
+}
+
+/// One automatic row drawn alone over a store holding one photo.
+struct AutomaticRow {
+    ctx: egui::Context,
+    label: &'static str,
+    manual: Option<f32>,
+    default: f32,
+    calculated: Option<f32>,
+    time: f64,
+}
+impl AutomaticRow {
+    /// The value box, at the right of the row.
+    const FIELD: egui::Pos2 = egui::pos2(362., 18.);
+    const RANGE: RangeInclusive<f32> = 0. ..=2.;
+
+    fn new(label: &'static str, manual: Option<f32>, calculated: Option<f32>) -> Self {
         let ctx = egui::Context::default();
-        let mut manual = None;
-        let mut render = |time, events| {
-            let mut changed = false;
-            let output = ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(400., 100.),
-                        )),
-                        time: Some(time),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            changed = automatic_adjustment(
-                                ui,
-                                label,
-                                &mut manual,
-                                0. ..=2.,
-                                1.,
-                                calculated,
-                                super::common::RowControls::default(),
-                            );
-                        });
-                    },
-                )
-                .discard_textures();
-            (changed, output, manual)
+        crate::widgets::install_style(&ctx);
+        let mut row = Self {
+            ctx,
+            label,
+            manual,
+            default: 1.,
+            calculated,
+            time: 0.,
         };
-        render(0., vec![]);
-        let (_, output, _) = render(0.1, vec![]);
-        let a = output
+        row.frame(vec![]);
+        row
+    }
+    fn frame(&mut self, events: Vec<egui::Event>) -> (bool, egui::FullOutput) {
+        self.time += 0.1;
+        let mut changed = false;
+        let output = self
+            .ctx
+            .run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 100.),
+                    )),
+                    time: Some(self.time),
+                    events: held(events),
+                    ..Default::default()
+                },
+                |ui| {
+                    let pointer = "/sharpen_amount";
+                    automatic_store(ui.ctx(), pointer, self.manual, self.calculated);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        changed = crate::multi_edit_controls::field(ui, pointer, |ui| {
+                            automatic_adjustment(
+                                ui,
+                                self.label,
+                                &mut self.manual,
+                                Self::RANGE,
+                                self.default,
+                                self.calculated,
+                                super::common::RowControls::default(),
+                            )
+                        });
+                    });
+                    crate::multi_edit_controls::finish(ui.ctx());
+                },
+            )
+            .discard_textures();
+        (changed, output)
+    }
+    /// Press and release at `pos`, with Command or Ctrl when `command`.
+    fn click(&mut self, pos: egui::Pos2, command: bool) -> bool {
+        let button = if command {
+            command_button
+        } else {
+            pointer_button
+        };
+        let pressed = self.frame(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+        let released = self.frame(vec![button(pos, false)]);
+        pressed.0 || released.0
+    }
+    /// Type `text` into the value box and press Enter.
+    fn type_text(&mut self, text: &str) -> bool {
+        let mut changed = self.click(Self::FIELD, false);
+        changed |= self.frame(vec![egui::Event::Text(text.into())]).0;
+        changed |= self
+            .frame(vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }])
+            .0;
+        changed | self.frame(vec![]).0
+    }
+    /// What the value box reads, the slider's automatic marks, and whether its
+    /// handle is drawn blue.
+    fn shown(&mut self) -> (String, Vec<egui::Pos2>, bool) {
+        let (_, output) = self.frame(vec![]);
+        let text = output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.job.text == "A" => {
-                    Some(text.pos + text.galley.size() * 0.5)
+                egui::Shape::Text(text)
+                    if (text.pos.x..text.pos.x + text.galley.size().x).contains(&Self::FIELD.x) =>
+                {
+                    Some(text.galley.job.text.clone())
                 }
                 _ => None,
             })
             .unwrap();
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        // While Auto is on, the value box shows the calculated value, or "Auto"
-        // when it is not known yet; a value typed into it is manual.
-        let field = egui::pos2(362., 18.);
-        for (time, pressed) in [(1., true), (1.05, false)] {
-            render(
-                time,
-                vec![egui::Event::PointerMoved(field), button(field, pressed)],
-            );
-        }
-        if calculated.is_some() {
-            let (changed, _, manual) = render(1.2, vec![arrow(egui::Key::ArrowUp, false)]);
-            assert!(changed, "{label}: a nudge from Auto edits");
-            assert!(manual.is_some_and(|value| value > calculated.unwrap()));
-        }
-        // Auto returns to the calculated value.
-        render(2., vec![egui::Event::PointerMoved(a), button(a, true)]);
-        let (changed, _, manual) = render(2.1, vec![button(a, false)]);
-        if calculated.is_some() {
-            assert!(changed);
-            assert_eq!(manual, None, "{label}: Auto is on again");
-            // Leaving Auto keeps the shown value as the manual one.
-            render(2.2, vec![egui::Event::PointerMoved(a), button(a, true)]);
-            let (changed, _, manual) = render(2.3, vec![button(a, false)]);
-            assert!(changed);
-            assert_eq!(manual, calculated, "{label}: the shown value stays");
-        } else {
-            assert!(changed);
-            assert_eq!(
-                manual,
-                Some(1.),
-                "{label}: no calculation leaves the default"
-            );
-        }
-        // A slider press outside the value moves it and leaves Auto off.
-        render(3.5, vec![egui::Event::PointerMoved(a), button(a, true)]);
-        render(3.55, vec![button(a, false)]);
-        let pos = egui::pos2(150., 18.);
-        let (changed, _, value) =
-            render(4., vec![egui::Event::PointerMoved(pos), button(pos, true)]);
-        assert!(changed, "{label}: the slider is editable from Auto");
-        assert!(value.is_some());
-        render(4.1, vec![button(pos, false)]);
+        let selected = self.ctx.global_style().visuals.selection.bg_fill;
+        let blue = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Circle(circle)
+                if circle.radius == crate::multi_edit_controls::HANDLE_RADIUS
+                    && circle.fill == selected)
+        });
+        (text, automatic_marks(&output), blue)
     }
+}
+
+#[test]
+fn automatic_rows_enter_and_leave_auto_by_each_route() {
+    for label in ["ColorDQ gain", "Sharpen"] {
+        let calculated = 1.4;
+        let mut row = AutomaticRow::new(label, None, Some(calculated));
+        let (text, marks, blue) = row.shown();
+        assert_eq!(text, "auto", "{label}: Auto reads auto");
+        assert!(blue, "{label}: the handle is blue in Auto");
+        assert_eq!(marks.len(), 1, "{label}: Auto is marked");
+
+        // A modifier-click in Auto keeps the exact automatic value.
+        assert!(row.click(AutomaticRow::FIELD, true), "{label}");
+        assert_eq!(row.manual, Some(calculated), "{label}: keeps the value");
+        let (text, marks_after, blue) = row.shown();
+        assert_eq!(text, "1.40");
+        assert!(!blue, "{label}: a manual handle is not blue");
+        assert_eq!(marks_after, marks, "{label}: the mark stays in manual");
+
+        // Another modifier-click turns Auto back on.
+        assert!(row.click(AutomaticRow::FIELD, true));
+        assert_eq!(row.manual, None, "{label}: Auto is on again");
+
+        // Typing a number makes it manual. Typing auto or a turns Auto on.
+        assert!(row.type_text("1.7"));
+        assert_eq!(row.manual, Some(1.7), "{label}: a typed number");
+        assert!(row.type_text("A"));
+        assert_eq!(row.manual, None, "{label}: typed A");
+        assert!(row.type_text("0.5"));
+        assert!(row.type_text(" Auto "));
+        assert_eq!(row.manual, None, "{label}: typed auto");
+
+        // Typing the automatic value itself still makes it manual.
+        assert!(row.type_text("1.4"));
+        assert_eq!(
+            row.manual,
+            Some(calculated),
+            "{label}: a typed equal number"
+        );
+        assert!(row.type_text("auto"));
+        assert_eq!(row.manual, None);
+
+        // An ordinary click only starts text entry.
+        row.click(AutomaticRow::FIELD, false);
+        row.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        row.frame(vec![]);
+        assert_eq!(row.manual, None, "{label}: a plain click keeps Auto");
+
+        // Dragging the slider makes it manual.
+        let slider = egui::pos2(150., 18.);
+        let (changed, _) = row.frame(vec![
+            egui::Event::PointerMoved(slider),
+            pointer_button(slider, true),
+        ]);
+        row.frame(vec![pointer_button(slider, false)]);
+        assert!(changed, "{label}: the slider is editable from Auto");
+        assert!(row.manual.is_some());
+
+        // Escape abandons typed text.
+        row.click(AutomaticRow::FIELD, false);
+        row.frame(vec![egui::Event::Text("a".into())]);
+        row.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        row.frame(vec![]);
+        row.frame(vec![]);
+        assert!(row.manual.is_some(), "{label}: Escape keeps the value");
+
+        // A nudge from Auto starts at the automatic value.
+        assert!(row.click(AutomaticRow::FIELD, true));
+        assert_eq!(row.manual, None);
+        row.click(AutomaticRow::FIELD, false);
+        let (changed, _) = row.frame(vec![arrow(egui::Key::ArrowUp, false)]);
+        assert!(changed, "{label}: a nudge from Auto edits");
+        assert!(row.manual.is_some_and(|value| value > calculated));
+    }
+}
+
+#[test]
+fn automatic_mark_follows_the_value_on_the_slider_track() {
+    let mut low = AutomaticRow::new("Sharpen", Some(1.), Some(0.5));
+    let mut high = AutomaticRow::new("Sharpen", Some(1.), Some(1.5));
+    let low = low.shown().1[0];
+    let high = high.shown().1[0];
+    assert!((low.y - high.y).abs() < 0.01);
+    // Half the range apart on the same track.
+    let mut middle = AutomaticRow::new("Sharpen", Some(1.), Some(1.));
+    let middle = middle.shown().1[0];
+    assert!((middle.x - (low.x + high.x) / 2.).abs() < 0.01);
+    assert!(high.x > low.x);
+}
+
+#[test]
+fn a_manual_value_equal_to_auto_stays_manual_and_unstyled() {
+    let calculated = 1.4;
+    let mut row = AutomaticRow::new("Sharpen", Some(calculated), Some(calculated));
+    row.default = calculated;
+    let (text, marks, blue) = row.shown();
+    assert_eq!(text, "1.40", "the box shows the number, not auto");
+    assert!(!blue, "blue reflects the Auto mode only");
+    assert_eq!(marks.len(), 1);
+    assert_eq!(row.manual, Some(calculated));
+    // Typing the same number, dragging onto the mark or resetting to an equal
+    // default all leave it manual.
+    row.type_text("1.4");
+    assert_eq!(row.manual, Some(calculated));
+    let mark = marks[0];
+    let slider = egui::pos2(100., 18.);
+    row.frame(vec![
+        egui::Event::PointerMoved(slider),
+        pointer_button(slider, true),
+    ]);
+    row.frame(vec![egui::Event::PointerMoved(mark)]);
+    row.frame(vec![pointer_button(mark, false)]);
+    assert!(row
+        .manual
+        .is_some_and(|value| (value - calculated).abs() < 0.05));
+    for pressed in [true, false, true, false] {
+        row.frame(vec![
+            egui::Event::PointerMoved(slider),
+            pointer_button(slider, pressed),
+        ]);
+    }
+    assert_eq!(row.manual, Some(calculated), "reset to the equal default");
+    assert!(!row.shown().2);
+}
+
+#[test]
+fn an_unknown_automatic_value_has_no_mark_and_auto_cannot_turn_on() {
+    let mut row = AutomaticRow::new("Sharpen", Some(1.2), None);
+    assert!(row.shown().1.is_empty(), "no mark without a value");
+    row.click(AutomaticRow::FIELD, true);
+    assert_eq!(row.manual, Some(1.2), "the modifier-click does nothing");
+    row.type_text("auto");
+    assert_eq!(row.manual, Some(1.2), "typing auto does nothing");
+    // A saved Auto request still reads auto, and the click cannot leave it.
+    let mut row = AutomaticRow::new("Sharpen", None, None);
+    assert_eq!(row.shown().0, "auto");
+    row.click(AutomaticRow::FIELD, true);
+    assert_eq!(row.manual, None);
+}
+
+#[test]
+fn automatic_rows_share_the_slider_width_of_ordinary_rows() {
+    let ctx = egui::Context::default();
+    crate::widgets::install_style(&ctx);
+    let mut plain = 1_f32;
+    let mut automatic = None;
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 100.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    adjustment(ui, "Contrast", &mut plain, 0. ..=2., 1.);
+                    automatic_adjustment(
+                        ui,
+                        "Sharpen",
+                        &mut automatic,
+                        0. ..=2.,
+                        1.,
+                        Some(1.4_f32),
+                        super::common::RowControls::default(),
+                    );
+                });
+            },
+        )
+        .discard_textures();
+    let track = crate::widgets::slider_track_fill(&ctx.global_style().visuals);
+    let tracks: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == track => Some(rect.rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].x_range(), tracks[1].x_range());
+    assert!(tracks[1].top() > tracks[0].bottom());
 }
 
 #[test]
@@ -1637,7 +1924,8 @@ fn correction_groups_align_checkboxes_and_keep_highlights_inline() {
                 "incorrect group order: {pair:?}"
             );
         }
-        for item in [bounds("A"), bounds("1.25")] {
+        {
+            let item = bounds("1.25");
             assert!(
                 (item.center().y - label.center().y).abs() < 2.,
                 "control is not inline at width {width}"
@@ -1669,7 +1957,7 @@ fn tone_and_correction_highlights_have_independent_controls() {
                         egui::vec2(400., 1600.),
                     )),
                     time: Some(time),
-                    events,
+                    events: held(events),
                     ..Default::default()
                 },
                 |ui| {
@@ -1699,7 +1987,7 @@ fn tone_and_correction_highlights_have_independent_controls() {
         .iter()
         .find_map(|shape| match &shape.shape {
             egui::Shape::Text(text)
-                if text.galley.job.text == "A"
+                if text.galley.job.text == "auto"
                     && (text.pos.y + text.galley.size().y * 0.5
                         - text_centers(&output, "Threshold").last().unwrap().y)
                         .abs()
@@ -1729,8 +2017,11 @@ fn tone_and_correction_highlights_have_independent_controls() {
     assert_eq!(tone.tone.highlights, 0.);
     assert_eq!(tone.highlight_threshold_ev, None);
     assert!(tone.highlight_restoration);
-    frame(2., vec![egui::Event::PointerMoved(auto), event(auto, true)]);
-    let (changed, _, manual) = frame(2.1, vec![event(auto, false)]);
+    frame(
+        2.,
+        vec![egui::Event::PointerMoved(auto), command_button(auto, true)],
+    );
+    let (changed, _, manual) = frame(2.1, vec![command_button(auto, false)]);
     assert!(changed);
     assert_eq!(manual.highlight_threshold_ev, Some(0.));
     assert_eq!(manual.tone, tone.tone);
@@ -1940,24 +2231,29 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
                             egui::vec2(400., 100.),
                         )),
                         time: Some(time),
-                        events,
+                        events: held(events),
                         ..Default::default()
                     },
                     |ui| {
+                        let pointer = "/highlight_threshold_ev";
+                        automatic_store(ui.ctx(), pointer, manual, Some(0.));
                         egui::CentralPanel::default().show(ui, |ui| {
-                            changed = automatic_adjustment(
-                                ui,
-                                "Highlight correction",
-                                &mut manual,
-                                -2. ..=2.,
-                                0.,
-                                Some(0.),
-                                super::common::RowControls {
-                                    enabled: Some(&mut enabled),
-                                    ..Default::default()
-                                },
-                            );
+                            changed = crate::multi_edit_controls::field(ui, pointer, |ui| {
+                                automatic_adjustment(
+                                    ui,
+                                    "Highlight correction",
+                                    &mut manual,
+                                    -2. ..=2.,
+                                    0.,
+                                    Some(0.),
+                                    super::common::RowControls {
+                                        enabled: Some(&mut enabled),
+                                        ..Default::default()
+                                    },
+                                )
+                            });
                         });
+                        crate::multi_edit_controls::finish(ui.ctx());
                     },
                 )
                 .discard_textures();
@@ -1978,11 +2274,12 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
                 .unwrap()
         };
         let checkbox = center("Threshold");
-        let auto = center("A");
+        let mark = automatic_marks(&output)[0];
         assert!(
-            (checkbox.y - auto.y).abs() < 2.,
+            (checkbox.y - mark.y).abs() < 2.,
             "enable and Auto must be inline"
         );
+        let auto = egui::pos2(362., 18.);
         let event = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1996,11 +2293,12 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
         let (changed, _, enabled, value) = frame(1.1, vec![event(checkbox, false)]);
         assert!(changed && !enabled);
         assert_eq!(value, initial);
-        for (i, pos) in [auto, egui::pos2(220., 18.), egui::pos2(362., 18.)]
+        for (i, (pos, command)) in [(auto, true), (egui::pos2(220., 18.), false), (auto, false)]
             .into_iter()
             .enumerate()
         {
             let time = 2. + i as f64;
+            let event = if command { command_button } else { event };
             assert!(!frame(time, vec![egui::Event::PointerMoved(pos), event(pos, true)]).0);
             let (changed, _, enabled, value) = frame(time + 0.1, vec![event(pos, false)]);
             assert!(!changed && !enabled);
@@ -2013,13 +2311,19 @@ fn highlight_row_keeps_inline_enable_auto_manual_value_and_reset() {
         let (changed, _, enabled, value) = frame(5.1, vec![event(checkbox, false)]);
         assert!(changed && enabled);
         assert_eq!(value, initial);
-        frame(6., vec![egui::Event::PointerMoved(auto), event(auto, true)]);
-        let (changed, _, _, value) = frame(6.1, vec![event(auto, false)]);
+        frame(
+            6.,
+            vec![egui::Event::PointerMoved(auto), command_button(auto, true)],
+        );
+        let (changed, _, _, value) = frame(6.1, vec![command_button(auto, false)]);
         assert!(changed);
         assert_eq!(value, if initial.is_none() { Some(0.) } else { None });
         if initial.is_some() {
-            frame(7., vec![egui::Event::PointerMoved(auto), event(auto, true)]);
-            assert_eq!(frame(7.1, vec![event(auto, false)]).3, Some(0.));
+            frame(
+                7.,
+                vec![egui::Event::PointerMoved(auto), command_button(auto, true)],
+            );
+            assert_eq!(frame(7.1, vec![command_button(auto, false)]).3, Some(0.));
         }
         frame(8., vec![]);
         let slider = egui::pos2(290., 18.);
@@ -4583,7 +4887,7 @@ fn saturation_panel_leaves_shared_clipping_policy_to_the_editing_menu() {
 }
 
 #[test]
-fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
+fn exposure_auto_is_editable_and_leaving_it_keeps_the_automatic_value() {
     for method in [
         foveonic::render::PhotographicMethod::Reference,
         foveonic::render::PhotographicMethod::Universal,
@@ -4602,7 +4906,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
                             egui::vec2(440., 1000.),
                         )),
                         time: Some(time),
-                        events,
+                        events: held(events),
                         ..Default::default()
                     },
                     |ui| {
@@ -4639,13 +4943,14 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
             (changed, output, settings.clone())
         };
         let (_, output, _) = frame(0., vec![], Some(-1.));
-        let a = text_centers(&output, "A")[0];
+        // The value box, which a modifier-click toggles.
+        let a = text_centers(&output, "0.60")[0];
         frame(
             1.,
-            vec![egui::Event::PointerMoved(a), pointer_button(a, true)],
+            vec![egui::Event::PointerMoved(a), command_button(a, true)],
             Some(-1.),
         );
-        let (changed, _, auto) = frame(1.05, vec![pointer_button(a, false)], Some(-1.));
+        let (changed, _, auto) = frame(1.05, vec![command_button(a, false)], Some(-1.));
         assert!(changed && auto.exposure_auto);
         assert_eq!(
             auto.exposure, 0.6,
@@ -4656,24 +4961,30 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
             !changed,
             "a new photo's calculation must not rewrite the recipe"
         );
-        assert_eq!(text_centers(&output, "-0.30").len(), 1);
+        assert_eq!(text_centers(&output, "auto").len(), 1);
+        assert_eq!(automatic_marks(&output).len(), 1, "the new value is marked");
         frame(
             1.11,
-            vec![egui::Event::PointerMoved(a), pointer_button(a, true)],
+            vec![egui::Event::PointerMoved(a), command_button(a, true)],
             Some(-0.3),
         );
-        let (changed, output, manual) = frame(1.16, vec![pointer_button(a, false)], Some(-0.3));
+        let (changed, _, manual) = frame(1.16, vec![command_button(a, false)], Some(-0.3));
         assert!(changed && !manual.exposure_auto);
-        assert_eq!(manual.exposure, -0.3, "leaving Auto keeps the shown value");
+        assert_eq!(
+            manual.exposure, -0.3,
+            "leaving Auto keeps the automatic value"
+        );
+        let (_, output, _) = frame(1.165, vec![], Some(-0.3));
         assert!(!text_centers(&output, "-0.30").is_empty());
+        assert!(text_centers(&output, "auto").is_empty());
         frame(
             1.17,
-            vec![egui::Event::PointerMoved(a), pointer_button(a, true)],
+            vec![egui::Event::PointerMoved(a), command_button(a, true)],
             Some(-0.3),
         );
-        let (_, output, auto) = frame(1.19, vec![pointer_button(a, false)], Some(-0.3));
+        let (_, _, auto) = frame(1.19, vec![command_button(a, false)], Some(-0.3));
         assert!(auto.exposure_auto);
-        let field = text_centers(&output, "-0.30")[0];
+        let field = a;
         frame(
             1.2,
             vec![
@@ -4696,10 +5007,10 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
         assert_ne!(manual.exposure, -0.3);
         frame(
             2.,
-            vec![egui::Event::PointerMoved(a), pointer_button(a, true)],
+            vec![egui::Event::PointerMoved(a), command_button(a, true)],
             Some(-1.),
         );
-        let (_, output, auto) = frame(2.05, vec![pointer_button(a, false)], Some(-1.));
+        let (_, output, auto) = frame(2.05, vec![command_button(a, false)], Some(-1.));
         assert!(auto.exposure_auto);
         let row_y = text_centers(&output, "Exposure")[0].y;
         let slider = output
@@ -4729,10 +5040,10 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
         assert!(!manual.exposure_auto, "the slider stayed locked");
         frame(
             4.,
-            vec![egui::Event::PointerMoved(a), pointer_button(a, true)],
+            vec![egui::Event::PointerMoved(a), command_button(a, true)],
             Some(-1.),
         );
-        frame(4.05, vec![pointer_button(a, false)], Some(-1.));
+        frame(4.05, vec![command_button(a, false)], Some(-1.));
         for (time, pressed) in [(5., true), (5.05, false), (5.1, true), (5.15, false)] {
             frame(
                 time,
@@ -4750,7 +5061,7 @@ fn exposure_auto_is_editable_and_leaving_it_keeps_the_shown_value() {
 }
 
 #[test]
-fn tone_menu_selects_auto_exposure_source_without_an_a_context_menu() {
+fn tone_menu_selects_auto_exposure_source_without_a_value_context_menu() {
     use foveonic::{
         render::{AutoExposureCompensation, PhotographicMethod},
         source::ProcessingFamily,
@@ -4821,7 +5132,8 @@ fn tone_menu_selects_auto_exposure_source_without_an_a_context_menu() {
                 (output, state.actions, menu_position)
             };
             let (output, _, menu) = frame(0., vec![], &mut settings);
-            let a = text_centers(&output, "A")[0];
+            // The Auto value box has no context menu.
+            let a = text_centers(&output, "auto")[0];
             for (time, pressed) in [(1., true), (1.05, false)] {
                 frame(
                     time,
@@ -4879,7 +5191,7 @@ fn tone_menu_selects_auto_exposure_source_without_an_a_context_menu() {
             assert!(settings.exposure_auto);
             assert_eq!(settings.exposure, 0.6);
             let (output, _, _) = frame(3.2, vec![], &mut settings);
-            assert_eq!(text_centers(&output, "-0.50").len(), 1);
+            assert_eq!(text_centers(&output, "auto").len(), 1, "Auto stays on");
         }
     }
 }

@@ -313,7 +313,8 @@ impl Drag {
                 previous_pointer = Some((position[0], control.pointer_down));
             }
             for text in &control.text {
-                if text.value != "Multi" && !valid_readout(&text.value) {
+                let word = ["Multi", crate::widgets::AUTOMATIC_TEXT].contains(&text.value.as_str());
+                if !word && !valid_readout(&text.value) {
                     self.errors
                         .push(format!("frame {index}: invalid readout {:?}", text.value));
                 }

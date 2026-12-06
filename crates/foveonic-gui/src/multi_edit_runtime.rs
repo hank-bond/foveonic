@@ -219,6 +219,16 @@ impl Runtime {
         for (pointer, range) in self.control_ranges() {
             multi_edit_controls::set_range(ctx, &pointer, range);
         }
+        // Photos whose settings are still loading leave every row unknown.
+        if self.ready() {
+            for pointer in AUTOMATIC_POINTERS {
+                let photos = self
+                    .targets()
+                    .map(|photo| automatic_value(photo, pointer))
+                    .collect();
+                multi_edit_controls::set_automatic(ctx, pointer, photos);
+            }
+        }
     }
     pub fn optional_readiness(&self) -> [(&'static str, bool); 3] {
         ["/sharpen_amount", "/color_dq_gain", "/dehaze/shadow"].map(|pointer| {
@@ -482,6 +492,64 @@ fn apply_fields(photo: &mut Photo, edits: &[multi_edit_controls::Edit]) {
         );
     }
     multi_edit_controls::apply(settings, &target_edits);
+}
+
+/// Recipe fields whose rows offer Auto.
+const AUTOMATIC_POINTERS: [&str; 4] = [
+    "/exposure",
+    "/sharpen_amount",
+    "/color_dq_gain",
+    "/highlight_threshold_ev",
+];
+
+/// The photo's Auto choice for `pointer` and the value Auto would give it.
+/// The value is known once the photo has rendered with its current inputs,
+/// the same readiness that lets a photo leave Auto with its own value.
+fn automatic_value(photo: &Photo, pointer: &str) -> multi_edit_controls::AutomaticValue {
+    let settings = photo
+        .settings
+        .as_ref()
+        .expect("ready targets have settings");
+    let metadata = photo
+        .metadata
+        .as_deref()
+        .filter(|_| default_ready(photo, pointer));
+    let mut automatic = settings.clone();
+    let (on, value) = match pointer {
+        "/exposure" => (
+            settings.exposure_auto,
+            metadata.and_then(|metadata| {
+                settings
+                    .exposure_auto_compensation
+                    .inverse(metadata.record.choices.exposure_compensation)
+            }),
+        ),
+        "/sharpen_amount" => {
+            automatic.sharpen_amount = None;
+            automatic.sharpening_enabled = true;
+            (
+                settings.sharpen_amount.is_none(),
+                metadata.and_then(|metadata| automatic.effective_sharpen_amount(metadata).ok()),
+            )
+        }
+        "/color_dq_gain" => {
+            automatic.color_dq_gain = None;
+            (
+                settings.color_dq_gain.is_none(),
+                metadata.and_then(|metadata| automatic.effective_color_dq_gain(metadata).ok()),
+            )
+        }
+        // Auto is the camera's threshold, which the manual offset 0 matches.
+        "/highlight_threshold_ev" => (
+            settings.highlight_threshold_ev.is_none(),
+            default_ready(photo, pointer).then_some(0.),
+        ),
+        _ => unreachable!("{pointer} has no Auto"),
+    };
+    multi_edit_controls::AutomaticValue {
+        on,
+        value: value.map(f64::from),
+    }
 }
 
 fn default_ready(photo: &Photo, pointer: &str) -> bool {

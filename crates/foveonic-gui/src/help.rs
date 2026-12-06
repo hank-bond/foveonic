@@ -9,33 +9,65 @@ pub fn attach(response: egui::Response, text: &str) -> egui::Response {
 }
 
 pub fn control(response: egui::Response, label: &str) -> egui::Response {
-    match label {
-        "Highlight correction" => crate::help_examples::attach(response, "highlight-correction"),
-        "Bad pixels" => crate::help_examples::attach(response, "bad-pixels"),
-        "Speckles" => crate::help_examples::attach(response, "speckles"),
-        "Correct row offsets" => crate::help_examples::attach(response, "row-banding"),
-        _ => match editing(label) {
-            Some(text) => attach(response, text),
-            None => response,
-        },
+    let example = match label {
+        "Highlight correction" => Some("highlight-correction"),
+        "Bad pixels" => Some("bad-pixels"),
+        "Speckles" => Some("speckles"),
+        "Correct row offsets" => Some("row-banding"),
+        _ => None,
+    };
+    let text = editing(label);
+    if example.is_none() && text.is_none() {
+        return response;
     }
+    let automatic = automatic(label);
+    let show = move |ui: &mut egui::Ui| {
+        let section = |ui: &mut egui::Ui| {
+            if let Some(line) = automatic {
+                automatic_section(ui, line);
+            }
+        };
+        match example {
+            Some(id) => crate::help_examples::show(ui, id, section),
+            None => {
+                ui.label(text.unwrap_or_default());
+                section(ui);
+            }
+        }
+    };
+    response.on_hover_ui(show).on_disabled_hover_ui(show)
 }
 
-/// Explain the automatic/manual toggle in photographic rather than pipeline terms.
-pub fn automatic(label: &str) -> Option<&'static str> {
+/// Rows with Auto end their help with one section: how Auto works on every
+/// such row, then what it does for this one.
+fn automatic_section(ui: &mut egui::Ui, line: &str) {
+    ui.separator();
+    ui.label(egui::RichText::new("Auto").strong());
+    ui.label(automatic_mechanics(ui.ctx().os()));
+    ui.label(line);
+}
+
+/// The Auto interaction every automatic row shares.
+fn automatic_mechanics(os: OperatingSystem) -> String {
+    let modifier = click_modifier(os);
+    format!(
+        "Auto follows this photo's automatic value, shown as the blue mark on the slider. {modifier}-click the value or type \"auto\" to turn it on. Drag or type a number to set your own. {modifier}-click again in Auto to keep the automatic value as your own."
+    )
+}
+
+/// What Auto does for each automatic row, in photographic rather than pipeline terms.
+pub(crate) fn automatic(label: &str) -> Option<&'static str> {
     Some(match label {
         "Exposure" => {
-            "A cancels this photo's recorded exposure compensation. Choose Bracket, Dial or Both under Auto exposure source in Tone’s menu. Both is the default. The slider and value box stay editable while A is on; editing either turns A off. Click the gray A to return to Auto, or the blue A to keep the shown value as your own. Double-clicking the slider resets to zero. Camera-family defaults retain Auto and its compensation choice, resolving each photo separately. A is unavailable when the selected compensation cannot be determined."
+            "Auto cancels the exposure compensation you dialed in on the camera, so each photo starts as metered. Choose what it cancels (Bracket, Dial or Both) under Auto exposure source in Tone’s menu. Auto is unavailable when the photo does not record that compensation."
         }
         "Highlight correction" => {
-            "A uses the camera's suggested setting. The slider and value box stay editable while A is on; editing either turns A off. Click the gray A to return to Auto, or the blue A to keep the shown value as your own. 0 matches Auto. Use the checkbox to turn correction off without losing your setting."
+            "Auto uses the camera’s own starting point, which is 0 on the slider. Use the checkbox to turn correction off without losing your setting."
         }
         "Sharpen" => {
-            "A uses the camera's suggested sharpening amount for the current noise settings, reduced for smaller previews and lower RAW resolutions. The slider and value box stay editable while A is on; editing either turns A off. Click the gray A to return to Auto, or the blue A to keep the shown value as your own. 0 turns sharpening off."
+            "Auto uses the camera’s suggested amount for your noise settings. It is lower in smaller previews and at lower RAW resolutions."
         }
-        "ColorDQ gain" => {
-            "A chooses the amount automatically using the camera information, while noise reduction is on. The slider and value box stay editable while A is on; editing either turns A off. Click the gray A to return to Auto, or the blue A to keep the shown value as your own. 0 turns this correction off."
-        }
+        "ColorDQ gain" => "Auto picks the amount from camera data while Noise is on.",
         _ => return None,
     })
 }
@@ -230,7 +262,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Restores medium-scale brightness texture and local contrast, including skin relief and fabric. Lower values give a gentler appearance while retaining broad shading. 1 restores unit strength. Higher values emphasize relief. Fine detail controls smaller structures separately."
         }
         "ColorDQ gain" => {
-            "Tames fine color speckles using camera information. Too much can also weaken real color detail. 0 turns it off. This is different from Saturation. Compare a shadow crop before increasing it. A chooses the amount automatically while noise reduction is on."
+            "Tames fine color speckles using camera information. Too much can also weaken real color detail. 0 turns it off. This is different from Saturation. Compare a shadow crop before increasing it."
         }
         "Highlight recovery" => {
             "Controls the camera's transition toward neutral color in very bright areas. This is separate from the Highlights brightness adjustment. It cannot recover information that all sensor layers lost."
@@ -239,7 +271,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Adds edge definition to Quattro reconstruction. 0 keeps the camera's baseline detail processing. Higher values strengthen proportional detail and add sharpening to each color channel."
         }
         "Sharpen" => {
-            "Emphasizes edges to make the finished photo look crisper. 0 turns it off. A chooses the amount from the camera and current noise settings. Higher amounts can exaggerate grain and create light or dark outlines around edges. It cannot restore detail that was never recorded."
+            "Emphasizes edges to make the finished photo look crisper. 0 turns it off. Higher amounts can exaggerate grain and create light or dark outlines around edges. It cannot restore detail that was never recorded."
         }
         "TIFF space" => {
             "Chooses the color space written into TIFF pixels and its matching embedded profile. Camera preserves the stored sRGB or Adobe RGB space. sRGB is convenient for sharing. Adobe RGB and ProPhoto RGB retain wider color ranges for color-managed editing. This does not change the preview or DNG."
@@ -261,12 +293,17 @@ pub fn editing(label: &str) -> Option<&'static str> {
     })
 }
 
-pub fn navigator(os: OperatingSystem) -> String {
-    let modifier = if matches!(os, OperatingSystem::Mac | OperatingSystem::IOS) {
+/// The modifier key for Command-clicks, named as each system shows it.
+fn click_modifier(os: OperatingSystem) -> &'static str {
+    if matches!(os, OperatingSystem::Mac | OperatingSystem::IOS) {
         "⌘"
     } else {
         "Ctrl"
-    };
+    }
+}
+
+pub fn navigator(os: OperatingSystem) -> String {
+    let modifier = click_modifier(os);
     format!(
         "With Pointer (V), click a photograph to select it or drag to pan without changing the editing selection. Space temporarily pans while another photograph tool is selected. Drag the navigator's outlined region to pan. Double-click the main image or navigator to switch between Fit and your snap zoom (200% by default). Main-image zoom keeps the clicked point under the cursor. Navigator zoom centres the clicked image location. Click 100%, 200%, or 400% to zoom immediately. {modifier}-click a button to select the snap zoom without changing the current view. The colored underline marks the snap target, not the current zoom. Your choice is remembered across restarts. Percentages use display pixels per image pixel, including on Retina displays."
     )
@@ -672,6 +709,33 @@ mod tests {
             ] {
                 assert!(text.contains(required), "{required}");
             }
+        }
+    }
+
+    #[test]
+    fn automatic_help_shares_one_description_of_the_interaction() {
+        for (os, modifier) in [
+            (OperatingSystem::Mac, "⌘-click"),
+            (OperatingSystem::Windows, "Ctrl-click"),
+            (OperatingSystem::Nix, "Ctrl-click"),
+        ] {
+            let text = automatic_mechanics(os);
+            for required in [modifier, "\"auto\""] {
+                assert!(text.contains(required), "{required}");
+            }
+        }
+        for label in [
+            "Exposure",
+            "Highlight correction",
+            "Sharpen",
+            "ColorDQ gain",
+        ] {
+            let line = automatic(label).unwrap();
+            assert!(line.starts_with("Auto "), "{label}");
+            for repeated in ["A ", "click", "slider and value box"] {
+                assert!(!line.contains(repeated), "{label} repeats {repeated:?}");
+            }
+            assert!(!editing(label).unwrap().contains("A chooses"), "{label}");
         }
     }
 

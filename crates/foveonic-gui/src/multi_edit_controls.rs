@@ -198,6 +198,7 @@ struct State {
     metadata: Arc<[Arc<foveonic::source::Metadata>]>,
     ranges: std::collections::BTreeMap<String, [f64; 2]>,
     optional_ready: std::collections::BTreeMap<String, bool>,
+    automatic: std::collections::BTreeMap<String, Arc<[AutomaticValue]>>,
     edits: Vec<Edit>,
     property: Option<Property>,
     choice_clicked: bool,
@@ -514,6 +515,30 @@ pub fn choice<T: Serialize, R>(
         result
     })
 }
+/// One editing photo's Auto choice for an automatic row and the value Auto
+/// gives it, once known, in the control's units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutomaticValue {
+    pub on: bool,
+    pub value: Option<f64>,
+}
+pub fn set_automatic(ctx: &egui::Context, pointer: &str, photos: Vec<AutomaticValue>) {
+    ctx.data_mut(|data| {
+        if let Some(mut state) = data.get_temp::<State>(id()) {
+            state.automatic.insert(pointer.into(), photos.into());
+            data.insert_temp(id(), state);
+        }
+    });
+}
+/// Every editing photo's Auto choice and value for the current automatic row,
+/// when the store knows them.
+pub fn automatic_photos(ctx: &egui::Context) -> Option<Arc<[AutomaticValue]>> {
+    let pointer = property(ctx)?.pointer;
+    ctx.data_mut(|data| data.get_temp::<State>(id()))?
+        .automatic
+        .get(&pointer)
+        .cloned()
+}
 pub fn optional_current(ctx: &egui::Context, enabled: bool) {
     if let Some(p) = property(ctx) {
         optional(ctx, p.pointer, enabled);
@@ -534,9 +559,6 @@ pub fn optional_ready(ctx: &egui::Context, pointer: &str) -> bool {
     ctx.data_mut(|data| data.get_temp::<State>(id()))
         .and_then(|state| state.optional_ready.get(pointer).copied())
         .unwrap_or(true)
-}
-pub fn optional_current_ready(ctx: &egui::Context) -> bool {
-    property(ctx).is_none_or(|property| optional_ready(ctx, &property.pointer))
 }
 pub fn optional(ctx: &egui::Context, pointer: impl Into<String>, enabled: bool) {
     push(
@@ -601,6 +623,14 @@ pub fn number(ctx: &egui::Context, change: NumberChange, range: [f64; 2]) {
     }
 }
 
+/// How an automatic row's slider shows Auto: blue handles while every photo
+/// is in Auto, and a mark at the automatic value they share.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AutomaticMark {
+    pub on: bool,
+    pub value: Option<f64>,
+}
+
 /// The editing slider for one photo or several. The change is recorded as an
 /// edit for each editing photo; saturated photos stay at their bound.
 pub fn slider<T: egui::emath::Numeric>(
@@ -609,12 +639,14 @@ pub fn slider<T: egui::emath::Numeric>(
     range: RangeInclusive<T>,
     default: T,
     step: Option<f64>,
+    automatic: AutomaticMark,
 ) -> egui::Response {
     let values =
         numeric_values(ui.ctx()).map_or_else(|| vec![value.to_f64()], |(_, numbers)| numbers);
     let bounds = [range.start().to_f64(), range.end().to_f64()];
     let step = step.or(T::INTEGRAL.then_some(1.));
-    let (mut response, change) = selection_slider(ui, &values, bounds, step, default.to_f64());
+    let (mut response, change) =
+        selection_slider(ui, &values, bounds, step, default.to_f64(), automatic);
     if let Some(change) = change {
         *value = T::from_f64(change.applied(value.to_f64(), bounds));
         number(ui.ctx(), change, bounds);
@@ -638,6 +670,9 @@ impl NumberChange {
 /// within it of a handle grab the handle instead of moving it.
 pub(crate) const HANDLE_RADIUS: f32 = 6.;
 const TRACK_HEIGHT: f32 = 6.;
+/// The automatic mark reaches this far above and below the track.
+const AUTOMATIC_MARK_OVERHANG: f32 = 3.;
+pub(crate) const AUTOMATIC_MARK_WIDTH: f32 = 2.;
 
 /// Where a drag began and how far it has moved the photos so far.
 #[derive(Clone, Copy)]
@@ -658,6 +693,7 @@ fn selection_slider(
     bounds: [f64; 2],
     step: Option<f64>,
     default: f64,
+    automatic: AutomaticMark,
 ) -> (egui::Response, Option<NumberChange>) {
     let span = bounds[1] - bounds[0];
     let low = values
@@ -703,12 +739,26 @@ fn selection_slider(
         rounding,
         ui.visuals().selection.bg_fill,
     );
+    let selected = ui.visuals().selection;
+    if let Some(v) = automatic.value {
+        let x = x(v.clamp(bounds[0], bounds[1]));
+        ui.painter().vline(
+            x,
+            track.y_range().expand(AUTOMATIC_MARK_OVERHANG),
+            egui::Stroke::new(AUTOMATIC_MARK_WIDTH, selected.stroke.color),
+        );
+    }
+    let (fill, color) = if automatic.on {
+        (selected.bg_fill, selected.stroke.color)
+    } else {
+        (ui.visuals().widgets.inactive.bg_fill, color)
+    };
     let handles: &[f64] = if low == high { &[low] } else { &[low, high] };
     for &v in handles {
         ui.painter().circle(
             egui::pos2(x(v), track.center().y),
             HANDLE_RADIUS,
-            ui.visuals().widgets.inactive.bg_fill,
+            fill,
             egui::Stroke::new(1_f32, color),
         );
     }
@@ -869,7 +919,14 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        let (response, change) = selection_slider(ui, values, [0., 1.], step, 0.5);
+                        let (response, change) = selection_slider(
+                            ui,
+                            values,
+                            [0., 1.],
+                            step,
+                            0.5,
+                            AutomaticMark::default(),
+                        );
                         out = (response.rect, change);
                     });
                 },
@@ -1061,7 +1118,14 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(ui, &mut value, -4. ..=4., 0., None);
+                                slider(
+                                    ui,
+                                    &mut value,
+                                    -4. ..=4.,
+                                    0.,
+                                    None,
+                                    AutomaticMark::default(),
+                                );
                             });
                         });
                         edits = finish(&ctx);
@@ -1154,7 +1218,14 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spacing_mut().slider_width = 300.;
                             field(ui, "/exposure", |ui| {
-                                slider(ui, &mut value, -4. ..=4., 0., Some(1.));
+                                slider(
+                                    ui,
+                                    &mut value,
+                                    -4. ..=4.,
+                                    0.,
+                                    Some(1.),
+                                    AutomaticMark::default(),
+                                );
                             });
                         });
                         edits = finish(&ctx);

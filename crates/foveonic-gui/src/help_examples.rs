@@ -32,13 +32,9 @@ pub fn text(id: &str) -> &'static str {
     comparison(id).description
 }
 
-pub fn attach(response: egui::Response, id: &'static str) -> egui::Response {
-    response
-        .on_hover_ui(|ui| show(ui, comparison(id)))
-        .on_disabled_hover_ui(|ui| show(ui, comparison(id)))
-}
-
-fn show(ui: &mut egui::Ui, example: &Comparison) {
+/// Show the comparison `id`, with `section` below its description.
+pub fn show(ui: &mut egui::Ui, id: &str, section: impl FnOnce(&mut egui::Ui)) {
+    let example = comparison(id);
     let width = (ui.ctx().viewport_rect().width() - 32.).clamp(100., 400.);
     let height = (ui.ctx().viewport_rect().height() - 48.).max(100.);
     ui.set_width(width);
@@ -63,6 +59,7 @@ fn show(ui: &mut egui::Ui, example: &Comparison) {
                 });
             });
             ui.label(example.description);
+            section(ui);
             ui.separator();
             ui.label(example.note);
             let selected_id = egui::Id::unique(("help-example-selection", example.id));
@@ -175,7 +172,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| show(ui, example));
+                    egui::CentralPanel::default().show(ui, |ui| show(ui, example.id, |_| {}));
                 },
             )
             .discard_textures();
@@ -269,7 +266,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        egui::CentralPanel::default().show(ui, |ui| show(ui, example));
+                        egui::CentralPanel::default().show(ui, |ui| show(ui, example.id, |_| {}));
                     },
                 )
                 .discard_textures()
