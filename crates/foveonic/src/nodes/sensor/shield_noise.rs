@@ -82,7 +82,7 @@ impl Params {
         let valid =
             |r: [u32; 4]| r[0] < r[2] && r[1] < r[3] && r[2] <= extent[0] && r[3] <= extent[1];
         if columns && active[2].saturating_sub(active[0]) != COLUMN_REFERENCE_LENGTH as u32 {
-            return Err("Rows + Columns cleanup currently requires a full-resolution Merrill RAW. Choose Reference or Multiscale: Rows for this file.".into());
+            return Err("Rows + Columns cleanup currently requires a full-resolution Merrill RAW. Choose Camera or Multiscale: Rows for this file.".into());
         }
         if !valid(active)
             || !valid(bottom)

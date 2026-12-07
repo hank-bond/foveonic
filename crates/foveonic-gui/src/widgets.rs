@@ -2295,7 +2295,7 @@ mod dropdown_width_tests {
                                             .selected_text("Universal"),
                                         |ui| {
                                             let mut value = 0;
-                                            menu_value(ui, &mut value, 0, "Reference");
+                                            menu_value(ui, &mut value, 0, "Camera");
                                             menu_value(ui, &mut value, 1, "Universal");
                                             let margin =
                                                 egui::Frame::popup(ui.style()).total_margin();

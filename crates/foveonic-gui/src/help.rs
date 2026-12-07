@@ -124,7 +124,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Uses the same saturation shoulder as Universal in the selected original subject-color range. Positive amounts favor muted colors. The range is -1 to +1, with zero unchanged. Prevent saturation clipping in the Editing menu governs all saturation controls. Inactive in Monochrome."
         }
         "Saturation method" => {
-            "Reference uses the camera family's saturation response. Universal adjusts perceptual colorfulness with gamut protection, saturation contrast and overlapping tonal amounts. This choice is independent of Tone. Inactive values are retained. Universal adjustments bake into DNG pixels."
+            "Camera uses the camera family's own saturation response. Universal adjusts perceptual colorfulness with gamut protection, saturation contrast and overlapping tonal amounts. This choice is independent of Tone. Inactive values are retained. Universal adjustments bake into DNG pixels."
         }
         "Dehaze" => {
             "Positive removes haze and its color cast. Negative adds haze. Zero leaves the photograph unchanged. Auto estimates the shadow tone across the photo and shows it in the swatch. Turn Auto off to adjust that detected color manually. Resetting Corrections restores its configured default. Use the eyedropper on a dark, hazy area or set a manual color. Quality analyzes the complete working image. Speed uses a smaller whole-photo estimate. Dehaze also bakes into TIFF and DNG."
@@ -136,16 +136,16 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Shifts midtone brightness while holding black and nominal white in place. Uses an anchored curve after spatial HDR and before the camera response. Preserves RGB ratios. Zero is neutral. This is tonal shaping, not exposure in stops. Baked into DNG when active."
         }
         "Adaptive" => {
-            "Adaptive offers Disabled, Natural and Strong in Universal tone. Reference uses Camera and retains your Universal choice for switching back. Natural fits a regional HDR starting response after recovery and Color mode. Strong uses more demanding visibility targets while protecting Natural’s sampled shadows. Each profile has shared caps in Tone’s menu → Adaptive limits. Quality estimates from every working-image sample. Speed uses reduced whole-photo guidance. Both adapt preview resolution to the displayed image size. Exposure refits the baseline using the retained guide. Artistic HDR remains an additional edit. Blacks gently reveals structured near-black detail that remains after the broader correction. DNG bakes the spatial gain."
+            "Adaptive offers Disabled, Natural and Strong in Universal tone. The Camera method leaves Adaptive disabled and retains your Universal choice for switching back. Natural fits a regional HDR starting response after recovery and Color mode. Strong uses more demanding visibility targets while protecting Natural’s sampled shadows. Each profile has shared caps in Tone’s menu → Adaptive limits. Quality estimates from every working-image sample. Speed uses reduced whole-photo guidance. Both adapt preview resolution to the displayed image size. Exposure refits the baseline using the retained guide. Artistic HDR remains an additional edit. Blacks gently reveals structured near-black detail that remains after the broader correction. DNG bakes the spatial gain."
         }
         "Perceptual saturation" => {
             "Adjusts colorfulness at constant perceptual lightness and hue. Positive favors muted colors. The range is -1 to +1. Negative tames vivid colors preferentially. Zero is neutral and -1 removes chroma when tonal saturation controls are zero. Global and tonal amounts add together. Inactive in Monochrome."
         }
         "Prevent color clipping" => {
-            "Shared by Reference, Universal and Basic/Advanced Color Range saturation. On, each saturation operation shoulders its additions toward its native color boundary while preserving existing signed values and headroom. Off, Reference keeps its original response and perceptual saturation can exceed the boundary. Later rendering may still clip or change hue."
+            "Shared by Camera, Universal and Basic/Advanced Color Range saturation. On, each saturation operation shoulders its additions toward its native color boundary while preserving existing signed values and headroom. Off, Camera saturation keeps its unguarded response and perceptual saturation can exceed the boundary. Later rendering may still clip or change hue."
         }
         "Reference saturation" => {
-            "Controls camera saturation. One is unchanged, zero is grayscale. The Reference method is independent of the Tone method. Prevent saturation clipping in the Editing menu shoulders positive additions; disable it for the original unguarded response."
+            "Controls camera saturation. One is unchanged, zero is grayscale. The Camera method is independent of the Tone method. Prevent saturation clipping in the Editing menu shoulders positive additions; disable it for the original unguarded response."
         }
         "Saturation contrast" => {
             "Positive separates colorfulness: muted colors become quieter and vivid colors stronger. Negative compresses the difference: muted colors rise and vivid colors soften. Preserves perceptual lightness and hue, with working-gamut protection. Zero is unchanged. Inactive in Monochrome."
@@ -157,16 +157,16 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Brightens or darkens the selected original subject colors using the same stabilized gain in Color and Monochrome. Zero leaves brightness unchanged."
         }
         "Tone method" => {
-            "Reference uses the camera family's tonal response and Shadows/Highlights. Universal adds shared dynamic-range controls, anchored Brightness and Clarity while retaining the base camera appearance. Saturation has its own independent section and method. Inactive values remain saved."
+            "Camera uses the camera family's own tonal response and Shadows/Highlights. Universal adds shared dynamic-range controls, anchored Brightness and Clarity while retaining the base camera appearance. Saturation has its own independent section and method. Inactive values remain saved."
         }
         "Local contrast" => {
             "Adjusts texture contrast independently of Noise, Fine/Coarse Detail and sharpening. Negative smooths tonal texture. Positive adds definition. Zero is unchanged and skips filtering. Runs before the camera tone response and bakes into DNG. Keep the X3F and sidecar to change the adjustment."
         }
         "Sharpening method" => {
-            "Reference retains the camera family's sharpening response. Universal replaces its creative sharpening with shared Amount, Radius, Threshold and Halo suppression controls, while sensor reconstruction remains active. The two methods keep independent amounts. Universal runs before the camera tone response and is baked into DNG."
+            "Camera retains the camera family's own sharpening response. Universal replaces its creative sharpening with shared Amount, Radius, Threshold and Halo suppression controls, while sensor reconstruction remains active. The two methods keep independent amounts. Universal runs before the camera tone response and is baked into DNG."
         }
         "Universal amount" => {
-            "Strengthens edges in the finished color or monochrome image. Zero turns it off. Universal replaces reference sharpening instead of adding another sharpening pass. Applies to preview, TIFF and DNG samples."
+            "Strengthens edges in the finished color or monochrome image. Zero turns it off. Universal replaces Camera sharpening instead of adding another sharpening pass. Applies to preview, TIFF and DNG samples."
         }
         "Universal radius" => {
             "Controls the spatial size of sharpened edges in native-image pixels. Small values emphasize fine edges. Larger values create broader definition and can make outlines visible."
@@ -209,10 +209,10 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Angular tolerance around the observed green/magenta direction. Wider settings affect more neighboring hues."
         }
         "Speckle method" => {
-            "Reference repairs isolated bright or dark extrema. Compact targets bright points and small clusters using unchanged ring neighborhoods. Real tiny highlights can also be affected. Both operate before color conversion."
+            "Camera repairs isolated bright or dark extrema. Compact targets bright points and small clusters using unchanged ring neighborhoods. Real tiny highlights can also be affected. Both operate before color conversion."
         }
         "Speckle threshold" => {
-            "Multiplies the camera-derived detection threshold. Lower values remove more points and can remove fine scene detail. 1 preserves the Reference detection threshold."
+            "Multiplies the camera-derived detection threshold. Lower values remove more points and can remove fine scene detail. 1 keeps it unchanged."
         }
         "Speckle size" => {
             "Maximum neighborhood diameter in native sensor pixels. 3 checks isolated points. 5 and 7 also check wider rings for compact clusters. Wider settings can affect tiny real features."
@@ -266,19 +266,19 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Reduces colored speckles and blotches, especially in shadows. For Merrill, higher positions remove more colored grain independently of texture contrast. Start at 2. The five settings run from 0 to 4. At 0 the added chromatic cleanup is off, while shared sensor corrections remain active. Quattro retains its camera presets. Compare smooth areas and fine color texture: cleanup can also remove real color detail."
         }
         "Merrill noise method" => {
-            "Reference uses the standard noise cleanup. Multiscale filters the three sensor layers together at several sizes to reduce colored blotches. Rows uses shield measurements for row correction. Rows + Columns includes broader row correction and column correction, which can change shadow tint. Compare shadow color, fine detail, and remaining grain. Both color and monochrome can use either method. Switching Noise off preserves the selected method."
+            "Camera uses the camera family's own noise cleanup. Multiscale filters the three sensor layers together at several sizes to reduce colored blotches. Rows uses shield measurements for row correction. Rows + Columns includes broader row correction and column correction, which can change shadow tint. Compare shadow color, fine detail, and remaining grain. Both color and monochrome can use either method. Switching Noise off preserves the selected method."
         }
         "Luma noise" => {
             "Reduces grain rather than colored blotches. For Merrill, higher positions use more cleaned brightness evidence without adding contrast gain. Fine and Coarse detail set texture restoration separately. Start at 2. At 0 the added brightness cleanup is off, while shared sensor corrections remain active. Quattro retains its camera presets. Compare smooth areas with hair, leaves, or fabric: smoother results can lose fine texture."
         }
         "Banding noise" => {
-            "Sets Reference banding's Column strength. Correct row offsets enables a separate automatic correction along the other sensor axis. Snaps to five presets: 2 is the starting point, and 0 still applies correction. Higher positions use a wider, stronger estimate, which can affect fine texture. Camera rotation can make these stripes appear horizontal."
+            "Sets Camera banding's Column strength. Correct row offsets enables a separate automatic correction along the other sensor axis. Snaps to five presets: 2 is the starting point, and 0 still applies correction. Higher positions use a wider, stronger estimate, which can affect fine texture. A rotated photograph can show these stripes horizontally."
         }
         "Banding enabled" => {
-            "Turns the selected banding cleanup on or off independently of the general noise method. Keep Noise enabled to apply it. Switching banding off preserves its method, sizes, strengths, and Reference row choice."
+            "Turns the selected banding cleanup on or off independently of the general noise method. Keep Noise enabled to apply it. Switching banding off preserves its method, sizes, strengths, and Camera row choice."
         }
         "Banding method" => {
-            "Reference offers Column strength and a separate Correct row offsets switch. Directional offers horizontal and vertical cleanup at Fine and Coarse widths. Both choices reduce aligned stripe patterns. Switching methods preserves both sets of controls."
+            "Camera offers Column strength and a separate Correct row offsets switch. Directional offers horizontal and vertical cleanup at Fine and Coarse widths. Both choices reduce aligned stripe patterns. Switching methods preserves both sets of controls."
         }
         "Band strength" => {
             "Scales the estimated brightness and color stripes in this width range. It targets aligned bands without increasing general Luma cleanup. Zero turns off this range's added correction. Start gently and compare real edges, colored detail, and remaining bands."
@@ -604,7 +604,7 @@ pub fn inspection(name: &str) -> Option<&'static str> {
             "A diagnostic view of fine brightness variation used by the detail processing. Middle gray means no variation. Lighter and darker marks show bright and dark detail. It can contain grain as well as real texture, and is not the finished photo or an exact preview of the Detail slider."
         }
         "finish.base" => {
-            "The camera's base photographic image before shared finishing edits. Reference sharpening is included only when that method is selected."
+            "The camera's base photographic image before shared finishing edits. Camera sharpening is included only when that method is selected."
         }
         "linear.sharpen" => {
             "Linear RGB after Universal sharpening and before the camera tone response. Compare with Input to see the sharpening change. This adjustment is baked into DNG samples."
