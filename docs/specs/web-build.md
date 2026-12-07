@@ -7,7 +7,7 @@ implementation: incomplete
 
 # Web build
 
-The browser build runs the desktop interface and the shared engine in a browser tab, so a photograph can be opened and processed without installing the app. It is a supported build and test target beside the native builds. It is not yet a published product: hosting, release and a public address are not decided.
+The browser build runs the desktop interface and the shared engine in a browser tab, so a photograph can be opened and processed without installing the app. It is a supported build and test target beside the native builds. It is published at `foveonic.app/try/`, built from the latest published release, and at `foveonic.app/canary/`, built from `main`, as [the build](#build) describes.
 
 ## Browsers
 
