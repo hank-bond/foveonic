@@ -43,6 +43,7 @@ kind: reference
 - A test coordinator runs the change gate and release checks on the macOS, Windows and Linux test machines at once and merges their results. It also compares two builds' latency and memory on one machine.
 - The change gate covers every native smoke and scenario job, a browser lint and the browser check. The display check covers monitor profiles on Windows and X11 and Windows Advanced Color hand-over on a virtual monitor.
 - The AppImage is started in a bare Ubuntu 22.04 container in CI, as the AppImage catalog tests it.
+- `--display NAME`, or `FOVEONIC_DISPLAY`, opens the window in borderless fullscreen on the named monitor, so test runs use the test monitor. A launch exits with status 3 when no monitor has that name.
 
 ## 0.10.0
 
