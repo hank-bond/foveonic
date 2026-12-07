@@ -16,7 +16,7 @@ kind: reference
   - Windows: The app converts to each monitor's color profile, as assigned in Windows color management. With Advanced Color on, through Auto Color Management or HDR, Windows converts instead, and under HDR photographs sit at your SDR content brightness.
   - Linux: On X11 the app converts to the profile the desktop sets for the first screen. On Wayland, KDE Plasma 6.3.2 and later convert colors to the screen's profile themselves, so the app leaves conversion to them. Desktops that do not, such as GNOME, show the notice below. Colors outside sRGB are still clipped on Linux.
   - A new Display profile setting chooses an ICC profile file to convert to when the system does not convert colors itself.
-  - Where the app cannot tell which profile your screen has, as on a Wayland desktop without color management, the Settings button is tinted and Settings explains how to choose a profile. Got it, or choosing a profile, dismisses the notice for good. A screen without an assigned profile shows sRGB, as in other color-managed apps, and Settings says so.
+  - Where the app cannot tell which profile your screen has, as on a Wayland desktop that does not convert colors itself, such as GNOME, the Settings button is tinted and Settings explains how to choose a profile. Got it, or choosing a profile, dismisses the notice for good. A screen without an assigned profile shows sRGB, as in other color-managed apps, and Settings says so.
 - Settings has a Help group that chooses when help popovers appear: on hover, as before, or only while holding ⌘ (Ctrl on Windows and Linux).
 
 ### Behavior changes

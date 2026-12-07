@@ -18,8 +18,6 @@ use wayland_protocols::wp::color_management::v1::client::{
 
 /// The global of the staging protocol color-management-v1.
 const COLOR_MANAGER: &str = "wp_color_manager_v1";
-/// Version 1 has every request the query sends.
-const COLOR_MANAGER_VERSION: u32 = 1;
 /// sRGB's red, green and blue primaries and D65 white, as CIE xy times a
 /// million in the order of the protocol's `primaries` event.
 const SRGB_PRIMARIES: [i32; 8] = [
@@ -39,8 +37,8 @@ const PROFILE_UNKNOWN: &str =
 ///
 /// # Safety
 /// `display` and `surface` must be the live `wl_display` and `wl_surface` of
-/// this process's window, and the surface must stay alive while the query is
-/// in use.
+/// this process's window, and both must stay alive until the query is
+/// dropped.
 pub unsafe fn host_query(display: NonNull<c_void>, surface: NonNull<c_void>) -> HostQuery {
     // SAFETY: the caller guarantees both pointers.
     match unsafe { Feedback::new(display, surface) } {
@@ -87,11 +85,16 @@ impl Feedback {
         let registry = connection.display().get_registry(&handle, ());
         let mut events = Events::default();
         queue.roundtrip(&mut events)?;
-        let Some(name) = events.color_manager else {
+        let Some((name, version)) = events.color_manager else {
             return Ok(None);
         };
-        let manager: WpColorManagerV1 = registry.bind(name, COLOR_MANAGER_VERSION, &handle, ());
+        // A preferred description that needs a later version than the one
+        // bound fails, so bind the latest both sides know.
+        let version = version.min(WpColorManagerV1::interface().version);
+        let manager: WpColorManagerV1 = registry.bind(name, version, &handle, ());
         let feedback = manager.get_surface_feedback(&surface, &handle, ());
+        // The feedback outlives the manager.
+        manager.destroy();
         Ok(Some(Self { queue, feedback }))
     }
 
@@ -143,7 +146,8 @@ impl Preferred {
 
 #[derive(Default)]
 struct Events {
-    color_manager: Option<u32>,
+    /// The global's name and version.
+    color_manager: Option<(u32, u32)>,
     ready: Option<Result<(), String>>,
     preferred: Preferred,
 }
@@ -161,11 +165,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         if let wl_registry::Event::Global {
-            name, interface, ..
+            name,
+            interface,
+            version,
         } = event
         {
             if interface == COLOR_MANAGER {
-                events.color_manager = Some(name);
+                events.color_manager = Some((name, version));
             }
         }
     }
