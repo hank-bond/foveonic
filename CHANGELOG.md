@@ -7,9 +7,14 @@ kind: reference
 
 ## 0.11.0
 
+### Bug fixes
+
+- Linux: The AppImage starts on desktops without the X11 keyboard library `libxkbcommon-x11`, which it now includes.
+
 ### Behavior changes
 
 - Reference methods are now called Camera, because they follow each camera family's own processing. Saved edits and presets are unaffected.
+- Linux: The AppImage is now named `Foveonic-0.11.0-x86_64.AppImage`, the form the AppImage catalog expects.
 
 ## 0.10.0
 
