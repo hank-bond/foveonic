@@ -224,11 +224,9 @@ def command(job, args, out):
         env['FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES'] = str(budget)
         if job.get('flag'):
             env['FOVEONIC_GUI_SMOKE_' + job['flag']] = '1'
-        # A job may hide variables, as the X11 job hides the Wayland session so the window opens
-        # through Xwayland, and set them, as the virtual-monitor job names its monitor.
+        # An X11 job hides the Wayland session, so the window opens through Xwayland.
         for name in job.get('unset_environment', ()):
             env.pop(name, None)
-        env.update(job.get('environment', {}))
         if not args.foreground:
             env['FOVEONIC_GUI_SCENARIO_BACKGROUND'] = '1'
         (out / 'launch.json').write_text(json.dumps({

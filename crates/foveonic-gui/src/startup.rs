@@ -53,6 +53,18 @@ impl Window {
             resizing_from: None,
         }
     }
+    /// A window that opens on a requested monitor fills it instead of being
+    /// centered on the active one.
+    #[cfg(not(browser))]
+    fn open_on_requested(&mut self, frame: &eframe::Frame) {
+        if self.positioned || crate::host::monitor::requested().is_none() {
+            return;
+        }
+        self.positioned = true;
+        if let Err(error) = crate::host::monitor::open_on_requested(frame) {
+            refuse(&error);
+        }
+    }
     fn place(&mut self, context: &egui::Context) {
         if std::mem::replace(&mut self.positioned, true) {
             return;
@@ -101,6 +113,10 @@ impl Window {
         commands
     }
     fn restore(&mut self, context: &egui::Context) {
+        // A window on a requested monitor keeps filling it.
+        if crate::host::monitor::requested().is_some() {
+            return;
+        }
         self.resizing_from =
             context.input(|input| input.viewport().inner_rect.map(|rect| rect.size()));
         if self.workspace.position.is_none() {
@@ -219,6 +235,20 @@ fn work_area(pixels_per_point: f32, window: egui::Rect) -> Option<egui::Rect> {
 fn work_area(_pixels_per_point: f32, _window: egui::Rect) -> Option<egui::Rect> {
     None
 }
+
+/// Ends a launch that cannot open on the monitor it names, rather than run
+/// on another, such as a test on a monitor that a person is watching.
+#[cfg(not(browser))]
+fn refuse(error: &str) -> ! {
+    let message = format!("Opening on the requested monitor: {error}");
+    crate::support::startup_failure(&message);
+    eprintln!("{message}");
+    std::process::exit(MONITOR_REFUSED);
+}
+
+/// The exit status of a launch that [`refuse`] ends.
+#[cfg(not(browser))]
+const MONITOR_REFUSED: i32 = 3;
 
 /// The native hook receives the already restored and monitor-clamped workspace.
 #[cfg(not(browser))]
@@ -697,12 +727,18 @@ impl eframe::App for Startup {
         }
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.app.is_none() || self.window.resizing_from.is_some() {
+        // A window on a requested monitor is not the person's workspace.
+        if self.app.is_none()
+            || self.window.resizing_from.is_some()
+            || crate::host::monitor::requested().is_some()
+        {
             self.window.preserve(storage);
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let context = &ui.ctx().clone();
+        #[cfg(not(browser))]
+        self.window.open_on_requested(frame);
         self.window.place(context);
         let profile = self
             .app
@@ -727,6 +763,21 @@ impl eframe::App for Startup {
                 );
                 self.observations.flush();
                 self.observations.mark_ready();
+                #[cfg(not(browser))]
+                if let Err(error) = crate::host::monitor::on_requested(frame) {
+                    refuse(&error);
+                }
+                #[cfg(not(browser))]
+                {
+                    let mut fields = crate::host::monitor::current(frame);
+                    fields["requested"] = crate::host::monitor::requested().into();
+                    foveonic::support::event(
+                        foveonic::support::Level::Info,
+                        "startup.monitor",
+                        "The window is ready on its monitor",
+                        fields,
+                    );
+                }
                 if app.diagnostics.active() {
                     app.diagnostics.set_start_state(app.diagnostic_state());
                 }

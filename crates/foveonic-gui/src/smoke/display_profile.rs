@@ -169,7 +169,7 @@ impl HostChanges {
                 if self.recover() {
                     self.refocus = Refocus::Leaving;
                 }
-                self.test_monitor = super::test_monitor::TestMonitor::place(window);
+                self.test_monitor = super::test_monitor::TestMonitor::find();
             }
             "monitor-profile" => self.monitor_profile = assign(window),
             "monitor-profile-removed" => {
@@ -199,7 +199,7 @@ impl HostChanges {
             "host-recovered" => {
                 self.recover();
                 if self.abandoned.is_some_and(|abandoned| abandoned.hdr) {
-                    self.test_monitor = super::test_monitor::TestMonitor::place(window);
+                    self.test_monitor = super::test_monitor::TestMonitor::find();
                 }
             }
             _ => {
@@ -228,18 +228,9 @@ impl HostChanges {
         !self.recovered.is_empty()
     }
 
-    /// Each display step waits until the window is on the test monitor.
-    pub(super) fn placed(&self, window: &eframe::Frame) -> bool {
-        self.test_monitor
-            .as_ref()
-            .is_none_or(|monitor| monitor.holds(window))
-    }
-
-    /// Where the focus change is and whether the window is placed, for a
-    /// stalled step's report.
-    pub(super) fn state(&self, window: &eframe::Frame) -> serde_json::Value {
-        serde_json::json!({"refocus": format!("{:?}", self.refocus),
-            "placed": self.placed(window)})
+    /// Where the focus change is, for a stalled step's report.
+    pub(super) fn state(&self) -> serde_json::Value {
+        serde_json::json!({"refocus": format!("{:?}", self.refocus)})
     }
 
     /// Reports the focus change in the frame's input, one step per frame.
@@ -494,7 +485,7 @@ pub(super) fn check(
         .filter_map(|(left, change)| left.then_some(change))
         .collect();
         assert_eq!(host.recovered, left, "{step}: what was put back");
-        // The test monitor placed again keeps a record of its own.
+        // The test monitor found again keeps a record of its own.
         assert!(
             !super::monitor_profile::pending()
                 && super::test_monitor::pending() == host.test_monitor.is_some(),
@@ -508,6 +499,7 @@ pub(super) fn check(
         "baseline_unconverted": comparison.unconverted,
         "monitor_assignment": host.monitor_profile.as_ref().map(|_| super::monitor_profile::METHOD),
         "test_monitor": host.test_monitor.as_ref().map(|monitor| monitor.name()),
+        "window_monitor": crate::host::monitor::current(window),
         "recovered": host.recovered,
         "sdr_white": evaluation.sdr_white,
         "chroma_ratio": ratio,

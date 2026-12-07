@@ -21,18 +21,17 @@ TOOL = from_checkout(TOOLS, HOST_TOOL)
 def host(name, platform, **capabilities):
     return {'name': name, 'rex_address': f'ssh://user@{name}', 'platform': platform,
             'gpu': 'test GPU', 'capabilities': {'gpu': False, 'display': False, 'interactive_desktop': False,
-                                                'trusted_timing': False, 'virtual_display': False, **capabilities},
-            'command_prefix': [], 'files': {}, 'setup': [], 'teardown': [], 'trace_processor': '', 'gui_prefix': []}
+                                                'trusted_timing': False, **capabilities},
+            'command_prefix': [], 'files': {}, 'setup': [], 'teardown': [], 'trace_processor': '', 'gui_prefix': [], 'display': ''}
 
 
 def registry(*rows):
-    return parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': list(rows)})
+    return parse_registry({'schema_version': 3, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': list(rows)})
 
 
 DESKTOP = {'gpu': True, 'display': True, 'interactive_desktop': True}
 REGISTRY = registry(host('mac', 'macos', gpu=True), host('win', 'windows'), host('linux', 'linux', gpu=True, display=True))
-DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP, virtual_display=True),
-                    host('linux', 'linux', **DESKTOP))
+DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP), host('linux', 'linux', **DESKTOP))
 
 
 def pairs(planned):
@@ -97,12 +96,9 @@ class PlanTests(unittest.TestCase):
         smoke = {entry['id'] for entry in entries if entry['driver'] == 'smoke' and 'platforms' not in entry}
         linux_only = {entry['id'] for entry in entries if entry.get('platforms') == ['linux']}
         self.assertEqual(linux_only, {'smoke-display-x11'})
-        windows_only = {entry['id'] for entry in entries if entry.get('platforms') == ['windows']}
-        self.assertEqual(windows_only, {'smoke-display-virtual'})
-        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke, *windows_only})
+        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke})
         mac = {job for name, job in assigned if name == 'mac'}
-        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate}
-                         - {'core_synthetic-none', *linux_only, *windows_only})
+        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none', *linux_only})
         self.assertLessEqual(linux_only, {job for name, job in assigned if name == 'linux'})
         self.assertIn('slider-matrix-change-gate', mac)
         self.assertIn('browser-lint', mac)
@@ -147,8 +143,6 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(JOBS['smoke-workspace'].platforms, frozenset({'macos', 'windows', 'linux'}))
         self.assertEqual(JOBS['scenario-initial'].platforms, frozenset({'macos', 'linux'}))
         self.assertEqual(JOBS['smoke-workspace'].needs, frozenset({'gpu', 'display', 'interactive_desktop'}))
-        self.assertEqual(JOBS['smoke-display-virtual'].needs, frozenset({*DESKTOP, 'virtual_display'}))
-        self.assertEqual(JOBS['smoke-display-virtual'].platforms, frozenset({'windows'}))
         self.assertEqual(JOBS['core_synthetic-none-macos'].platforms, frozenset({'macos'}))
         self.assertEqual(JOBS['core_synthetic-none'].needs, frozenset({'gpu'}))
         self.assertEqual(JOBS['encoding_options'].needs, frozenset())
@@ -176,6 +170,11 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(argv[4:], ('acceptance', 'slider-matrix', 'slider-matrix-change-gate', '--change-gate',
                                     '--trace-processor', 'tools/tp'))
         self.assertNotIn('--change-gate', JOBS['slider-matrix'].steps(mac)[0].argv)
+        # A host's display reaches the app it starts; without one the app chooses.
+        self.assertEqual(JOBS['slider-matrix'].steps(mac)[0].environment, {})
+        linux = registry({**host('linux', 'linux', **DESKTOP), 'display': 'HDMI-A-5'}).host('linux')
+        self.assertEqual(JOBS['smoke-display'].steps(linux)[0].environment, {'FOVEONIC_DISPLAY': 'HDMI-A-5'})
+        self.assertEqual(compare_job('b' * 40, []).steps(linux)[1].environment, {'FOVEONIC_DISPLAY': 'HDMI-A-5'})
         self.assertEqual(JOBS['slider-matrix-change-gate'].evidence,
                          ('acceptance/slider-matrix-change-gate/acceptance.json',))
 
@@ -225,7 +224,7 @@ class RegistryTests(unittest.TestCase):
         row = host('mac', 'macos')
         for change, message in (({'platfrom': 'macos'}, 'needs exactly'), ({'platform': 'beos'}, 'platform'),
                                 ({'capabilities': {'gpu': True}}, 'capabilities'),
-                                ({'setup': [[]]}, 'setup'), ({'gui_prefix': ['']}, 'gui_prefix'),
+                                ({'setup': [[]]}, 'setup'), ({'gui_prefix': ['']}, 'gui_prefix'), ({'display': 1}, 'display'),
                                 ({'teardown': ['x']}, 'teardown'), ({'command_prefix': 'run'}, 'command_prefix'),
                                 ({'files': {'run.sh': 'no/such/file'}}, 'no file'),
                                 ({'files': {'../run.sh': __file__}}, 'simple file names')):
@@ -237,7 +236,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_host_files_resolve_against_the_registry_folder(self):
         row = {**host('mac', 'macos'), 'files': {'run.sh': Path(__file__).name}}
-        mac = parse_registry({'schema_version': 2, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': [row]},
+        mac = parse_registry({'schema_version': 3, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': [row]},
                              Path(__file__).parent).host('mac')
         self.assertEqual(mac.files, (('run.sh', Path(__file__).resolve()),))
 

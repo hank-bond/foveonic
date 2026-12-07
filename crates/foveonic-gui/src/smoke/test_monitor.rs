@@ -1,16 +1,7 @@
-//! Moves the display check's window to the test monitor that the job names, such as a virtual monitor, switches that monitor's Advanced Color modes as a person would in Display settings and captures what Windows presents there, switching the modes off again afterwards, also after a run that was killed.
+//! Takes the monitor that the launch opened the window on, such as a virtual test monitor, as the display check's test monitor, switches its Advanced Color modes as a person would in Display settings and captures what Windows presents there, switching the modes off again afterwards, also after a run that was killed.
 
 use eframe::egui;
 use std::path::PathBuf;
-
-/// The monitor, by the name the system's display settings show, that the
-/// display check runs on. On Windows the check moves its window there and
-/// switches the monitor's modes. Elsewhere the host places the window.
-const MONITOR_VARIABLE: &str = "FOVEONIC_GUI_SMOKE_MONITOR";
-
-fn named() -> Option<String> {
-    std::env::var(MONITOR_VARIABLE).ok()
-}
 
 /// Names the monitor whose modes a check switched, from before the first
 /// switch until they are off again, so the next run switches off what a
@@ -27,30 +18,29 @@ pub(super) struct TestMonitor {
 }
 
 impl TestMonitor {
-    /// Moves the window onto the named monitor. `None` when the job names no
-    /// monitor, or the host places the window itself.
-    pub(super) fn place(window: &eframe::Frame) -> Option<Self> {
-        let name = named().filter(|_| cfg!(windows))?;
-        let placed = (|| {
-            let host = host::Monitor::find(&name)?;
+    /// The monitor the launch opened the window on. A monitor named at
+    /// launch is a test monitor, which the check may switch. `None` when the
+    /// launch named none, or outside Windows.
+    pub(super) fn find() -> Option<Self> {
+        let name = crate::host::monitor::requested().filter(|_| cfg!(windows))?;
+        let found = (|| {
+            let host = host::Monitor::find(name)?;
             // A mode on here is not the check's, which `recover` has put back.
             if host.modes_on()? {
                 return Err("a mode is on; switch it off in Display settings".to_string());
             }
             super::display_profile::write_file(&record_path(), name.as_bytes())?;
-            host.move_window(window)?;
             Ok(host)
         })();
-        let host = placed.unwrap_or_else(|error| panic!("placing the window on {name:?}: {error}"));
-        Some(Self { name, host })
+        let host = found.unwrap_or_else(|error| panic!("test monitor {name:?}: {error}"));
+        Some(Self {
+            name: name.to_string(),
+            host,
+        })
     }
 
     pub(super) fn name(&self) -> &str {
         &self.name
-    }
-
-    pub(super) fn holds(&self, window: &eframe::Frame) -> bool {
-        self.host.holds(window)
     }
 
     /// Switches the mode that `step` names, if any.
@@ -105,7 +95,7 @@ pub(super) fn pending() -> bool {
 
 #[cfg(windows)]
 mod host {
-    use crate::display::win32::{self, header, wide};
+    use crate::display::win32::{self, header};
     use eframe::egui;
     use windows::{
         core::Interface,
@@ -118,9 +108,7 @@ mod host {
                 Dxgi::{Common::*, *},
                 Gdi::*,
             },
-            UI::WindowsAndMessaging::{
-                GetClientRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            },
+            UI::WindowsAndMessaging::GetClientRect,
         },
     };
 
@@ -128,8 +116,6 @@ mod host {
     const MODES: [Mode; 2] = [Mode::Hdr, Mode::Wcg];
     /// How long one wait for a desktop frame may take.
     const FRAME_TIMEOUT_MS: u32 = 1000;
-    /// How far inside the monitor's corner `move_window` puts the window's.
-    const WINDOW_INSET_PIXELS: i32 = 40;
     /// `DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE` and `_SET_WCG_STATE`, from
     /// the Windows 11 24H2 SDK.
     const SET_HDR_STATE: i32 = 16;
@@ -173,7 +159,7 @@ mod host {
 
     impl Monitor {
         pub fn find(name: &str) -> Result<Self, String> {
-            let monitor = monitor_named(name).map_err(|error| {
+            let monitor = win32::monitor_named(name).map_err(|error| {
                 format!("{error}; scripts/setup_tests.py --virtual-display installs one")
             })?;
             Ok(Self { monitor })
@@ -185,35 +171,6 @@ mod host {
             Ok(MODES
                 .iter()
                 .any(|mode| info.flags & mode.user_enabled_flag() != 0))
-        }
-
-        /// Moves the window's corner just inside the monitor's top-left corner.
-        pub fn move_window(&self, window: &eframe::Frame) -> Result<(), String> {
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: `info` declares its size.
-            if !unsafe { GetMonitorInfoW(HMONITOR(self.monitor as *mut _), &mut info) }.as_bool() {
-                return Err("the monitor has no desktop area".into());
-            }
-            // SAFETY: the handle is this process's live top-level window.
-            unsafe {
-                SetWindowPos(
-                    window_handle(window)?,
-                    None,
-                    info.rcMonitor.left + WINDOW_INSET_PIXELS,
-                    info.rcMonitor.top + WINDOW_INSET_PIXELS,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            }
-            .map_err(error)
-        }
-
-        pub fn holds(&self, window: &eframe::Frame) -> bool {
-            crate::display::window_monitor(window).is_ok_and(|monitor| monitor == self.monitor)
         }
 
         /// Switches `mode` as Display settings does. Windows refuses while
@@ -388,47 +345,6 @@ mod host {
             _ => Err("Win32 window required".into()),
         }
     }
-
-    /// The monitor that Display settings names `name`, such as a virtual
-    /// test monitor.
-    fn monitor_named(name: &str) -> Result<isize, String> {
-        let (paths, modes) = win32::active_paths().ok_or("QueryDisplayConfig failed")?;
-        let path = paths
-            .iter()
-            .find(|path| {
-                let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-                target.header = header(
-                    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0,
-                    size_of_val(&target),
-                    path.targetInfo.adapterId,
-                    path.targetInfo.id,
-                );
-                // SAFETY: the packet's header names its own type and size.
-                let found = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) };
-                found == 0 && wide(&target.monitorFriendlyDeviceName) == name
-            })
-            .ok_or_else(|| format!("no active monitor is named {name:?}"))?;
-        // SAFETY: an active path's source names its source mode.
-        let mode = modes
-            .get(unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize)
-            .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
-            .ok_or("the monitor has no source mode")?;
-        // SAFETY: a source mode's union holds the source mode.
-        let origin = unsafe { mode.Anonymous.sourceMode.position };
-        // SAFETY: MonitorFromPoint accepts any point.
-        let monitor = unsafe {
-            MonitorFromPoint(
-                POINT {
-                    x: origin.x,
-                    y: origin.y,
-                },
-                MONITOR_DEFAULTTONULL,
-            )
-        };
-        (!monitor.is_invalid())
-            .then_some(monitor.0 as isize)
-            .ok_or_else(|| format!("{name:?} has no desktop area"))
-    }
 }
 
 #[cfg(not(windows))]
@@ -450,14 +366,6 @@ mod host {
 
         pub fn modes_on(&self) -> Result<bool, String> {
             Ok(false)
-        }
-
-        pub fn move_window(&self, _: &eframe::Frame) -> Result<(), String> {
-            Ok(())
-        }
-
-        pub fn holds(&self, _: &eframe::Frame) -> bool {
-            false
         }
 
         pub fn set_mode(&self, _: Mode, _: bool) -> Result<(), String> {

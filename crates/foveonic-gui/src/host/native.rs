@@ -93,23 +93,34 @@ fn run() -> eframe::Result {
     let startup_began = web_time::Instant::now();
     timing::configure().map_err(eframe::Error::AppCreation)?;
     let mut path = None;
-    for arg in std::env::args().skip(1) {
+    let mut display = None;
+    let invalid = |message: String| {
+        eframe::Error::AppCreation(
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into(),
+        )
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" => {
-                println!("foveonic-gui [X3F_OR_FOLDER]");
+                println!("foveonic-gui [--display MONITOR] [X3F_OR_FOLDER]");
                 return Ok(());
+            }
+            "--display" => {
+                display = Some(
+                    args.next()
+                        .ok_or_else(|| invalid("--display needs a monitor name".into()))?,
+                );
             }
             _ => {
                 if path.is_some() || arg.starts_with('-') {
-                    let message = format!("Unexpected argument: {arg}");
-                    return Err(eframe::Error::AppCreation(
-                        std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into(),
-                    ));
+                    return Err(invalid(format!("Unexpected argument: {arg}")));
                 }
                 path = Some(PathBuf::from(arg));
             }
         }
     }
+    super::monitor::request(display);
     let startup_observations = startup::Observations::new(startup_began);
     let _watch = startup::watch(startup_observations.clone());
     foveonic::support::update_context(
@@ -177,7 +188,13 @@ fn run() -> eframe::Result {
             let workspace = workspace_viewport.clone();
             Box::new(move |viewport| {
                 *workspace.lock().unwrap() = Some(viewport.clone());
-                startup::compact_window(viewport)
+                // A window on a requested monitor fills it from its first
+                // frame, which the compact window's fixed size would prevent.
+                if super::monitor::requested().is_some() {
+                    viewport
+                } else {
+                    startup::compact_window(viewport)
+                }
             })
         }),
         renderer: eframe::Renderer::Wgpu,

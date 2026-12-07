@@ -5,7 +5,7 @@ use windows::{
     core::{BOOL, PCWSTR, PWSTR},
     Win32::{
         Devices::Display::*,
-        Foundation::{ERROR_FILE_NOT_FOUND, HWND, LUID},
+        Foundation::{ERROR_FILE_NOT_FOUND, HWND, LUID, POINT},
         Graphics::Gdi::*,
         UI::ColorSystem::*,
     },
@@ -152,6 +152,47 @@ fn source_device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
     // SAFETY: the packet's header names its own type and size.
     (unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } == 0)
         .then(|| wide(&name.viewGdiDeviceName))
+}
+
+/// The monitor that Display settings names `name`, such as a virtual test
+/// monitor.
+pub(crate) fn monitor_named(name: &str) -> Result<isize, String> {
+    let (paths, modes) = active_paths().ok_or("QueryDisplayConfig failed")?;
+    let path = paths
+        .iter()
+        .find(|path| {
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header = header(
+                DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0,
+                size_of_val(&target),
+                path.targetInfo.adapterId,
+                path.targetInfo.id,
+            );
+            // SAFETY: the packet's header names its own type and size.
+            let found = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) };
+            found == 0 && wide(&target.monitorFriendlyDeviceName) == name
+        })
+        .ok_or_else(|| format!("no active monitor is named {name:?}"))?;
+    // SAFETY: an active path's source names its source mode.
+    let mode = modes
+        .get(unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize)
+        .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        .ok_or("the monitor has no source mode")?;
+    // SAFETY: a source mode's union holds the source mode.
+    let origin = unsafe { mode.Anonymous.sourceMode.position };
+    // SAFETY: MonitorFromPoint accepts any point.
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: origin.x,
+                y: origin.y,
+            },
+            MONITOR_DEFAULTTONULL,
+        )
+    };
+    (!monitor.is_invalid())
+        .then_some(monitor.0 as isize)
+        .ok_or_else(|| format!("{name:?} has no desktop area"))
 }
 
 pub(crate) fn header(
