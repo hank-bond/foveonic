@@ -21,11 +21,12 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[choices.rs](./choices.rs)** Drives the shared white-balance menu and Tone bypass through egui input.
 - **[collection.rs](./collection.rs)** Exercises bounded editing in a large folder of explicit source aliases.
 - **[damaged.rs](./damaged.rs)** Checks recovery after the running app attempts to load an isolated truncated RAW.
-- **[display_profile.rs](./display_profile.rs)** Applies a wide-gamut Display profile in the display check and asserts that the window's colors shift only where the host does not convert.
+- **[display_profile.rs](./display_profile.rs)** Applies a wide-gamut profile in the display check, through the Display profile setting and then as the host's monitor profile, and asserts that the window's colors shift only where the host does not convert.
 - **[journey.rs](./journey.rs)** Tracks independent per-photo Exposure expectations for native journeys.
 - **[lifecycle.rs](./lifecycle.rs)** Exercises recipe persistence and import review in the running application.
 - **[loupe.rs](./loupe.rs)** Exercises held native-detail gestures, cancellation and the loupe on unedited viewport photos in the real app.
 - **[mod.rs](./mod.rs)** Captures opt-in native workspace checks and the recipe-driven README image using isolated real GPU frames.
+- **[monitor_profile.rs](./monitor_profile.rs)** Assigns the window's monitor a profile through the host, as a person would in the system's color settings, and puts the host's state back afterwards.
 - **[motion.rs](./motion.rs)** Drives a timed pointer path across native input frames without slowing the path when drawing stalls.
 - **[multi_edit.rs](./multi_edit.rs)** Exercises bounded multi-photo selection, edits and retained image delivery.
 - **[person_input.rs](./person_input.rs)** Keeps a person's pointer and keyboard input out of a running check.

@@ -189,7 +189,8 @@ def acceptance_jobs(catalog):
             options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
             return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)))]
         report = f'acceptance/{job_id}/acceptance.json'
-        return Job(job_id, DRIVER_PLATFORMS[entry['driver']], NATIVE_NEEDS, steps, stages=('app-build', 'inputs'),
+        platforms = DRIVER_PLATFORMS[entry['driver']] & frozenset(entry.get('platforms', ALL_PLATFORMS))
+        return Job(job_id, platforms, NATIVE_NEEDS, steps, stages=('app-build', 'inputs'),
                    evidence=(report,), verdict=report, **fields)
 
     for entry in catalog['jobs']:

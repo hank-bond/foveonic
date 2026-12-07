@@ -18,6 +18,8 @@ from process_memory import wait_guarded
 
 HERE = Path(__file__).resolve().parent
 CATALOG = HERE / 'acceptance_cases.json'
+# The catalog's platform names, as the coordinator's host registry spells them.
+PLATFORM = {'darwin': 'macos', 'win32': 'windows'}.get(sys.platform, sys.platform)
 
 
 # The renderer's warning when a frame names a texture that no longer exists.
@@ -141,6 +143,9 @@ def select(catalog, domains, jobs, full, change_gate=False):
     if set(domains) - known_domains or set(jobs) - known_jobs:
         raise ValueError('unknown domain or job selector')
     latency = set(build_comparisons(catalog))
+    # A job named with --job runs, or is refused, where asked. Broader selections leave out the
+    # jobs for other platforms.
+    here = lambda job: job['id'] in jobs or PLATFORM in job.get('platforms', [PLATFORM])
     if change_gate:
         # A gate job may narrow its release selection, such as a few slider cases.
         gate = catalog['change_gate']['jobs']
@@ -150,14 +155,15 @@ def select(catalog, domains, jobs, full, change_gate=False):
             raise ValueError('--job with --change-gate must name change-gate jobs')
         chosen = set(jobs) or set(gate)
         paths = [p for p in catalog['paths'] if set(p['jobs']) & chosen]
-        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen], paths
+        return [{**j, **gate[j['id']]} for j in catalog['jobs'] if j['id'] in chosen and here(j)], paths
     domain_jobs = {job for path in catalog['paths'] if path['domain'] in domains for job in path['jobs']}
     if (domain_jobs | set(jobs)) & latency:
         raise ValueError('latency jobs compare two builds: run them with perf_compare.py')
     # A full run leaves out the latency jobs, and the paths that only they cover.
     paths = [p for p in catalog['paths'] if (full and not (p['jobs'] and set(p['jobs']) <= latency))
              or p['domain'] in domains or set(p['jobs']) & set(jobs)]
-    selected = [j for j in catalog['jobs'] if (full and j['id'] not in latency) or j['id'] in domain_jobs or j['id'] in jobs]
+    selected = [j for j in catalog['jobs'] if ((full and j['id'] not in latency) or j['id'] in domain_jobs
+                                               or j['id'] in jobs) and here(j)]
     return selected, paths
 
 
@@ -190,6 +196,8 @@ def command(job, args, out):
         raise ValueError('scenario integration is pending')
     if driver == 'smoke':
         require('binary')
+        if PLATFORM not in job.get('platforms', [PLATFORM]):
+            raise ValueError('runs on %s only' % ', '.join(job['platforms']))
         if len(args.source) < job['minimum']:
             raise ValueError('requires at least %d --source inputs' % job['minimum'])
         sources = [Path(s).resolve(strict=True) for s in args.source[:job['minimum']]]
@@ -216,6 +224,9 @@ def command(job, args, out):
         env['FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES'] = str(budget)
         if job.get('flag'):
             env['FOVEONIC_GUI_SMOKE_' + job['flag']] = '1'
+        # An X11 job hides the Wayland session, so the window opens through Xwayland.
+        for name in job.get('unset_environment', ()):
+            env.pop(name, None)
         if not args.foreground:
             env['FOVEONIC_GUI_SCENARIO_BACKGROUND'] = '1'
         (out / 'launch.json').write_text(json.dumps({

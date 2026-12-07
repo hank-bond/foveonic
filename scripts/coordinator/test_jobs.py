@@ -31,7 +31,7 @@ def registry(*rows):
 
 DESKTOP = {'gpu': True, 'display': True, 'interactive_desktop': True}
 REGISTRY = registry(host('mac', 'macos', gpu=True), host('win', 'windows'), host('linux', 'linux', gpu=True, display=True))
-DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP))
+DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP), host('linux', 'linux', **DESKTOP))
 
 
 def pairs(planned):
@@ -87,15 +87,19 @@ class PlanTests(unittest.TestCase):
     def test_the_change_gate_places_each_of_its_jobs_on_every_host_that_can_run_it(self):
         planned = plan(DESKTOPS, [CHANGE_GATE], JOBS)
         assigned = pairs(planned)
-        # Both hosts can run the shardable gate group, so it is split between them.
-        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win'))])
+        # Every host can run the shardable gate group, so it is split between them.
+        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win', 'linux'))])
         windows = {job for name, job in assigned if name == 'win'}
         # Every smoke job belongs to the gate, and smoke jobs are the only acceptance jobs Windows runs.
-        smoke = {entry['id'] for entry in json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())['jobs']
-                 if entry['driver'] == 'smoke'}
+        # A smoke job that names its platforms runs only there.
+        entries = json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())['jobs']
+        smoke = {entry['id'] for entry in entries if entry['driver'] == 'smoke' and 'platforms' not in entry}
+        linux_only = {entry['id'] for entry in entries if entry.get('platforms') == ['linux']}
+        self.assertEqual(linux_only, {'smoke-display-x11'})
         self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke})
         mac = {job for name, job in assigned if name == 'mac'}
-        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none'})
+        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none', *linux_only})
+        self.assertLessEqual(linux_only, {job for name, job in assigned if name == 'linux'})
         self.assertIn('slider-matrix-change-gate', mac)
         self.assertIn('browser-lint', mac)
         self.assertIn('web-check', mac)

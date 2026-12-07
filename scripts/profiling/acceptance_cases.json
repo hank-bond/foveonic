@@ -216,7 +216,18 @@
       "flag": "DISPLAY",
       "terminal": "finder-settings",
       "minimum": 1,
-      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; applies an Adobe RGB Display profile and asserts the screenshot loses saturation only where the host does not convert; captures the settings window at its top and scrolled to the Finder previews group."
+      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; applies an Adobe RGB profile through the Display profile setting and then as the monitor's profile through the host (Windows per-user WCS default, X11 root `_ICC_PROFILE`), with a focus change in between, and asserts the screenshot loses saturation only where the host does not convert; captures the settings window at its top and scrolled to the Finder previews group."
+    },
+    {
+      "id": "smoke-display-x11",
+      "domain": "inspect",
+      "driver": "smoke",
+      "flag": "DISPLAY",
+      "terminal": "finder-settings",
+      "minimum": 1,
+      "platforms": ["linux"],
+      "unset_environment": ["WAYLAND_DISPLAY"],
+      "evidence": "The display check in an X11 window (Xwayland in a Wayland session): asserts that the root window's `_ICC_PROFILE` becomes the destination profile and converts the screenshot."
     },
     {
       "id": "smoke-comparison",
@@ -672,12 +683,14 @@
         "smoke-inspection",
         "smoke-scopes",
         "smoke-display",
+        "smoke-display-x11",
         "smoke-comparison"
       ],
       "checks": [
         "Captures difference and input/output comparison layers after readiness checks.",
         "Asserts scope identity, revision, region and settled progress.",
-        "Asserts display-gamut changes retain image revision and settle; writes gamut reports; asserts a Display profile shifts saturation only where the host does not convert.",
+        "Asserts display-gamut changes retain image revision and settle; writes gamut reports; asserts a Display profile, and a monitor profile assigned through the host, shift saturation only where the host does not convert.",
+        "Asserts that an X11 root-window profile converts an X11 window.",
         "Asserts selection changes to the second photograph."
       ]
     },
@@ -871,6 +884,7 @@
       "smoke-scopes": {},
       "smoke-inspection": {},
       "smoke-display": {},
+      "smoke-display-x11": {},
       "smoke-comparison": {},
       "smoke-import": {},
       "smoke-status": {},

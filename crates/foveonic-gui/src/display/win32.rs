@@ -23,7 +23,7 @@ const ADVANCED_COLOR_ENABLED: u32 = 1 << 1;
 /// `SDRWhiteLevel` units per scRGB 1.0, which is 80 nits.
 const SDR_WHITE_LEVEL_UNIT: f32 = 1000.;
 /// `CLASS_MONITOR` from icm.h, the FOURCC 'mntr'.
-const CLASS_MONITOR: u32 = u32::from_be_bytes(*b"mntr");
+pub const CLASS_MONITOR: u32 = u32::from_be_bytes(*b"mntr");
 /// Characters in the profile-name and path buffers, more than `MAX_PATH`.
 const NAME_CHARACTERS: usize = 1024;
 
@@ -45,15 +45,12 @@ pub fn monitor(window: isize) -> isize {
 }
 
 pub fn query(monitor: isize) -> HostAnswer {
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: `info` is a MONITORINFOEXW whose size field says so.
-    if !unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), (&raw mut info).cast()) }.as_bool() {
+    let Some(device) = gdi_device(monitor) else {
         return HostAnswer::failed("the window's monitor is unavailable");
-    }
+    };
     // Without the path the Advanced Color state is unknown. Converting then
     // could convert twice, so nothing is converted and the reason is shown.
-    let Some(path) = display_path(&info.szDevice) else {
+    let Some(path) = display_path(&device) else {
         return HostAnswer::failed("the monitor's Advanced Color state is unavailable");
     };
     match advanced_color_mode(&path) {
@@ -71,18 +68,45 @@ pub fn query(monitor: isize) -> HostAnswer {
             };
         }
     }
-    let profile = match wcs_default(&info.szDevice) {
+    let profile = match device_key(&device).and_then(|key| wcs_default(&key)) {
         Ok(profile) => Ok(profile),
         // WCS answers for each monitor in the scope the user chose. The legacy
         // GDI answer can name another monitor's profile, so it only stands in
         // when WCS cannot answer at all.
-        Err(_) => icm_profile(&info.szDevice),
+        Err(_) => icm_profile(&device),
     };
     HostAnswer {
         system_converts: false,
         sdr_white: 1.,
         profile: profile.and_then(|name| name.map(|name| read(&name)).transpose()),
     }
+}
+
+/// The monitor's GDI device name, such as `\\.\DISPLAY1`.
+fn gdi_device(monitor: isize) -> Option<[u16; 32]> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a MONITORINFOEXW whose size field says so.
+    unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), (&raw mut info).cast()) }
+        .as_bool()
+        .then_some(info.szDevice)
+}
+
+/// The NUL-terminated key that WCS names the monitor's profile associations by.
+pub fn monitor_key(monitor: isize) -> Result<[u16; 128], String> {
+    device_key(&gdi_device(monitor).ok_or("the window's monitor is unavailable")?)
+}
+
+fn device_key(device: &[u16; 32]) -> Result<[u16; 128], String> {
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `monitor` declares its size. The device name is NUL-terminated.
+    if !unsafe { EnumDisplayDevicesW(PCWSTR(device.as_ptr()), 0, &mut monitor, 0) }.as_bool() {
+        return Err("EnumDisplayDevicesW failed".into());
+    }
+    Ok(monitor.DeviceKey)
 }
 
 /// The display-configuration path whose source is the GDI device `device`.
@@ -198,46 +222,45 @@ fn sdr_white(path: &Path) -> f32 {
 
 /// The monitor's default WCS profile in the scope the user chose for it.
 /// `Ok(None)` when the monitor has no profile, which Windows treats as sRGB.
-fn wcs_default(device: &[u16; 32]) -> Result<Option<String>, String> {
-    let mut monitor = DISPLAY_DEVICEW {
-        cb: size_of::<DISPLAY_DEVICEW>() as u32,
-        ..Default::default()
+fn wcs_default(key: &[u16; 128]) -> Result<Option<String>, String> {
+    default_profile(key, uses_per_user_profiles(key)?)
+}
+
+/// Whether the person chose their own profiles for the monitor, rather than
+/// the system-wide ones.
+pub fn uses_per_user_profiles(key: &[u16; 128]) -> Result<bool, String> {
+    let mut per_user = BOOL(0);
+    // SAFETY: the key is NUL-terminated.
+    unsafe { WcsGetUsePerUserProfiles(PCWSTR(key.as_ptr()), CLASS_MONITOR, &mut per_user) }
+        .ok()
+        .map_err(|error| error.to_string())?;
+    Ok(per_user.as_bool())
+}
+
+/// The monitor's default profile in the user's or the system-wide scope.
+pub fn default_profile(key: &[u16; 128], per_user: bool) -> Result<Option<String>, String> {
+    let scope = if per_user {
+        WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER
+    } else {
+        WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE
     };
-    // SAFETY: `monitor` declares its size. The buffers are NUL-terminated.
-    unsafe {
-        if !EnumDisplayDevicesW(PCWSTR(device.as_ptr()), 0, &mut monitor, 0).as_bool() {
-            return Err("EnumDisplayDevicesW failed".into());
-        }
-        let key = PCWSTR(monitor.DeviceKey.as_ptr());
-        let mut per_user = BOOL(0);
-        if !WcsGetUsePerUserProfiles(key, CLASS_MONITOR, &mut per_user).as_bool() {
-            return Err(windows::core::Error::from_thread().to_string());
-        }
-        let scope = if per_user.as_bool() {
-            WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER
-        } else {
-            WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE
-        };
-        let mut buffer = [0u16; NAME_CHARACTERS];
-        if WcsGetDefaultColorProfile(
+    let mut buffer = [0u16; NAME_CHARACTERS];
+    // SAFETY: the key is NUL-terminated and the size is the buffer's in bytes.
+    let found = unsafe {
+        WcsGetDefaultColorProfile(
             scope,
-            key,
+            PCWSTR(key.as_ptr()),
             CPT_ICC,
             CPST_NONE,
             0,
             size_of_val(&buffer) as u32,
             PWSTR(buffer.as_mut_ptr()),
         )
-        .as_bool()
-        {
-            return Ok(Some(wide(&buffer)));
-        }
-        let error = windows::core::Error::from_thread();
-        if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
-            Ok(None)
-        } else {
-            Err(error.to_string())
-        }
+    };
+    match found.ok() {
+        Ok(()) => Ok(Some(wide(&buffer))),
+        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -267,19 +290,22 @@ fn read(name: &str) -> Result<(String, Vec<u8>), String> {
     let path = if std::path::Path::new(name).is_absolute() {
         std::path::PathBuf::from(name)
     } else {
-        let mut buffer = [0u16; NAME_CHARACTERS];
-        let mut size = size_of_val(&buffer) as u32;
-        // SAFETY: `size` is the buffer's size in bytes.
-        if !unsafe {
-            GetColorDirectoryW(PCWSTR::null(), Some(PWSTR(buffer.as_mut_ptr())), &mut size)
-        }
-        .as_bool()
-        {
-            return Err("GetColorDirectoryW failed".into());
-        }
-        std::path::Path::new(&wide(&buffer)).join(name)
+        color_directory()?.join(name)
     };
     super::monitor::read(&path).map(|bytes| (path.display().to_string(), bytes))
+}
+
+/// The folder that holds installed profiles, which WCS names by file name.
+pub fn color_directory() -> Result<std::path::PathBuf, String> {
+    let mut buffer = [0u16; NAME_CHARACTERS];
+    let mut size = size_of_val(&buffer) as u32;
+    // SAFETY: `size` is the buffer's size in bytes.
+    if !unsafe { GetColorDirectoryW(PCWSTR::null(), Some(PWSTR(buffer.as_mut_ptr())), &mut size) }
+        .as_bool()
+    {
+        return Err("GetColorDirectoryW failed".into());
+    }
+    Ok(wide(&buffer).into())
 }
 
 fn wide(text: &[u16]) -> String {

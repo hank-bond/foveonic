@@ -70,8 +70,8 @@ After cleanup, six focused GPU tests passed, covering photographic mapping, nati
 
 - [x] Add the `presentation_probe` example, which reports the host's presentation options and shows test patches.
 - [x] Run it on Windows (`gaming-box-win`) with Auto Color Management off. Attempt to turn it on.
-- [ ] Run it on Linux Wayland (`media-box`, Plasma 6.6.6, NVIDIA 595.71.05) with `WAYLAND_DEBUG=client`, with and without `FOVEONIC_PROBE_SURFACE=scrgb`, and confirm who owns the surface's color description. The host dropped off the network during the probe's first build on 2026-12-06, so this is still pending.
-- [ ] Confirm Advanced Color behavior on a Windows display where Auto Color Management activates.
+- [x] Run it on Linux Wayland (`media-box`, Plasma 6.6.6, NVIDIA 595.71.05) with `WAYLAND_DEBUG=client`, with and without `FOVEONIC_PROBE_SURFACE=scrgb`, and confirm who owns the surface's color description. See [Wayland probe](#wayland-probe).
+- [ ] Confirm Advanced Color behavior on a Windows display where Auto Color Management activates. Still untested: `gaming-box-win`'s only display does not support Advanced Color. A virtual monitor from the Virtual Display Driver would offer it (see [Host checks](#host-checks)).
 - [x] Agree the next slice with the owner.
 
 ### Probe
@@ -122,7 +122,26 @@ The owner approved three design points on 2026-12-06. They are recorded in the [
 - [ ] Windows HDR and Auto Color Management on a display where they activate.
 - [x] Linux build, workspace tests, standard GUI correctness tests and the display and white-balance smokes on `media-box`.
 - [x] After the change to event-driven evaluation, the Windows display, white-balance, multi, advanced-color and direct-color smokes, the workspace tests and the standard GUI correctness tests passed on `gaming-box-win`. The same four pick smokes had failed in the change gate on the polling version and then passed on this one. The cause was not isolated.
-- [ ] Wayland float scRGB, after the `media-box` probe run.
+- [ ] Wayland float scRGB. The [probe](#wayland-probe) shows the driver offers and describes it, but places scRGB 1.0 at 80 nits below a 203-nit reference white, so the app needs an SDR white scale there, as under Windows HDR. Needs an owner decision and a visual check.
+
+### Wayland probe
+
+`media-box`, 2026-12-06, KWin 6.6.6, NVIDIA 595.71.05, on the dummy display. Four runs: default surface, default with `FOVEONIC_PROBE_WAYLAND_TAG=srgb`, `FOVEONIC_PROBE_SURFACE=scrgb`, and scRGB with the `scrgb` tag.
+
+- The surface offers RGBA16Float with `EXTENDED_SRGB_LINEAR`, and RGB10A2 with `BT2100_PQ`. The scRGB request configured RGBA16Float in linear extended sRGB.
+- KWin advertises `wp_color_manager_v1` version 1 with parametric descriptions, `windows_scrgb`, `extended_target_volume`, set-primaries and set-luminances, transfer functions gamma 2.2, PQ, ext-linear and BT.1886, and no `srgb` transfer function and no ICC. Both outputs and the window's preferred description are sRGB primaries, gamma 2.2, 200-nit reference.
+- With the default sRGB swapchain the Vulkan stack only queries the color manager. It creates no surface object, and the probe's own `get_surface` with an sRGB description succeeded.
+- With scRGB the Vulkan stack creates the window's `wp_color_management_surface_v1` itself and sets a parametric description: sRGB primaries, ext-linear, luminances 0, 80 and 203 nits. A second `get_surface` from the probe then ended the connection with `surface_exists`. So the driver owns the surface's description for scRGB, as the decision assumed, and the app must not call `get_surface`.
+- Those luminances put scRGB 1.0 at 80 nits under a 203-nit reference white, so unscaled UI white would show at about 40% of the desktop's white. The Wayland float path needs the SDR white scale the Windows HDR path has. This was not checked visually.
+
+### Host checks
+
+The display smoke now also assigns its Adobe RGB profile to the window's monitor through the host, after clearing the Display profile setting, and removes it again (`monitor-profile`, `monitor-profile-removed`). Between each change and its check the smoke reports the window losing and regaining focus in the frame's input, which starts the evaluation as a person's switch to the system's color settings and back would. The test desktops cannot be relied on to hand real focus back: on `gaming-box-win` no window is in the foreground, and the app never got focus back from a second window or after being minimized (a minimized window also stops the smoke). The assignment is undone on drop, so a failed check that unwinds restores the host. A process killed from outside leaves it.
+
+- Windows (`gaming-box-win`, 2026-12-06): the per-user WCS default, without an administrator. The smoke writes `foveonic-display-check-adobe-rgb.icc` into the color directory, which users may add files to and delete their own from, switches the monitor to per-user profiles and associates the file. `InstallColorProfileW` rejected the moxcms profile (`ERROR_INVALID_PARAMETER`), and association needs the file in the color directory. Afterwards it disassociates, restores the per-user flag and deletes the file. `WcsDisassociateColorProfileFromDevice` reports `ERROR_PROFILE_NOT_ASSOCIATED_WITH_DEVICE` although it removes the association, so the smoke reads the default back instead. The app picked the profile up without the Display profile setting (chroma ratio 0.718 against the baseline, as for the setting) and dropped it after removal (ratio 1.0). The host was back to no association and system-wide scope after every run, including one that failed and unwound.
+- X11: the new `smoke-display-x11` job runs the display smoke with `WAYLAND_DISPLAY` removed, so on `media-box` the window opens through the session's Xwayland on the dummy display. The smoke sets `_ICC_PROFILE` on the root window and restores it after. The app converted to it (ratio 0.718) and stopped after removal (ratio 1.0). An earlier run in which a second window really took the focus and gave it back on closing also passed on X11.
+- Wayland and macOS assign nothing; the two steps record no assignment and assert an unchanged screenshot.
+- Windows Advanced Color and Auto Color Management remain untested. `scripts/setup_tests.py --virtual-display` checks for, and with `--install` from an administrator prompt installs, the Virtual Display Driver, whose monitor offers Advanced Color. It is checked only in check mode: the elevated install on `gaming-box-win` was refused by the session's permission classifier.
 
 ### Discoveries
 
