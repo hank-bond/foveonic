@@ -7,14 +7,42 @@ kind: reference
 
 ## 0.11.0
 
-### Bug fixes
+<!-- Add your release introduction here. -->
 
-- Linux: The AppImage starts on desktops without the X11 keyboard library `libxkbcommon-x11`, which it now includes.
+### New functionality
+
+- Try Foveonic in a web browser at [foveonic.app/try](https://foveonic.app/try/), without installing it. It follows the latest published release, and [foveonic.app/canary](https://foveonic.app/canary/) follows the development version. It needs WebGPU and JavaScript Promise Integration, which current desktop Chrome and Edge have. When the browser may write to the folder you choose, edits and ratings are saved there, and the page can reopen that folder next time. Exports arrive as downloads. JPEG XL export, the disk cache and import copies are not available there.
+- Windows and Linux: Photographs show in your monitor's colors ([#5](https://github.com/hank-bond/foveonic/issues/5)). Until now both showed sRGB colors unconverted, so they looked too saturated on wide-gamut screens.
+  - Windows: The app converts to each monitor's color profile, as assigned in Windows color management. With Advanced Color on, through Auto Color Management or HDR, Windows converts instead, and under HDR photographs sit at your SDR content brightness.
+  - Linux: On X11 the app converts to the profile the desktop sets for the first screen. On Wayland the app leaves conversion to the compositor, which KDE Plasma does, and colors outside sRGB are still clipped.
+  - A new Display profile setting chooses an ICC profile file to convert to when the system does not convert colors itself.
+  - When nothing converts colors to the monitor, the Settings button is tinted and Settings explains how to choose a profile. Got it, or choosing a profile, dismisses the notice for good.
+- Settings has a Help group that chooses when help popovers appear: on hover, as before, or only while holding ⌘ (Ctrl on Windows and Linux).
 
 ### Behavior changes
 
 - Reference methods are now called Camera, because they follow each camera family's own processing. Saved edits and presets are unaffected.
-- Linux: The AppImage is now named `Foveonic-0.11.0-x86_64.AppImage`, the form the AppImage catalog expects.
+- Automatic values live in their slider rows. The A button beside Exposure, Sharpen, ColorDQ gain and the highlight correction Threshold is gone. In Auto the value box reads auto and the handle is blue. A blue mark on the track shows the automatic value whenever it is known. ⌘-click (Ctrl-click on Windows and Linux) the value box or the slider to turn Auto on or off, or type `auto` to turn it on. Dragging or typing a number sets a manual value.
+- Cache memory has an Automatic checkbox, on by default. With a separate graphics card it keeps 4 GB of system memory and uses the card's memory less a margin. On shared memory, as on Apple silicon, it uses 2 GB in all, as before. A 2 GB setting saved by earlier versions, the old default, loads as Automatic. With a separate graphics card, a value you set is the system-memory target and can lower the card's limit.
+- GPU work starts only when it fits in the graphics memory free at that moment, as the card reports it, so other programs using the card are less likely to run the app out of graphics memory.
+- The preview starts in Speed when settings are new. A saved Quality choice is kept.
+- **Breaking:** Linux: The AppImage is now named `Foveonic-0.11.0-x86_64.AppImage`, the form the AppImage catalog expects. Scripts that download it by its 0.10.0 name need the new one.
+
+### Bug fixes
+
+- Linux: The AppImage starts on desktops without the X11 keyboard library `libxkbcommon-x11`, which it now includes. The tar.gz archive still needs it installed.
+- The navigator no longer goes blank while a newly opened photo refines. Across inspection outputs, channel views and crops it keeps showing the photo's last rendered image until the new one is ready.
+- Merrill: The navigator keeps the photograph's shape at the Medium RAW size instead of squashing it.
+- The navigator's zoom row is centered and its buttons no longer shift as the zoom percentage changes.
+- After leaving Crop or rotating a photograph so that it shows larger, the view now renders the finer image it needs instead of staying on a coarser one.
+- Dehaze Auto can be turned off while the view renders in Speed.
+- macOS and Linux: Recipes, ratings, import history, imported copies and exports get ordinary file permissions, so other users of a shared folder can read them. A replaced file keeps its own permissions.
+
+### Development
+
+- A test coordinator runs the change gate and release checks on the macOS, Windows and Linux test machines at once and merges their results. It also compares two builds' latency and memory on one machine.
+- The change gate covers every native smoke and scenario job, a browser lint and the browser check. The display check covers monitor profiles on Windows and X11 and Windows Advanced Color hand-over on a virtual monitor.
+- The AppImage is started in a bare Ubuntu 22.04 container in CI, as the AppImage catalog tests it.
 
 ## 0.10.0
 
