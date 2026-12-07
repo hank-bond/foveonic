@@ -15,6 +15,7 @@ Follow the [display color management specification](../../../../docs/specs/displ
 - **[final_pass.rs](./final_pass.rs)** Draws the window's composition into its surface, converting to a destination display profile and encoding for the surface's tag.
 - **[monitor.rs](./monitor.rs)** Evaluates, in one-shot background tasks, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
 - **[profile.rs](./profile.rs)** Reads a destination display ICC profile and samples its conversion from the window's composition into a 3D LUT.
+- **[wayland.rs](./wayland.rs)** Asks the Wayland compositor whether it offers color management, which means it converts windows to the output's profile.
 - **[win32.rs](./win32.rs)** Answers, for the window's monitor, whether Windows converts it (Advanced Color) and which ICC profile Windows assigns the monitor otherwise.
 - **[x11.rs](./x11.rs)** Reads the `_ICC_PROFILE` root-window property that X11 color tools set for the first screen.
 

@@ -155,8 +155,9 @@ fn memory_help_states_a_build_ceiling_where_there_is_one() {
     assert!(memory_help(&native).contains("Automatic keeps 4 GB of system memory"));
 }
 
-/// What the display reports when the host neither converts nor found a profile.
-fn no_profile_found() -> crate::display::Status {
+/// What the display reports when the host does not convert and cannot say
+/// which profile the monitor has.
+fn profile_unknown() -> crate::display::Status {
     crate::display::Status {
         presentation: crate::display::Presentation {
             format: eframe::wgpu::TextureFormat::Rgba16Float,
@@ -164,6 +165,7 @@ fn no_profile_found() -> crate::display::Status {
         },
         evaluation: Some(crate::display::Evaluation {
             system_converts: Some(false),
+            error: Some("the desktop names no profile".into()),
             ..Default::default()
         }),
     }
@@ -210,16 +212,16 @@ fn texts(
 }
 
 #[test]
-fn the_display_profile_notice_shows_only_when_nothing_converts_to_the_monitor() {
+fn the_display_profile_notice_shows_only_when_the_monitors_profile_is_unknown() {
     let preferences = preferences::Preferences::default();
     let pending = |preferences: &preferences::Preferences, display: &crate::display::Status| {
         Notice::DisplayProfile.pending(preferences, display)
     };
-    let display = no_profile_found();
+    let display = profile_unknown();
     assert!(pending(&preferences, &display));
     let answered = |evaluation| crate::display::Status {
         evaluation,
-        ..no_profile_found()
+        ..profile_unknown()
     };
     assert!(
         !pending(&preferences, &answered(None)),
@@ -230,6 +232,14 @@ fn the_display_profile_notice_shows_only_when_nothing_converts_to_the_monitor() 
         ..Default::default()
     }));
     assert!(!pending(&preferences, &converting), "the host converts");
+    let unassigned = answered(Some(crate::display::Evaluation {
+        system_converts: Some(false),
+        ..Default::default()
+    }));
+    assert!(
+        !pending(&preferences, &unassigned),
+        "a monitor without an assigned profile is sRGB"
+    );
     let unknown = answered(Some(crate::display::Evaluation {
         system_converts: None,
         error: Some("the monitor's state is unavailable".into()),
@@ -266,7 +276,7 @@ fn the_display_profile_notice_shows_only_when_nothing_converts_to_the_monitor() 
 #[test]
 fn got_it_dismisses_the_notice_and_the_settings_tint_follows() {
     let ctx = context();
-    let display = no_profile_found();
+    let display = profile_unknown();
     let mut preferences = preferences::Preferences::default();
     let attention = widgets::Tint::Attention.color(&ctx.global_style().visuals);
     let settings_color = |preferences: &preferences::Preferences| {

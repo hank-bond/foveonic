@@ -422,8 +422,9 @@ pub(super) fn check(
         .evaluation
         .as_ref()
         .expect("the host answered before the check");
+    // A host that cannot say which profile the monitor has reports why.
     assert!(
-        evaluation.error.is_none(),
+        evaluation.error.is_none() || status.profile_unknown(),
         "display profile: {:?}",
         evaluation.error
     );

@@ -11,11 +11,14 @@ const STATUS_REFRESH: std::time::Duration = std::time::Duration::from_millis(250
 const WINDOW_WIDTH: f32 = 360.;
 const DISPLAY_GAMUT_WIDTH: f32 = 180.;
 const DISPLAY_PROFILE_NOTICE_TITLE: &str = "Colors may look too strong on some screens";
-const DISPLAY_PROFILE_NOTICE: &str = "Foveonic can't read your screen's color profile on this system. If photos look more saturated here than in other apps, choose your screen's profile file (.icc or .icm) below.";
-const LINUX_DISPLAY_PROFILE_NOTICE: &str =
-    "If your desktop already applies one (KDE Plasma does), leave this empty.";
+const DISPLAY_PROFILE_NOTICE: &str = "Foveonic can't tell which color profile your screen uses, so photos are shown as sRGB. If they look more saturated here than in other apps, choose your screen's profile file (.icc or .icm) below.";
+const LINUX_DISPLAY_PROFILE_NOTICE: &str = "If your desktop already applies one, leave this empty.";
 const LINUX_PROFILE_NOTE: &str =
-    "Leave this empty if your desktop already applies your monitor profile (KDE Plasma does).";
+    "Leave this empty if your desktop already applies your monitor profile.";
+const NO_PROFILE_ASSIGNED: &str =
+    "Your screen has no color profile assigned, so colors are shown as sRGB.";
+/// Windows 11 24H2 moved profile assignment into Settings.
+const WINDOWS_ASSIGN_PROFILE: &str = "Assign one in Windows Settings > System > Display > Color profile, or in Color Management on older Windows.";
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
 /// Centers the window on the part of `ui` that panels have not taken.
@@ -299,8 +302,10 @@ mod tests;
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum Notice {
-    /// Nothing converts colors to the monitor: the host does not and found no
-    /// profile, and the Display profile setting is empty.
+    /// Nothing converts colors to the monitor and the host could not say which
+    /// profile it has, and the Display profile setting is empty. A monitor
+    /// without an assigned profile is sRGB, as every color-managed app treats
+    /// it, so it needs no notice.
     DisplayProfile,
 }
 impl Notice {
@@ -313,7 +318,7 @@ impl Notice {
     ) -> bool {
         match self {
             Self::DisplayProfile => {
-                display.converts_nothing() && preferences.display_profile.is_none()
+                display.profile_unknown() && preferences.display_profile.is_none()
             }
         }
     }
@@ -446,9 +451,13 @@ fn display_profile(
         Some((Some(converted), None)) => {
             ui.weak(format!("Converting to {}.", converted.description));
         }
-        Some((None, None)) | None => {
-            ui.weak("No display profile. Colors are shown as sRGB.");
+        Some((None, None)) => {
+            ui.weak(NO_PROFILE_ASSIGNED);
+            if cfg!(windows) {
+                ui.weak(WINDOWS_ASSIGN_PROFILE);
+            }
         }
+        None => (),
     }
 }
 

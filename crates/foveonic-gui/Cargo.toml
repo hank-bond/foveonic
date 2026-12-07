@@ -43,6 +43,9 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
 x11rb = "0.13"
+# Lists the compositor's globals on the window's own connection; winit already
+# depends on it.
+wayland-client = { version = "0.31", features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
@@ -62,7 +65,6 @@ windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
-wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 

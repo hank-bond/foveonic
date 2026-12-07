@@ -5,16 +5,13 @@ use foveonic::platform::sync::mpsc;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 /// What the host says about the window's monitor.
-#[cfg_attr(
-    linux,
-    allow(dead_code, reason = "Linux hosts never convert and always know it")
-)]
 pub enum HostAnswer {
     /// The host converts the window to the monitor profile. `sdr_white` is
     /// the scRGB value of SDR white, above 1 only under Windows HDR.
     Converts { sdr_white: f32 },
     /// The host does not convert. The profile it assigns the monitor, by
-    /// source name and bytes, if any.
+    /// source name and bytes, `None` when it assigns none and so treats the
+    /// monitor as sRGB, or why the profile is unknown.
     Unconverted(Result<Option<(String, Vec<u8>)>, String>),
     /// Whether the host converts is unknown, and why.
     Unknown(String),
@@ -202,6 +199,16 @@ mod tests {
         assert!(converted.system_converts == Some(true) && converted.convert_to.is_none());
         let applied = evaluate(&manual, unconverted(None), &mut cache);
         assert!(applied.system_converts == Some(false) && applied.convert_to.is_some());
+    }
+
+    #[test]
+    fn no_assigned_profile_is_known_and_an_unnamed_one_is_reported() {
+        let unassigned = evaluate(&inputs(None), unconverted(None), &mut None);
+        assert!(unassigned.convert_to.is_none() && unassigned.error.is_none());
+        let unnamed = HostAnswer::Unconverted(Err("the desktop names no profile".into()));
+        let unknown = evaluate(&inputs(None), unnamed, &mut None);
+        assert_eq!(unknown.system_converts, Some(false));
+        assert!(unknown.convert_to.is_none() && unknown.error.is_some());
     }
 
     #[test]

@@ -17,6 +17,9 @@ mod monitor;
 )]
 #[path = "display/profile.rs"]
 mod profile;
+#[cfg(linux)]
+#[path = "display/wayland.rs"]
+mod wayland;
 #[cfg(windows)]
 #[path = "display/win32.rs"]
 pub(crate) mod win32;
@@ -56,7 +59,8 @@ pub struct Evaluation {
     /// below the user's SDR white level.
     pub sdr_white: f32,
     pub convert_to: Option<Arc<Profile>>,
-    /// Why a chosen or reported profile is not applied.
+    /// Why a chosen or reported profile is not applied, or why the monitor's
+    /// profile is unknown.
     pub error: Option<String>,
 }
 
@@ -108,6 +112,17 @@ impl Status {
                 ..
             })
         )
+    }
+
+    /// Nothing converts, and the host could not say which profile the monitor
+    /// has or named one that is unusable. A monitor without an assigned
+    /// profile is sRGB, which is known.
+    pub fn profile_unknown(&self) -> bool {
+        self.converts_nothing()
+            && self
+                .evaluation
+                .as_ref()
+                .is_some_and(|evaluation| evaluation.error.is_some())
     }
 }
 
@@ -465,17 +480,20 @@ pub fn is_x11(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> 
     ))
 }
 
-/// X11 sessions read the root window's profile. Wayland offers none.
+/// X11 sessions read the root window's profile. Wayland compositors that
+/// offer color management convert, and others do not say which profile the
+/// monitor has.
 #[cfg(linux)]
 fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
-    let x11 = is_x11(cc)?;
-    Ok(Arc::new(move |_| {
-        if x11 {
-            x11::query()
-        } else {
-            monitor::HostAnswer::Unconverted(Ok(None))
-        }
-    }))
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    match cc.display_handle()?.as_raw() {
+        RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Ok(Arc::new(|_| x11::query())),
+        // The display is known to be alive only here, so the compositor is
+        // asked now, on the UI thread, rather than in the query's task.
+        // SAFETY: `cc` borrows the window's live display for this call.
+        RawDisplayHandle::Wayland(handle) => Ok(unsafe { wayland::host_query(handle.display) }),
+        _ => Err("X11 or Wayland display required for display color".into()),
+    }
 }
 
 #[cfg(macos)]
