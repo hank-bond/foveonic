@@ -5,16 +5,13 @@ use foveonic::platform::sync::mpsc;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 /// What the host says about the window's monitor.
-#[cfg_attr(
-    linux,
-    allow(dead_code, reason = "Linux hosts never convert and always know it")
-)]
 pub enum HostAnswer {
     /// The host converts the window to the monitor profile. `sdr_white` is
     /// the scRGB value of SDR white, above 1 only under Windows HDR.
     Converts { sdr_white: f32 },
     /// The host does not convert. The profile it assigns the monitor, by
-    /// source name and bytes, if any.
+    /// source name and bytes, `None` when it assigns none and so treats the
+    /// monitor as sRGB, or why the profile is unknown.
     Unconverted(Result<Option<(String, Vec<u8>)>, String>),
     /// Whether the host converts is unknown, and why.
     Unknown(String),
@@ -35,6 +32,12 @@ pub struct Inputs {
 /// Asks the host about one monitor. It runs on a task, never in frame code.
 pub type HostQuery = Arc<dyn Fn(isize) -> HostAnswer + Send + Sync>;
 
+/// A running evaluation: its answer to come, and its thread.
+struct Task {
+    answer: mpsc::Receiver<(Evaluation, Cache)>,
+    thread: foveonic::platform::thread::JoinHandle<()>,
+}
+
 /// Starts an evaluation when its inputs change or an event asks for one, such
 /// as the window regaining focus after the person changed display settings.
 /// One task runs at a time. Between tasks nothing runs.
@@ -45,7 +48,7 @@ pub struct Evaluator {
     evaluated: Option<Inputs>,
     /// An event asked for an evaluation while a task was running.
     requested: bool,
-    running: Option<mpsc::Receiver<(Evaluation, Cache)>>,
+    running: Option<Task>,
     /// Held here between tasks and lent to each.
     cache: Cache,
 }
@@ -70,7 +73,7 @@ impl Evaluator {
     ) -> std::io::Result<Option<Evaluation>> {
         self.requested |= requested;
         let finished = match &self.running {
-            Some(received) => match received.try_recv() {
+            Some(task) => match task.answer.try_recv() {
                 Ok((evaluation, cache)) => {
                     self.cache = cache;
                     self.running = None;
@@ -93,10 +96,10 @@ impl Evaluator {
     }
 
     fn start(&mut self, inputs: Inputs) -> std::io::Result<()> {
-        let (sender, received) = mpsc::channel();
+        let (sender, answer) = mpsc::channel();
         let (host, context) = (self.host.clone(), self.context.clone());
         let (task_inputs, mut cache) = (inputs.clone(), self.cache.take());
-        foveonic::platform::thread::Builder::new()
+        let thread = foveonic::platform::thread::Builder::new()
             .name("display-profile".into())
             .spawn(move || {
                 let evaluation = evaluate(&task_inputs, host(task_inputs.monitor), &mut cache);
@@ -104,10 +107,20 @@ impl Evaluator {
                 let _ = sender.send((evaluation, cache));
                 context.request_repaint();
             })?;
-        self.running = Some(received);
+        self.running = Some(Task { answer, thread });
         self.evaluated = Some(inputs);
         self.requested = false;
         Ok(())
+    }
+}
+
+/// A host query may use the window, so no task outlives the evaluator, which
+/// the app drops while its window is still open.
+impl Drop for Evaluator {
+    fn drop(&mut self) {
+        if let Some(task) = self.running.take() {
+            let _ = task.thread.join();
+        }
     }
 }
 
@@ -202,6 +215,16 @@ mod tests {
         assert!(converted.system_converts == Some(true) && converted.convert_to.is_none());
         let applied = evaluate(&manual, unconverted(None), &mut cache);
         assert!(applied.system_converts == Some(false) && applied.convert_to.is_some());
+    }
+
+    #[test]
+    fn no_assigned_profile_is_known_and_an_unnamed_one_is_reported() {
+        let unassigned = evaluate(&inputs(None), unconverted(None), &mut None);
+        assert!(unassigned.convert_to.is_none() && unassigned.error.is_none());
+        let unnamed = HostAnswer::Unconverted(Err("the desktop names no profile".into()));
+        let unknown = evaluate(&inputs(None), unnamed, &mut None);
+        assert_eq!(unknown.system_converts, Some(false));
+        assert!(unknown.convert_to.is_none() && unknown.error.is_some());
     }
 
     #[test]

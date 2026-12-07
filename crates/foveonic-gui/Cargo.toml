@@ -43,6 +43,10 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
 x11rb = "0.13"
+# Read the window's preferred color description on its own connection; winit
+# already depends on both.
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
@@ -62,8 +66,6 @@ windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
-wayland-client = { version = "0.31", features = ["system"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 
 [build-dependencies]

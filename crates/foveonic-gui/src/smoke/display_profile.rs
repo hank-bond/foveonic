@@ -422,11 +422,22 @@ pub(super) fn check(
         .evaluation
         .as_ref()
         .expect("the host answered before the check");
+    // A host that cannot say which profile the monitor has reports why.
     assert!(
-        evaluation.error.is_none(),
+        evaluation.error.is_none() || status.profile_unknown(),
         "display profile: {:?}",
         evaluation.error
     );
+    // The maintained Wayland host's test output carries the test profile,
+    // which KWin converts every window to.
+    #[cfg(linux)]
+    if !crate::display::is_x11(window).expect("the window's handle") {
+        assert!(
+            evaluation.system_converts == Some(true) && !status.profile_unknown(),
+            "{step}: Wayland answered {:?} rather than that the compositor converts",
+            evaluation.system_converts
+        );
+    }
     let expected = host
         .expectation(step)
         .expect("a display profile step has an expectation");
