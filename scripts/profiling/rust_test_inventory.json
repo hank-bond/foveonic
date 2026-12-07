@@ -629,7 +629,10 @@
         "nodes::sensor::color_field::tests::gpu_color_field_real_crops_match_identical_input_cpu_equations",
         "render::quattro_tests::complete_color_photograph_and_tiff",
         "render::recipes::classic::white_balance::source_free_statistics_survive_engine_eviction_and_reject_changed_descriptors",
-        "render::recipes::quattro::stage2::tests::original_dp_metadata_prepares_all_shared_color_stages"
+        "render::recipes::quattro::stage2::tests::original_dp_metadata_prepares_all_shared_color_stages",
+        "render::recipes::quattro::hlp::tests::blue_correction_table_is_complete_and_never_decreases",
+        "render::recipes::quattro::hlp::tests::dp_quattro_prepares_sparse_gains_for_high_and_low_storage",
+        "render::recipes::quattro::hlp::tests::preparation_rejects_unusable_aperture_and_geometry"
       ]
     },
     {
@@ -957,7 +960,21 @@
         "gpu::scheduling_tests::a_lower_tier_tick_without_a_context_is_held_by_its_tier",
         "gpu::scheduling_tests::retiring_lower_tier_work_waits_at_the_tier_of_the_tick",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
-        "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present"
+        "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present",
+        "nodes::color::chromatic_ratio::tests::large_noise_moves_green_onto_the_nearest_curve_and_keeps_blue",
+        "nodes::color::chromatic_ratio::tests::zero_noise_model_leaves_every_sample_unchanged",
+        "nodes::color::packed_lab::tests::inverse_restores_rgb_codes_converted_forward",
+        "nodes::color::packed_lab::tests::neutral_codes_have_centered_chroma_and_increasing_lightness",
+        "nodes::color::scalar_bilateral::tests::filtering_smooths_noise_within_each_side_of_an_edge_and_keeps_margins",
+        "nodes::color::scalar_bilateral::tests::flat_input_and_zero_blend_leave_samples_unchanged",
+        "nodes::color::sector_color::tests::each_pixel_uses_the_matrix_of_its_chroma_quadrant",
+        "nodes::color::spatial_color_gain::tests::constant_gains_scale_red_and_blue_and_keep_green",
+        "nodes::color::spatial_color_gain::tests::gains_interpolate_between_knots_along_both_axes",
+        "nodes::finish::code_channel_map::tests::equal_and_zero_weights_replicate_the_floored_integer_mean",
+        "nodes::finish::code_channel_map::tests::red_to_blue_copy_keeps_red_and_green",
+        "nodes::finish::code_channel_map::tests::weights_are_normalized_and_results_clamped_to_codes",
+        "nodes::sensor::red_detail::tests::a_red_peak_is_sharpened_while_green_blue_and_border_columns_stay",
+        "nodes::sensor::red_detail::tests::zero_amount_and_flat_red_leave_layers_unchanged"
       ]
     },
     {

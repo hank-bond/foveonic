@@ -95,3 +95,7 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
+
+#[cfg(test)]
+#[path = "sector_color_test.rs"]
+mod tests;

@@ -110,3 +110,7 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
+
+#[cfg(test)]
+#[path = "chromatic_ratio_test.rs"]
+mod tests;

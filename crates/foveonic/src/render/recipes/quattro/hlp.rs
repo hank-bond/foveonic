@@ -67,7 +67,7 @@ pub(super) fn prepare(metadata: &Metadata) -> Result<Prepared> {
     prepare_for(metadata, extent, special, aperture, white_balance)
 }
 
-pub(super) fn prepare_for(
+fn prepare_for(
     m: &Metadata,
     extent: [u32; 2],
     special: [u32; 4],
@@ -384,3 +384,7 @@ fn correction_lut(m: &Metadata) -> Result<Vec<u32>> {
     output.resize(32768, *output.last().unwrap());
     Ok(output)
 }
+
+#[cfg(test)]
+#[path = "hlp_test.rs"]
+mod tests;
