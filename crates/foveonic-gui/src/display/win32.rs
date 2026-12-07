@@ -5,9 +5,12 @@ use windows::{
     core::{BOOL, PCWSTR, PWSTR},
     Win32::{
         Devices::Display::*,
-        Foundation::{ERROR_FILE_NOT_FOUND, HWND, LUID},
+        Foundation::{ERROR_FILE_NOT_FOUND, HWND, LUID, POINT},
         Graphics::Gdi::*,
-        UI::ColorSystem::*,
+        UI::{
+            ColorSystem::*,
+            WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER},
+        },
     },
 };
 
@@ -26,6 +29,16 @@ const SDR_WHITE_LEVEL_UNIT: f32 = 1000.;
 pub const CLASS_MONITOR: u32 = u32::from_be_bytes(*b"mntr");
 /// Characters in the profile-name and path buffers, more than `MAX_PATH`.
 const NAME_CHARACTERS: usize = 1024;
+/// `DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE` and `_SET_WCG_STATE`, from the
+/// Windows 11 24H2 SDK.
+const SET_HDR_STATE: i32 = 16;
+const SET_WCG_STATE: i32 = 17;
+/// The `highDynamicRangeUserEnabled` and `wideColorUserEnabled` bits of
+/// `AdvancedColorInfo2::flags`.
+const HDR_USER_ENABLED: u32 = 1 << 5;
+const WCG_USER_ENABLED: u32 = 1 << 7;
+/// How far inside a monitor's corner `move_window` puts the window's.
+const WINDOW_INSET_PIXELS: i32 = 40;
 
 /// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` from wingdi.h.
 #[repr(C)]
@@ -116,6 +129,17 @@ struct Path {
 }
 
 fn display_path(device: &[u16; 32]) -> Option<Path> {
+    let (paths, _) = active_paths()?;
+    paths
+        .into_iter()
+        .find(|path| source_device(path).is_some_and(|name| name == wide(device)))
+        .map(|path| Path {
+            adapter: path.sourceInfo.adapterId,
+            target: path.targetInfo.id,
+        })
+}
+
+fn active_paths() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     let (mut path_count, mut mode_count) = (0, 0);
     // SAFETY: the buffers are sized by GetDisplayConfigBufferSizes.
     unsafe {
@@ -135,22 +159,89 @@ fn display_path(device: &[u16; 32]) -> Option<Path> {
         .ok()
         .ok()?;
         paths.truncate(path_count as usize);
-        paths.into_iter().find_map(|path| {
-            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            name.header = header(
-                DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME.0,
-                size_of_val(&name),
-                path.sourceInfo.adapterId,
-                path.sourceInfo.id,
-            );
-            (DisplayConfigGetDeviceInfo(&mut name.header) == 0
-                && wide(&name.viewGdiDeviceName) == wide(device))
-            .then_some(Path {
-                adapter: path.sourceInfo.adapterId,
-                target: path.targetInfo.id,
-            })
-        })
+        modes.truncate(mode_count as usize);
+        Some((paths, modes))
     }
+}
+
+/// The GDI device name of the path's source, such as `\\.\DISPLAY1`.
+fn source_device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    name.header = header(
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME.0,
+        size_of_val(&name),
+        path.sourceInfo.adapterId,
+        path.sourceInfo.id,
+    );
+    // SAFETY: the packet's header names its own type and size.
+    (unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } == 0)
+        .then(|| wide(&name.viewGdiDeviceName))
+}
+
+/// The monitor that Display settings names `name`, such as a virtual test
+/// monitor.
+pub fn monitor_named(name: &str) -> Result<isize, String> {
+    let (paths, modes) = active_paths().ok_or("QueryDisplayConfig failed")?;
+    let path = paths
+        .iter()
+        .find(|path| {
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header = header(
+                DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0,
+                size_of_val(&target),
+                path.targetInfo.adapterId,
+                path.targetInfo.id,
+            );
+            // SAFETY: the packet's header names its own type and size.
+            let found = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) };
+            found == 0 && wide(&target.monitorFriendlyDeviceName) == name
+        })
+        .ok_or_else(|| format!("no active monitor is named {name:?}"))?;
+    // SAFETY: an active path's source names its source mode.
+    let mode = modes
+        .get(unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize)
+        .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        .ok_or("the monitor has no source mode")?;
+    // SAFETY: a source mode's union holds the source mode.
+    let origin = unsafe { mode.Anonymous.sourceMode.position };
+    // SAFETY: MonitorFromPoint accepts any point.
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: origin.x,
+                y: origin.y,
+            },
+            MONITOR_DEFAULTTONULL,
+        )
+    };
+    (!monitor.is_invalid())
+        .then_some(monitor.0 as isize)
+        .ok_or_else(|| format!("{name:?} has no desktop area"))
+}
+
+/// Moves the window's corner just inside the monitor's top-left corner.
+pub fn move_window(window: isize, monitor: isize) -> Result<(), String> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` declares its size.
+    if !unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut info) }.as_bool() {
+        return Err("the monitor has no desktop area".into());
+    }
+    // SAFETY: the handle is this process's live top-level window.
+    unsafe {
+        SetWindowPos(
+            HWND(window as *mut _),
+            None,
+            info.rcMonitor.left + WINDOW_INSET_PIXELS,
+            info.rcMonitor.top + WINDOW_INSET_PIXELS,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn header(kind: i32, size: usize, adapter: LUID, id: u32) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
@@ -162,9 +253,7 @@ fn header(kind: i32, size: usize, adapter: LUID, id: u32) -> DISPLAYCONFIG_DEVIC
     }
 }
 
-/// Windows 11 reports Auto Color Management and HDR through the newer query.
-/// Windows 10 answers only the older one, where Advanced Color means HDR.
-fn advanced_color_mode(path: &Path) -> i32 {
+fn advanced_color_info(path: &Path) -> Option<AdvancedColorInfo2> {
     let mut color = AdvancedColorInfo2 {
         header: header(
             GET_ADVANCED_COLOR_INFO_2,
@@ -178,7 +267,13 @@ fn advanced_color_mode(path: &Path) -> i32 {
         active_color_mode: ADVANCED_COLOR_MODE_SDR,
     };
     // SAFETY: the packet's header names its own type and size.
-    if unsafe { DisplayConfigGetDeviceInfo(&mut color.header) } == 0 {
+    (unsafe { DisplayConfigGetDeviceInfo(&mut color.header) } == 0).then_some(color)
+}
+
+/// Windows 11 reports Auto Color Management and HDR through the newer query.
+/// Windows 10 answers only the older one, where Advanced Color means HDR.
+fn advanced_color_mode(path: &Path) -> i32 {
+    if let Some(color) = advanced_color_info(path) {
         return color.active_color_mode;
     }
     let mut older = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
@@ -199,6 +294,74 @@ fn advanced_color_mode(path: &Path) -> i32 {
         ADVANCED_COLOR_MODE_HDR
     } else {
         ADVANCED_COLOR_MODE_SDR
+    }
+}
+
+/// An Advanced Color mode a person switches on in Display settings.
+#[derive(Clone, Copy, Debug)]
+pub enum ColorMode {
+    /// HDR.
+    Hdr,
+    /// Wide color gamut: Auto Color Management.
+    Wcg,
+}
+
+impl ColorMode {
+    fn user_enabled_flag(self) -> u32 {
+        match self {
+            Self::Hdr => HDR_USER_ENABLED,
+            Self::Wcg => WCG_USER_ENABLED,
+        }
+    }
+
+    fn set_request(self) -> i32 {
+        match self {
+            Self::Hdr => SET_HDR_STATE,
+            Self::Wcg => SET_WCG_STATE,
+        }
+    }
+}
+
+fn monitor_path(monitor: isize) -> Result<Path, String> {
+    gdi_device(monitor)
+        .and_then(|device| display_path(&device))
+        .ok_or_else(|| "the monitor's display path is unavailable".into())
+}
+
+/// Whether the person switched `mode` on for the monitor. Windows 11 24H2.
+pub fn color_mode_enabled(monitor: isize, mode: ColorMode) -> Result<bool, String> {
+    let info = advanced_color_info(&monitor_path(monitor)?)
+        .ok_or("the monitor's Advanced Color modes are unavailable")?;
+    Ok(info.flags & mode.user_enabled_flag() != 0)
+}
+
+/// Switches `mode` as Display settings does. Windows refuses while another
+/// desktop, such as the screen saver's, has the input.
+pub fn set_color_mode(monitor: isize, mode: ColorMode, enabled: bool) -> Result<(), String> {
+    /// `DISPLAYCONFIG_SET_HDR_STATE` and `DISPLAYCONFIG_SET_WCG_STATE`.
+    #[repr(C)]
+    struct SetState {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        enabled: u32,
+    }
+    let path = monitor_path(monitor)?;
+    let mut state = SetState {
+        header: header(
+            mode.set_request(),
+            size_of::<SetState>(),
+            path.adapter,
+            path.target,
+        ),
+        enabled: enabled.into(),
+    };
+    // SAFETY: the packet's header names its own type and size.
+    match unsafe { DisplayConfigSetDeviceInfo(&mut state.header) } {
+        0 => Ok(()),
+        error => Err(format!(
+            "switching {mode:?} {}: {}",
+            if enabled { "on" } else { "off" },
+            windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(error as u32))
+        )),
     }
 }
 

@@ -32,6 +32,7 @@ mod source_loading;
 pub use screenshot::{screenshot_active, screenshot_recipe};
 mod slider;
 mod smoothness;
+mod test_monitor;
 mod transitions;
 
 /// Check display demand from observed geometry, independently of the application's resolver.
@@ -199,6 +200,10 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "profile-cleared",
     "monitor-profile",
     "monitor-profile-removed",
+    "color-mode-wcg",
+    "color-mode-sdr",
+    "color-mode-hdr",
+    "color-mode-restored",
     "gamut-settings",
     "finder-settings",
 ];
@@ -507,8 +512,8 @@ pub struct Smoke {
     display_revision: Option<u64>,
     /// The display check's screenshot without a Display profile.
     display_baseline: Option<display_profile::Baseline>,
-    /// The display check's monitor profile, assigned through the host.
-    monitor_check: Option<display_profile::MonitorCheck>,
+    /// What the display check changed on the host.
+    display_host: display_profile::HostChanges,
     authored: Option<foveonic::render::Settings>,
     name_revision: Option<u64>,
     current_texture: Option<std::sync::Arc<foveonic::image::ImageTexture>>,
@@ -569,9 +574,7 @@ impl Smoke {
             // Inject focused input without moving the owner's system pointer or focus.
             input.focused = true;
         }
-        if let Some(monitor) = &mut self.monitor_check {
-            monitor.prepare_input(input);
-        }
+        self.display_host.prepare_input(input);
         if let Some(events) = self.direct_events.pop_front() {
             input.events.push(egui::Event::WindowFocused(true));
             if self.targets == multi_edit::TARGETS || self.scenario.is_some() {
@@ -695,7 +698,7 @@ impl Smoke {
             smart_reopen: None,
             display_revision: None,
             display_baseline: None,
-            monitor_check: None,
+            display_host: Default::default(),
             authored: None,
             name_revision: None,
             current_texture: None,
@@ -755,7 +758,7 @@ impl App {
                 }
             })
     }
-    fn smoke_check_deadline(&mut self) {
+    fn smoke_check_deadline(&mut self, frame: &eframe::Frame) {
         let Some(smoke) = &mut self.smoke else {
             return;
         };
@@ -775,12 +778,12 @@ impl App {
             return;
         }
         let target = smoke.targets[smoke.index];
-        let monitor_refocus = smoke.monitor_check.as_ref().map(|check| check.state());
+        let display_host = smoke.display_host.state(frame);
         let mut state = self.diagnostic_state();
         state["smoke_readiness"] = serde_json::json!({
             "target":target,"app_busy":self.busy,"opening":self.opening.is_some(),
             "selection_loaded":self.selection_loaded(),
-            "monitor_refocus":monitor_refocus,
+            "display_host":display_host,
             "scope_key":self.scope_key.map(|key|(key.request_id,key.region)),
             "scope_snapshot":self.scope_snapshot.as_ref().map(|snapshot|(snapshot.key.request_id,snapshot.key.region)),
             "navigator":self.navigator.smoke_state(self.navigator_source(),self.displayed_mapping()),
@@ -873,7 +876,7 @@ impl App {
     }
     pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let previous_cpu_seconds = frame.info().cpu_usage;
-        self.smoke_check_deadline();
+        self.smoke_check_deadline(frame);
         if self
             .smoke
             .as_ref()
@@ -1731,13 +1734,13 @@ impl App {
                         ));
                     }
                     let profile = display_profile::STEPS.contains(&step).then(|| {
-                        let baseline = smoke.display_baseline.as_ref().expect("baseline captured");
+                        let baseline = smoke.display_baseline.as_mut().expect("baseline captured");
                         display_profile::check(
                             step,
                             &self.display_status,
                             &image,
                             baseline,
-                            smoke.monitor_check.as_ref(),
+                            &smoke.display_host,
                         )
                     });
                     let report = serde_json::json!({"gamut":self.preferences.value.display_gamut,
@@ -2538,33 +2541,39 @@ impl App {
                         }
                         self.browser.reveal_selection();
                     }
-                    "gamut-monitor"
+                    step @ ("gamut-monitor"
                     | "gamut-monitor-again"
                     | "gamut-adobe"
                     | "gamut-srgb"
-                    | "gamut-romm" => {
-                        self.preferences.value.display_gamut = match smoke.targets[smoke.index] {
+                    | "gamut-romm") => {
+                        if step == "gamut-monitor" {
+                            display_profile::apply(
+                                step,
+                                frame,
+                                &smoke.directory,
+                                &mut self.preferences.value,
+                                &mut self.settings_open,
+                                &mut smoke.display_host,
+                            );
+                        }
+                        self.preferences.value.display_gamut = match step {
                             "gamut-adobe" => crate::preferences::DisplayGamut::AdobeRgb,
                             "gamut-srgb" => crate::preferences::DisplayGamut::Srgb,
                             "gamut-romm" => crate::preferences::DisplayGamut::ProPhotoRgb,
                             _ => crate::preferences::DisplayGamut::Monitor,
                         };
                     }
-                    "monitor-profile" => {
-                        assert!(self.preferences.value.display_profile.is_none());
-                        smoke.monitor_check = display_profile::MonitorCheck::assign(frame);
-                    }
-                    "monitor-profile-removed" => {
-                        if let Some(monitor) = &mut smoke.monitor_check {
-                            monitor.remove();
+                    step if display_profile::STEPS.contains(&step) => {
+                        if step == "monitor-profile" {
+                            assert!(self.preferences.value.display_profile.is_none());
                         }
-                    }
-                    step @ ("profile-adobe" | "profile-settings" | "profile-cleared") => {
                         display_profile::apply(
                             step,
+                            frame,
                             &smoke.directory,
                             &mut self.preferences.value,
                             &mut self.settings_open,
+                            &mut smoke.display_host,
                         );
                     }
                     "gamut-settings" => self.settings_open = true,
@@ -3300,12 +3309,13 @@ impl App {
                         ));
                 let ready = ready
                     && (smoke.targets != DISPLAY_COLOR_TARGETS
-                        || !display_profile::STEPS.contains(&smoke.targets[smoke.index])
-                        || display_profile::ready(
-                            smoke.targets[smoke.index],
-                            &self.display_status,
-                            smoke.monitor_check.as_ref(),
-                        ));
+                        || (smoke.display_host.placed(frame)
+                            && (!display_profile::STEPS.contains(&smoke.targets[smoke.index])
+                                || display_profile::ready(
+                                    smoke.targets[smoke.index],
+                                    &self.display_status,
+                                    &smoke.display_host,
+                                ))));
                 // The error targets open a missing folder on the folder loader's thread. Its
                 // error reaches the activity log only when that open finishes.
                 let ready = ready

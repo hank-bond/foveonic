@@ -417,6 +417,17 @@ pub fn window_monitor(window: &impl raw_window_handle::HasWindowHandle) -> Resul
     }
 }
 
+/// Moves the window's corner just inside `monitor`'s top-left corner.
+#[cfg(windows)]
+pub fn move_window(window: &impl raw_window_handle::HasWindowHandle, monitor: isize) -> Result<()> {
+    match window.window_handle()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(handle) => {
+            Ok(win32::move_window(handle.hwnd.get(), monitor)?)
+        }
+        _ => Err("Win32 window required".into()),
+    }
+}
+
 #[cfg(windows)]
 fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
     let _ = cc;

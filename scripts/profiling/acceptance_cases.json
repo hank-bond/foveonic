@@ -230,6 +230,18 @@
       "evidence": "The display check in an X11 window (Xwayland in a Wayland session): asserts that the root window's `_ICC_PROFILE` becomes the destination profile and converts the screenshot."
     },
     {
+      "id": "smoke-display-virtual",
+      "domain": "inspect",
+      "driver": "smoke",
+      "flag": "DISPLAY",
+      "terminal": "finder-settings",
+      "minimum": 1,
+      "platforms": ["windows"],
+      "needs": ["virtual_display"],
+      "environment": {"FOVEONIC_GUI_SMOKE_MONITOR": "VDD by MTT"},
+      "evidence": "The display check on the Virtual Display Driver's monitor: with the Display profile set, switches Auto Color Management on, off, then HDR on, asserts that the app leaves conversion to Windows in both modes and converts itself in SDR, and switches the modes off again."
+    },
+    {
       "id": "smoke-comparison",
       "domain": "inspect",
       "driver": "smoke",
@@ -684,6 +696,7 @@
         "smoke-scopes",
         "smoke-display",
         "smoke-display-x11",
+        "smoke-display-virtual",
         "smoke-comparison"
       ],
       "checks": [
@@ -691,6 +704,7 @@
         "Asserts scope identity, revision, region and settled progress.",
         "Asserts display-gamut changes retain image revision and settle; writes gamut reports; asserts a Display profile, and a monitor profile assigned through the host, shift saturation only where the host does not convert.",
         "Asserts that an X11 root-window profile converts an X11 window.",
+        "Asserts that the app leaves conversion to Windows under Auto Color Management and HDR on a virtual monitor, and converts itself in SDR.",
         "Asserts selection changes to the second photograph."
       ]
     },
@@ -885,6 +899,7 @@
       "smoke-inspection": {},
       "smoke-display": {},
       "smoke-display-x11": {},
+      "smoke-display-virtual": {},
       "smoke-comparison": {},
       "smoke-import": {},
       "smoke-status": {},
