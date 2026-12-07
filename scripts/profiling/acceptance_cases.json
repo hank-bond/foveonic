@@ -216,7 +216,7 @@
       "flag": "DISPLAY",
       "terminal": "finder-settings",
       "minimum": 1,
-      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; applies an Adobe RGB profile through the Display profile setting and then as the monitor's profile through the host (Windows per-user WCS default, X11 root `_ICC_PROFILE`), with a focus change in between, and asserts the screenshot loses saturation only where the host does not convert; captures the settings window at its top and scrolled to the Finder previews group."
+      "evidence": "Asserts display-gamut changes retain image revision and settle; writes gamut reports; applies an Adobe RGB profile through the Display profile setting and then as the monitor's profile through the host (Windows per-user WCS default, X11 root `_ICC_PROFILE`), with a focus change in between, and asserts the screenshot loses saturation only where the host does not convert; leaves the host as a killed run would and asserts the next start puts back exactly that; captures the settings window at its top and scrolled to the Finder previews group."
     },
     {
       "id": "smoke-display-x11",
@@ -239,7 +239,7 @@
       "platforms": ["windows"],
       "needs": ["virtual_display"],
       "environment": {"FOVEONIC_GUI_SMOKE_MONITOR": "VDD by MTT"},
-      "evidence": "The display check on the Virtual Display Driver's monitor: with the Display profile set, switches Auto Color Management on, off, then HDR on, asserts that the app leaves conversion to Windows in both modes and converts itself in SDR, and switches the modes off again."
+      "evidence": "The display check on the Virtual Display Driver's monitor: with the Display profile set, switches Auto Color Management on, off, then HDR on, asserts that the app leaves conversion to Windows in both modes and converts itself in SDR, compares what Windows presents, captured through desktop duplication, with the baseline (unchanged under Auto Color Management and HDR, converted in SDR, and the same under HDR with the setting cleared), and switches the modes off again, also those a killed run left on."
     },
     {
       "id": "smoke-comparison",

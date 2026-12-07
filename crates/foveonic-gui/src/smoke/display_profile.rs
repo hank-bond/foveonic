@@ -1,13 +1,16 @@
 //! Applies a wide-gamut profile in the display check, through the Display profile setting, as the host's monitor profile and across the test monitor's Advanced Color modes, and asserts that the window's colors shift only where the host does not convert.
 
 use eframe::egui;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The display check's steps for the Display profile, after `gamut-monitor-again`,
 /// then for the same profile assigned to the monitor through the host, then
 /// with the Display profile set while the test monitor's Advanced Color modes
-/// switch.
-pub(super) const STEPS: [&str; 9] = [
+/// switch, then for host changes left as a killed run leaves them.
+pub(super) const STEPS: [&str; 12] = [
     "profile-adobe",
     "profile-settings",
     "profile-cleared",
@@ -16,17 +19,22 @@ pub(super) const STEPS: [&str; 9] = [
     "color-mode-wcg",
     "color-mode-sdr",
     "color-mode-hdr",
+    "color-mode-hdr-cleared",
     "color-mode-restored",
+    "host-abandoned",
+    "host-recovered",
 ];
 /// The steps after which the host changed and the window's focus leaves and
 /// returns.
-const HOST_STEPS: [&str; 6] = [
+const HOST_STEPS: [&str; 8] = [
     "monitor-profile",
     "monitor-profile-removed",
     "color-mode-wcg",
     "color-mode-sdr",
     "color-mode-hdr",
     "color-mode-restored",
+    "host-abandoned",
+    "host-recovered",
 ];
 /// The screenshot the profile steps compare with: Monitor gamut, no profile.
 pub(super) const BASELINE: &str = "gamut-monitor-again";
@@ -35,10 +43,36 @@ const PROFILE_FILE: &str = "display-profile-adobe-rgb.icc";
 const CONVERTED_CHROMA_RATIO: f64 = 0.95;
 /// Unconverted screenshots of the same view match within this.
 const UNCHANGED_CHROMA_RATIO: f64 = 0.01;
+/// Captures of what the monitor shows match within this across modes. Each
+/// mode quantizes differently, but converting twice drops saturation by more
+/// than a quarter.
+const DESKTOP_UNCHANGED_CHROMA_RATIO: f64 = 0.03;
+
+/// Where the check records a host change until it is put back. The record
+/// lasts as long as the change, so the next run finds what a killed run left
+/// although test runners give each run its own home and temporary folder: a
+/// WCS association stays with the Windows user, and an X11 root property with
+/// the session. macOS changes nothing on the host.
+pub(super) fn record_file(name: &str) -> PathBuf {
+    let folder = if cfg!(windows) {
+        eframe::storage_dir(crate::preferences::APP_ID)
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|runtime| Path::new(&runtime).join(crate::preferences::APP_ID))
+    };
+    folder.unwrap_or_else(std::env::temp_dir).join(name)
+}
+
+/// Native-only smoke support writes its own files.
+#[allow(clippy::disallowed_methods)]
+pub(super) fn write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, contents))
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
 
 /// Makes the change that `step` names: to the settings, or to the host.
-/// Native-only smoke support writes its own test profile.
-#[allow(clippy::disallowed_methods)]
 pub(super) fn apply(
     step: &str,
     window: &eframe::Frame,
@@ -50,8 +84,7 @@ pub(super) fn apply(
     host.apply(step, window);
     let test_profile = || {
         let path = directory.join(PROFILE_FILE);
-        std::fs::create_dir_all(directory).unwrap();
-        std::fs::write(&path, adobe_rgb()).unwrap();
+        write_file(&path, &adobe_rgb()).unwrap();
         Some(path)
     };
     match step {
@@ -65,7 +98,7 @@ pub(super) fn apply(
         "color-mode-wcg" if host.test_monitor.is_some() => {
             preferences.display_profile = test_profile()
         }
-        "color-mode-restored" => preferences.display_profile = None,
+        "color-mode-hdr-cleared" | "color-mode-restored" => preferences.display_profile = None,
         _ => (),
     }
 }
@@ -78,6 +111,18 @@ pub(super) struct HostChanges {
     monitor_profile: Option<super::monitor_profile::Assignment>,
     test_monitor: Option<super::test_monitor::TestMonitor>,
     refocus: Refocus,
+    /// What `host-abandoned` left, as a killed run would.
+    abandoned: Option<Abandoned>,
+    /// What the last recovery put back.
+    recovered: Vec<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+struct Abandoned {
+    /// A monitor profile was left assigned.
+    profile: bool,
+    /// The test monitor was left in HDR.
+    hdr: bool,
 }
 
 /// The window's reported focus leaves for one frame and returns, without
@@ -90,25 +135,70 @@ enum Refocus {
     Returned,
 }
 
+const RECOVERED_PROFILE: &str = "monitor profile";
+const RECOVERED_MODES: &str = "test monitor modes";
+
+/// What a step expects of the evaluation and of the screenshots.
+struct Expectation {
+    /// The app converts to the test profile.
+    app_converts: bool,
+    /// Whether Windows converts, where the step switched a mode.
+    system_converts: Option<bool>,
+    screenshot: Shift,
+    /// What the test monitor shows, where there is one.
+    desktop: Option<Shift>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shift {
+    Unchanged,
+    /// Less saturated than the baseline, where nothing converted that.
+    Converted,
+    /// As the Display profile step's own screenshot.
+    AsSetting,
+    /// Only recorded: the settings window covers the view, or in HDR the
+    /// screenshot holds scRGB scaled to SDR white.
+    Recorded,
+}
+
 impl HostChanges {
     fn apply(&mut self, step: &str, window: &eframe::Frame) {
         match step {
-            "gamut-monitor" => self.test_monitor = super::test_monitor::TestMonitor::place(window),
-            "monitor-profile" => {
-                self.monitor_profile = super::monitor_profile::Assignment::assign(
-                    window,
-                    &adobe_rgb(),
-                )
-                .map(|assigned| {
-                    assigned
-                        .unwrap_or_else(|error| panic!("assigning the monitor profile: {error}"))
-                });
+            "gamut-monitor" => {
+                if self.recover() {
+                    self.refocus = Refocus::Leaving;
+                }
+                self.test_monitor = super::test_monitor::TestMonitor::place(window);
             }
+            "monitor-profile" => self.monitor_profile = assign(window),
             "monitor-profile-removed" => {
                 if let Some(assignment) = self.monitor_profile.take() {
                     assignment
                         .remove()
                         .unwrap_or_else(|error| panic!("removing the monitor profile: {error}"));
+                }
+            }
+            // Leaves the host as a killed run would: nothing is dropped.
+            "host-abandoned" => {
+                let assignment = assign(window);
+                let hdr = if let Some(mut monitor) = self.test_monitor.take() {
+                    monitor.apply("color-mode-hdr");
+                    std::mem::forget(monitor);
+                    true
+                } else {
+                    false
+                };
+                self.abandoned = Some(Abandoned {
+                    profile: assignment.is_some(),
+                    hdr,
+                });
+                std::mem::forget(assignment);
+            }
+            // Starts again as the next run does.
+            "host-recovered" => {
+                self.recover();
+                if self.abandoned.is_some_and(|abandoned| abandoned.hdr) {
+                    self.test_monitor = super::test_monitor::TestMonitor::place(window);
                 }
             }
             _ => {
@@ -120,6 +210,21 @@ impl HostChanges {
         if HOST_STEPS.contains(&step) {
             self.refocus = Refocus::Leaving;
         }
+    }
+
+    /// Puts back what an earlier run left. Whether there was anything.
+    fn recover(&mut self) -> bool {
+        self.recovered.clear();
+        let recovered = |result: Result<bool, String>| {
+            result.unwrap_or_else(|error| panic!("putting back an earlier run's change: {error}"))
+        };
+        if recovered(super::monitor_profile::recover()) {
+            self.recovered.push(RECOVERED_PROFILE);
+        }
+        if recovered(super::test_monitor::recover()) {
+            self.recovered.push(RECOVERED_MODES);
+        }
+        !self.recovered.is_empty()
     }
 
     /// Each display step waits until the window is on the test monitor.
@@ -155,34 +260,83 @@ impl HostChanges {
         };
     }
 
-    /// Whether the step's profile reaches the screen: the app's or the
-    /// host's, where the host converts. `None` for a step that is only
-    /// recorded.
-    fn applies(&self, step: &str) -> Option<bool> {
-        match step {
-            "profile-adobe" => Some(true),
-            "monitor-profile" => Some(self.monitor_profile.is_some()),
-            "profile-cleared" | "monitor-profile-removed" | "color-mode-restored" => Some(false),
-            "color-mode-wcg" | "color-mode-sdr" | "color-mode-hdr" => {
-                Some(self.test_monitor.is_some())
+    /// The test monitor's steps change nothing without one.
+    fn expectation(&self, step: &str) -> Option<Expectation> {
+        use Shift::*;
+        let unchanged = Expectation {
+            app_converts: false,
+            system_converts: None,
+            screenshot: Unchanged,
+            desktop: None,
+        };
+        let converted = |app_converts| Expectation {
+            app_converts,
+            screenshot: if app_converts { Converted } else { Unchanged },
+            ..unchanged
+        };
+        let switched = |system_converts: bool, screenshot: Shift, desktop| Expectation {
+            app_converts: !system_converts && screenshot == AsSetting,
+            system_converts: Some(system_converts),
+            screenshot,
+            desktop,
+        };
+        let monitor = self.test_monitor.is_some();
+        Some(match step {
+            "profile-adobe" => converted(true),
+            "profile-settings" => Expectation {
+                screenshot: Recorded,
+                ..converted(true)
+            },
+            "profile-cleared" | "monitor-profile-removed" => unchanged,
+            "monitor-profile" => converted(self.monitor_profile.is_some()),
+            "color-mode-wcg" if monitor => switched(true, Unchanged, Some(Unchanged)),
+            "color-mode-sdr" if monitor => switched(false, AsSetting, Some(Converted)),
+            "color-mode-hdr" | "color-mode-hdr-cleared" if monitor => {
+                switched(true, Recorded, Some(Unchanged))
             }
-            _ => None,
-        }
-    }
-
-    /// Whether Windows converts in the step's Advanced Color mode.
-    fn system_converts(&self, step: &str) -> Option<bool> {
-        self.test_monitor.as_ref()?;
-        match step {
-            "color-mode-wcg" | "color-mode-hdr" => Some(true),
-            "color-mode-sdr" | "color-mode-restored" => Some(false),
-            _ => None,
-        }
+            "color-mode-restored" if monitor => switched(false, Unchanged, None),
+            "host-abandoned" => match self.abandoned.expect("host-abandoned changed the host") {
+                Abandoned { hdr: true, .. } => switched(true, Recorded, None),
+                Abandoned { profile, .. } => converted(profile),
+            },
+            "host-recovered" if self.abandoned.expect("host-abandoned ran").hdr => {
+                switched(false, Unchanged, None)
+            }
+            "color-mode-wcg"
+            | "color-mode-sdr"
+            | "color-mode-hdr"
+            | "color-mode-hdr-cleared"
+            | "color-mode-restored"
+            | "host-recovered" => unchanged,
+            _ => return None,
+        })
     }
 }
 
+fn assign(window: &eframe::Frame) -> Option<super::monitor_profile::Assignment> {
+    super::monitor_profile::Assignment::assign(window, &adobe_rgb()).map(|assigned| {
+        assigned.unwrap_or_else(|error| panic!("assigning the monitor profile: {error}"))
+    })
+}
+
+/// moxcms stamps the time of encoding into the header. Zeroed, the profile is
+/// the same file from every build, so a host's test output can keep a copy
+/// exported from it, as media-box's does, and see whether it is current. It
+/// writes no profile ID that covers the date.
+const ICC_HEADER_DATE_TIME: std::ops::Range<usize> = 24..36;
+
+/// moxcms writes Bradford's cone matrix as the profile's chromatic adaptation,
+/// so a host that undoes the adaptation, as KWin does, would read other
+/// primaries. The profile carries the D65 to D50 adaptation instead.
 fn adobe_rgb() -> Vec<u8> {
-    moxcms::ColorProfile::new_adobe_rgb().encode().unwrap()
+    let mut profile = moxcms::ColorProfile::new_adobe_rgb();
+    profile.chromatic_adaptation = Some(moxcms::adaption_matrix_d(
+        moxcms::WHITE_POINT_D65.to_xyz(),
+        moxcms::WHITE_POINT_D50.to_xyz(),
+    ));
+    let mut encoded = profile.encode().unwrap();
+    encoded[ICC_HEADER_DATE_TIME].fill(0);
+    encoded
 }
 
 /// The test profile's description, read once rather than building its LUT
@@ -213,102 +367,173 @@ pub(super) fn ready(step: &str, status: &crate::display::Status, host: &HostChan
     if !matches!(host.refocus, Refocus::Returned) {
         return false;
     }
-    match host.system_converts(step) {
+    let Some(expected) = host.expectation(step) else {
+        return true;
+    };
+    match expected.system_converts {
         Some(true) => status.system_converts,
         Some(false) => {
-            !status.system_converts && Some(applies_test_profile(status)) == host.applies(step)
+            !status.system_converts && applies_test_profile(status) == expected.app_converts
         }
-        None => {
-            status.system_converts
-                || applies_test_profile(status)
-                    == (step == "profile-settings" || host.applies(step) == Some(true))
-        }
+        None => status.system_converts || applies_test_profile(status) == expected.app_converts,
     }
 }
 
-/// The screenshot without the setting, whether anything converted it, and
-/// the setting's own saturation ratio, for the later steps that set it again.
-pub(super) struct Baseline {
+/// What later steps compare with: the screenshot without the setting and
+/// whether anything converted it, what the test monitor showed then, and the
+/// results of steps that later ones repeat.
+pub(super) struct Comparison {
     image: Arc<egui::ColorImage>,
     unconverted: bool,
+    desktop: Option<f64>,
     setting_ratio: Option<f64>,
+    hdr_desktop: Option<f64>,
 }
 
-impl Baseline {
-    pub(super) fn new(image: Arc<egui::ColorImage>, status: &crate::display::Status) -> Self {
+impl Comparison {
+    pub(super) fn new(
+        image: Arc<egui::ColorImage>,
+        status: &crate::display::Status,
+        host: &HostChanges,
+        window: &eframe::Frame,
+    ) -> Self {
         Self {
             image,
             unconverted: !status.system_converts && status.presentation.convert_to.is_none(),
+            desktop: host
+                .test_monitor
+                .as_ref()
+                .map(|monitor| chroma(&monitor.capture(window, status.presentation.sdr_white))),
             setting_ratio: None,
+            hdr_desktop: None,
         }
     }
 }
 
-/// Compares mean channel spread with the baseline screenshot. The final pass
+/// Compares mean channel spread with the baseline screenshot, and on a test
+/// monitor what the monitor shows with what it showed then. The final pass
 /// converts only where the host does not. A host profile already applied in
 /// the baseline makes the expected shift unknown, so only the record remains.
-/// Where the host reports no monitor profile, the monitor steps change nothing.
-/// The SDR mode step matches the setting's own step, whatever the baseline.
 pub(super) fn check(
     step: &str,
     status: &crate::display::Status,
     image: &egui::ColorImage,
-    baseline: &mut Baseline,
+    comparison: &mut Comparison,
     host: &HostChanges,
+    window: &eframe::Frame,
 ) -> serde_json::Value {
     assert!(
         status.error.is_none(),
         "display profile: {:?}",
         status.error
     );
-    let ratio = chroma(image) / chroma(&baseline.image);
-    let unchanged = (ratio - 1.).abs() < UNCHANGED_CHROMA_RATIO;
-    // The settings step's screenshot shows the settings window, so it is only
-    // recorded. In HDR the screenshot holds the app's scRGB, scaled to the
-    // user's SDR white, so only the absence of the app's own conversion is
-    // asserted there.
-    if host.system_converts(step) == Some(true) {
+    let expected = host
+        .expectation(step)
+        .expect("a display profile step has an expectation");
+    if expected.system_converts == Some(true) {
         assert!(
             status.presentation.convert_to.is_none(),
             "{step}: the app converts while Windows does"
         );
     }
+    let ratio = chroma(image) / chroma(&comparison.image);
     if step == "profile-adobe" {
-        baseline.setting_ratio = Some(ratio);
+        comparison.setting_ratio = Some(ratio);
     }
-    match host.applies(step) {
-        Some(_) if step == "color-mode-hdr" && status.system_converts => (),
-        // The test monitor carries the system's default sRGB profile, which
-        // the baseline converts to, so saturation drops as on a monitor
-        // without one, and as in the setting's own step.
-        Some(true) if step == "color-mode-sdr" => {
-            let setting = baseline
-                .setting_ratio
-                .expect("the Display profile step ran");
-            assert!(
-                ratio < CONVERTED_CHROMA_RATIO && (ratio - setting).abs() < UNCHANGED_CHROMA_RATIO,
-                "{step} left saturation at {ratio} of the baseline; the setting's step at {setting}"
-            )
+    assert_shift(
+        step,
+        "screenshot",
+        expected.screenshot,
+        ratio,
+        comparison.unconverted,
+        comparison,
+        UNCHANGED_CHROMA_RATIO,
+    );
+    let desktop_ratio = expected.desktop.map(|shift| {
+        let monitor = host.test_monitor.as_ref().expect("a test monitor step");
+        let shown = chroma(&monitor.capture(window, status.presentation.sdr_white));
+        let desktop_ratio = shown
+            / comparison
+                .desktop
+                .expect("the baseline captured the monitor");
+        // Windows presents the baseline unconverted.
+        assert_shift(
+            step,
+            "monitor",
+            shift,
+            desktop_ratio,
+            true,
+            comparison,
+            DESKTOP_UNCHANGED_CHROMA_RATIO,
+        );
+        match (step, comparison.hdr_desktop) {
+            ("color-mode-hdr", _) => comparison.hdr_desktop = Some(shown),
+            ("color-mode-hdr-cleared", Some(hdr)) => assert!(
+                (shown / hdr - 1.).abs() < UNCHANGED_CHROMA_RATIO,
+                "{step}: the monitor shows {shown}, with the Display profile {hdr}"
+            ),
+            _ => (),
         }
-        Some(applies) if status.system_converts || !applies => assert!(
-            unchanged,
-            "{step} changed saturation to {ratio} of the baseline"
-        ),
-        Some(_) if baseline.unconverted => assert!(
-            ratio < CONVERTED_CHROMA_RATIO,
-            "{step} left saturation at {ratio} of the baseline"
-        ),
-        _ => (),
+        desktop_ratio
+    });
+    if let (Some(abandoned), "host-recovered") = (host.abandoned, step) {
+        let left: Vec<_> = [
+            (abandoned.profile, RECOVERED_PROFILE),
+            (abandoned.hdr, RECOVERED_MODES),
+        ]
+        .into_iter()
+        .filter_map(|(left, change)| left.then_some(change))
+        .collect();
+        assert_eq!(host.recovered, left, "{step}: what was put back");
+        // The test monitor placed again keeps a record of its own.
+        assert!(
+            !super::monitor_profile::pending()
+                && super::test_monitor::pending() == host.test_monitor.is_some(),
+            "{step}: a record of an unrestored change remains"
+        );
     }
     serde_json::json!({"system_converts": status.system_converts,
         "profile": status.presentation.convert_to.as_ref().map(|p| &p.description),
         "surface_format": format!("{:?}", status.presentation.format),
         "color_space": format!("{:?}", status.presentation.color_space),
-        "baseline_unconverted": baseline.unconverted,
+        "baseline_unconverted": comparison.unconverted,
         "monitor_assignment": host.monitor_profile.as_ref().map(|_| super::monitor_profile::METHOD),
         "test_monitor": host.test_monitor.as_ref().map(|monitor| monitor.name()),
+        "recovered": host.recovered,
         "sdr_white": status.presentation.sdr_white,
-        "chroma_ratio": ratio})
+        "chroma_ratio": ratio,
+        "desktop_chroma_ratio": desktop_ratio})
+}
+
+fn assert_shift(
+    step: &str,
+    what: &str,
+    shift: Shift,
+    ratio: f64,
+    baseline_unconverted: bool,
+    comparison: &Comparison,
+    unchanged: f64,
+) {
+    match shift {
+        Shift::Unchanged => assert!(
+            (ratio - 1.).abs() < unchanged,
+            "{step}: the {what} changed saturation to {ratio} of the baseline"
+        ),
+        Shift::Converted if baseline_unconverted => assert!(
+            ratio < CONVERTED_CHROMA_RATIO,
+            "{step}: the {what} left saturation at {ratio} of the baseline"
+        ),
+        Shift::AsSetting => {
+            let setting = comparison
+                .setting_ratio
+                .expect("the Display profile step ran");
+            assert!(
+                ratio < CONVERTED_CHROMA_RATIO && (ratio - setting).abs() < unchanged,
+                "{step}: the {what} left saturation at {ratio}; the setting's step at {setting}"
+            )
+        }
+        Shift::Converted | Shift::Recorded => (),
+    }
 }
 
 /// Mean difference between each pixel's largest and smallest channel.
@@ -323,3 +548,7 @@ fn chroma(image: &egui::ColorImage) -> f64 {
         .sum();
     total as f64 / image.pixels.len() as f64
 }
+
+#[cfg(test)]
+#[path = "display_profile_test.rs"]
+mod tests;

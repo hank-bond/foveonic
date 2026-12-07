@@ -203,7 +203,10 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "color-mode-wcg",
     "color-mode-sdr",
     "color-mode-hdr",
+    "color-mode-hdr-cleared",
     "color-mode-restored",
+    "host-abandoned",
+    "host-recovered",
     "gamut-settings",
     "finder-settings",
 ];
@@ -510,8 +513,8 @@ pub struct Smoke {
     smart_scrub_checked: bool,
     smart_reopen: Option<SmartReopen>,
     display_revision: Option<u64>,
-    /// The display check's screenshot without a Display profile.
-    display_baseline: Option<display_profile::Baseline>,
+    /// What the display check's later steps compare with.
+    display_comparison: Option<display_profile::Comparison>,
     /// What the display check changed on the host.
     display_host: display_profile::HostChanges,
     authored: Option<foveonic::render::Settings>,
@@ -697,7 +700,7 @@ impl Smoke {
             smart_scrub_checked: false,
             smart_reopen: None,
             display_revision: None,
-            display_baseline: None,
+            display_comparison: None,
             display_host: Default::default(),
             authored: None,
             name_revision: None,
@@ -1718,33 +1721,39 @@ impl App {
                     .unwrap();
                 }
                 if smoke.targets == DISPLAY_COLOR_TARGETS && !smoke.preview_pending() {
-                    let frame = self.active_image().unwrap();
-                    let revision = *smoke.display_revision.get_or_insert(frame.request.id.0);
+                    let shown = self.active_image().unwrap();
+                    let revision = *smoke.display_revision.get_or_insert(shown.request.id.0);
                     assert_eq!(
-                        frame.request.id,
+                        shown.request.id,
                         RequestId(revision),
                         "display choice submitted photographic work"
                     );
                     assert!(!self.busy);
                     let step = smoke.targets[smoke.index];
                     if step == display_profile::BASELINE {
-                        smoke.display_baseline = Some(display_profile::Baseline::new(
+                        smoke.display_comparison = Some(display_profile::Comparison::new(
                             image.clone(),
                             &self.display_status,
+                            &smoke.display_host,
+                            frame,
                         ));
                     }
                     let profile = display_profile::STEPS.contains(&step).then(|| {
-                        let baseline = smoke.display_baseline.as_mut().expect("baseline captured");
+                        let comparison = smoke
+                            .display_comparison
+                            .as_mut()
+                            .expect("baseline captured");
                         display_profile::check(
                             step,
                             &self.display_status,
                             &image,
-                            baseline,
+                            comparison,
                             &smoke.display_host,
+                            frame,
                         )
                     });
                     let report = serde_json::json!({"gamut":self.preferences.value.display_gamut,
-                    "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),
+                    "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&shown.request.path),
                     "format":format!("{:?}",self.render_state.target_format),"display_profile":profile});
                     std::fs::write(
                         smoke
