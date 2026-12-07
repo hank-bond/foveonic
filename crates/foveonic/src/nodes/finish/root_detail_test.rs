@@ -1,5 +1,6 @@
-//! Checks direct root conversion and signed detail against native crop and high-pass boundaries.
+//! Checks direct root conversion and signed detail at crop and high-pass boundaries.
 use super::*;
+use crate::test_fixtures::{self, fixture};
 #[test]
 fn rejects_invalid_detail_geometry() {
     assert!(Prepared::new([8, 8], [0, 0, 9, 8], 0.001, 200, 1.).is_err());
@@ -7,11 +8,8 @@ fn rejects_invalid_detail_geometry() {
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_root_and_detail_match_native_direct_crop() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/root-detail-reference.json"
-    ))
-    .unwrap();
+fn gpu_root_and_detail_keep_direct_crop_output() {
+    let f = fixture!("root-detail.json");
     let input: Vec<f32> = f["input"]
         .as_array()
         .unwrap()
@@ -25,39 +23,43 @@ fn gpu_root_and_detail_match_native_direct_crop() {
     ];
     let p = Prepared::new(extent, crop, 0.001, 200, f["scale"].as_f64().unwrap()).unwrap();
     let gpu = Context::test();
-    let source = gpu.upload("Native direct crop fixture", &input).unwrap();
+    let source = gpu.upload("Direct crop fixture", &input).unwrap();
     let out = apply(&gpu, &source, &p, &mut Profile::default()).unwrap();
-    for (name, buffer, channels) in [("rgb", &out.rgb, 3), ("detail", &out.detail, 1)] {
-        let bytes = gpu.readback(buffer).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let mut i = 0;
-        for y in crop[1]..crop[3] {
-            for x in crop[0]..crop[2] {
-                for c in 0..channels {
-                    assert_eq!(
-                        actual[((y * extent[0] + x) * channels + c) as usize],
-                        f[name][i].as_i64().unwrap() as f32,
-                        "{name} sample {i}"
-                    );
-                    i += 1;
+    let outputs =
+        [("rgb", &out.rgb, 3), ("detail", &out.detail, 1)].map(|(name, buffer, channels)| {
+            let bytes = gpu.readback(buffer).unwrap();
+            let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
+            let mut cropped = Vec::new();
+            for y in crop[1]..crop[3] {
+                for x in crop[0]..crop[2] {
+                    let at = ((y * extent[0] + x) * channels) as usize;
+                    cropped.extend_from_slice(&actual[at..at + channels as usize]);
                 }
             }
-        }
-    }
+            (name, cropped)
+        });
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&input)
     );
+    if test_fixtures::updating() {
+        return test_fixtures::update("root-detail.json", |f| {
+            for (name, cropped) in &outputs {
+                f[*name] = serde_json::json!(cropped);
+            }
+        });
+    }
+    for (name, cropped) in &outputs {
+        test_fixtures::assert_near(name, cropped, &f[*name], 0.);
+    }
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_detail_axis_order_matches_native_quarter_turns() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/root-detail-rotated-reference.json"
-    ))
-    .unwrap();
+fn gpu_detail_axis_order_keeps_quarter_turn_output() {
+    let fixture = fixture!("root-detail-rotated.json");
     let gpu = Context::test();
+    let mut outputs = Vec::new();
     for f in fixture["cases"].as_array().unwrap() {
         let input: Vec<f32> = f["input"]
             .as_array()
@@ -77,7 +79,7 @@ fn gpu_detail_axis_order_matches_native_quarter_turns() {
         } else {
             p
         };
-        let source = gpu.upload("Native rotated detail fixture", &input).unwrap();
+        let source = gpu.upload("Rotated detail fixture", &input).unwrap();
         let output = apply(&gpu, &source, &p, &mut Profile::default()).unwrap();
         let [width, height] = if matches!(angle, 90 | 270) {
             [crop[3] - crop[1], crop[2] - crop[0]]
@@ -87,6 +89,7 @@ fn gpu_detail_axis_order_matches_native_quarter_turns() {
         for (name, buffer, channels) in [("rgb", &output.rgb, 3), ("detail", &output.detail, 1)] {
             let bytes = gpu.readback(buffer).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
+            let mut rotated = Vec::new();
             for y in 0..height {
                 for x in 0..width {
                     let [sx, sy] = match angle {
@@ -96,19 +99,25 @@ fn gpu_detail_axis_order_matches_native_quarter_turns() {
                         270 => [crop[2] - 1 - y, crop[1] + x],
                         _ => unreachable!(),
                     };
-                    for c in 0..channels {
-                        let expected = f[name][((y * width + x) * channels + c) as usize]
-                            .as_i64()
-                            .unwrap() as f32;
-                        assert_eq!(
-                            actual[((sy * extent[0] + sx) * channels + c) as usize],
-                            expected,
-                            "{name}, {angle}deg, {x},{y}, channel{c}"
-                        );
-                    }
+                    let at = ((sy * extent[0] + sx) * channels) as usize;
+                    rotated.extend_from_slice(&actual[at..at + channels as usize]);
                 }
             }
+            if !test_fixtures::updating() {
+                test_fixtures::assert_near(&format!("{name} {angle}deg"), &rotated, &f[name], 0.);
+            }
+            outputs.push((name, rotated));
         }
+    }
+    if test_fixtures::updating() {
+        test_fixtures::update("root-detail-rotated.json", |f| {
+            let cases = f["cases"].as_array_mut().unwrap();
+            for (case, pair) in cases.iter_mut().zip(outputs.chunks_exact(2)) {
+                for (name, rotated) in pair {
+                    case[*name] = serde_json::json!(rotated);
+                }
+            }
+        });
     }
 }
 

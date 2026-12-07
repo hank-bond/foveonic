@@ -1,5 +1,6 @@
 //! Checks range reconstruction contracts and GPU matrix ordering.
 use super::*;
+use crate::test_fixtures::{self, fixture};
 fn controls() -> Controls {
     Controls {
         enabled: true,
@@ -262,11 +263,8 @@ fn disabled_filter_retains_spatial_samples_and_floating_color() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_reduction_matches_recovered_finite_support() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/range-reduction-reference.json"
-    ))
-    .unwrap();
+fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
+    let fixture = fixture!("range-reduction.json");
     let w = fixture["width"].as_u64().unwrap() as u32;
     let h = fixture["height"].as_u64().unwrap() as u32;
     let input: Vec<f32> = fixture["input"]
@@ -277,6 +275,7 @@ fn gpu_reduction_matches_recovered_finite_support() {
         .collect();
     let gpu = Context::test();
     let src = gpu.upload("reduction signed fixture", &input).unwrap();
+    let mut outputs = Vec::new();
     for case in fixture["cases"].as_array().unwrap() {
         let mut c = controls();
         c.downsample = case["factor"].as_u64().unwrap() as u32;
@@ -300,18 +299,23 @@ fn gpu_reduction_matches_recovered_finite_support() {
             &mut trace,
         );
         let bytes = gpu.readback(&output).unwrap();
-        let values = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let rows = case["written_rows"].as_u64().unwrap() as usize;
-        for i in 0..rows * rw as usize {
-            for ch in 0..3 {
-                let expected = case["expected"][3 * i + ch].as_f64().unwrap() as f32;
-                assert!(
-                    (values[4 * i + ch] - expected).abs() < 0.00025,
-                    "factor {factor} pixel {i} channel {ch}: {} vs {expected}",
-                    values[4 * i + ch]
-                );
+        let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes)
+            .iter()
+            .flat_map(|pixel| &pixel[..3])
+            .copied()
+            .collect::<Vec<_>>();
+        outputs.push(rgb);
+    }
+    if test_fixtures::updating() {
+        return test_fixtures::update("range-reduction.json", |f| {
+            for (case, rgb) in f["cases"].as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                case["expected"] = serde_json::json!(rgb);
             }
-        }
+        });
+    }
+    for (case, rgb) in fixture["cases"].as_array().unwrap().iter().zip(&outputs) {
+        let label = format!("factor {} component", case["factor"]);
+        test_fixtures::assert_near(&label, rgb, &case["expected"], 0.00025);
     }
 }
 

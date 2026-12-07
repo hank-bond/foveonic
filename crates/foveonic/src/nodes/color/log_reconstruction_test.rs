@@ -1,5 +1,6 @@
 //! Checks guided log reconstruction contracts, physical decay extent and fixture outputs.
 use super::*;
+use crate::test_fixtures::{self, fixture};
 #[test]
 fn rejects_invalid_log_reconstruction_controls() {
     assert!(Prepared::new([16, 16], [0.; 10]).is_err());
@@ -46,12 +47,10 @@ fn log_decay_uses_native_physical_extent_and_ignores_allocation_padding() {
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_log_reconstruction_matches_bounded_native_output() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/log-reconstruction-reference.json"
-    ))
-    .unwrap();
+fn gpu_log_reconstruction_keeps_its_bounded_output() {
+    let f = fixture!("log-reconstruction.json");
     let gpu = Context::test();
+    let mut outputs = Vec::new();
     for case in f["cases"].as_array().unwrap() {
         let array = |name: &str| {
             case[name]
@@ -62,10 +61,10 @@ fn gpu_log_reconstruction_matches_bounded_native_output() {
                 .collect::<Vec<_>>()
         };
         let original = gpu
-            .upload("Native log reconstruction original", &array("original"))
+            .upload("Log reconstruction original", &array("original"))
             .unwrap();
         let filtered = gpu
-            .upload("Native log reconstruction filtered", &array("filtered"))
+            .upload("Log reconstruction filtered", &array("filtered"))
             .unwrap();
         let p = Prepared::new(
             [
@@ -76,25 +75,20 @@ fn gpu_log_reconstruction_matches_bounded_native_output() {
         )
         .unwrap();
         let out = apply(&gpu, &original, &filtered, &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&out).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = array("expected");
-        let error = actual
-            .iter()
-            .zip(&expected)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0_f32, f32::max);
-        eprintln!(
-            "log reconstruction {:?}: max {error}, changed {} / {}",
-            p.extent,
-            actual.iter().zip(&expected).filter(|(a, b)| a != b).count(),
-            actual.len()
-        );
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
         assert!(actual.iter().all(|v| v.is_finite()));
-        assert!(
-            error <= 2.,
-            "shape {:?}, maximum signed-code error {error}",
-            p.extent
-        );
+        outputs.push(actual);
+    }
+    if test_fixtures::updating() {
+        return test_fixtures::update("log-reconstruction.json", |f| {
+            for (case, output) in f["cases"].as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                case["expected"] = serde_json::json!(output);
+            }
+        });
+    }
+    for (case, output) in f["cases"].as_array().unwrap().iter().zip(&outputs) {
+        let label = format!("{}x{} signed code", case["width"], case["height"]);
+        // Adapters may round a code differently.
+        test_fixtures::assert_near(&label, output, &case["expected"], 1.);
     }
 }

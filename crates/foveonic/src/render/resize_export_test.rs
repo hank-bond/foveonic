@@ -1,4 +1,4 @@
-//! Checks resized TIFF exports against reference samples without changing retained working images.
+//! Checks resized TIFF exports against recorded resize samples without changing retained working images.
 
 use super::*;
 use crate::image::{ColorSpace, View};
@@ -38,9 +38,8 @@ fn encode(value: f64, destination: TiffColorSpace) -> u16 {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/data/resize-reference.json")).unwrap();
+fn resized_tiff_defaults_to_photographic_sampling_before_destination_conversion() {
+    let fixture = crate::test_fixtures::fixture!("resize.json");
     let floats = |v: &serde_json::Value| -> Vec<f32> {
         v.as_array()
             .unwrap()
@@ -61,7 +60,7 @@ fn resized_tiff_defaults_to_reference_sampling_before_destination_conversion() {
             buffer: engine
                 .gpu
                 .test_context()
-                .upload("TIFF reference resize fixture", &pixels)
+                .upload("TIFF resize fixture", &pixels)
                 .unwrap(),
             description: Description {
                 linear_white: 4095,

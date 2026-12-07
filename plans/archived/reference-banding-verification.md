@@ -4,7 +4,7 @@ summary: "Record native Merrill banding presets, reached pixel consumers, and th
 
 # Reference banding verification
 
-The owner approved native verification before selecting a strength control, then approved a five-position snapping slider based on the results below. Implementation is tracked in the [slider plan](./archived/banding-slider-and-settings-defaults.md). Matching application exports remain unverified.
+The owner approved native verification before selecting a strength control, then approved a five-position snapping slider based on the results below. Implementation is tracked in the [slider plan](./banding-slider-and-settings-defaults.md). Matching application exports remain unverified.
 
 ## Completed checks
 
@@ -38,15 +38,17 @@ The earlier fixed-window assumption was wrong. The existing reference Rust color
 
 ## Remaining boundary
 
-- [ ] Close the application button-to-rational mapping and direction audit.
-- [ ] Compare original row preprocessing across application requests and reconcile engine replay with matching application exports.
-- [ ] Extend monochrome photographic coverage beyond the recorded DP3/SD1 cases if that path becomes implementation scope.
+Not pursued. The test suite checks Foveonic's own behavior, so these comparisons with the original software were dropped on 2026-12-06:
 
-These measurements use supplied identical inputs. They are native setup/pixel evidence, not new decoding or preprocessing proof, complete application-output verification, or new Rust parity evidence. Independent component fixtures and their Rust regression tests remain in the repository.
+- Close the application button-to-rational mapping and direction audit.
+- Compare original row preprocessing across application requests and reconcile engine replay with matching application exports.
+- Extend monochrome photographic coverage beyond the recorded DP3/SD1 cases.
+
+These measurements use supplied identical inputs. They are native setup/pixel evidence, not new decoding or preprocessing proof, complete application-output verification, or new Rust parity evidence.
 
 ## Difference-view geometry
 
-Inspection presents the `ActiveImageArea` crop with camera rotation, not the full sensor. Dark pixels outside the displayed image rectangle are viewport background. Middle gray inside it means unchanged samples. Row correction separately preserves asymmetric bounds and rejects unqualified estimates, so unchanged internal strips do not establish that calibration margins are being displayed. Exact qualifying rows still require that photograph's diagnostics. See [row correction](../docs/specs/row-banding.md) and [inspection views](../docs/render-resources.md).
+Inspection presents the `ActiveImageArea` crop with camera rotation, not the full sensor. Dark pixels outside the displayed image rectangle are viewport background. Middle gray inside it means unchanged samples. Row correction separately preserves asymmetric bounds and rejects unqualified estimates, so unchanged internal strips do not establish that calibration margins are being displayed. Exact qualifying rows still require that photograph's diagnostics. See [row correction](../../docs/specs/row-banding.md) and [inspection views](../../docs/render-resources.md).
 
 ## Harness corrections
 

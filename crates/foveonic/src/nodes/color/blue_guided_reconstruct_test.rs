@@ -58,9 +58,8 @@ fn level_two_blend() -> Vec<f32> {
 #[test]
 #[ignore = "requires GPU"]
 fn filtered_restoration_retains_the_original_blue_guide() {
-    // Composed from independently checked native histogram, blend, resize,
-    // raw-residual and restoration workers. Separate original/filtered blue
-    // inputs are essential: filtering the signed guide changes its RGB output.
+    // Separate original/filtered blue inputs are essential: filtering the
+    // signed guide changes its RGB output.
     let [w, h] = [32, 64];
     let low = w * h / 4;
     let make =
@@ -102,27 +101,21 @@ fn filtered_restoration_retains_the_original_blue_guide() {
         &mut Profile::default(),
     )
     .unwrap();
-    let fixture = include_bytes!("blue_guided_filtered.fixture");
-    let expected: Vec<f32> = fixture
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|v| f32::from_le_bytes(*v))
-        .collect();
-    let count = (w * h) as usize;
-    for (name, buffer, expected) in [
-        ("rgb", output.rgb, &expected[..count * 3]),
-        ("residual", output.residual, &expected[count * 3..]),
-    ] {
-        let bytes = gpu.readback(&buffer).unwrap();
-        let actual: &[f32] = bytemuck::cast_slice(&bytes);
-        let max = actual
-            .iter()
-            .zip(expected)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0., f32::max);
-        eprintln!("two-blue-history {name}: maximum error{max}");
-        assert!(max <= if name == "rgb" { 0. } else { 0.000002 });
+    let fixture = crate::test_fixtures::fixture!("blue-guided-filtered.json");
+    let floats = |buffer| bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec();
+    let outputs = [
+        ("rgb", floats(&output.rgb)),
+        ("residual", floats(&output.residual)),
+    ];
+    if crate::test_fixtures::updating() {
+        return crate::test_fixtures::update("blue-guided-filtered.json", |f| {
+            for (name, actual) in &outputs {
+                f[*name] = serde_json::json!(actual);
+            }
+        });
+    }
+    for (name, actual) in &outputs {
+        crate::test_fixtures::assert_near(name, actual, &fixture[*name], 0.000002);
     }
 }
 #[test]

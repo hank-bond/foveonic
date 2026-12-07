@@ -1,8 +1,9 @@
-//! Compares GPU clipped-layer restoration, immutable flag connectivity, and density with native fixtures.
+//! Checks GPU clipped-layer restoration, immutable flag connectivity, and density against recorded fixtures.
 
 use super::*;
 use crate::gpu::Binding::{Read, Write};
 use crate::source::Matrix;
+use crate::test_fixtures::{self, fixture};
 fn values(v: &serde_json::Value) -> Vec<f64> {
     v.as_array()
         .unwrap()
@@ -502,9 +503,8 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_highlight_restoration_matches_native_saturation_and_density() {
-    let f: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/highlight-reference.json")).unwrap();
+fn gpu_highlight_restoration_keeps_saturation_and_density() {
+    let f = fixture!("highlight.json");
     let w = f["width"].as_u64().unwrap() as u32;
     let h = f["height"].as_u64().unwrap() as u32;
     let raw = values(&f["flags"]);
@@ -536,23 +536,18 @@ fn gpu_highlight_restoration_matches_native_saturation_and_density() {
         let samples: Vec<_> = values(&f["input"]).into_iter().map(|v| v as f32).collect();
         let input = gpu.upload("Immutable highlight fixture", &samples).unwrap();
         let result = apply(&gpu, Some(&input), &p, true, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(result.pixels.as_ref().unwrap()).unwrap();
-        for (i, (&actual, reference)) in bytemuck::cast_slice::<u8, f32>(&bytes)
-            .iter()
-            .zip(values(&f["output"]))
-            .enumerate()
-        {
-            assert!(
-                (actual - reference as f32).abs() < 0.012,
-                "sample {i}: {actual} != {reference}"
-            );
-        }
-        let bytes = gpu.readback(result.density.as_ref().unwrap()).unwrap();
-        for (&actual, reference) in bytemuck::cast_slice::<u8, f32>(&bytes)
-            .iter()
-            .zip(values(&f["density"]))
-        {
-            assert!((actual - reference as f32).abs() < 0.000001);
+        let floats =
+            |buffer| bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec();
+        let output = floats(result.pixels.as_ref().unwrap());
+        let density = floats(result.density.as_ref().unwrap());
+        if test_fixtures::updating() {
+            test_fixtures::update("highlight.json", |f| {
+                f["output"] = serde_json::json!(output);
+                f["density"] = serde_json::json!(density);
+            });
+        } else {
+            test_fixtures::assert_near("sample", &output, &f["output"], 0.012);
+            test_fixtures::assert_near("density", &density, &f["density"], 0.000001);
         }
         assert_eq!(
             gpu.readback(&input).unwrap(),

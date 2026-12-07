@@ -9,6 +9,15 @@ kind: reference
 
 Foveonic's processing is its own. Tests check behavior Foveonic promises, not agreement with another program's output. A test written to answer a research question, such as a measurement probe or a check on a one-off input, is exploration. Once it has answered, record the result in the plan or specification it informed and delete the test.
 
+Some stage tests compare GPU output for small synthetic inputs with JSON fixtures in [`crates/foveonic/tests/data`](../crates/foveonic/tests/data/README.md). The fixtures record Foveonic's own output, so these tests catch unintended changes. After an intentional behavior change, review the difference and rerecord the affected fixtures:
+
+```bash
+FOVEONIC_UPDATE_FIXTURES=1 FOVEONIC_FIXTURE_DIR=.local/example-photographs \
+  cargo test -p foveonic --lib -- --include-ignored --test-threads=1
+```
+
+With the variable set, fixture tests write their current output instead of checking it, and other tests run as usual. Run the suite again without it to confirm the new fixtures, and commit them with the change that explains them.
+
 ## Acceptance catalog
 
 The [acceptance catalog](../scripts/profiling/acceptance_cases.json) maps user paths to explicit checks. List a domain with `python3 scripts/profiling/acceptance.py --domain browser --list`, or list the full inventory with `--full --list`. The runner requires an explicit domain, job, `--full` or `--change-gate` and a new output directory. A catalog that repeats a job identifier or a user path fails selection, as does a slider declaration that repeats a fixture or case name. Its JSON report updates after each job with outcomes, evidence locations and counts of covered, partial and missing paths. Overall completion stays false until all selected jobs have returned. A missing selected input, unsupported job, missing completion artifact or failed child makes the run unsuccessful. Job success and coverage completeness are separate report fields. Covered means every mapped job passed the declared checks and the path has no recorded gap. Partial means some evidence exists while a mapped job or behavior remains unchecked. This inventory describes maintained acceptance contracts, not every possible ordering of user input.

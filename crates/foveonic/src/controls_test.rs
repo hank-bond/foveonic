@@ -3,6 +3,7 @@
 use crate::gpu::Binding::{Read, Write};
 use crate::gpu::{Gpu, Kernel};
 use crate::nodes::sensor::calibration::EncodeParams;
+use crate::test_fixtures::{self, fixture};
 
 fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
@@ -10,9 +11,8 @@ fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/data/sharpen-reference.json")).unwrap();
+fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
+    let fixture = fixture!("sharpen.json");
     let array = |v: &serde_json::Value| {
         v.as_array()
             .unwrap()
@@ -24,7 +24,7 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
     let pixels = array(&fixture["input"]);
     let input = gpu
         .test_context()
-        .upload("Native sharpen source", &pixels)
+        .upload("Sharpen source", &pixels)
         .unwrap();
     let uniform = |amount: f32| {
         let mut bytes = Vec::new();
@@ -37,7 +37,7 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
     };
     let mut signal = gpu
         .test_context()
-        .storage("Native high-pass fixture", 24 * 20 * 4)
+        .storage("High-pass fixture", 24 * 20 * 4)
         .unwrap();
     let p = uniform(1.);
     gpu.dispatch(
@@ -46,46 +46,59 @@ fn shader_native_high_pass_and_final_sharpen_match_reference_limits_and_packing(
         [3, 3],
         &mut Default::default(),
     );
-    let expected = array(&fixture["signal"]);
-    for (i, (a, b)) in floats(&gpu, &signal).iter().zip(expected).enumerate() {
-        assert!((a - b).abs() < 0.004, "signal component {i}: {a} vs {b}");
-    }
+    let signal = floats(&gpu, &signal);
     let raw = gpu
         .test_context()
         .upload(
-            "Native quarter-code packing cases",
+            "Quarter-code packing cases",
             &array(&fixture["application_signal"]),
         )
         .unwrap();
-    for output in fixture["outputs"].as_array().unwrap() {
-        let p = uniform(output["amount"].as_f64().unwrap() as f32);
-        let mut target = gpu
-            .test_context()
-            .storage("Native sharpen output", 24 * 20 * 12)
-            .unwrap();
-        gpu.dispatch(
-            Kernel::Sharpen,
-            &mut [
-                (0, Read(&input)),
-                (1, Read(&raw)),
-                (2, Read(&p)),
-                (3, Write(target.write())),
-            ],
-            [3, 3],
-            &mut Default::default(),
-        );
-        for (i, (a, b)) in floats(&gpu, &target)
-            .iter()
-            .zip(array(&output["rgb"]))
-            .enumerate()
-        {
-            assert!((a - b).abs() < 0.005, "sharpen component {i}: {a} vs {b}");
-        }
-    }
+    let outputs = fixture["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|output| {
+            let p = uniform(output["amount"].as_f64().unwrap() as f32);
+            let mut target = gpu
+                .test_context()
+                .storage("Sharpen output", 24 * 20 * 12)
+                .unwrap();
+            gpu.dispatch(
+                Kernel::Sharpen,
+                &mut [
+                    (0, Read(&input)),
+                    (1, Read(&raw)),
+                    (2, Read(&p)),
+                    (3, Write(target.write())),
+                ],
+                [3, 3],
+                &mut Default::default(),
+            );
+            floats(&gpu, &target)
+        })
+        .collect::<Vec<_>>();
     assert!(floats(&gpu, &input)
         .iter()
         .zip(&pixels)
         .all(|(a, b)| a.to_bits() == b.to_bits()));
+    if test_fixtures::updating() {
+        return test_fixtures::update("sharpen.json", |f| {
+            f["signal"] = serde_json::json!(signal);
+            for (case, rgb) in f["outputs"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&outputs)
+            {
+                case["rgb"] = serde_json::json!(rgb);
+            }
+        });
+    }
+    test_fixtures::assert_near("signal component", &signal, &fixture["signal"], 0.004);
+    for (output, rgb) in fixture["outputs"].as_array().unwrap().iter().zip(&outputs) {
+        test_fixtures::assert_near("sharpen component", rgb, &output["rgb"], 0.005);
+    }
 }
 
 fn code(value: f32, route: u32) -> u16 {

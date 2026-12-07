@@ -1,4 +1,4 @@
-//! Checks native channel-sharpen fixtures, wrapped sums and defined storage boundaries.
+//! Checks recorded channel-sharpen output, wrapped sums and defined storage boundaries.
 
 use super::*;
 
@@ -11,12 +11,11 @@ fn rejects_invalid_geometry_and_controls() {
 
 #[test]
 #[ignore = "requires GPU"]
-fn channel_sharpen_matches_native_wrapped_sum_fixtures() {
-    // Captured from the reference worker with an explicitly initialized final
-    // threshold. Only its unowned bottom halo is excluded from comparison.
-    let cases: serde_json::Value =
-        serde_json::from_str(include_str!("color_sharpen.fixture")).unwrap();
+fn channel_sharpen_keeps_wrapped_sum_output() {
+    use crate::test_fixtures::{self, fixture};
+    let cases = fixture!("channel-sharpen.json");
     let gpu = Context::test();
+    let mut outputs = Vec::new();
     for case in cases.as_array().unwrap() {
         let read = |name: &str| -> Vec<f32> {
             case[name]
@@ -38,10 +37,7 @@ fn channel_sharpen_matches_native_wrapped_sum_fixtures() {
         let output = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = read("expected");
-        for i in 0..17 * 6 * 3 {
-            assert_eq!(actual[i], expected[i], "sample {i}, case {case}");
-        }
+        outputs.push(actual.to_vec());
         assert!(actual
             .iter()
             .all(|v| v.is_finite() && (0. ..=65535.).contains(v)));
@@ -49,5 +45,15 @@ fn channel_sharpen_matches_native_wrapped_sum_fixtures() {
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&source)
         );
+    }
+    if test_fixtures::updating() {
+        return test_fixtures::update("channel-sharpen.json", |f| {
+            for (case, output) in f.as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                case["expected"] = serde_json::json!(output);
+            }
+        });
+    }
+    for (index, (case, output)) in cases.as_array().unwrap().iter().zip(&outputs).enumerate() {
+        test_fixtures::assert_near(&format!("case {index}"), output, &case["expected"], 0.);
     }
 }

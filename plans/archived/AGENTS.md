@@ -124,6 +124,7 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[quattro-smart-special-pixels](./quattro-smart-special-pixels.md)** _(archived)._ Correct sd Quattro sparse sensor sites before reduced Smart and Fast reconstruction.
 - **[reduced-raw](./reduced-raw.md)** _(archived)._ Reduced RAW modes use shared family recipes with real Merrill and synthetic Classic/Quattro validation.
 - **[reduced-raw-review](./reduced-raw-review.md)** _(archived)._ Reduced RAW integration keeps family recipes, shared preview policy and numerical node contracts consistent.
+- **[reference-banding-verification](./reference-banding-verification.md)** Record native Merrill banding presets, reached pixel consumers, and the remaining application-export checks.
 - **[release-coherence](./release-coherence.md)** _(archived)._ Record the release component review, structural cleanup and validation before grouped commits.
 - **[remove-sensor-gain](./remove-sensor-gain.md)** _(archived)._ Remove global Sensor gain and migrate local sidecars directly without a legacy reader.
 - **[render-progress](./render-progress.md)** _(archived)._ Replace loading text with discrete source/render progress and request-to-image milliseconds.
