@@ -97,7 +97,7 @@ The workflows cache compatible dependency compilation, preferring matching compi
 
 Every release needs a matched latency and memory comparison against the previous published app before publication, in addition to correctness checks. Use the exact packaged executables on the same quiet test host, with the same pinned photographs, fixed recipes, display geometry, processing policies and cache budgets. Record executable hashes and actual delivered resolution. A workload label such as Full or Fast does not establish the working grid. Keep enabled ColorField, nonneutral HDR, native-detail and representative multi-photo work in the declared coverage, alongside camera defaults.
 
-Record a render run from the previous release tag and from the candidate on the same host, and compare them. The comparison lists every case whose pixels changed, with the size of the change, and every timing and peak-memory change. Review it against the changelog, which says what was meant to change, and upload `comparison.json` and the candidate's run report with the release. Follow [render runs](./profiling.md#render-runs-from-any-revision).
+Record a render run from the previous release tag and from the candidate on the same host, and compare them. The comparison lists every case whose pixels changed, with the size of the change, and every timing and peak-memory change. Review it against the changelog, which says what was meant to change. Keep `comparison.json` and the candidate's run report with the release's local evidence. They are not release downloads, since the same runs can be recorded again from the two tags. Follow [render runs](./profiling.md#render-runs-from-any-revision).
 
 ```sh
 python3 scripts/profiling/pipeline_benchmark.py record --revision PREVIOUS_TAG \
