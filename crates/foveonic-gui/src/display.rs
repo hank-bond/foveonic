@@ -480,19 +480,19 @@ pub fn is_x11(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> 
     ))
 }
 
-/// X11 sessions read the root window's profile. Wayland compositors that
-/// offer color management convert, and others do not say which profile the
-/// monitor has.
+/// X11 sessions read the root window's profile. Wayland sessions ask the
+/// compositor which description it prefers for the window.
 #[cfg(linux)]
 fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
-    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-    match cc.display_handle()?.as_raw() {
-        RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Ok(Arc::new(|_| x11::query())),
-        // The display is known to be alive only here, so the compositor is
-        // asked now, on the UI thread, rather than in the query's task.
-        // SAFETY: `cc` borrows the window's live display for this call.
-        RawDisplayHandle::Wayland(handle) => Ok(unsafe { wayland::host_query(handle.display) }),
-        _ => Err("X11 or Wayland display required for display color".into()),
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    match (cc.display_handle()?.as_raw(), cc.window_handle()?.as_raw()) {
+        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) => Ok(Arc::new(|_| x11::query())),
+        // SAFETY: the window outlives the evaluator that owns the query,
+        // which joins its last task when the app drops it.
+        (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {
+            Ok(unsafe { wayland::host_query(display.display, window.surface) })
+        }
+        _ => Err("X11 or Wayland window required for display color".into()),
     }
 }
 

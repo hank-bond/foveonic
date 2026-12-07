@@ -32,6 +32,12 @@ pub struct Inputs {
 /// Asks the host about one monitor. It runs on a task, never in frame code.
 pub type HostQuery = Arc<dyn Fn(isize) -> HostAnswer + Send + Sync>;
 
+/// A running evaluation: its answer to come, and its thread.
+struct Task {
+    answer: mpsc::Receiver<(Evaluation, Cache)>,
+    thread: foveonic::platform::thread::JoinHandle<()>,
+}
+
 /// Starts an evaluation when its inputs change or an event asks for one, such
 /// as the window regaining focus after the person changed display settings.
 /// One task runs at a time. Between tasks nothing runs.
@@ -42,7 +48,7 @@ pub struct Evaluator {
     evaluated: Option<Inputs>,
     /// An event asked for an evaluation while a task was running.
     requested: bool,
-    running: Option<mpsc::Receiver<(Evaluation, Cache)>>,
+    running: Option<Task>,
     /// Held here between tasks and lent to each.
     cache: Cache,
 }
@@ -67,7 +73,7 @@ impl Evaluator {
     ) -> std::io::Result<Option<Evaluation>> {
         self.requested |= requested;
         let finished = match &self.running {
-            Some(received) => match received.try_recv() {
+            Some(task) => match task.answer.try_recv() {
                 Ok((evaluation, cache)) => {
                     self.cache = cache;
                     self.running = None;
@@ -90,10 +96,10 @@ impl Evaluator {
     }
 
     fn start(&mut self, inputs: Inputs) -> std::io::Result<()> {
-        let (sender, received) = mpsc::channel();
+        let (sender, answer) = mpsc::channel();
         let (host, context) = (self.host.clone(), self.context.clone());
         let (task_inputs, mut cache) = (inputs.clone(), self.cache.take());
-        foveonic::platform::thread::Builder::new()
+        let thread = foveonic::platform::thread::Builder::new()
             .name("display-profile".into())
             .spawn(move || {
                 let evaluation = evaluate(&task_inputs, host(task_inputs.monitor), &mut cache);
@@ -101,10 +107,20 @@ impl Evaluator {
                 let _ = sender.send((evaluation, cache));
                 context.request_repaint();
             })?;
-        self.running = Some(received);
+        self.running = Some(Task { answer, thread });
         self.evaluated = Some(inputs);
         self.requested = false;
         Ok(())
+    }
+}
+
+/// A host query may use the window, so no task outlives the evaluator, which
+/// the app drops while its window is still open.
+impl Drop for Evaluator {
+    fn drop(&mut self) {
+        if let Some(task) = self.running.take() {
+            let _ = task.thread.join();
+        }
     }
 }
 

@@ -428,8 +428,8 @@ pub(super) fn check(
         "display profile: {:?}",
         evaluation.error
     );
-    // The maintained Wayland hosts run compositors that offer color
-    // management, which convert to the output's profile.
+    // The maintained Wayland host's test output carries the test profile,
+    // which KWin converts every window to.
     #[cfg(linux)]
     if !crate::display::is_x11(window).expect("the window's handle") {
         assert!(
