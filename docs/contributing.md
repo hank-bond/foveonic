@@ -15,7 +15,7 @@ read_when: "Read before writing documentation or source summaries."
 - Research references in `docs/` catalog evidence and alternatives independently of the current implementation proposal.
 - Comments beside code explain local intent and constraints. Separate documents capture knowledge that code does not explain.
 
-Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation. User-facing copy, including method menus, help and messages, calls the Reference method **Camera**. Code, serialized values and repository prose keep **Reference**.
+Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation. User-facing copy, including method menus, help and messages, calls the Reference method **Camera**. Code, serialized values and repository prose keep **Reference**. Cameras and their maker may be named, for example Sigma X3F files or the Sigma DP2 Merrill. Do not name the camera maker's software, its SDK or libraries, or the company as the author of processing software, in prose, comments, test names, commit messages or UI text. Say "the original software" instead.
 
 ### Where planning lives
 
@@ -88,6 +88,6 @@ The explicit renderer-example command covers render options, replay requests, sa
 
 Documentation checks cover metadata, titles, relative file links and stale indexes. Review prose and requirement meaning separately. Artwork tests need Python. Ordinary app builds do not.
 
-Run every required GPU/original-file command from the [ignored Rust capability inventory](./testing-coverage.md#ignored-rust-test-inventory), using its exact disposable fixture sets and environment assignments. The planner reconciles actual compiled test names before emitting serial libtest commands. A blanket workspace `--ignored` selection also includes declared research checks and does not supply their distinct inputs. Missing required inputs and failed checks must remain explicit release blockers.
+Run every required GPU/original-file command from the [ignored Rust capability inventory](./testing-coverage.md#ignored-rust-test-inventory), using its exact disposable fixture sets and environment assignments. The planner reconciles actual compiled test names before emitting serial libtest commands. A blanket workspace `--ignored` selection also includes the inventory's exclusions and does not supply their inputs. Missing required inputs and failed checks must remain explicit release blockers.
 
-Camera-specific research checks may need additional original-processing inputs. Their specifications and plans describe those dependencies; the inventory records their classification without counting them as passes. Do not assume access to private originals or captures.
+Tests check behavior Foveonic promises. Delete research probes once their result is recorded, as [the suite's scope](./testing-coverage.md#what-the-suite-tests) describes. Do not assume access to private originals.

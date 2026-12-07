@@ -100,20 +100,15 @@ fn field_masks_with_clipping(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_HIGHLIGHT_DIR"]
+#[ignore = "requires GPU and MERRILL_X3F"]
 fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     use crate::{
         inspection::Content,
         render::{Engine, Settings},
         source::Source,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").unwrap())
-        .join("_P2M0170.X3F");
-    let source = Source::open(&path).unwrap();
-    let settings = crate::sidecar::load(&path)
-        .unwrap()
-        .settings()
-        .unwrap_or_else(|| Settings::new("Sunlight", "Standard"));
+    let source = Source::open(std::env::var_os("MERRILL_X3F").unwrap()).unwrap();
+    let settings = Settings::new("Sunlight", "Standard");
     let engine = Engine::new().unwrap();
     let values = engine
         .render_artifacts(
@@ -159,19 +154,6 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
             }
         }
     }
-    let samples = source.samples();
-    let pixel = 2170 * source.metadata.width() + 3127;
-    eprintln!(
-        "0170 worst pixel original {:?}, black {:?}, GPU mask {:?}",
-        &samples[pixel * 3..pixel * 3 + 3],
-        black,
-        masks(
-            &gpu,
-            &prepared.params,
-            &samples[pixel * 3..pixel * 3 + 3],
-            black
-        )
-    );
     eprintln!("sensor-code reliability mismatches {differences}, max {maximum}");
     assert!(
         maximum <= 1,

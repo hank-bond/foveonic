@@ -77,7 +77,7 @@ pub const QUICK_LOOK_EXTENSIONS: [QuickLookExtension; 2] = [
         entitlements: "QuickLook.entitlements",
     },
 ];
-/// The X3F type SIGMA Photo Pro also declares; the app exports it as a camera raw image.
+/// The X3F type the original software also declares; the app exports it as a camera raw image.
 const X3F_TYPE: &str = "com.sigmaphoto.photopro-x3f";
 /// System libraries the engine's static library needs.
 const ENGINE_LINK_ARGUMENTS: &[&str] = &[
@@ -379,7 +379,7 @@ pub fn assemble(
     ] {
         metadata.insert(key.into(), Value::Boolean(true));
     }
-    // Exported, not imported: SIGMA Photo Pro exports the type as plain data, and
+    // Exported, not imported: the original software exports the type as plain data, and
     // Finder shows capture details only for types that conform to an image type.
     metadata.insert("UTExportedTypeDeclarations".into(), x3f_type_declaration());
     // Apple's compiler owns icon names, including the automatic appearances.

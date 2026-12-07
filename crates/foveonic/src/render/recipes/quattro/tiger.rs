@@ -183,26 +183,7 @@ pub(super) fn stage1_preservation(metadata: &Metadata) -> Result<[f32; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::render::recipes::FamilyRecipe as _;
-
-    #[test]
-    #[ignore = "requires TIGER_X3F and TIGER_FPPD_REFERENCE"]
-    fn original_phase_detection_tables_match_independent_camera_equations() {
-        let source = crate::source::Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
-        let root = std::path::PathBuf::from(std::env::var_os("TIGER_FPPD_REFERENCE").unwrap());
-        assert!(supported(&source.metadata));
-        for (name, prepared) in [
-            ("chroma", chroma(&source.metadata).unwrap()),
-            ("luma", luma(&source.metadata).unwrap()),
-        ] {
-            assert_eq!(
-                bytemuck::cast_slice::<f32, u8>(prepared.gains()),
-                std::fs::read(root.join(format!("{name}.bin"))).unwrap(),
-                "{name}"
-            );
-        }
-    }
 
     #[test]
     #[ignore = "requires GPU and TIGER_X3F metadata"]

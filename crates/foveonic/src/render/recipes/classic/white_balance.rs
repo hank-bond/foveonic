@@ -216,66 +216,11 @@ fn preparation(m: &Metadata) -> Result<Option<Prepared>> {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_AWB_SOURCE original and reference receipt"]
-fn original_neutral_matches_reference() {
-    let source = Source::open(std::env::var("CLASSIC_AWB_SOURCE").unwrap()).unwrap();
-    let engine = Engine::new().unwrap();
-    let neutral = estimate(
-        &engine,
-        RecipeInput::Original(&source),
-        "Auto",
-        &mut Profile::default(),
-    )
-    .unwrap()
-    .neutral
-    .unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("CLASSIC_AWB_REFERENCE").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let expected: [f64; 3] = std::array::from_fn(|i| receipt["expected"][i].as_f64().unwrap());
-    let controls = preparation(&source.metadata).unwrap().unwrap();
-    for (label, actual) in [("camera", controls.camera), ("tone_matrix", controls.tone)] {
-        for (i, value) in actual.into_iter().enumerate() {
-            assert!(
-                (value - receipt["controls"][label][i].as_f64().unwrap()).abs() < 1e-11,
-                "{label} coefficient {i}"
-            );
-        }
-    }
-    assert!(
-        (controls.brightness - receipt["controls"]["brightness"].as_f64().unwrap()).abs() < 1e-6,
-        "brightness {} vs {}",
-        controls.brightness,
-        receipt["controls"]["brightness"]
-    );
-    let activity = engine.gpu_activity();
-    assert_eq!(
-        estimate(
-            &engine,
-            RecipeInput::Original(&source),
-            "Auto",
-            &mut Profile::default()
-        )
-        .unwrap()
-        .neutral,
-        Some(neutral)
-    );
-    let after = engine.gpu_activity();
-    assert_eq!(after.dispatches, activity.dispatches);
-    assert_eq!(after.readbacks, activity.readbacks);
-    println!("neutral {neutral:?}, reference {expected:?}");
-    for i in 0..3 {
-        assert!((neutral[i] - expected[i]).abs() < 0.001);
-    }
-}
-
-#[test]
-#[ignore = "requires GPU and CLASSIC_AWB_SOURCE"]
+#[ignore = "requires GPU and CLASSIC_X3F"]
 fn source_free_statistics_survive_engine_eviction_and_reject_changed_descriptors() {
     use crate::render::source_preparation::SourcePreparation;
     use std::sync::Arc;
-    let source = Arc::new(Source::open(std::env::var_os("CLASSIC_AWB_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(Source::open(std::env::var_os("CLASSIC_X3F").unwrap()).unwrap());
     let weak = Arc::downgrade(&source);
     let metadata = source.metadata.clone();
     let origin = source.origin().clone();

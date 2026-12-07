@@ -1220,7 +1220,3 @@ fn mask_inspection(
 #[cfg(test)]
 #[path = "linear_edits_test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "adaptive_views_test.rs"]
-mod view_tests;

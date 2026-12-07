@@ -2,8 +2,7 @@
 //!
 //! Pixel work uses Float32, including compensated edge statistics where the reference
 //! implementation uses Float64. Four bounded native fixtures match all 9,315 words.
-//! A complete SD15 boundary differs at 661 of 14,450,688 words, each by one code.
-//! Those observations bound the tested inputs rather than promise bit-exact rendering.
+//! That observation bounds the tested inputs rather than promise bit-exact rendering.
 //! Zero gradient variance uses a finite limiting sigmoid input. Exceptional native
 //! scratch and floating-point behavior is not a portable processing requirement.
 

@@ -275,39 +275,4 @@ mod tests {
         assert!(table.row(&[0; 3], &mut [0.]).is_err());
         table.row(&[0; 4], &mut [0.]).unwrap();
     }
-
-    #[test]
-    #[ignore = "requires an original X3F and independently captured signed sensor words"]
-    fn original_samples_match_reference_capture() {
-        let original = std::fs::read(std::env::var("FORMAT6_X3F").expect("FORMAT6_X3F")).unwrap();
-        let bytes = Bytes(&original);
-        let directory = bytes.offset(original.len() - 4).unwrap();
-        let count = bytes.offset(directory + 8).unwrap();
-        let section = (0..count)
-            .find_map(|i| {
-                let entry = directory + 12 + i * 12;
-                let start = bytes.offset(entry).unwrap();
-                let size = bytes.offset(entry + 4).unwrap();
-                let section = bytes.range(start, size).unwrap();
-                (section.starts_with(b"SECi") && Bytes(section).u32(12).unwrap() == 6)
-                    .then_some(section)
-            })
-            .expect("format-6 section");
-        let (width, height, _, samples, _) = super::super::read_pixels(section).unwrap();
-        let crate::source::SensorSamples::Float(samples) = samples else {
-            panic!("Classic samples retain their float representation");
-        };
-        let expected =
-            std::fs::read(std::env::var("FORMAT6_REFERENCE").expect("FORMAT6_REFERENCE")).unwrap();
-        assert_eq!(expected.len(), width * height * 6);
-        for (index, (actual, expected)) in
-            samples.iter().zip(expected.as_chunks::<2>().0).enumerate()
-        {
-            assert_eq!(
-                *actual,
-                f32::from(i16::from_le_bytes(*expected)),
-                "sample {index}"
-            );
-        }
-    }
 }

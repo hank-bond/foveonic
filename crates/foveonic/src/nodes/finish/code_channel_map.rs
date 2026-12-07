@@ -95,7 +95,3 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
-
-#[cfg(test)]
-#[path = "code_channel_map_test.rs"]
-mod tests;

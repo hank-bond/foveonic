@@ -1,4 +1,4 @@
-//! Checks bounded map ownership, branch selection and reference blend arithmetic.
+//! Checks bounded map ownership, validation, branch selection and blend interpolation.
 
 use super::*;
 use std::{
@@ -125,49 +125,6 @@ fn aperture_branches_interpolate_and_extrapolate_without_clamping() {
                 .values,
             [expected; 4]
         );
-    }
-}
-
-#[test]
-#[ignore = "requires QUATTRO_BDATA_REFERENCE with native blended grids and manifest.json"]
-fn supplied_maps_and_blends_match_all_reference_words() {
-    let directory = PathBuf::from(std::env::var_os("QUATTRO_BDATA_REFERENCE").unwrap());
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    let resources =
-        ResourceDirectory::new(Path::new(manifest["resources"].as_str().unwrap())).unwrap();
-    assert_eq!(
-        resources
-            .maps
-            .values()
-            .map(|maps| maps.iter().map(|map| map.values.len()).sum::<usize>())
-            .sum::<usize>(),
-        512256
-    );
-    for fixture in manifest["fixtures"].as_array().unwrap() {
-        let map = resources
-            .selected(
-                fixture["camera"].as_u64().unwrap() as u16,
-                fixture["aperture"].as_f64().unwrap() as f32,
-                fixture["focus"].as_u64().unwrap() as u16,
-            )
-            .unwrap()
-            .unwrap();
-        let expected = std::fs::read(directory.join(fixture["file"].as_str().unwrap())).unwrap();
-        assert_eq!(map.extent, [184, 116]);
-        assert_eq!(map.values.len() * 4, expected.len());
-        for (index, (actual, expected)) in map
-            .values
-            .iter()
-            .zip(expected.as_chunks::<4>().0.iter())
-            .enumerate()
-        {
-            assert_eq!(
-                actual.to_bits(),
-                u32::from_le_bytes(*expected),
-                "fixture {fixture} word {index}"
-            );
-        }
     }
 }
 

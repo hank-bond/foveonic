@@ -175,23 +175,6 @@ pub(super) fn pattern(m: &Metadata) -> Result<Option<blue_pattern::Prepared>> {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires QUATTRO_X3F and FPPD_GAIN_FIXTURES"]
-    fn original_camera_gain_tables_match_independent_oracle() {
-        let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-        let directory = std::path::PathBuf::from(std::env::var_os("FPPD_GAIN_FIXTURES").unwrap());
-        for (name, prepared) in [
-            ("chroma", chroma(&source.metadata).unwrap()),
-            ("luma", luma(&source.metadata).unwrap()),
-        ] {
-            let expected = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
-            assert_eq!(
-                bytemuck::cast_slice::<f32, u8>(prepared.gains()),
-                expected,
-                "{name}"
-            );
-        }
-    }
-    #[test]
     fn interpolation_retains_endpoints_and_rounding() {
         let knots = (0..21).map(|v| v as f32 / 8.).collect::<Vec<_>>();
         let values = expand(&knots).unwrap();

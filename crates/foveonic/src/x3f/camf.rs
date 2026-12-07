@@ -514,37 +514,3 @@ mod tests {
         assert!(parse(&named_block("CaptureAperture", 3, 2, &partly)).is_err());
     }
 }
-
-#[cfg(test)]
-#[test]
-#[ignore = "requires CLASSIC_CAMF_X3F and CLASSIC_CAMF_REFERENCE"]
-fn legacy_metadata_matches_reference_bytes() {
-    let input = std::fs::read(std::env::var_os("CLASSIC_CAMF_X3F").unwrap()).unwrap();
-    let bytes = Bytes(&input);
-    let directory = bytes.u32(input.len() - 4).unwrap() as usize;
-    let count = bytes.u32(directory + 8).unwrap() as usize;
-    let section = (0..count)
-        .find_map(|i| {
-            let entry = directory + 12 + i * 12;
-            if bytes.range(entry + 8, 4).unwrap() != b"CAMF" {
-                return None;
-            }
-            Some(
-                bytes
-                    .range(
-                        bytes.u32(entry).unwrap() as usize,
-                        bytes.u32(entry + 4).unwrap() as usize,
-                    )
-                    .unwrap(),
-            )
-        })
-        .unwrap();
-    let decoded = decompress(section, 1).unwrap();
-    assert_eq!(
-        decoded,
-        std::fs::read(std::env::var_os("CLASSIC_CAMF_REFERENCE").unwrap()).unwrap()
-    );
-    let (matrices, lists) = parse(&decoded).unwrap();
-    assert!(!matrices.is_empty());
-    assert!(!lists.is_empty());
-}

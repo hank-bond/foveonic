@@ -1,29 +1,5 @@
-//! Checks independently generated metadata matrices against the stopped native preparation.
+//! Checks DP model sector metadata and version-based sector correction selection.
 use super::*;
-#[test]
-#[ignore = "requires QUATTRO_X3F and QUATTRO_STAGE2_BOUNDARY prepared native controls"]
-fn standard_chroma_sectors_match_native_preparation() {
-    let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let root = std::path::PathBuf::from(std::env::var_os("QUATTRO_STAGE2_BOUNDARY").unwrap());
-    assert_eq!(
-        bytemuck::cast_slice::<f32, u8>(&RGB_TO_CHROMA),
-        std::fs::read(root.join("mcc-chroma.bin")).unwrap()
-    );
-    assert_eq!(
-        bytemuck::cast_slice::<f32, u8>(&CHROMA_BIN_BOUNDARIES),
-        std::fs::read(root.join("mcc-bins.bin")).unwrap()
-    );
-    let mut bytes = Vec::new();
-    for sector in sectors(&source.metadata, "Standard").unwrap() {
-        bytes.extend_from_slice(bytemuck::cast_slice::<f32, u8>(&sector.matrix));
-        bytes.extend_from_slice(&sector.quadrant.to_le_bytes());
-        bytes.extend_from_slice(&sector.bin.to_le_bytes());
-    }
-    assert_eq!(bytes, std::fs::read(root.join("mcc-sectors.bin")).unwrap());
-    let prepared = prepare(&source.metadata, "Standard").unwrap();
-    assert_eq!(prepared.extent(), [2944, 1836]);
-    let _key = prepared.key();
-}
 
 #[test]
 fn ordinary_dp_models_share_the_operation_but_keep_their_metadata_sectors() {

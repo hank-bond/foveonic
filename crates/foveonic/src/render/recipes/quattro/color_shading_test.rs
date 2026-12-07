@@ -1,34 +1,5 @@
-//! Checks camera-recorded white-balance aliases against complete native shading grids.
+//! Checks camera-recorded white-balance aliases stay separate from edit controls.
 use super::*;
-#[test]
-#[ignore = "requires QUATTRO_X3F and RECORDED_COLOR_SHADING_FIXTURES"]
-fn all_recorded_alias_grids_match_native_tables() {
-    let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let root =
-        std::path::PathBuf::from(std::env::var_os("RECORDED_COLOR_SHADING_FIXTURES").unwrap());
-    let cases: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
-    for case in cases.as_array().unwrap() {
-        let name = case["value"].as_str().unwrap();
-        for channel in ["R", "B"] {
-            let grid = color(&source.metadata, name, channel).unwrap();
-            let fixture = &case["channels"][channel];
-            assert_eq!(
-                [grid.width, grid.height],
-                [
-                    fixture["width"].as_u64().unwrap() as usize,
-                    fixture["height"].as_u64().unwrap() as usize
-                ]
-            );
-            let expected = std::fs::read(root.join(fixture["file"].as_str().unwrap())).unwrap();
-            assert_eq!(
-                bytemuck::cast_slice::<f32, u8>(&grid.values),
-                expected,
-                "{name}/{channel}"
-            );
-        }
-    }
-}
 #[test]
 fn camera_recorded_white_balance_names_are_separate_from_edit_controls() {
     use crate::source::{Matrix, MatrixEncoding};

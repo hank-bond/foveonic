@@ -76,8 +76,6 @@ The fit has an audited GPU allocation contract: its 60-byte result plus its samp
 
 A new GPU check renders one native patch, moves it and confirms that the move applies the response without repeating the fit, in both policies. An Exposure change still refits. The fit's cache identity still includes the profile caps, so a cap change refits as before. The fit kernels do not read the caps, so that identity could be narrowed later.
 
-`photographic_shadow_limit_sweep` failed on `release/0.10.0` before this change. In Speed the guide it requested came from the half-size branch, expanded for inspection, while its direct node call needs a compact guide on the input's grid. The check now takes its node inputs from a Quality render and packs the guide into cells.
-
 ### Pooled whole-photo images
 
 One chain now supplies Adaptive Tone on every render. A whole-photo render area-averages its main image to the application guide's grid. A patch render builds that grid from the camera. Both area-average it again to the fit's grid, so one render has one fit. The sizes are unchanged: the guide's image at half size in Speed, and the fit's image at an eighth for Natural and a quarter for Strong on Merrill and Quattro. On whole-photo renders the Tonal Ranges guide pools the main image the same way. Its camera branch remains for patches.
