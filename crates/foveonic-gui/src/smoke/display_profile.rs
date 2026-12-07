@@ -54,12 +54,11 @@ const DESKTOP_UNCHANGED_CHROMA_RATIO: f64 = 0.03;
 /// WCS association stays with the Windows user, and an X11 root property with
 /// the session. macOS changes nothing on the host.
 pub(super) fn record_file(name: &str) -> PathBuf {
-    let folder = if cfg!(windows) {
-        eframe::storage_dir(crate::preferences::APP_ID)
-    } else {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .map(|runtime| Path::new(&runtime).join(crate::preferences::APP_ID))
-    };
+    #[cfg(windows)]
+    let folder = eframe::storage_dir(crate::preferences::APP_ID);
+    #[cfg(not(windows))]
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|runtime| Path::new(&runtime).join(crate::preferences::APP_ID));
     folder.unwrap_or_else(std::env::temp_dir).join(name)
 }
 
