@@ -15,7 +15,7 @@ read_when: "Read before writing documentation or source summaries."
 - Research references in `docs/` catalog evidence and alternatives independently of the current implementation proposal.
 - Comments beside code explain local intent and constraints. Separate documents capture knowledge that code does not explain.
 
-Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation.
+Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation. Cameras and their maker may be named, for example Sigma X3F files or the Sigma DP2 Merrill. Do not name the camera maker's software, its SDK or libraries, or the company as the author of processing software, in prose, comments, test names, commit messages or UI text. Say "the original software" instead.
 
 ### Where planning lives
 
