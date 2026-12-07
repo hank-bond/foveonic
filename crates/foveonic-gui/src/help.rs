@@ -272,7 +272,7 @@ pub fn editing(label: &str) -> Option<&'static str> {
             "Reduces grain rather than colored blotches. For Merrill, higher positions use more cleaned brightness evidence without adding contrast gain. Fine and Coarse detail set texture restoration separately. Start at 2. At 0 the added brightness cleanup is off, while shared sensor corrections remain active. Quattro retains its camera presets. Compare smooth areas with hair, leaves, or fabric: smoother results can lose fine texture."
         }
         "Banding noise" => {
-            "Sets Camera banding's Column strength. Correct row offsets enables a separate automatic correction along the other sensor axis. Snaps to five presets: 2 is the starting point, and 0 still applies correction. Higher positions use a wider, stronger estimate, which can affect fine texture. Camera rotation can make these stripes appear horizontal."
+            "Sets Camera banding's Column strength. Correct row offsets enables a separate automatic correction along the other sensor axis. Snaps to five presets: 2 is the starting point, and 0 still applies correction. Higher positions use a wider, stronger estimate, which can affect fine texture. A rotated photograph can show these stripes horizontally."
         }
         "Banding enabled" => {
             "Turns the selected banding cleanup on or off independently of the general noise method. Keep Noise enabled to apply it. Switching banding off preserves its method, sizes, strengths, and Camera row choice."

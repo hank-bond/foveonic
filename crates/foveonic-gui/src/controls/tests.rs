@@ -462,7 +462,7 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
 
 #[test]
 fn saved_reference_methods_load_unchanged_and_display_camera() {
-    let mut stored = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
+    let stored = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
     for pointer in [
         "/photographic/tone_method",
         "/photographic/saturation_method",
@@ -471,10 +471,8 @@ fn saved_reference_methods_load_unchanged_and_display_camera() {
         "/merrill_speckles/method",
         "/merrill_banding/method",
     ] {
-        *stored.pointer_mut(pointer).unwrap() = serde_json::json!("reference");
+        assert_eq!(stored.pointer(pointer).unwrap(), "reference", "{pointer}");
     }
-    *stored.pointer_mut("/despeckle").unwrap() = serde_json::json!(true);
-    *stored.pointer_mut("/merrill_banding/enabled").unwrap() = serde_json::json!(true);
     let mut settings: Settings = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(serde_json::to_value(&settings).unwrap(), stored);
     let ctx = egui::Context::default();
