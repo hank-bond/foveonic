@@ -551,7 +551,6 @@
             "shadow_ev": -4.0,
             "strength": 0.0
           },
-          "output_size": null,
           "photographic": {
             "base_response": "natural",
             "brightness": 0.0,
@@ -657,7 +656,6 @@
           "saturation_enabled": true,
           "sharpen_amount": 2.0,
           "sharpening_enabled": true,
-          "tiff_color_space": null,
           "tonal_ranges": {
             "blacks": 0.23000000417232513,
             "highlights": -0.2199999988079071,
