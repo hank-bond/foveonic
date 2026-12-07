@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "foveonic"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "arrayvec",
  "ash",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "foveonic-gui"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "foveonic-quicklook"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "foveonic",
  "libc",
