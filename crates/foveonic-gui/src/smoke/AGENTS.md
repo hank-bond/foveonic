@@ -37,7 +37,7 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[slider.rs](./slider.rs)** Drives and records a real multi-photo slider gesture in a native scenario.
 - **[smoothness.rs](./smoothness.rs)** Drives timed pan, zoom and loupe motion both idle and under active GPU compute to measure UI hitching.
 - **[source_loading.rs](./source_loading.rs)** Proves a ready photo can be edited and rendered while another source load is held.
-- **[test_monitor.rs](./test_monitor.rs)** Moves the display check's window to the test monitor that the job names, such as a virtual monitor, switches that monitor's Advanced Color modes as a person would in Display settings and captures what Windows presents there, switching the modes off again afterwards, also after a run that was killed.
+- **[test_monitor.rs](./test_monitor.rs)** Takes the monitor that the launch opened the window on, such as a virtual test monitor, as the display check's test monitor, switches its Advanced Color modes as a person would in Display settings and captures what Windows presents there, switching the modes off again afterwards, also after a run that was killed.
 - **[transitions.rs](./transitions.rs)** Runs replayable transitions through the existing native scenario.
 
 <!-- INDEX:END -->

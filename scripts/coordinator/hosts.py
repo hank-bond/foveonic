@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 
 PLATFORMS = ('macos', 'windows', 'linux')
-CAPABILITIES = ('gpu', 'display', 'interactive_desktop', 'trusted_timing', 'virtual_display')
+# Version 3 added each host's display and dropped the virtual_display capability.
+REGISTRY_SCHEMA = 3
+CAPABILITIES = ('gpu', 'display', 'interactive_desktop', 'trusted_timing')
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,9 @@ class Host:
     trace_processor: str
     # Arguments placed before every native GUI command, such as one that keeps the display awake.
     gui_prefix: tuple
+    # The monitor, by the system's name for it, that acceptance commands open their windows on,
+    # such as a test monitor beside one a person watches, or empty for the app's own choice.
+    display: str
 
 
 @dataclass(frozen=True)
@@ -64,8 +69,8 @@ def parse_registry(document, folder=Path('.')):
     """Validate a registry document, resolving host files against `folder`. Unknown keys fail,
     so a misspelled setting is never ignored.
     """
-    if not isinstance(document, dict) or document.get('schema_version') != 2:
-        raise ValueError('unsupported host registry schema')
+    if not isinstance(document, dict) or document.get('schema_version') != REGISTRY_SCHEMA:
+        raise ValueError(f'host registry schema_version must be {REGISTRY_SCHEMA}')
     if set(document) != {'schema_version', 'rex_cli', 'example_photographs', 'hosts'}:
         raise ValueError('host registry needs exactly schema_version, rex_cli, example_photographs and hosts')
     photographs = Path(folder) / str(document['example_photographs'])
@@ -110,7 +115,8 @@ def parse_registry(document, folder=Path('.')):
             setup=tuple(_arguments(name, 'setup', argv, nonempty=True) for argv in row['setup']),
             teardown=tuple(_arguments(name, 'teardown', argv, nonempty=True) for argv in row['teardown']),
             trace_processor=_text(row, 'trace_processor', empty=True),
-            gui_prefix=_arguments(name, 'gui_prefix', row['gui_prefix'])))
+            gui_prefix=_arguments(name, 'gui_prefix', row['gui_prefix']),
+            display=_text(row, 'display', empty=True)))
     return Registry(rex_cli=document['rex_cli'], example_photographs=photographs.resolve(), hosts=tuple(hosts))
 
 

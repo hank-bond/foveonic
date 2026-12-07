@@ -187,11 +187,11 @@ def acceptance_jobs(catalog):
     def acceptance_job(entry, job_id, *selection, **fields):
         def steps(host):
             options = [*selection, *(['--trace-processor', host.trace_processor] if host.trace_processor else [])]
-            return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)))]
+            return [Step(job_id, (*host.gui_prefix, *host_tool(host, 'acceptance', entry['id'], job_id, *options)),
+                         gui_environment(host))]
         report = f'acceptance/{job_id}/acceptance.json'
         platforms = DRIVER_PLATFORMS[entry['driver']] & frozenset(entry.get('platforms', ALL_PLATFORMS))
-        needs = NATIVE_NEEDS | frozenset(entry.get('needs', ()))
-        return Job(job_id, platforms, needs, steps, stages=('app-build', 'inputs'),
+        return Job(job_id, platforms, NATIVE_NEEDS, steps, stages=('app-build', 'inputs'),
                    evidence=(report,), verdict=report, **fields)
 
     for entry in catalog['jobs']:
@@ -208,6 +208,12 @@ def acceptance_jobs(catalog):
         if gate.get(entry['id']):
             jobs.append(acceptance_job(entry, entry['id'] + '-change-gate', '--change-gate', change_gate=True))
     return jobs
+
+
+def gui_environment(host):
+    """Acceptance commands open their windows on the host's display, which the app reads from
+    FOVEONIC_DISPLAY; the acceptance runner passes it through."""
+    return {'FOVEONIC_DISPLAY': host.display} if host.display else {}
 
 
 def compare_job(base, options, memory=False):

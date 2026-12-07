@@ -9,6 +9,19 @@ pub use browser::{
 };
 
 #[cfg(not(browser))]
+pub mod monitor;
+/// A browser page opens on no monitor of its own.
+#[cfg(browser)]
+pub mod monitor {
+    pub fn requested() -> Option<&'static str> {
+        None
+    }
+
+    pub fn current(_: &eframe::Frame) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
+#[cfg(not(browser))]
 mod native;
 #[cfg(not(browser))]
 pub use native::{

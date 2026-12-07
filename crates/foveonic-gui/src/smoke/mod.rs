@@ -338,6 +338,9 @@ const TIGER_TARGETS: &[&str] = &[
     "reconstruction.rgb",
 ];
 
+/// The window size that the `viewport-resize` step asks for.
+const RESIZED_VIEWPORT: egui::Vec2 = egui::vec2(1200., 800.);
+
 const VIEWPORT_SCOPE_TARGETS: &[&str] = &[
     "preview",
     "final",
@@ -761,7 +764,7 @@ impl App {
                 }
             })
     }
-    fn smoke_check_deadline(&mut self, frame: &eframe::Frame) {
+    fn smoke_check_deadline(&mut self) {
         let Some(smoke) = &mut self.smoke else {
             return;
         };
@@ -781,7 +784,7 @@ impl App {
             return;
         }
         let target = smoke.targets[smoke.index];
-        let display_host = smoke.display_host.state(frame);
+        let display_host = smoke.display_host.state();
         let mut state = self.diagnostic_state();
         state["smoke_readiness"] = serde_json::json!({
             "target":target,"app_busy":self.busy,"opening":self.opening.is_some(),
@@ -879,7 +882,7 @@ impl App {
     }
     pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let previous_cpu_seconds = frame.info().cpu_usage;
-        self.smoke_check_deadline(frame);
+        self.smoke_check_deadline();
         if self
             .smoke
             .as_ref()
@@ -1169,7 +1172,7 @@ impl App {
                 });
                 if !requested_capture
                     || (smoke.targets[smoke.index] == "viewport-resize"
-                        && ctx.viewport_rect().size() != egui::vec2(1200., 800.))
+                        && ctx.viewport_rect().size() != RESIZED_VIEWPORT)
                 {
                     // The scope request and native size can change while capture is pending.
                     // Do not pair an old screenshot with a newer scope report.
@@ -2805,9 +2808,11 @@ impl App {
                         .pan_to(egui::vec2(0.7, 0.3)),
                     "viewport-parade" => self.preferences.value.scope = Scope::Parade,
                     "viewport-waveform" => self.preferences.value.scope = Scope::Waveform,
-                    "viewport-resize" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                        egui::vec2(1200., 800.),
-                    )),
+                    // Readiness asks for the size once the window is out of
+                    // fullscreen, which a window on a requested monitor fills.
+                    "viewport-resize" => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false))
+                    }
                     "viewport-whole" => self.preferences.value.scope_viewport = false,
                     "display-wide" | "display-narrow" => {
                         let id = crate::panel_id(ctx, "settings");
@@ -3117,13 +3122,22 @@ impl App {
                             .processing_selection(self.selected.as_deref())
                             .get(1)
                             == self.selected.as_ref());
+                let resizing = smoke.targets == VIEWPORT_SCOPE_TARGETS
+                    && smoke.targets[smoke.index] == "viewport-resize";
+                let resized = ctx.viewport_rect().size() == RESIZED_VIEWPORT;
+                // Asked until the window has it: KWin answers a window leaving
+                // fullscreen with its first size, replacing one asked for with it.
+                if resizing
+                    && !resized
+                    && ctx.input(|input| input.viewport().fullscreen) == Some(false)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(RESIZED_VIEWPORT));
+                }
                 let ready = ready
                     && (smoke.targets != WORKFLOW_TARGETS
                         || smoke.targets[smoke.index] != "workflow-current"
                         || current_native_whole)
-                    && (smoke.targets != VIEWPORT_SCOPE_TARGETS
-                        || smoke.targets[smoke.index] != "viewport-resize"
-                        || ctx.viewport_rect().size() == egui::vec2(1200., 800.));
+                    && (!resizing || resized);
                 // Scopes are requested once the viewport settles after a zoom,
                 // and these checks read the scope request.
                 let ready = ready
@@ -3318,13 +3332,12 @@ impl App {
                         ));
                 let ready = ready
                     && (smoke.targets != DISPLAY_COLOR_TARGETS
-                        || (smoke.display_host.placed(frame)
-                            && (!display_profile::STEPS.contains(&smoke.targets[smoke.index])
-                                || display_profile::ready(
-                                    smoke.targets[smoke.index],
-                                    &self.display_status,
-                                    &smoke.display_host,
-                                ))));
+                        || !display_profile::STEPS.contains(&smoke.targets[smoke.index])
+                        || display_profile::ready(
+                            smoke.targets[smoke.index],
+                            &self.display_status,
+                            &smoke.display_host,
+                        ));
                 // The error targets open a missing folder on the folder loader's thread. Its
                 // error reaches the activity log only when that open finishes.
                 let ready = ready

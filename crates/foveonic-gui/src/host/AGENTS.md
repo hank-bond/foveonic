@@ -14,6 +14,7 @@ The rest of the interface calls `host` for its entry point, dialogs and storage 
 
 - **[browser.rs](./browser.rs)** Starts the interface in a browser page, and receives the files and folders the page chose.
 - **[mod.rs](./mod.rs)** Starts the interface in a native window or a browser page, and owns the dialogs and storage location that differ between them.
+- **[monitor.rs](./monitor.rs)** Opens the window in borderless fullscreen on the monitor a launch names, before it first shows, and reports the monitor it is on.
 - **[native.rs](./native.rs)** Starts the interface in a native window, and asks for folders and files through native dialogs.
 
 <!-- INDEX:END -->

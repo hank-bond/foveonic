@@ -31,9 +31,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_change_gate_selects_its_declared_jobs_and_narrows_the_slider_matrix(self):
         with patch.object(acceptance, 'PLATFORM', 'linux'):
             jobs, paths = acceptance.select(self.catalog, [], [], False, True)
-        elsewhere = {job['id'] for job in self.catalog['jobs'] if 'linux' not in job.get('platforms', ['linux'])}
-        self.assertEqual({job['id'] for job in jobs}, set(self.catalog['change_gate']['jobs']) - elsewhere)
-        self.assertIn('smoke-display-virtual', elsewhere)
+        self.assertEqual({job['id'] for job in jobs}, set(self.catalog['change_gate']['jobs']))
         self.assertTrue(paths)
         slider = next(job for job in jobs if job['driver'] == 'behavioral')
         class Args:
@@ -274,18 +272,6 @@ class AcceptanceTests(unittest.TestCase):
                     self.assertEqual('smoke-display-x11' in {j['id'] for j in jobs}, expected, (platform, selection))
                 named, _ = acceptance.select(self.catalog, [], ['smoke-display-x11'], False)
                 self.assertEqual([j['id'] for j in named], ['smoke-display-x11'])
-
-    def test_the_virtual_monitor_smoke_names_its_monitor(self):
-        class Args:
-            foreground = False
-        job = next(j for j in self.catalog['jobs'] if j['id'] == 'smoke-display-virtual')
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); args = Args(); args.binary = root/'gui'; args.binary.write_bytes(b'binary')
-            source = root/'photo.x3f'; source.write_bytes(b'fixture'); args.source = [source]
-            with patch.object(acceptance, 'PLATFORM', 'windows'):
-                _, env, _ = acceptance.command(job, args, root/'windows')
-        self.assertEqual(env['FOVEONIC_GUI_SMOKE_MONITOR'], 'VDD by MTT')
-        self.assertEqual(env['FOVEONIC_GUI_SMOKE_DISPLAY'], '1')
 
     def test_choice_journey_uses_separate_inputs_and_renderer(self):
         class Args:

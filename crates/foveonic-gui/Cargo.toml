@@ -30,6 +30,10 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["console", "Document", "Element", "HtmlCanvasElement", "Window"] }
 console_error_panic_hook = "0.1"
 
+# Opens the window on the monitor a launch names; eframe brings winit but does not re-export it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 # Display color: Advanced Color state and monitor profiles.
@@ -45,7 +49,6 @@ objc2 = "0.6.5"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CGColorSpace"] }
 raw-window-handle = "0.6"
-winit = { version = "0.30.13", default-features = false }
 
 [dev-dependencies]
 foveonic = { path = "../foveonic", features = ["test-support"] }
