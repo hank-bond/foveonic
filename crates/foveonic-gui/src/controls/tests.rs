@@ -415,7 +415,7 @@ fn band_sizes_use_odd_steps_and_shared_double_click_reset() {
 #[test]
 fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_changes() {
     for (method, label) in [
-        (MerrillNoiseMethod::Reference, "Reference"),
+        (MerrillNoiseMethod::Reference, "Camera"),
         (MerrillNoiseMethod::MultiscaleRows, "Multiscale: Rows"),
         (
             MerrillNoiseMethod::MultiscaleRowsAndColumns,
@@ -458,6 +458,44 @@ fn merrill_noise_methods_remain_saved_when_noise_is_disabled_or_rendering_change
         }
     }
     assert!(help::editing("Merrill noise method").is_some());
+}
+
+#[test]
+fn saved_reference_methods_load_unchanged_and_display_camera() {
+    let mut stored = serde_json::to_value(Settings::new("Sunlight", "Standard")).unwrap();
+    for pointer in [
+        "/photographic/tone_method",
+        "/photographic/saturation_method",
+        "/photographic/sharpening/method",
+        "/merrill_noise_method",
+        "/merrill_speckles/method",
+        "/merrill_banding/method",
+    ] {
+        *stored.pointer_mut(pointer).unwrap() = serde_json::json!("reference");
+    }
+    *stored.pointer_mut("/despeckle").unwrap() = serde_json::json!(true);
+    *stored.pointer_mut("/merrill_banding/enabled").unwrap() = serde_json::json!(true);
+    let mut settings: Settings = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&settings).unwrap(), stored);
+    let ctx = egui::Context::default();
+    let output = ctx
+        .run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 2000.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    assert!(!processing_expanded(ui, &mut settings, None));
+                });
+            },
+        )
+        .discard_textures();
+    assert_eq!(panel_text_centers(&output, "Camera").len(), 6);
+    assert!(panel_text_centers(&output, "Reference").is_empty());
 }
 
 #[test]

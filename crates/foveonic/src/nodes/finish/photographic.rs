@@ -18,7 +18,7 @@ pub enum Method {
 impl Method {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Reference => "Reference",
+            Self::Reference => "Camera",
             Self::Universal => "Universal",
         }
     }

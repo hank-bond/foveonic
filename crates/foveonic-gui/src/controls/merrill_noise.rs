@@ -97,7 +97,7 @@ fn noise_method(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> 
     ui.horizontal(|ui| {
         help::control(column.label(ui, "Method"), "Merrill noise method");
         let methods = [
-            (MerrillNoiseMethod::Reference, "Reference"),
+            (MerrillNoiseMethod::Reference, "Camera"),
             (MerrillNoiseMethod::MultiscaleRows, "Multiscale: Rows"),
             (
                 MerrillNoiseMethod::MultiscaleRowsAndColumns,
@@ -186,7 +186,7 @@ fn speckles(ui: &mut egui::Ui, settings: &Settings, column: LabelColumn) -> bool
             .changed();
             ui.add_enabled_ui(settings.despeckle, |ui| {
                 let methods = [
-                    (MerrillSpeckleMethod::Reference, "Reference"),
+                    (MerrillSpeckleMethod::Reference, "Camera"),
                     (MerrillSpeckleMethod::Compact, "Compact"),
                 ];
                 changed |= choice_menu(
@@ -261,7 +261,7 @@ fn banding(
             .changed();
             ui.add_enabled_ui(settings.merrill_banding.enabled, |ui| {
                 let methods = [
-                    (MerrillBandingMethod::Reference, "Reference"),
+                    (MerrillBandingMethod::Reference, "Camera"),
                     (MerrillBandingMethod::Directional, "Directional"),
                 ];
                 changed |= choice_menu(
@@ -575,17 +575,17 @@ mod tests {
                         "integer and decimal rows must share track lengths: {tracks:?}"
                     );
                 }
-                let references: Vec<_> = output
+                let methods: Vec<_> = output
                     .shapes
                     .iter()
                     .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) if t.galley.job.text == "Reference" => Some(t.pos.x),
+                        egui::Shape::Text(t) if t.galley.job.text == "Camera" => Some(t.pos.x),
                         _ => None,
                     })
                     .collect();
-                assert!(references.len() >= 2);
-                assert!(references.iter().all(|x| (*x - references[0]).abs() < 0.1));
-                assert!(references[0] >= left && references[0] < left + em);
+                assert!(methods.len() >= 2);
+                assert!(methods.iter().all(|x| (*x - methods[0]).abs() < 0.1));
+                assert!(methods[0] >= left && methods[0] < left + em);
                 let title = output
                     .shapes
                     .iter()

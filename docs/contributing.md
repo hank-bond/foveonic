@@ -15,7 +15,7 @@ read_when: "Read before writing documentation or source summaries."
 - Research references in `docs/` catalog evidence and alternatives independently of the current implementation proposal.
 - Comments beside code explain local intent and constraints. Separate documents capture knowledge that code does not explain.
 
-Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation.
+Create additional document categories when work needs them. Give each fact one home and link instead of duplicating it. Keep documentation lean, plain, and grounded in actual discussions and work. User-facing copy uses camera names such as **Quattro H**. **Tiger** is an internal architecture name for code and developer documentation. Method choices show the Reference method as **Camera**. Code, serialized values and repository prose keep **Reference**.
 
 ### Where planning lives
 
