@@ -70,7 +70,7 @@ impl Probe {
             "display probe: format={:?}, target={target:?}",
             rs.target_format
         );
-        if !target.managed() {
+        if !target.extended() {
             return Err("extended floating presentation is unavailable".into());
         }
         Ok(Self {

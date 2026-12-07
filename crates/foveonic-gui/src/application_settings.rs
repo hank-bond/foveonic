@@ -381,10 +381,10 @@ fn display_profile(
     preferences: &mut preferences::Preferences,
     display: &crate::display::Status,
 ) {
-    if display.system_converts {
+    let evaluation = display.evaluation.as_ref();
+    if evaluation.is_some_and(|evaluation| evaluation.system_converts == Some(true)) {
         ui.weak("Color is managed by the system.");
-        // A floating surface keeps colors outside sRGB for the system to convert.
-        if display.presentation.format != eframe::wgpu::TextureFormat::Rgba16Float {
+        if display.presentation.srgb_fallback() {
             ui.weak("This window uses the sRGB display fallback.");
         }
         return;
@@ -439,14 +439,14 @@ fn display_profile(
     if cfg!(linux) && !notice {
         ui.weak(LINUX_PROFILE_NOTE);
     }
-    match (&display.presentation.convert_to, &display.error) {
-        (_, Some(error)) => {
+    match evaluation.map(|evaluation| (&evaluation.convert_to, &evaluation.error)) {
+        Some((_, Some(error))) => {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
-        (Some(converted), None) => {
+        Some((Some(converted), None)) => {
             ui.weak(format!("Converting to {}.", converted.description));
         }
-        (None, None) => {
+        Some((None, None)) | None => {
             ui.weak("No display profile. Colors are shown as sRGB.");
         }
     }

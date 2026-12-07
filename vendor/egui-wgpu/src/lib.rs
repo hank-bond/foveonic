@@ -134,7 +134,7 @@ pub struct RenderState {
     pub surface_format: wgpu::TextureFormat,
 
     /// The color space the window's surface is configured with.
-    pub target_color_space: wgpu::SurfaceColorSpace,
+    pub surface_color_space: wgpu::SurfaceColorSpace,
 
     /// Egui renderer responsible for drawing the UI.
     pub renderer: Arc<RwLock<Renderer>>,
@@ -301,7 +301,7 @@ impl RenderState {
             .final_pass
             .as_ref()
             .map_or(surface_format, |pass| pass.composition_format);
-        let target_color_space = if preferred.is_some() {
+        let surface_color_space = if preferred.is_some() {
             config.preferred_color_space
         } else {
             wgpu::SurfaceColorSpace::Auto
@@ -324,7 +324,7 @@ impl RenderState {
             queue,
             target_format,
             surface_format,
-            target_color_space,
+            surface_color_space,
             renderer: Arc::new(RwLock::new(renderer)),
         })
     }

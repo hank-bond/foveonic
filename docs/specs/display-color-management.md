@@ -24,8 +24,8 @@ This section records the owner-approved design for Windows, Linux and the browse
 Each platform host adapter answers two questions for the window's current monitor. First, what the window can be tagged as, and whether the system then converts it to the monitor profile. Second, when the system does not convert, which destination profile the app converts to. Together the answers form one presentation value: surface format, tag and optional destination profile. The app re-evaluates it on events only, never by polling: at start, when the window moves to another monitor, when the display configuration changes (the monitor's size or the window's scale), when the window regains focus, and when the Display profile setting changes. Each evaluation is a one-shot background task, and the LUT is rebuilt only when the profile changed. A profile changed while the app keeps focus is picked up at the next of these events.
 
 - macOS: floating extended sRGB. macOS converts.
-- Windows: floating scRGB where the surface offers it, otherwise untagged sRGB. With Advanced Color active for the monitor (Auto Color Management or HDR), Windows converts. Under HDR the app places scRGB white at the user's SDR white level. Otherwise the app converts to the monitor's profile. That is the per-monitor WCS default in the scope the user chose (`WcsGetUsePerUserProfiles`), with `GetICMProfileW` only as a fallback.
-- Wayland: the app never creates a color-management surface object itself. It chooses the color space through wgpu, scRGB with floating buffers where offered, and the Vulkan driver owns the surface's description. The app may read preferences through `get_surface_feedback`.
+- Windows: floating scRGB where the surface offers it, otherwise untagged sRGB. With Advanced Color active for the monitor (Auto Color Management or HDR), Windows converts. Under HDR the app places scRGB white at the user's SDR white level. Otherwise the app converts to the monitor's profile. That is the per-monitor WCS default in the scope the user chose (`WcsGetUsePerUserProfiles`), with `GetICMProfileW` only as a fallback. When Windows does not report the monitor's Advanced Color state, the app converts nothing, since Windows may convert, and the setting shows why.
+- Wayland: the app never creates a color-management surface object itself. It chooses the color space through wgpu, and the Vulkan driver owns the surface's description. The app may read preferences through `get_surface_feedback`. Floating scRGB is deferred until the app scales it to the compositor's SDR white, as under Windows HDR (see [known limits](#known-limits)).
 - Linux: no automatic destination profile, except the `_ICC_PROFILE` root-window profile on X11. There is no per-compositor detection.
 - Browser: the canvas color space. The browser converts.
 
@@ -44,3 +44,9 @@ The last line shows on Linux only.
 Its Got it button dismisses it. Choosing a profile also dismisses it. Dismissals persist in the app settings, so the notice never returns. Settings notices share one mechanism that the Settings button reflects, and this is the only one so far.
 
 All hosts share one composition and one final full-window pass. The composition stays encoded extended sRGB in a floating texture, which keeps egui's UI blending. macOS and the browser present it directly. On other hosts the final pass applies a 3D LUT built with moxcms when a destination profile is set, then encodes for the surface tag.
+
+### Known limits
+
+- X11 reads only the first screen's `_ICC_PROFILE`. A window on a second monitor gets the first monitor's conversion.
+- HDR switched on or off (Win+Alt+B) while the app keeps focus is noticed at the next focus or monitor event, like any profile change.
+- Wayland presents 8-bit sRGB, so colors outside sRGB are clipped there until the floating scRGB path lands.

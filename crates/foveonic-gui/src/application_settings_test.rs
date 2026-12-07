@@ -161,12 +161,11 @@ fn no_profile_found() -> crate::display::Status {
         presentation: crate::display::Presentation {
             format: eframe::wgpu::TextureFormat::Rgba16Float,
             color_space: eframe::wgpu::SurfaceColorSpace::ExtendedSrgbLinear,
-            convert_to: None,
-            sdr_white: 1.,
         },
-        system_converts: false,
-        error: None,
-        answered: true,
+        evaluation: Some(crate::display::Evaluation {
+            system_converts: Some(false),
+            ..Default::default()
+        }),
     }
 }
 
@@ -218,24 +217,36 @@ fn the_display_profile_notice_shows_only_when_nothing_converts_to_the_monitor() 
     };
     let display = no_profile_found();
     assert!(pending(&preferences, &display));
-    let unanswered = crate::display::Status {
-        answered: false,
+    let answered = |evaluation| crate::display::Status {
+        evaluation,
         ..no_profile_found()
     };
     assert!(
-        !pending(&preferences, &unanswered),
+        !pending(&preferences, &answered(None)),
         "the host has not answered yet"
     );
-    let converting = crate::display::Status {
-        system_converts: true,
-        ..no_profile_found()
-    };
+    let converting = answered(Some(crate::display::Evaluation {
+        system_converts: Some(true),
+        ..Default::default()
+    }));
     assert!(!pending(&preferences, &converting), "the host converts");
-    let mut found = no_profile_found();
+    let unknown = answered(Some(crate::display::Evaluation {
+        system_converts: None,
+        error: Some("the monitor's state is unavailable".into()),
+        ..Default::default()
+    }));
+    assert!(
+        !pending(&preferences, &unknown),
+        "the host may convert, so a profile might convert twice"
+    );
     let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
-    found.presentation.convert_to = Some(std::sync::Arc::new(
-        crate::display::Profile::from_icc(&srgb).unwrap(),
-    ));
+    let found = answered(Some(crate::display::Evaluation {
+        system_converts: Some(false),
+        convert_to: Some(std::sync::Arc::new(
+            crate::display::Profile::from_icc(&srgb).unwrap(),
+        )),
+        ..Default::default()
+    }));
     assert!(
         !pending(&preferences, &found),
         "the host reported a profile"

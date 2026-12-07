@@ -1,66 +1,23 @@
 //! Evaluates, in one-shot background tasks, whether the host converts the window to its monitor profile and which profile the app converts to otherwise.
 
-use super::Profile;
+use super::{Evaluation, Profile};
 use foveonic::platform::sync::mpsc;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 /// What the host says about the window's monitor.
-pub struct HostAnswer {
-    pub system_converts: bool,
-    /// The scRGB value of SDR white. It exceeds 1 only under Windows HDR.
-    pub sdr_white: f32,
-    /// The profile the host assigns the monitor, by source name and bytes.
-    pub profile: Result<Option<(String, Vec<u8>)>, String>,
-}
-
-impl HostAnswer {
-    #[cfg(any(windows, linux))]
-    pub fn failed(error: &str) -> Self {
-        Self {
-            system_converts: false,
-            sdr_white: 1.,
-            profile: Err(error.into()),
-        }
-    }
-}
-
-/// The current answer for the window.
-#[derive(Clone, Debug)]
-pub struct Evaluation {
-    pub system_converts: bool,
-    pub sdr_white: f32,
-    pub convert_to: Option<Arc<Profile>>,
-    /// Why a chosen or reported profile is not applied.
-    pub error: Option<String>,
-}
-
-impl Default for Evaluation {
-    fn default() -> Self {
-        Self {
-            system_converts: false,
-            sdr_white: 1.,
-            convert_to: None,
-            error: None,
-        }
-    }
-}
-
-impl PartialEq for Evaluation {
-    fn eq(&self, other: &Self) -> bool {
-        same_profile(&self.convert_to, &other.convert_to)
-            && self.system_converts == other.system_converts
-            && self.sdr_white == other.sdr_white
-            && self.error == other.error
-    }
-}
-
-/// Profiles are the same when they are one build, so the painter keeps its LUT.
-pub fn same_profile(a: &Option<Arc<Profile>>, b: &Option<Arc<Profile>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
-    }
+#[cfg_attr(
+    linux,
+    allow(dead_code, reason = "Linux hosts never convert and always know it")
+)]
+pub enum HostAnswer {
+    /// The host converts the window to the monitor profile. `sdr_white` is
+    /// the scRGB value of SDR white, above 1 only under Windows HDR.
+    Converts { sdr_white: f32 },
+    /// The host does not convert. The profile it assigns the monitor, by
+    /// source name and bytes, if any.
+    Unconverted(Result<Option<(String, Vec<u8>)>, String>),
+    /// Whether the host converts is unknown, and why.
+    Unknown(String),
 }
 
 /// What the evaluation depends on that the UI thread knows first.
@@ -76,13 +33,13 @@ pub struct Inputs {
 }
 
 /// Asks the host about one monitor. It runs on a task, never in frame code.
-pub type Host = Arc<dyn Fn(isize) -> Option<HostAnswer> + Send + Sync>;
+pub type HostQuery = Arc<dyn Fn(isize) -> HostAnswer + Send + Sync>;
 
 /// Starts an evaluation when its inputs change or an event asks for one, such
 /// as the window regaining focus after the person changed display settings.
 /// One task runs at a time. Between tasks nothing runs.
 pub struct Evaluator {
-    host: Host,
+    host: HostQuery,
     context: eframe::egui::Context,
     /// The inputs of the last task started.
     evaluated: Option<Inputs>,
@@ -94,7 +51,7 @@ pub struct Evaluator {
 }
 
 impl Evaluator {
-    pub fn new(host: Host, context: eframe::egui::Context) -> Self {
+    pub fn new(host: HostQuery, context: eframe::egui::Context) -> Self {
         Self {
             host,
             context,
@@ -159,23 +116,28 @@ impl Evaluator {
 type Cache = Option<(Vec<u8>, Arc<Profile>)>;
 
 /// The Display profile setting applies only when the host does not convert,
-/// and then takes precedence over the host's profile.
-fn evaluate(inputs: &Inputs, host: Option<HostAnswer>, cache: &mut Cache) -> Evaluation {
-    let host = host.unwrap_or(HostAnswer {
-        system_converts: false,
-        sdr_white: 1.,
-        profile: Ok(None),
-    });
-    if host.system_converts {
-        return Evaluation {
-            system_converts: true,
-            sdr_white: host.sdr_white,
-            ..Default::default()
-        };
-    }
+/// and then takes precedence over the host's profile. While the host's state is
+/// unknown nothing converts, since converting could convert twice.
+fn evaluate(inputs: &Inputs, host: HostAnswer, cache: &mut Cache) -> Evaluation {
+    let reported = match host {
+        HostAnswer::Converts { sdr_white } => {
+            return Evaluation {
+                system_converts: Some(true),
+                sdr_white,
+                ..Default::default()
+            };
+        }
+        HostAnswer::Unknown(error) => {
+            return Evaluation {
+                error: Some(format!("{error}, so no profile is applied")),
+                ..Default::default()
+            };
+        }
+        HostAnswer::Unconverted(profile) => profile,
+    };
     let source = match &inputs.manual {
         Some(path) => read(path).map(|bytes| Some((path.display().to_string(), bytes))),
-        None => host.profile,
+        None => reported,
     };
     let built = source.and_then(|source| {
         source
@@ -191,15 +153,15 @@ fn evaluate(inputs: &Inputs, host: Option<HostAnswer>, cache: &mut Cache) -> Eva
             })
             .transpose()
     });
-    match built {
-        Ok(convert_to) => Evaluation {
-            convert_to,
-            ..Default::default()
-        },
-        Err(error) => Evaluation {
-            error: Some(error),
-            ..Default::default()
-        },
+    let (convert_to, error) = match built {
+        Ok(convert_to) => (convert_to, None),
+        Err(error) => (None, Some(error)),
+    };
+    Evaluation {
+        system_converts: Some(false),
+        convert_to,
+        error,
+        ..Default::default()
     }
 }
 
@@ -215,13 +177,11 @@ pub(super) fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
-    fn answer(system_converts: bool, profile: Option<Vec<u8>>) -> Option<HostAnswer> {
-        Some(HostAnswer {
-            system_converts,
-            sdr_white: 1.,
-            profile: Ok(profile.map(|bytes| ("host".into(), bytes))),
-        })
+    fn unconverted(profile: Option<Vec<u8>>) -> HostAnswer {
+        HostAnswer::Unconverted(Ok(profile.map(|bytes| ("host".into(), bytes))))
     }
+
+    const CONVERTS: HostAnswer = HostAnswer::Converts { sdr_white: 1. };
 
     fn inputs(manual: Option<PathBuf>) -> Inputs {
         Inputs {
@@ -238,10 +198,22 @@ mod tests {
         std::fs::write(&path, super::super::profile::tests::adobe_rgb()).unwrap();
         let mut cache = None;
         let manual = inputs(Some(path));
-        let converted = evaluate(&manual, answer(true, None), &mut cache);
-        assert!(converted.system_converts && converted.convert_to.is_none());
-        let applied = evaluate(&manual, answer(false, None), &mut cache);
-        assert!(!applied.system_converts && applied.convert_to.is_some());
+        let converted = evaluate(&manual, CONVERTS, &mut cache);
+        assert!(converted.system_converts == Some(true) && converted.convert_to.is_none());
+        let applied = evaluate(&manual, unconverted(None), &mut cache);
+        assert!(applied.system_converts == Some(false) && applied.convert_to.is_some());
+    }
+
+    #[test]
+    fn the_setting_is_not_applied_while_the_hosts_state_is_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("display.icc");
+        std::fs::write(&path, super::super::profile::tests::adobe_rgb()).unwrap();
+        let unknown = HostAnswer::Unknown("the monitor's state is unavailable".into());
+        let evaluation = evaluate(&inputs(Some(path)), unknown, &mut None);
+        assert_eq!(evaluation.system_converts, None);
+        assert!(evaluation.convert_to.is_none(), "the host may convert");
+        assert!(evaluation.error.is_some(), "the reason is shown");
     }
 
     #[test]
@@ -254,17 +226,17 @@ mod tests {
         let mut cache = None;
         let first = evaluate(
             &inputs(Some(path.clone())),
-            answer(false, Some(srgb.clone())),
+            unconverted(Some(srgb.clone())),
             &mut cache,
         );
         let again = evaluate(
             &inputs(Some(path)),
-            answer(false, Some(srgb.clone())),
+            unconverted(Some(srgb.clone())),
             &mut cache,
         );
         assert_eq!(first, again, "an unchanged file keeps its profile");
         assert!(first.convert_to.unwrap().description.contains("Adobe"));
-        let host = evaluate(&inputs(None), answer(false, Some(srgb)), &mut cache);
+        let host = evaluate(&inputs(None), unconverted(Some(srgb)), &mut cache);
         assert!(!host.convert_to.unwrap().description.contains("Adobe"));
     }
 
@@ -290,9 +262,9 @@ mod tests {
         std::fs::write(&path, super::super::profile::tests::adobe_rgb()).unwrap();
         let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = queries.clone();
-        let host: Host = Arc::new(move |_| {
+        let host: HostQuery = Arc::new(move |_| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            answer(false, None)
+            unconverted(None)
         });
         let count = || queries.load(std::sync::atomic::Ordering::SeqCst);
         let mut evaluator = Evaluator::new(host, Default::default());
@@ -332,16 +304,12 @@ mod tests {
         let (release, wait) = mpsc::channel::<()>();
         let wait = foveonic::platform::sync::Mutex::new(wait);
         // Each answer names its monitor, so a stale one is recognizable.
-        let host: Host = Arc::new(move |monitor| {
+        let host: HostQuery = Arc::new(move |monitor| {
             // The first task waits until the inputs have changed.
             if monitor == 0 {
                 let _ = wait.lock().unwrap().recv();
             }
-            Some(HostAnswer {
-                system_converts: false,
-                sdr_white: 1.,
-                profile: Err(format!("monitor {monitor}")),
-            })
+            HostAnswer::Unconverted(Err(format!("monitor {monitor}")))
         });
         let mut evaluator = Evaluator::new(host, Default::default());
         let first = inputs(None);
@@ -360,13 +328,13 @@ mod tests {
         let mut cache = None;
         let missing = evaluate(
             &inputs(Some("/nonexistent/display.icc".into())),
-            None,
+            unconverted(None),
             &mut cache,
         );
         assert!(missing.convert_to.is_none() && missing.error.is_some());
         let broken = evaluate(
             &inputs(None),
-            answer(false, Some(b"broken".to_vec())),
+            unconverted(Some(b"broken".to_vec())),
             &mut cache,
         );
         assert!(broken.convert_to.is_none() && broken.error.is_some());

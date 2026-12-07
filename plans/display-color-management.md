@@ -152,6 +152,27 @@ The display smoke now also assigns its Adobe RGB profile to the window's monitor
   - Recovery: each host change is recorded before it is made where it lasts as long as the change, because test runners give each run its own home and temporary folder: in the app's storage folder on Windows (`%APPDATA%\foveonic\data`), since a WCS association stays with the user, and in `$XDG_RUNTIME_DIR/foveonic` on Linux, since an X11 root property ends with the session. The record is deleted once the change is undone. A run first puts back what a record names, then continues. The smoke's `host-abandoned` step assigns the profile, switches HDR on and forgets both, as a killed process would. `host-recovered` must then put back exactly those two and leave no record. On `gaming-box-win` a process killed by `Stop-Process -Force` once HDR was on left HDR on, and one killed while the profile was assigned left the per-user association, the profile file and both records. The next coordinator run put each back, reported it in its evidence (`recovered`), and passed, with the registry's associations as before.
   - Windows refuses mode switches (`ERROR_ACCESS_DENIED`) while a screen saver holds the input desktop, as Mystify did on `gaming-box-win` after five idle minutes. That host's registry `gui_prefix` ends a screen saver without a password and keeps the display awake for each GUI job.
 
+### Review cleanup
+
+An independent review of the display code (2026-12-07) found it coherent and listed fixes the owner approved.
+
+- [x] Unknown Windows state converts nothing. When neither the display path nor an Advanced Color query answers, the evaluation's `system_converts` is `None`. The Display profile is then not applied, and the Settings notice does not ask for one.
+- [x] One stored evaluation. `Status` holds the surface (`Presentation`) and `Option<Evaluation>`, `None` until the host answers. The copied fields, `answered` and the second comparison are gone. `HostAnswer` names its three cases (converts, does not convert with a profile, unknown), and every host returns one.
+- [x] The sRGB fallback note shows only where the host offers a floating surface the window did not get (macOS and Windows), not in the browser. It and the viewport ask `Target::extended()`.
+- [x] Wayland answers that it does not convert and found no profile. X11's root-window profile is read by one function.
+- [x] The LUT upload writes straight into the mapped buffer. A comment notes that a profile's `vcgt` calibration curves are deliberately left to the system.
+- [x] Smoke-only Win32 code (finding a monitor by name, moving the window, switching Advanced Color modes) lives in the smoke's test monitor.
+- [x] Names: `RenderState::surface_color_space`, `monitor::HostQuery`, `Target::extended`, and the log's `composition_encoding`.
+- [ ] Skip the final pass when it changes nothing. See below.
+
+#### When the final pass is needed
+
+- Windows always needs it. The surface takes linear scRGB, while egui and the viewport write gamma-encoded extended sRGB so that egui's UI blending stays as on macOS. The pass decodes every pixel, and under HDR scales it to the SDR white level. Dropping it would mean blending the UI in linear light, which the design rejected.
+- macOS and the browser have no pass.
+- On Linux the surface is 8-bit, and while nothing converts the pass only clips the floating composition to it. Skipping it there needs egui and the app's paint callbacks to draw into either the floating composition or the 8-bit surface, switching at run time, because egui-wgpu builds its pipelines for one format at start. That is a second format path through egui-wgpu, the viewport and the navigator. The alternative, an 8-bit composition on Linux, keeps one format, but clips colors outside sRGB before a profile conversion. Either needs an owner decision.
+- What a skip would save: the composition texture, 8 bytes per window pixel (66 MB at 3840x2160), and one full-window draw per painted frame. An idle window paints nothing.
+- Not yet measured. `coordinate.py compare` needs trusted timing and the Unix scenario driver, so `gaming-box-win` cannot compare and macOS has no pass to remove. `media-box` can compare the app against a build that presents without the pass.
+
 ### Discoveries
 
 A 33-point LUT spaced by the sRGB curve misses sRGB red's zero green and blue by about 0.04 when the output is gamma-encoded Adobe RGB. That is about 0.001 in linear light, so the tests compare saturated colors in light. Neutrals stay within 0.002 encoded.

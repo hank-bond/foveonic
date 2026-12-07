@@ -40,6 +40,8 @@ impl Profile {
         source.green_trc = Some(curve.clone());
         source.blue_trc = Some(curve);
         source.cicp = None;
+        // The profile's calibration curves (`vcgt`) are not applied. The
+        // system loads them into the graphics card's gamma ramp.
         let transform = source
             .create_transform_f32(
                 moxcms::Layout::Rgb,

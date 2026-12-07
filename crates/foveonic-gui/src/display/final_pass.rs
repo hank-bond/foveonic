@@ -65,18 +65,24 @@ impl FinalPass {
 
     pub fn draw(&self, frame: egui_wgpu::FinalPassFrame<'_>) {
         let mut state = self.0.lock().unwrap();
-        let presentation = Presentation {
+        let state = &mut *state;
+        let output = Presentation {
             format: frame.output_format,
             color_space: frame.output_color_space,
-            convert_to: state.convert_to.clone(),
-            sdr_white: state.sdr_white,
         };
         let gpu = state.gpu.get_or_insert_with(|| Gpu::new(frame.device));
-        let lut = match &presentation.convert_to {
+        let lut = match &state.convert_to {
             Some(profile) => gpu.lut_for(frame.device, frame.encoder, profile).clone(),
             None => gpu.empty_lut.clone(),
         };
-        let pipeline = gpu.pipeline(frame.device, &presentation).clone();
+        let pipeline = gpu
+            .pipeline(
+                frame.device,
+                &output,
+                state.convert_to.is_some(),
+                state.sdr_white,
+            )
+            .clone();
         let bind_group = frame.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("final pass"),
             layout: &gpu.layout,
@@ -127,9 +133,9 @@ impl Presentation {
     }
 
     /// The output value of SDR white. Only scRGB places white by value.
-    fn output_white(&self) -> f32 {
+    fn output_white(&self, sdr_white: f32) -> f32 {
         if self.scrgb() {
-            self.sdr_white
+            sdr_white
         } else {
             1.
         }
@@ -177,12 +183,13 @@ impl Gpu {
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
-        presentation: &Presentation,
+        output: &Presentation,
+        convert: bool,
+        sdr_white: f32,
     ) -> &wgpu::RenderPipeline {
-        let convert = presentation.convert_to.is_some();
-        let linear = presentation.linear_output();
-        let white = presentation.output_white();
-        let key = (presentation.format, convert, linear, white.to_bits());
+        let linear = output.linear_output();
+        let white = output.output_white(sdr_white);
+        let key = (output.format, convert, linear, white.to_bits());
         self.pipelines.entry(key).or_insert_with(|| {
             let constants = [
                 ("convert", f64::from(u8::from(convert))),
@@ -206,7 +213,7 @@ impl Gpu {
                     module: &self.shader,
                     entry_point: Some("fs_main"),
                     compilation_options,
-                    targets: &[Some(presentation.format.into())],
+                    targets: &[Some(output.format.into())],
                 }),
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -241,27 +248,25 @@ impl Gpu {
                 usage: wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: true,
             });
-            let mut bytes = vec![0; (padded_row * size * size) as usize];
-            for (texels, target) in profile
+            let padding = (padded_row - row) as usize;
+            let rows = profile
                 .lut
                 .as_chunks::<LUT_SIZE>()
                 .0
                 .iter()
-                .zip(bytes.chunks_exact_mut(padded_row as usize))
-            {
-                let row_bytes = texels
-                    .iter()
-                    .flatten()
-                    .flat_map(|value| value.to_le_bytes());
-                for (byte, value) in target.iter_mut().zip(row_bytes) {
-                    *byte = value;
-                }
-            }
+                .flat_map(|texels| {
+                    texels
+                        .iter()
+                        .flatten()
+                        .flat_map(|value| value.to_le_bytes())
+                        .chain(std::iter::repeat_n(0, padding))
+                });
             buffer
                 .slice(..)
                 .get_mapped_range_mut()
                 .expect("mapped at creation")
-                .copy_from_slice(&bytes);
+                .slice(..)
+                .write_iter(rows);
             buffer.unmap();
             encoder.copy_buffer_to_texture(
                 wgpu::TexelCopyBufferInfo {

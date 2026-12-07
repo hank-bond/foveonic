@@ -352,9 +352,8 @@ fn test_description() -> &'static str {
     })
 }
 
-fn applies_test_profile(status: &crate::display::Status) -> bool {
-    status
-        .presentation
+fn applies_test_profile(evaluation: &crate::display::Evaluation) -> bool {
+    evaluation
         .convert_to
         .as_ref()
         .is_some_and(|profile| profile.description == test_description())
@@ -371,12 +370,14 @@ pub(super) fn ready(step: &str, status: &crate::display::Status, host: &HostChan
     let Some(expected) = host.expectation(step) else {
         return true;
     };
+    let Some(evaluation) = &status.evaluation else {
+        return false;
+    };
+    let applied = applies_test_profile(evaluation) == expected.app_converts;
     match expected.system_converts {
-        Some(true) => status.system_converts,
-        Some(false) => {
-            !status.system_converts && applies_test_profile(status) == expected.app_converts
-        }
-        None => status.system_converts || applies_test_profile(status) == expected.app_converts,
+        Some(true) => evaluation.system_converts == Some(true),
+        Some(false) => evaluation.system_converts == Some(false) && applied,
+        None => evaluation.system_converts == Some(true) || applied,
     }
 }
 
@@ -400,11 +401,14 @@ impl Comparison {
     ) -> Self {
         Self {
             image,
-            unconverted: !status.system_converts && status.presentation.convert_to.is_none(),
-            desktop: host
-                .test_monitor
-                .as_ref()
-                .map(|monitor| chroma(&monitor.capture(window, status.presentation.sdr_white))),
+            unconverted: status.converts_nothing(),
+            desktop: host.test_monitor.as_ref().map(|monitor| {
+                let evaluation = status
+                    .evaluation
+                    .as_ref()
+                    .expect("the host answered before the baseline");
+                chroma(&monitor.capture(window, evaluation.sdr_white))
+            }),
             setting_ratio: None,
             hdr_desktop: None,
         }
@@ -423,17 +427,21 @@ pub(super) fn check(
     host: &HostChanges,
     window: &eframe::Frame,
 ) -> serde_json::Value {
+    let evaluation = status
+        .evaluation
+        .as_ref()
+        .expect("the host answered before the check");
     assert!(
-        status.error.is_none(),
+        evaluation.error.is_none(),
         "display profile: {:?}",
-        status.error
+        evaluation.error
     );
     let expected = host
         .expectation(step)
         .expect("a display profile step has an expectation");
     if expected.system_converts == Some(true) {
         assert!(
-            status.presentation.convert_to.is_none(),
+            evaluation.convert_to.is_none(),
             "{step}: the app converts while Windows does"
         );
     }
@@ -452,7 +460,7 @@ pub(super) fn check(
     );
     let desktop_ratio = expected.desktop.map(|shift| {
         let monitor = host.test_monitor.as_ref().expect("a test monitor step");
-        let shown = chroma(&monitor.capture(window, status.presentation.sdr_white));
+        let shown = chroma(&monitor.capture(window, evaluation.sdr_white));
         let desktop_ratio = shown
             / comparison
                 .desktop
@@ -493,15 +501,15 @@ pub(super) fn check(
             "{step}: a record of an unrestored change remains"
         );
     }
-    serde_json::json!({"system_converts": status.system_converts,
-        "profile": status.presentation.convert_to.as_ref().map(|p| &p.description),
+    serde_json::json!({"system_converts": evaluation.system_converts,
+        "profile": evaluation.convert_to.as_ref().map(|p| &p.description),
         "surface_format": format!("{:?}", status.presentation.format),
         "color_space": format!("{:?}", status.presentation.color_space),
         "baseline_unconverted": comparison.unconverted,
         "monitor_assignment": host.monitor_profile.as_ref().map(|_| super::monitor_profile::METHOD),
         "test_monitor": host.test_monitor.as_ref().map(|monitor| monitor.name()),
         "recovered": host.recovered,
-        "sdr_white": status.presentation.sdr_white,
+        "sdr_white": evaluation.sdr_white,
         "chroma_ratio": ratio,
         "desktop_chroma_ratio": desktop_ratio})
 }

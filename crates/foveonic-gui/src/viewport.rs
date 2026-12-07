@@ -261,11 +261,9 @@ pub fn install(rs: &egui_wgpu::RenderState, gate: &crate::display::SurfaceGate) 
                     constants: &[
                         (
                             "EXTENDED_DISPLAY",
-                            if format == wgpu::TextureFormat::Rgba16Float {
-                                1.
-                            } else {
-                                0.
-                            },
+                            f64::from(u8::from(
+                                crate::display::Target::for_format(format).extended(),
+                            )),
                         ),
                         ("LINEAR_OUTPUT", f64::from(linear_output)),
                     ],

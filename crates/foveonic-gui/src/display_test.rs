@@ -9,14 +9,20 @@ fn display_context_and_refresh_transitions_are_stable() {
     let float = wgpu::TextureFormat::Rgba16Float;
     let extended = display_context(float, float, wgpu::SurfaceColorSpace::ExtendedSrgb);
     assert_eq!(extended["surface_format"], "Rgba16Float");
-    assert_eq!(extended["presentation"], "extended encoded sRGB");
+    assert_eq!(extended["composition_encoding"], "extended encoded sRGB");
     let srgb = wgpu::TextureFormat::Bgra8UnormSrgb;
     let fallback = display_context(srgb, srgb, wgpu::SurfaceColorSpace::Auto);
-    assert_eq!(fallback["presentation"], "linear input to sRGB attachment");
-    assert!(!Target::for_format(wgpu::TextureFormat::Bgra8UnormSrgb).managed());
-    assert!(warns_srgb_fallback(Target::SrgbLinear, true));
-    assert!(!warns_srgb_fallback(Target::SrgbLinear, false));
-    assert!(!warns_srgb_fallback(Target::ExtendedSrgbEncoded, true));
+    assert_eq!(
+        fallback["composition_encoding"],
+        "linear input to sRGB attachment"
+    );
+    assert!(!Target::for_format(wgpu::TextureFormat::Bgra8UnormSrgb).extended());
+    let surface = |format| Presentation {
+        format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+    };
+    assert_eq!(surface(srgb).srgb_fallback(), FLOATING_SURFACE);
+    assert!(!surface(float).srgb_fallback());
     let mut error = None;
     assert_eq!(
         failure_change(&mut error, Some("unavailable")),

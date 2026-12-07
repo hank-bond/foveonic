@@ -139,7 +139,7 @@ impl Painter {
         let mut surf_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: render_state.surface_format,
-            color_space: render_state.target_color_space,
+            color_space: render_state.surface_color_space,
             present_mode,
             alpha_mode: surface_state.alpha_mode,
             view_formats: vec![render_state.surface_format],
@@ -748,7 +748,7 @@ impl Painter {
                             &render_state.device,
                             size,
                             format,
-                            render_state.target_color_space,
+                            render_state.surface_color_space,
                         )
                     });
                 capture_state.update(&render_state.device, size);
@@ -841,7 +841,7 @@ impl Painter {
                     composition,
                     output: &target_view,
                     output_format,
-                    output_color_space: render_state.target_color_space,
+                    output_color_space: render_state.surface_color_space,
                 });
             }
 

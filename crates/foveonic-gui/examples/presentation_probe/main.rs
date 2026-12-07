@@ -64,7 +64,7 @@ impl Probe {
             .as_ref()
             .ok_or("missing display device")?;
         // scRGB takes linear values, and wgpu's Auto picks it for RGBA16Float.
-        let linear_space = match rs.target_color_space {
+        let linear_space = match rs.surface_color_space {
             wgpu::SurfaceColorSpace::ExtendedSrgbLinear => true,
             wgpu::SurfaceColorSpace::Auto => rs.target_format == wgpu::TextureFormat::Rgba16Float,
             _ => false,
@@ -253,7 +253,7 @@ fn presentation(
         },
         "requested": std::env::var(SURFACE).unwrap_or_else(|_| "default".into()),
         "format": format!("{:?}", rs.target_format),
-        "color_space": format!("{:?}", rs.target_color_space),
+        "color_space": format!("{:?}", rs.surface_color_space),
         "shader_encodes_srgb": encoded,
         "surface_formats": formats,
     })

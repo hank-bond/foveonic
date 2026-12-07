@@ -105,20 +105,22 @@ pub(super) fn pending() -> bool {
 
 #[cfg(windows)]
 mod host {
-    use crate::display::win32;
+    use crate::display::win32::{self, header, wide};
     use eframe::egui;
-    pub use win32::ColorMode as Mode;
     use windows::{
         core::Interface,
         Win32::{
+            Devices::Display::*,
             Foundation::{HMODULE, HWND, POINT, RECT},
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
                 Direct3D11::*,
                 Dxgi::{Common::*, *},
-                Gdi::ClientToScreen,
+                Gdi::*,
             },
-            UI::WindowsAndMessaging::GetClientRect,
+            UI::WindowsAndMessaging::{
+                GetClientRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+            },
         },
     };
 
@@ -126,6 +128,40 @@ mod host {
     const MODES: [Mode; 2] = [Mode::Hdr, Mode::Wcg];
     /// How long one wait for a desktop frame may take.
     const FRAME_TIMEOUT_MS: u32 = 1000;
+    /// How far inside the monitor's corner `move_window` puts the window's.
+    const WINDOW_INSET_PIXELS: i32 = 40;
+    /// `DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE` and `_SET_WCG_STATE`, from
+    /// the Windows 11 24H2 SDK.
+    const SET_HDR_STATE: i32 = 16;
+    const SET_WCG_STATE: i32 = 17;
+    /// The `highDynamicRangeUserEnabled` and `wideColorUserEnabled` bits of
+    /// the Advanced Color flags.
+    const HDR_USER_ENABLED: u32 = 1 << 5;
+    const WCG_USER_ENABLED: u32 = 1 << 7;
+
+    /// An Advanced Color mode a person switches on in Display settings.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Mode {
+        Hdr,
+        /// Wide color gamut: Auto Color Management.
+        Wcg,
+    }
+
+    impl Mode {
+        fn user_enabled_flag(self) -> u32 {
+            match self {
+                Self::Hdr => HDR_USER_ENABLED,
+                Self::Wcg => WCG_USER_ENABLED,
+            }
+        }
+
+        fn set_request(self) -> i32 {
+            match self {
+                Self::Hdr => SET_HDR_STATE,
+                Self::Wcg => SET_WCG_STATE,
+            }
+        }
+    }
 
     pub struct Monitor {
         monitor: isize,
@@ -137,31 +173,79 @@ mod host {
 
     impl Monitor {
         pub fn find(name: &str) -> Result<Self, String> {
-            let monitor = win32::monitor_named(name).map_err(|error| {
+            let monitor = monitor_named(name).map_err(|error| {
                 format!("{error}; scripts/setup_tests.py --virtual-display installs one")
             })?;
             Ok(Self { monitor })
         }
 
         pub fn modes_on(&self) -> Result<bool, String> {
-            for mode in MODES {
-                if win32::color_mode_enabled(self.monitor, mode)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            let info = win32::advanced_color_info(&self.path()?)
+                .ok_or("the monitor's Advanced Color modes are unavailable")?;
+            Ok(MODES
+                .iter()
+                .any(|mode| info.flags & mode.user_enabled_flag() != 0))
         }
 
+        /// Moves the window's corner just inside the monitor's top-left corner.
         pub fn move_window(&self, window: &eframe::Frame) -> Result<(), String> {
-            crate::display::move_window(window, self.monitor).map_err(|error| error.to_string())
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `info` declares its size.
+            if !unsafe { GetMonitorInfoW(HMONITOR(self.monitor as *mut _), &mut info) }.as_bool() {
+                return Err("the monitor has no desktop area".into());
+            }
+            // SAFETY: the handle is this process's live top-level window.
+            unsafe {
+                SetWindowPos(
+                    window_handle(window)?,
+                    None,
+                    info.rcMonitor.left + WINDOW_INSET_PIXELS,
+                    info.rcMonitor.top + WINDOW_INSET_PIXELS,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            }
+            .map_err(error)
         }
 
         pub fn holds(&self, window: &eframe::Frame) -> bool {
             crate::display::window_monitor(window).is_ok_and(|monitor| monitor == self.monitor)
         }
 
+        /// Switches `mode` as Display settings does. Windows refuses while
+        /// another desktop, such as the screen saver's, has the input.
         pub fn set_mode(&self, mode: Mode, enabled: bool) -> Result<(), String> {
-            win32::set_color_mode(self.monitor, mode, enabled)
+            /// `DISPLAYCONFIG_SET_HDR_STATE` and `DISPLAYCONFIG_SET_WCG_STATE`.
+            #[repr(C)]
+            struct SetState {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+                enabled: u32,
+            }
+            let path = self.path()?;
+            let mut state = SetState {
+                header: header(
+                    mode.set_request(),
+                    size_of::<SetState>(),
+                    path.adapter,
+                    path.target,
+                ),
+                enabled: enabled.into(),
+            };
+            // SAFETY: the packet's header names its own type and size.
+            match unsafe { DisplayConfigSetDeviceInfo(&mut state.header) } {
+                0 => Ok(()),
+                code => Err(format!(
+                    "switching {mode:?} {}: {}",
+                    if enabled { "on" } else { "off" },
+                    windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(
+                        code as u32
+                    ))
+                )),
+            }
         }
 
         pub fn switch_off(&self) -> Result<(), String> {
@@ -173,6 +257,12 @@ mod host {
             switched.into_iter().collect()
         }
 
+        fn path(&self) -> Result<win32::Path, String> {
+            win32::gdi_device(self.monitor)
+                .and_then(|device| win32::display_path(&device))
+                .ok_or_else(|| "the monitor's display path is unavailable".into())
+        }
+
         /// Desktop duplication in half floats gives what the desktop composes
         /// for the monitor in linear scRGB, after Windows' own conversion:
         /// SDR, Auto Color Management and HDR alike.
@@ -181,14 +271,7 @@ mod host {
             window: &eframe::Frame,
             sdr_white: f32,
         ) -> Result<egui::ColorImage, String> {
-            let raw_window_handle::RawWindowHandle::Win32(handle) =
-                raw_window_handle::HasWindowHandle::window_handle(window)
-                    .map_err(|error| error.to_string())?
-                    .as_raw()
-            else {
-                return Err("Win32 window required".into());
-            };
-            let window = HWND(handle.hwnd.get() as *mut _);
+            let window = window_handle(window)?;
             // SAFETY: COM objects are released when dropped; the buffers and
             // structures passed are sized as each call requires.
             unsafe {
@@ -292,6 +375,59 @@ mod host {
                 Ok(egui::ColorImage::new([width, height], pixels))
             }
         }
+    }
+
+    fn window_handle(window: &eframe::Frame) -> Result<HWND, String> {
+        match raw_window_handle::HasWindowHandle::window_handle(window)
+            .map_err(|error| error.to_string())?
+            .as_raw()
+        {
+            raw_window_handle::RawWindowHandle::Win32(handle) => {
+                Ok(HWND(handle.hwnd.get() as *mut _))
+            }
+            _ => Err("Win32 window required".into()),
+        }
+    }
+
+    /// The monitor that Display settings names `name`, such as a virtual
+    /// test monitor.
+    fn monitor_named(name: &str) -> Result<isize, String> {
+        let (paths, modes) = win32::active_paths().ok_or("QueryDisplayConfig failed")?;
+        let path = paths
+            .iter()
+            .find(|path| {
+                let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+                target.header = header(
+                    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME.0,
+                    size_of_val(&target),
+                    path.targetInfo.adapterId,
+                    path.targetInfo.id,
+                );
+                // SAFETY: the packet's header names its own type and size.
+                let found = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) };
+                found == 0 && wide(&target.monitorFriendlyDeviceName) == name
+            })
+            .ok_or_else(|| format!("no active monitor is named {name:?}"))?;
+        // SAFETY: an active path's source names its source mode.
+        let mode = modes
+            .get(unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize)
+            .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .ok_or("the monitor has no source mode")?;
+        // SAFETY: a source mode's union holds the source mode.
+        let origin = unsafe { mode.Anonymous.sourceMode.position };
+        // SAFETY: MonitorFromPoint accepts any point.
+        let monitor = unsafe {
+            MonitorFromPoint(
+                POINT {
+                    x: origin.x,
+                    y: origin.y,
+                },
+                MONITOR_DEFAULTTONULL,
+            )
+        };
+        (!monitor.is_invalid())
+            .then_some(monitor.0 as isize)
+            .ok_or_else(|| format!("{name:?} has no desktop area"))
     }
 }
 

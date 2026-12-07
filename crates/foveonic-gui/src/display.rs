@@ -26,38 +26,88 @@ pub(crate) mod x11;
 pub use final_pass::FinalPass;
 pub use profile::Profile;
 
-/// How the window reaches the display: the surface format and color-space tag
-/// egui-wgpu configured, and the profile the app converts to when the host
-/// does not.
+/// The surface egui-wgpu configured: its format and color-space tag.
 #[derive(Clone, Debug)]
 pub struct Presentation {
     pub format: wgpu::TextureFormat,
     pub color_space: wgpu::SurfaceColorSpace,
-    pub convert_to: Option<Arc<Profile>>,
+}
+
+/// Only macOS and Windows request a floating surface. Linux and the browser
+/// present sRGB by design for now.
+const FLOATING_SURFACE: bool = cfg!(any(macos, windows));
+
+impl Presentation {
+    /// The app requested a floating surface, which keeps colors outside sRGB,
+    /// but did not get one.
+    pub fn srgb_fallback(&self) -> bool {
+        FLOATING_SURFACE && !Target::for_format(self.format).extended()
+    }
+}
+
+/// The answer for the window's monitor: whether the host converts the window
+/// to the monitor profile, and the profile the app converts to otherwise.
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// `None` while the host's state is unknown. The app then converts
+    /// nothing, since the host may convert too.
+    pub system_converts: Option<bool>,
     /// The scRGB value of SDR white. Windows HDR puts scRGB 1.0 at 80 nits,
     /// below the user's SDR white level.
     pub sdr_white: f32,
+    pub convert_to: Option<Arc<Profile>>,
+    /// Why a chosen or reported profile is not applied.
+    pub error: Option<String>,
+}
+
+/// Nothing known and nothing converted.
+impl Default for Evaluation {
+    fn default() -> Self {
+        Self {
+            system_converts: None,
+            sdr_white: 1.,
+            convert_to: None,
+            error: None,
+        }
+    }
+}
+
+/// Profiles are the same when they are one build, so the painter keeps its LUT.
+impl PartialEq for Evaluation {
+    fn eq(&self, other: &Self) -> bool {
+        let same_profile = match (&self.convert_to, &other.convert_to) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_profile
+            && self.system_converts == other.system_converts
+            && self.sdr_white == other.sdr_white
+            && self.error == other.error
+    }
 }
 
 /// What the settings show about presentation.
 #[derive(Clone, Debug)]
 pub struct Status {
     pub presentation: Presentation,
-    /// The host converts the window to the monitor profile, so the Display
-    /// profile setting does not apply.
-    pub system_converts: bool,
-    /// Why a chosen or reported profile is not applied.
-    pub error: Option<String>,
-    /// Whether the host has answered yet. Until then nothing is known to be
+    /// `None` until the host has answered. Until then nothing is known to be
     /// missing.
-    pub answered: bool,
+    pub evaluation: Option<Evaluation>,
 }
 
 impl Status {
-    /// The host has answered, and neither it nor the app converts colors to
-    /// the monitor.
+    /// The host has answered that it does not convert, and the app converts
+    /// colors to no profile either.
     pub fn converts_nothing(&self) -> bool {
-        self.answered && !self.system_converts && self.presentation.convert_to.is_none()
+        matches!(
+            self.evaluation,
+            Some(Evaluation {
+                system_converts: Some(false),
+                convert_to: None,
+                ..
+            })
+        )
     }
 }
 
@@ -97,7 +147,8 @@ impl Target {
             Self::SrgbEncoded
         }
     }
-    pub fn managed(self) -> bool {
+    /// Whether the attachment keeps colors outside sRGB.
+    pub fn extended(self) -> bool {
         self == Self::ExtendedSrgbEncoded
     }
     fn encoding(self) -> &'static str {
@@ -119,11 +170,7 @@ fn display_context(
     serde_json::json!({"surface_format":format!("{surface:?}"),
         "color_space":format!("{color_space:?}"),
         "composition_format":format!("{composition:?}"),
-        "presentation":Target::for_format(composition).encoding()})
-}
-
-fn warns_srgb_fallback(target: Target, macos: bool) -> bool {
-    macos && !target.managed()
+        "composition_encoding":Target::for_format(composition).encoding()})
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -193,14 +240,14 @@ pub fn configure(
     config.on_queue_operation = Some(std::sync::Arc::new(move |operation: &mut dyn FnMut()| {
         surface.outside_engine(operation)
     }));
-    if cfg!(macos) {
+    if FLOATING_SURFACE {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
-        // The viewport and egui write encoded sRGB, extended beyond 0..1.
-        config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
-    }
-    if cfg!(windows) {
-        config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
-        config.preferred_color_space = wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+        config.preferred_color_space = if cfg!(macos) {
+            // The viewport and egui write encoded sRGB, extended beyond 0..1.
+            wgpu::SurfaceColorSpace::ExtendedSrgb
+        } else {
+            wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+        };
     }
     if cfg!(any(windows, linux)) {
         config.final_pass = Some(final_pass.configuration());
@@ -240,14 +287,13 @@ impl Host {
             .as_ref()
             .ok_or("missing display device")?;
         let format = render_state.target_format;
-        let target = Target::for_format(format);
-        let context = display_context(
-            format,
-            render_state.surface_format,
-            render_state.target_color_space,
-        );
+        let presentation = Presentation {
+            format: render_state.surface_format,
+            color_space: render_state.surface_color_space,
+        };
+        let context = display_context(format, presentation.format, presentation.color_space);
         foveonic::support::update_context("display", context.clone());
-        let fallback = warns_srgb_fallback(target, cfg!(macos));
+        let fallback = presentation.srgb_fallback();
         foveonic::support::event(
             if fallback {
                 foveonic::support::Level::Warning
@@ -263,20 +309,16 @@ impl Host {
             context,
         );
         #[cfg(macos)]
-        let mut platform = macos::LayerColor::new(target.managed())?;
+        let mut platform = macos::LayerColor::new(Target::for_format(format).extended())?;
         #[cfg(macos)]
         platform.refresh(cc)?;
         let status = Status {
-            presentation: Presentation {
-                format: render_state.surface_format,
-                color_space: render_state.target_color_space,
-                convert_to: None,
-                sdr_white: 1.,
-            },
+            presentation,
             // macOS and the browser convert. Elsewhere an evaluation answers.
-            system_converts: cfg!(any(macos, browser)),
-            error: None,
-            answered: cfg!(any(macos, browser)),
+            evaluation: cfg!(any(macos, browser)).then(|| Evaluation {
+                system_converts: Some(true),
+                ..Default::default()
+            }),
         };
         #[cfg(any(macos, browser))]
         let _ = final_pass;
@@ -288,7 +330,7 @@ impl Host {
             #[cfg(macos)]
             platform,
             #[cfg(any(windows, linux))]
-            evaluator: monitor::Evaluator::new(host(cc)?, cc.egui_ctx.clone()),
+            evaluator: monitor::Evaluator::new(host_query(cc)?, cc.egui_ctx.clone()),
             #[cfg(any(windows, linux))]
             focused: true,
         })
@@ -380,13 +422,7 @@ impl Host {
         let Some(evaluation) = self.evaluator.refresh(inputs, regained_focus)? else {
             return Ok(());
         };
-        let presentation = &self.status.presentation;
-        let changed = !self.status.answered
-            || self.status.system_converts != evaluation.system_converts
-            || !monitor::same_profile(&presentation.convert_to, &evaluation.convert_to)
-            || presentation.sdr_white != evaluation.sdr_white
-            || self.status.error != evaluation.error;
-        if changed {
+        if self.status.evaluation.as_ref() != Some(&evaluation) {
             foveonic::support::event(
                 foveonic::support::Level::Info,
                 "display.profile",
@@ -398,11 +434,7 @@ impl Host {
             );
             self.final_pass
                 .set(evaluation.convert_to.clone(), evaluation.sdr_white);
-            self.status.system_converts = evaluation.system_converts;
-            self.status.presentation.convert_to = evaluation.convert_to;
-            self.status.presentation.sdr_white = evaluation.sdr_white;
-            self.status.error = evaluation.error;
-            self.status.answered = true;
+            self.status.evaluation = Some(evaluation);
         }
         Ok(())
     }
@@ -417,21 +449,10 @@ pub fn window_monitor(window: &impl raw_window_handle::HasWindowHandle) -> Resul
     }
 }
 
-/// Moves the window's corner just inside `monitor`'s top-left corner.
 #[cfg(windows)]
-pub fn move_window(window: &impl raw_window_handle::HasWindowHandle, monitor: isize) -> Result<()> {
-    match window.window_handle()?.as_raw() {
-        raw_window_handle::RawWindowHandle::Win32(handle) => {
-            Ok(win32::move_window(handle.hwnd.get(), monitor)?)
-        }
-        _ => Err("Win32 window required".into()),
-    }
-}
-
-#[cfg(windows)]
-fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
+fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
     let _ = cc;
-    Ok(Arc::new(|monitor| Some(win32::query(monitor))))
+    Ok(Arc::new(win32::query))
 }
 
 /// Whether the window is an X11 window, rather than a Wayland one.
@@ -446,13 +467,14 @@ pub fn is_x11(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> 
 
 /// X11 sessions read the root window's profile. Wayland offers none.
 #[cfg(linux)]
-fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
+fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
     let x11 = is_x11(cc)?;
     Ok(Arc::new(move |_| {
-        x11.then(|| match x11::RootProfile::connect() {
-            Ok(root) => root.query(),
-            Err(error) => monitor::HostAnswer::failed(&format!("X11: {error}")),
-        })
+        if x11 {
+            x11::query()
+        } else {
+            monitor::HostAnswer::Unconverted(Ok(None))
+        }
     }))
 }
 

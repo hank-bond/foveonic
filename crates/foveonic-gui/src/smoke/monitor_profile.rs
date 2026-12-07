@@ -114,7 +114,9 @@ mod host {
             Some((|| {
                 let monitor =
                     crate::display::window_monitor(window).map_err(|error| error.to_string())?;
-                let key = win32::monitor_key(monitor)?;
+                let device =
+                    win32::gdi_device(monitor).ok_or("the window's monitor is unavailable")?;
+                let key = win32::device_key(&device)?;
                 Self::new(key, win32::uses_per_user_profiles(&key)?)
             })())
         }
