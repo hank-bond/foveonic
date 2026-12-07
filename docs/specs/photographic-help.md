@@ -20,6 +20,15 @@ implementation: conforming
 - Minimum/maximum comparisons **should** be used when informative; representative values or off/on comparisons **may** replace uninformative extremes.
 - Example crops **must** be reviewed before becoming application help assets. If existing sources do not demonstrate an effect clearly, request a suitable photograph from the owner rather than exaggerating or claiming a subtle difference is obvious.
 
+## Structure and authorship (owner, 2026-12-06)
+
+- Each help popover **must** open with one plain sentence saying what the control changes in the photograph. That sentence is all a hover shows.
+- The rest of a control's help **must** stay folded until the person asks for it with a **More** control inside the popover: when to use it, the tradeoff, values that are not obvious, the Auto section, the DNG note and any example comparison. Example images **must not** appear before More is opened.
+- A **Learn more** link **must** open the control's section of the website guide for the installed version.
+- Help text **must** come from one source per control that both the app and the website read. The folded detail is the same text as the guide's reference section for that control.
+- Short text (the sentence and the folded detail) is drafted simply and in a friendly voice from each control's facts and reviewed by the owner. The owner chooses example images and writes longer guide material, including tips on using a control well.
+- The DNG explanation lives once in the guide. Each control's DNG note says only whether its edit is applied to the pixels or stored in the color profile and tone curve.
+
 ## When help appears
 
 - An application setting **must** choose when help popovers appear: **On hover**, the default, or **While holding ⌘** (**Ctrl** outside macOS). It **must** persist with the other [application settings](./gui-workspace.md#implementation-direction) and sit in the Settings window with a one-line description.
