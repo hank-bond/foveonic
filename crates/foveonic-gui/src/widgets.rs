@@ -534,7 +534,7 @@ pub fn control_row<R>(
     centered_control_row(ui, contents)
 }
 
-/// Center labels with padded controls, leaving outer spacing to the container.
+/// Center labels with padded controls vertically, leaving outer spacing to the container.
 pub fn centered_control_row<R>(
     ui: &mut egui::Ui,
     contents: impl FnOnce(&mut egui::Ui) -> R,
@@ -545,6 +545,32 @@ pub fn centered_control_row<R>(
         egui::Layout::left_to_right(egui::Align::Center),
         contents,
     )
+}
+
+/// Lay out a control row and center its contents horizontally as one unit.
+///
+/// egui learns a row's width only by laying it out. The row reuses the width
+/// measured in the previous pass and asks egui to redo a pass when that width
+/// changes, so the first visible frame is already centered.
+pub fn horizontally_centered_control_row<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let id = ui.scope_id().with(id_salt);
+    let previous = ui.data(|data| data.get_temp::<f32>(id));
+    let indent = previous.map_or(0., |width| ((ui.available_width() - width) * 0.5).max(0.));
+    control_row(ui, |ui| {
+        ui.add_space(indent);
+        let start = ui.cursor().min.x;
+        let inner = contents(ui);
+        let width = ui.min_rect().right() - start;
+        if previous != Some(width) {
+            ui.data_mut(|data| data.insert_temp(id, width));
+            ui.ctx().request_discard("control row width changed");
+        }
+        inner
+    })
 }
 
 /// Reserve padded control height before placing centered labels or groups.

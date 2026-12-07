@@ -5,6 +5,12 @@ kind: reference
 
 # Changelog
 
+## 0.11.0
+
+### Behavior changes
+
+- Reference methods are now called Camera, because they follow each camera family's own processing. Saved edits and presets are unaffected.
+
 ## 0.10.0
 
 ### New features
