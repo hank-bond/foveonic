@@ -33,7 +33,7 @@ class Host:
     trace_processor: str
     # Arguments placed before every native GUI command, such as one that keeps the display awake.
     gui_prefix: tuple
-    # The monitor, by the system's name for it, that native GUI commands open their windows on,
+    # The monitor, by the system's name for it, that acceptance commands open their windows on,
     # such as a test monitor beside one a person watches, or empty for the app's own choice.
     display: str
 

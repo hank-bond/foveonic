@@ -211,7 +211,7 @@ def acceptance_jobs(catalog):
 
 
 def gui_environment(host):
-    """Native GUI commands open their windows on the host's display, which the app reads from
+    """Acceptance commands open their windows on the host's display, which the app reads from
     FOVEONIC_DISPLAY; the acceptance runner passes it through."""
     return {'FOVEONIC_DISPLAY': host.display} if host.display else {}
 
@@ -224,7 +224,7 @@ def compare_job(base, options, memory=False):
     """
     def steps(host):
         return [Step('base-build', host_tool(host, 'base-build', base, *APP_BUILD)),
-                Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)), gui_environment(host))]
+                Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)))]
     platforms = frozenset({'macos'}) if memory else DRIVER_PLATFORMS['scenario']
     return Job(COMPARE, platforms, COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
                evidence=(f'{COMPARISON}/comparison.json', f'{COMPARISON}/summary.txt'))

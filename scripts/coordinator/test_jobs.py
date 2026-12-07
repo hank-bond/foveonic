@@ -174,7 +174,8 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(JOBS['slider-matrix'].steps(mac)[0].environment, {})
         linux = registry({**host('linux', 'linux', **DESKTOP), 'display': 'HDMI-A-5'}).host('linux')
         self.assertEqual(JOBS['smoke-display'].steps(linux)[0].environment, {'FOVEONIC_DISPLAY': 'HDMI-A-5'})
-        self.assertEqual(compare_job('b' * 40, []).steps(linux)[1].environment, {'FOVEONIC_DISPLAY': 'HDMI-A-5'})
+        # Comparisons keep the default workspace, the geometry of the base build and the baselines.
+        self.assertEqual(compare_job('b' * 40, []).steps(linux)[1].environment, {})
         self.assertEqual(JOBS['slider-matrix-change-gate'].evidence,
                          ('acceptance/slider-matrix-change-gate/acceptance.json',))
 
