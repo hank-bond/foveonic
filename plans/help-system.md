@@ -1,6 +1,5 @@
 ---
 summary: "Rebuild control help as one source per control: a sentence on hover, folded detail, a guide link, generated facts and owner-reviewed text."
-status: active
 ---
 
 # Help system
