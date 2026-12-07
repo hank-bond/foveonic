@@ -1,4 +1,4 @@
-//! Checks Quattro DNG separation, retained source ownership and native oriented samples.
+//! Checks Quattro DNG separation of appearance and technical controls and monochrome mixing.
 
 use super::*;
 use crate::{dng, image::Space, source::Source};
@@ -179,83 +179,4 @@ fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
     assert_ne!(samples(&engine, &source, &sharp).1, expected);
     assert_eq!(engine.gpu.readback(base.buffer()).unwrap(), expected);
     assert_eq!(base.settings().monochrome.mix, frozen_mix);
-}
-
-#[test]
-#[ignore = "requires GPU, QUATTRO_X3F and QUATTRO_DNG_DIR; retains DNG/TIFF pairs for independent SDK validation"]
-fn quattro_dng_exports_native_oriented_review_pairs() {
-    let source = original();
-    let engine = Engine::new().unwrap();
-    let root = std::path::PathBuf::from(std::env::var_os("QUATTRO_DNG_DIR").unwrap());
-    std::fs::create_dir_all(&root).unwrap();
-    let selected = std::env::var("QUATTRO_DNG_CASES")
-        .unwrap_or_else(|_| "standard,adjusted,monochrome".into());
-    let base = controls(&source);
-    let name = std::path::PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap())
-        .file_stem()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    for case in selected.split(',') {
-        let mut settings = base.clone();
-        settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
-        match case {
-            "standard" => {}
-            "recorded" => {
-                settings = Settings::default();
-                let family = crate::render::family_of(&source.metadata).unwrap();
-                settings.rendering = family.default_rendering(&source.metadata.record).unwrap();
-                settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-                settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
-                family
-                    .apply_capture_defaults(&mut settings, &source.metadata.record)
-                    .unwrap();
-                settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
-            }
-            "adjusted" => {
-                settings.exposure = 0.75;
-                settings.tone = ToneControls {
-                    contrast: 0.3,
-                    shadows: 0.4,
-                    highlights: -0.3,
-                };
-                settings.saturation = 0.5;
-            }
-            "vivid" => {
-                settings.color_mode = "Vivid".into();
-                settings.exposure = 0.5;
-            }
-            "portrait" => settings.color_mode = "Portrait".into(),
-            "fcblue" => settings.color_mode = "FCBlue".into(),
-            "monochrome" => {
-                settings.rendering = Rendering::Monochrome;
-            }
-            _ => panic!("unknown DNG review case"),
-        }
-        let stem = format!("{name}-{case}");
-        let dng_path = root.join(format!("{stem}.dng"));
-        dng::write_source(
-            &engine,
-            &source,
-            &settings,
-            &dng_path,
-            &mut Default::default(),
-        )
-        .unwrap();
-        let photograph = engine
-            .render(&source, &settings, &mut Default::default())
-            .unwrap();
-        let tiff_path = root.join(format!("{stem}.tiff"));
-        let dimensions = engine
-            .write_tiff(&photograph, &tiff_path, &mut Default::default())
-            .unwrap();
-        assert_eq!(dimensions, photograph.view().extent);
-        std::fs::write(
-            root.join(format!("{stem}-settings.json")),
-            serde_json::to_vec_pretty(&settings).unwrap(),
-        )
-        .unwrap();
-        eprintln!("{} {}x{}", dng_path.display(), dimensions[0], dimensions[1]);
-    }
 }

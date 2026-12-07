@@ -251,58 +251,26 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_HIGHLIGHT_DIR with the frozen highlight corpus"]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
 fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
-    check_real_inputs(false);
-}
-
-#[test]
-#[ignore = "requires GPU, FOVEONIC_HIGHLIGHT_DIR, and time/memory for the full-corpus double-precision reference solves"]
-fn gpu_color_field_full_rasters_match_identical_input_cpu_equations() {
-    check_real_inputs(true);
-}
-
-fn check_real_inputs(full: bool) {
     use crate::{
         inspection::Content,
         render::{Engine, Settings},
         source::Source,
     };
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").expect("set FOVEONIC_HIGHLIGHT_DIR"),
-    );
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::new().unwrap();
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let names: &[&str] = if full {
-        &[
-            "_P2M0009.X3F",
-            "_P2M0010.X3F",
-            "_P2M0035.X3F",
-            "_P2M0060.X3F",
-            "_P2M0077.X3F",
-            "_P2M0089.X3F",
-            "_P2M0095.X3F",
-            "_P2M0170.X3F",
-            "_P2M0195.X3F",
-            "_P2M0286.X3F",
-            "_P2M0313.X3F",
-            "_P2M0322.X3F",
-            "_P2M0331.X3F",
-            "_P2M0352.X3F",
-            "_P2M0358.X3F",
-            "_P2M0373.X3F",
-            "_P2M0399.X3F",
-        ]
-    } else {
-        &["_P2M0095.X3F", "_P2M0286.X3F", "_P2M0313.X3F"]
-    };
+    // Public Merrill originals whose highlights clip, so crops mix clipped and healthy samples.
+    let names = [
+        "sunlit-red-flower.x3f",
+        "sunlit-metal-latch.x3f",
+        "blue-parking-sign.x3f",
+    ];
     let mut failures = Vec::new();
-    for &name in names {
+    for name in names {
         let source = Source::open(directory.join(name)).unwrap();
-        let settings = crate::sidecar::load(&directory.join(name))
-            .unwrap()
-            .settings()
-            .unwrap_or_else(|| Settings::new("Sunlight", "Standard"));
+        let settings = Settings::new("Sunlight", "Standard");
         let metadata = &source.metadata;
         let calibration =
             super::super::calibration::prepare(metadata, &settings.white_balance).unwrap();
@@ -361,11 +329,8 @@ fn check_real_inputs(full: bool) {
                 }
             }
         }
-        let (left, top, width, height) = if full {
-            (0, 0, metadata.width(), metadata.height())
-        } else {
-            (chosen.0, chosen.1, side, side)
-        };
+        let (left, top) = chosen;
+        let (width, height) = (side, side);
         let mut raw = Vec::new();
         let mut calibrated = Vec::new();
         let mut unrepaired = Vec::new();

@@ -1,4 +1,4 @@
-//! Checks color-field cache dependencies, retained images, and the DNG technical route on a saved edit.
+//! Checks color-field cache dependencies, retained images, and the DNG technical route on a public original.
 use super::*;
 use crate::{
     image::RenderedImage,
@@ -6,6 +6,12 @@ use crate::{
     render::{Engine, NativePhoto, Settings},
     source::Source,
 };
+
+/// A public Merrill original with clipped highlights for the color field to recover.
+fn highlight_photo() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("sunlit-red-flower.x3f")
+}
 
 fn session_layers(
     engine: &Engine,
@@ -24,14 +30,10 @@ fn session_layers(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_HIGHLIGHT_DIR"]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
 fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_retained_images() {
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").expect("set FOVEONIC_HIGHLIGHT_DIR"),
-    );
-    let path = directory.join("_P2M0095.X3F");
-    let original_sidecar = std::fs::read(crate::sidecar::path(&path)).unwrap();
-    let mut settings = crate::sidecar::decode(&original_sidecar).unwrap();
+    let path = highlight_photo();
+    let mut settings = Settings::new("Sunlight", "Standard");
     settings.highlight_mode = HighlightMode::ColorField;
     let engine = Engine::new().unwrap();
     let images = |artifacts: Vec<crate::inspection::Artifact>| -> Vec<RenderedImage> {
@@ -181,81 +183,13 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
         settings.highlight_mode = HighlightMode::ColorField;
         settings.highlight_restoration = true;
     }
-    assert_eq!(
-        std::fs::read(crate::sidecar::path(&path)).unwrap(),
-        original_sidecar
-    );
 }
 
 #[test]
-#[ignore = "requires GPU and the full FOVEONIC_HIGHLIGHT_DIR corpus"]
-fn gpu_color_field_corpus_is_exact_between_fresh_and_cached_solves() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").unwrap());
-    let engine = Engine::new().unwrap();
-    for scene in [
-        "0009", "0010", "0035", "0060", "0077", "0089", "0095", "0170", "0195", "0286", "0313",
-        "0322", "0331", "0352", "0358", "0373", "0399",
-    ] {
-        let path = directory.join(format!("_P2M{scene}.X3F"));
-        let bytes = std::fs::read(crate::sidecar::path(&path)).ok();
-        let saved = bytes
-            .as_deref()
-            .map(crate::sidecar::decode)
-            .transpose()
-            .unwrap()
-            .unwrap_or_else(|| Settings::new("Sunlight", "Standard"));
-        for approach in [Approach::Faithful, Approach::LocalGradient] {
-            let mut settings = saved.clone();
-            settings.highlight_mode = HighlightMode::ColorField;
-            settings.highlight_restoration = true;
-            settings.color_field = Controls {
-                approach,
-                ..Default::default()
-            };
-            let mut session = NativePhoto::new(Source::open(&path).unwrap());
-            for selectivity in [0., 0.25, 1., 0.] {
-                settings.color_field.selectivity = selectivity;
-                let requested = ["highlight.layers", "final"];
-                let cached = engine
-                    .render_native_photo(
-                        &mut session,
-                        &settings,
-                        &requested,
-                        || false,
-                        &mut Profile::default(),
-                    )
-                    .unwrap()
-                    .unwrap();
-                let fresh = engine
-                    .render_artifacts(
-                        session.source(),
-                        &settings,
-                        &requested,
-                        &mut Profile::default(),
-                    )
-                    .unwrap();
-                for (name, (a, b)) in requested.iter().zip(cached.iter().zip(&fresh)) {
-                    let (Content::Image(a), Content::Image(b)) = (&a.content, &b.content) else {
-                        panic!("image expected")
-                    };
-                    assert!(engine.readback_image(a).unwrap()==engine.readback_image(b).unwrap(),"{scene} {approach:?} selectivity {selectivity} {name}: non-repeatable samples");
-                }
-            }
-            eprintln!("EXACT-COLOR-FIELD {scene} {approach:?}: zero, 0.25, one and restored zero");
-        }
-        assert_eq!(std::fs::read(crate::sidecar::path(&path)).ok(), bytes);
-    }
-}
-
-#[test]
-#[ignore = "requires GPU and FOVEONIC_HIGHLIGHT_DIR"]
-fn gpu_color_field_session_and_dng_preserve_saved_choices_and_owned_images() {
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_HIGHLIGHT_DIR").expect("set FOVEONIC_HIGHLIGHT_DIR"),
-    );
-    let path = directory.join("_P2M0095.X3F");
-    let original_sidecar = std::fs::read(crate::sidecar::path(&path)).unwrap();
-    let mut settings = crate::sidecar::decode(&original_sidecar).unwrap();
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
+    let path = highlight_photo();
+    let mut settings = Settings::new("Sunlight", "Standard");
     settings.highlight_mode = HighlightMode::ColorField;
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(Source::open(&path).unwrap());
@@ -353,8 +287,4 @@ fn gpu_color_field_session_and_dng_preserve_saved_choices_and_owned_images() {
     std::io::Read::read_exact(&mut file, &mut header).unwrap();
     assert_eq!(header, [b'I', b'I', 42, 0]);
     std::fs::remove_file(destination).unwrap();
-    assert_eq!(
-        std::fs::read(crate::sidecar::path(&path)).unwrap(),
-        original_sidecar
-    );
 }

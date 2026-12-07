@@ -154,7 +154,3 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
-
-#[cfg(test)]
-#[path = "spatial_color_gain_test.rs"]
-mod tests;

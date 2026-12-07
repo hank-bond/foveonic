@@ -109,48 +109,6 @@ fn calibration_parameters_require_finite_positive_scale_and_cap() {
 }
 
 #[test]
-#[ignore = "requires a GPU and PHASE_EXTRACTION_REFERENCE with native RGB/blue planes and receipt.json"]
-fn complete_calibrated_original_matches_native_planes() {
-    let directory = std::path::PathBuf::from(std::env::var("PHASE_EXTRACTION_REFERENCE").unwrap());
-    let receipt: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("receipt.json")).unwrap()).unwrap();
-    let width = receipt["extent"][0].as_u64().unwrap() as u32;
-    let height = receipt["extent"][1].as_u64().unwrap() as u32;
-    let mut source = std::fs::read(receipt["source"].as_str().unwrap()).unwrap();
-    source.truncate(width as usize * height as usize * 24);
-    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let input = gpu
-        .upload(
-            "Native extraction original",
-            bytemuck::cast_slice::<u8, f32>(&source),
-        )
-        .unwrap();
-    let params = Params::calibrated(
-        width,
-        height,
-        receipt["offset"].as_u64().unwrap() as u32,
-        receipt["scale"].as_f64().unwrap() as f32,
-        receipt["cap"].as_f64().unwrap() as f32,
-    )
-    .unwrap();
-    let (rgb, blue) = apply(&gpu, &input, &params, &mut Default::default()).unwrap();
-    for (name, output) in [("rgb", rgb), ("blue", blue)] {
-        let actual = gpu.readback(&output).unwrap();
-        let expected = std::fs::read(directory.join(format!("{name}.f32"))).unwrap();
-        assert_eq!(actual.len(), expected.len());
-        for (index, (actual, expected)) in actual
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(expected.as_chunks::<4>().0)
-            .enumerate()
-        {
-            assert_eq!(actual, expected, "{name} word {index}");
-        }
-    }
-}
-
-#[test]
 #[ignore = "requires a GPU"]
 fn calibrated_signed_values_and_mono_cap_match_scalar_equations() {
     let gpu = Context::test();

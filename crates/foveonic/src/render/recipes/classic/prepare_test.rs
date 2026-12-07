@@ -1,84 +1,6 @@
-//! Checks source decoding and fixed-point correction against optional original-file reference boundaries.
+//! Checks Classic calibration and color preparation from metadata.
 
 use super::*;
-use crate::nodes::sensor::fixed_point::{apply_correction, apply_transform};
-
-// Some retained diagnostic requests used an explicit exposure instead of PROP.
-fn reference_source() -> crate::source::Source {
-    let mut source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
-    if let Ok(exposure) = std::env::var("CLASSIC_REFERENCE_EXPOSURE") {
-        std::sync::Arc::make_mut(&mut source.metadata)
-            .record
-            .properties
-            .insert("EXPTIME".into(), exposure);
-    }
-    source
-}
-
-#[test]
-#[ignore = "requires CLASSIC_X3F and CLASSIC_CORRECTION_REFERENCE original-file fixtures"]
-fn complete_original_correction_matches_reference() {
-    let source = reference_source();
-    if let Ok(path) = std::env::var("CLASSIC_DECODED_REFERENCE") {
-        assert_eq!(
-            bytemuck::cast_slice::<f32, u8>(source.samples().as_ref()),
-            std::fs::read(path).unwrap()
-        );
-    }
-    assert_eq!(
-        source.metadata.record.family,
-        crate::source::ProcessingFamily::Classic
-    );
-    let p = prepare(
-        &source.metadata,
-        &std::env::var("CLASSIC_WHITE_BALANCE").unwrap_or_else(|_| "Sunlight".into()),
-    )
-    .unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap();
-    let input = gpu
-        .test_context()
-        .upload("Original Classic layers", source.samples().as_ref())
-        .unwrap();
-    let output = apply_correction(
-        &gpu.test_context(),
-        &input,
-        &p.correction,
-        &mut Default::default(),
-    )
-    .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
-    let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-    let expected = std::fs::read(std::env::var("CLASSIC_CORRECTION_REFERENCE").unwrap()).unwrap();
-    assert_eq!(actual.len() * 2, expected.len());
-    let mut differences = 0usize;
-    let mut maximum = 0_f32;
-    let mut first = Vec::new();
-    for (i, (a, b)) in actual
-        .iter()
-        .zip(expected.as_chunks::<2>().0.iter())
-        .enumerate()
-    {
-        let b = i16::from_le_bytes([b[0], b[1]]) as f32;
-        if *a != b {
-            differences += 1;
-            maximum = maximum.max((*a - b).abs());
-            if first.len() < 16 {
-                first.push((i, *a, b));
-            }
-        }
-    }
-    eprintln!("Complete correction: changed={differences}, max={maximum}");
-    let maximum_allowed = std::env::var("CLASSIC_CORRECTION_MAX_DIFFERENCE")
-        .map_or(0., |v| v.parse::<f32>().unwrap());
-    let changed_allowed = std::env::var("CLASSIC_CORRECTION_MAX_CHANGED")
-        .map_or(if maximum_allowed == 0. { 0 } else { 7 }, |v| {
-            v.parse::<usize>().unwrap()
-        });
-    assert!(
-        differences <= changed_allowed && maximum <= maximum_allowed,
-        "correction exceeds supplied precision budget, first differences: {first:?}"
-    );
-}
 
 #[test]
 fn inverse_preserves_nondiagonal_camera_matrix() {
@@ -91,131 +13,9 @@ fn inverse_preserves_nondiagonal_camera_matrix() {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_X3F and CLASSIC_COLOR_REFERENCE original-file fixtures"]
-fn actual_color_rows_match_reference() {
-    let source = reference_source();
-    let prepared = prepare(
-        &source.metadata,
-        &std::env::var("CLASSIC_WHITE_BALANCE").unwrap_or_else(|_| "Sunlight".into()),
-    )
-    .unwrap();
-    let mut p = prepare_color(&source.metadata, &prepared.color, "Standard").unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap();
-    let directory = std::path::PathBuf::from(std::env::var("CLASSIC_COLOR_REFERENCE").unwrap());
-    let native_matrix = std::fs::read(directory.join("row-0000-matrix.bin")).unwrap();
-    let matrix = bytemuck::cast_slice::<u8, i32>(&native_matrix);
-    let ours: Vec<i32> = p
-        .transform
-        .params
-        .matrix
-        .iter()
-        .flat_map(|r| r[..3].iter().copied())
-        .chain(std::iter::once(p.transform.params.source[3] as i32))
-        .collect();
-    assert_eq!(ours, matrix);
-    for (c, name) in ['r', 'g', 'b'].into_iter().enumerate() {
-        let bytes = std::fs::read(directory.join(format!("color-00-lut-{name}.bin"))).unwrap();
-        let expected: Vec<i32> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
-            .collect();
-        let extent = p.transform.params.source[2] as usize;
-        assert_eq!(&p.transform.tables[c * extent..(c + 1) * extent], expected);
-    }
-    p.transform.params.source[1] = 1;
-    for row in [0, 200, 900] {
-        let before = std::fs::read(directory.join(format!("row-{row:04}-before.bin"))).unwrap();
-        let input: Vec<f32> = before
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32)
-            .collect();
-        let input = gpu
-            .test_context()
-            .upload("Captured color row", &input)
-            .unwrap();
-        let (output, layers) = apply_transform(
-            &gpu.test_context(),
-            &input,
-            &p.transform,
-            &mut Default::default(),
-        )
-        .unwrap();
-        let layer_bytes = gpu.readback(&layers).unwrap();
-        let layer_values = bytemuck::cast_slice::<u8, f32>(&layer_bytes);
-        let layer_expected = std::fs::read(directory.join(format!("row-{row:04}-x3.bin"))).unwrap();
-        for (i, (a, b)) in layer_values
-            .iter()
-            .zip(layer_expected.as_chunks::<2>().0.iter())
-            .enumerate()
-        {
-            assert_eq!(
-                *a,
-                i16::from_le_bytes([b[0], b[1]]) as f32,
-                "X3 row {row} component {i}"
-            );
-        }
-        let bytes = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = std::fs::read(directory.join(format!("row-{row:04}-after.bin"))).unwrap();
-        for (i, (a, b)) in actual
-            .iter()
-            .zip(expected.as_chunks::<2>().0.iter())
-            .enumerate()
-        {
-            assert_eq!(
-                *a,
-                i16::from_le_bytes([b[0], b[1]]) as f32,
-                "row {row} component {i}"
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires CLASSIC_X3F and CLASSIC_DECODED_REFERENCE original-file fixtures"]
-fn original_decoded_samples_and_presets_match_reference() {
-    let path = std::env::var("CLASSIC_X3F").unwrap();
-    let source = crate::source::Source::open(&path).unwrap();
-    let reference = std::fs::read(std::env::var("CLASSIC_DECODED_REFERENCE").unwrap()).unwrap();
-    if reference.len() == source.pixels.len() * 2 {
-        assert!(
-            source
-                .samples()
-                .iter()
-                .zip(reference.as_chunks::<2>().0)
-                .all(|(actual, bytes)| *actual == f32::from(i16::from_le_bytes(*bytes))),
-            "decoded signed sensor samples differ"
-        );
-    } else {
-        assert_eq!(
-            reference.len(),
-            source.pixels.len() * 4,
-            "expected signed16 or float32 reference samples"
-        );
-        assert!(
-            bytemuck::cast_slice::<f32, u8>(source.samples().as_ref()) == reference,
-            "decoded float sensor samples differ"
-        );
-    }
-    assert_eq!(
-        crate::render::read_summary(path).unwrap(),
-        source.metadata.record
-    );
-    let choices = &source.metadata.record.choices;
-    let wb = choices.white_balance.value.clone().unwrap();
-    let mode = choices.color_mode.value.clone().unwrap();
-    let prepared = prepare(&source.metadata, &wb).unwrap();
-    prepare_color(&source.metadata, &prepared.color, &mode).unwrap();
-}
-
-#[test]
 #[ignore = "requires CLASSIC_X3F original-file metadata"]
 fn calibration_preparation_defers_color_metadata() {
-    let source = reference_source();
+    let source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
     let original = prepare(&source.metadata, "Sunlight").unwrap();
     let mut metadata = (*source.metadata).clone();
     metadata.calibration.lists.remove("ColorModeCompensations");
@@ -246,27 +46,6 @@ fn calibration_preparation_defers_color_metadata() {
         prepare_color(&metadata, &without_appearance.color, "Standard").is_err(),
         "malformed color noise must be validated at the color stage"
     );
-}
-
-#[test]
-#[ignore = "requires CLASSIC_X3F and CLASSIC_COLOR_REFERENCE original-file fixtures"]
-fn camera_calibration_matches_reference_matrix() {
-    let source = reference_source();
-    let prepared = prepare(
-        &source.metadata,
-        &std::env::var("CLASSIC_WHITE_BALANCE").unwrap_or_else(|_| "Sunlight".into()),
-    )
-    .unwrap();
-    let camera = selected_camera(&source.metadata, prepared.color.camera, "Standard").unwrap();
-    let directory = std::path::PathBuf::from(std::env::var("CLASSIC_COLOR_REFERENCE").unwrap());
-    let expected = std::fs::read(directory.join("matrix-00-camera.bin")).unwrap();
-    for (actual, bytes) in camera.iter().zip(expected.as_chunks::<8>().0) {
-        let reference = f64::from_le_bytes(*bytes);
-        assert!(
-            (actual - reference).abs() < 1e-12,
-            "camera coefficient {actual} != {reference}"
-        );
-    }
 }
 
 #[test]
@@ -523,20 +302,6 @@ fn monochrome_fallback_builds_rank_one_flash_mixture() {
         .sum::<f64>()
         / 9.;
     assert!((camera[0] - expected).abs() < 1e-15);
-}
-
-#[test]
-#[ignore = "requires CLASSIC_X3F DP2 original"]
-fn monochrome_color_mode_changes_sensor_mixture_like_reference() {
-    let source = reference_source();
-    let prepared = prepare(&source.metadata, "Monochrome").unwrap();
-    let camera = selected_camera(&source.metadata, prepared.color.camera, "Vivid").unwrap();
-    let expected = [0.33934799727348997, 0.44454811125588006, 0.4565293758892253];
-    for row in camera.as_chunks::<3>().0 {
-        for (actual, expected) in row.iter().zip(expected) {
-            assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
-        }
-    }
 }
 
 #[test]

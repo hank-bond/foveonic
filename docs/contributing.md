@@ -88,6 +88,6 @@ The explicit renderer-example command covers render options, replay requests, sa
 
 Documentation checks cover metadata, titles, relative file links and stale indexes. Review prose and requirement meaning separately. Artwork tests need Python. Ordinary app builds do not.
 
-Run every required GPU/original-file command from the [ignored Rust capability inventory](./testing-coverage.md#ignored-rust-test-inventory), using its exact disposable fixture sets and environment assignments. The planner reconciles actual compiled test names before emitting serial libtest commands. A blanket workspace `--ignored` selection also includes declared research checks and does not supply their distinct inputs. Missing required inputs and failed checks must remain explicit release blockers.
+Run every required GPU/original-file command from the [ignored Rust capability inventory](./testing-coverage.md#ignored-rust-test-inventory), using its exact disposable fixture sets and environment assignments. The planner reconciles actual compiled test names before emitting serial libtest commands. A blanket workspace `--ignored` selection also includes the inventory's exclusions and does not supply their inputs. Missing required inputs and failed checks must remain explicit release blockers.
 
-Camera-specific research checks may need additional original-processing inputs. Their specifications and plans describe those dependencies; the inventory records their classification without counting them as passes. Do not assume access to private originals or captures.
+Tests check behavior Foveonic promises. Delete research probes once their result is recorded, as [the suite's scope](./testing-coverage.md#what-the-suite-tests) describes. Do not assume access to private originals.

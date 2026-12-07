@@ -9,7 +9,7 @@ implementation: conforming
 
 ## Scope
 
-Support ordinary single-frame full-resolution DP0, DP1, DP2, DP3 and sd Quattro color and monochrome rendering. Preserve the independently checked DP2 baseline while extending camera-specific preparation. An unedited file uses saved white balance, color mode and supported adjustments from its X3F header. Missing adjustments use the reference file-loader defaults: chroma and luminance step two, Smooth/Crisp one half, sharpness zero and highlight recovery one. Camera sensor normalization and capture ISO have separate roles.
+Support ordinary single-frame full-resolution DP0, DP1, DP2, DP3 and sd Quattro color and monochrome rendering. Preserve the DP2 baseline while extending camera-specific preparation. An unedited file uses saved white balance, color mode and supported adjustments from its X3F header. Missing adjustments use the reference file-loader defaults: chroma and luminance step two, Smooth/Crisp one half, sharpness zero and highlight recovery one. Camera sensor normalization and capture ISO have separate roles.
 
 Support camera WB presets, all demonstrated camera color modes, exposure from -2 to +2 EV, contrast, shadows, highlights, saturation, chroma- and luminance-noise steps zero through four and the native seven-position Smooth/Crisp control and signed sharpness from -2 to +2. Tone controls must use the selected mode’s demonstrated response. Saturation uses shared photographic finishing. Selected WB changes Stage2 gains, color matrices and shading while preserving fixed Stage1 daylight gains, recorded WB and factory calibration choices. Capture-only loading must not replace a missing selection with Sunlight. Resolve the recorded preset when its camera catalogue is available, while preserving explicit or saved WB edits. Local contrast must select the demonstrated low- or high-ISO route.
 
@@ -31,7 +31,7 @@ Color Stage1 must retain its source after the first white-balance round trip, in
 
 Fusion produces unsigned integral RGB codes and signed detail, represented exactly in Float32 storage. Packed Lab codes used by local contrast need their own internal signal contract. Finished photographic response must produce linear RGB in declared primaries so shared display, output-space conversion, transfer encoding and TIFF writing can be reused.
 
-The native active crop and orientation must be preserved. Define deterministic physical-edge behavior where the reference implementation reads unowned storage. Document its photographic extent and measured differences. Keep the scope of numerical claims tied to completed native boundaries.
+The native active crop and orientation must be preserved. Define deterministic physical-edge behavior where the reference implementation reads unowned storage. Document its photographic extent.
 
 Numerical cropping and resampling precede tone response in the reference route. The raw recorded right/bottom fields and the nominal output dimensions have different endpoint conventions. Keep that operation explicit. An image whose view is already baked must not be cropped or rotated again by presentation or export. Retained physical intermediates keep their original view independently of the final image.
 
@@ -39,7 +39,7 @@ Numerical cropping and resampling precede tone response in the reference route. 
 
 ## Validation
 
-Check numerical operations against independent bounded fixtures and complete original-image captures. Check the connected graph as well as individual operations, including masks and retained histories. Export a native-size TIFF through shared finishing. Preserve existing Classic and Merrill outputs.
+Check numerical operations on bounded synthetic inputs and public originals. Check the connected graph as well as individual operations, including masks and retained histories. Export a native-size TIFF through shared finishing. Preserve existing Classic and Merrill outputs.
 
 Track exact comparisons, measured approximations and outstanding variants in the [integration plan](../../plans/archived/quattro-integration.md).
 

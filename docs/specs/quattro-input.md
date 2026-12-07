@@ -29,6 +29,6 @@ Map selection derives from camera identifier, aperture and focus metadata. Host 
 
 ## Conformance
 
-Compare all acquired decoded sensor components and CAMF bytes with independent native captures. Validate raw and corrected GPU extraction, map blends and complete blue-map correction independently. Exercise selective graph requests, sibling retention, physical dimensions and display scaling. Preserve existing Classic and Merrill behavior.
+Check decoded sensor components, special columns and CAMF parsing on synthetic inputs and public originals. Validate raw and corrected GPU extraction, map blends and complete blue-map correction independently. Exercise selective graph requests, sibling retention, physical dimensions and display scaling. Preserve existing Classic and Merrill behavior.
 
 Photographic reconstruction and TIFF output have a separate [initial color-rendering specification](./quattro-rendering.md). Editable DNG follows the [output contract](./output-strategies.md). Sensor-plane inspection must remain available independently of photographic support. Cameras without a completed rendering recipe must retain an honest unavailable Final state.

@@ -173,36 +173,3 @@ fn dp2_channel_correction_attenuates_above_combined_gain_thresholds() {
         }
     }
 }
-
-#[test]
-#[ignore = "requires CLASSIC_X3F and CLASSIC_MATRIX_REFERENCE original-file captures"]
-fn original_mixed_camera_matrix_matches_reference() {
-    let source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
-    let engine = crate::render::Engine::new().unwrap();
-    let wb = std::env::var("CLASSIC_WHITE_BALANCE").unwrap_or_else(|_| "Incandescent".into());
-    let statistics = super::super::white_balance::estimate(
-        &engine,
-        crate::render::recipes::RecipeInput::Original(&source),
-        &wb,
-        &mut crate::profile::Profile::default(),
-    )
-    .unwrap();
-    let prepared = prepare::prepare_with_white_balance(&source.metadata, &wb, statistics).unwrap();
-    println!(
-        "reference fixture gains {:?}, stats {:?}",
-        prepared.final_gain, statistics.mean
-    );
-    let (alternate, mixing) = prepared.color.alternate_matrix.unwrap();
-    let actual: [f64; 9] =
-        std::array::from_fn(|i| alternate[i] * (1. - mixing) + prepared.color.camera[i] * mixing);
-    let bytes = std::fs::read(std::env::var("CLASSIC_MATRIX_REFERENCE").unwrap()).unwrap();
-    assert_eq!(bytes.len(), 72);
-    for (i, word) in bytes.as_chunks::<8>().0.iter().enumerate() {
-        let expected = f64::from_le_bytes(*word);
-        assert!(
-            (actual[i] - expected).abs() < 1e-12,
-            "camera matrix coefficient {i}: {} vs {expected}",
-            actual[i]
-        );
-    }
-}

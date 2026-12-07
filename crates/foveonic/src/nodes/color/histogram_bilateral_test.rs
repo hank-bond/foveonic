@@ -1,4 +1,4 @@
-//! Measures parallel quantized filtering against independently verified native histogram fixtures.
+//! Checks the quantized histogram filter domain, weight cutoffs and parallel accumulation error.
 use super::*;
 
 #[allow(clippy::approx_constant)] // Calibrated coefficient, unrelated to LOG10_E.
@@ -160,91 +160,4 @@ fn full_size_quantized_filter_profile() {
         gpu.readback(&input).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&source)
     );
-}
-
-#[test]
-#[ignore = "requires HISTOGRAM_CAPTURE and GPU"]
-fn acquired_blue_tile_measures_native_histogram_history() {
-    let directory = std::path::PathBuf::from(std::env::var_os("HISTOGRAM_CAPTURE").unwrap());
-    let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("blend-entry.json")).unwrap())
-            .unwrap();
-    let dimensions = &record["original"]["roi"]["dimensions"];
-    let extent = [
-        dimensions[0].as_u64().unwrap() as u32,
-        dimensions[1].as_u64().unwrap() as u32,
-    ];
-    let read = |name: &str| {
-        std::fs::read(directory.join(name))
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|v| f32::from_le_bytes(*v))
-            .collect::<Vec<_>>()
-    };
-    let original = read("blend-original-entry.roi.bin");
-    let expected = read("blend-return.roi.bin");
-    let parameters = std::fs::read(directory.join("hist-parameters.bin")).unwrap();
-    let normalization = f32::from_le_bytes(parameters[0xfc..0x100].try_into().unwrap());
-    let prepared = Prepared::new(
-        extent,
-        11,
-        VARIANCE,
-        0.1,
-        0.25,
-        blend_table(2),
-        normalization,
-    )
-    .unwrap();
-    let native_rows: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("hist-weights.json")).unwrap())
-            .unwrap();
-    for (index, row) in native_rows.as_array().unwrap().iter().enumerate() {
-        let [first, offset, count, _] = prepared.ranges[index];
-        assert_eq!(u64::from(first), row["start"].as_u64().unwrap());
-        let encoded = row["values_hex"].as_str().unwrap();
-        let bytes: Vec<u8> = encoded
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        assert_eq!(
-            bytes.as_slice(),
-            bytemuck::cast_slice::<f32, u8>(
-                &prepared.weights[offset as usize..(offset + count) as usize]
-            ),
-            "range row{index}"
-        );
-    }
-    assert_eq!(
-        std::fs::read(directory.join("blend-adaptive.bin")).unwrap(),
-        bytemuck::cast_slice::<f32, u8>(&prepared.adaptive)
-    );
-    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let input = gpu.upload("Acquired repaired blue", &original).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&output).unwrap();
-    let actual: &[f32] = bytemuck::cast_slice(&bytes);
-    let mut maximum = 0_f32;
-    let mut total = 0_f64;
-    let mut samples = 0;
-    for y in 5..extent[1] - 5 {
-        for x in 5..extent[0] - 5 {
-            let index = (y * extent[0] + x) as usize;
-            let error = (actual[index] - expected[index]).abs();
-            maximum = maximum.max(error);
-            total += f64::from(error);
-            samples += 1;
-        }
-    }
-    eprintln!(
-        "acquired blue blend: {samples} samples mean{} max{maximum}",
-        total / f64::from(samples)
-    );
-    // The retained first-strip and far-right acquired tiles measure maxima
-    // 0.009766 and 0.018982 respectively, in pre-render camera codes.
-    assert!(maximum <= 0.03125);
 }

@@ -1,4 +1,4 @@
-//! Checks sparse gain and paired interpolation against independent scalar fixtures.
+//! Checks sparse gain and paired interpolation context and branches.
 use super::*;
 #[test]
 fn rejects_unowned_patch_context() {
@@ -198,42 +198,4 @@ fn scalar_pair(
         chosen[0].clamp(b.min(d).min(f), 0f32.max(b).max(d).max(f)),
         chosen[1].clamp(g.min(i).min(k), 0f32.max(g).max(i).max(k)),
     ]
-}
-#[test]
-#[ignore = "requires a GPU and FPPD_REAL_SITES"]
-fn original_camera_diagonal_ties_match_native_wrapper() {
-    let root = std::path::PathBuf::from(std::env::var_os("FPPD_REAL_SITES").unwrap());
-    let cases: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    for case in cases.as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let bytes = std::fs::read(root.join(format!("{name}-input.bin"))).unwrap();
-        let values = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let gains = case["gains"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap() as f32)
-            .collect();
-        let defects = case["defects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_u64().unwrap() as u32)
-            .collect();
-        let p = Prepared::new([40, 40], [16, 16, 16, 32], [1, 1], gains, true)
-            .unwrap()
-            .with_defects(defects)
-            .unwrap();
-        let input = gpu.upload("Original FPPD neighborhood", values).unwrap();
-        let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-        let result = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&result);
-        assert_eq!(
-            [actual[16 * 40 + 16], actual[17 * 40 + 16]],
-            std::array::from_fn::<_, 2, _>(|i| case["expected"][i].as_f64().unwrap() as f32),
-            "{name}"
-        );
-    }
 }

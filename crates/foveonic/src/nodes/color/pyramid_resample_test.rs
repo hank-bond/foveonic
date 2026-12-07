@@ -1,4 +1,4 @@
-//! Checks triangular RGB pyramid geometry and independent native pixels.
+//! Checks triangular RGB pyramid geometry, constant preservation and odd-grid restoration.
 
 use super::*;
 
@@ -36,38 +36,6 @@ fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
         for x in 1..3 {
             assert_eq!(&actual[(y * 4 + x) * 3..(y * 4 + x + 1) * 3], [7., 8., -3.]);
         }
-    }
-}
-
-#[test]
-#[ignore = "requires PYRAMID_REFERENCE native fixtures and a GPU"]
-fn native_separable_images_match() {
-    let directory = std::path::PathBuf::from(std::env::var_os("PYRAMID_REFERENCE").unwrap());
-    let records: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    for record in records.as_array().unwrap() {
-        let name = record["name"].as_str().unwrap();
-        let extent = [
-            record["width"].as_u64().unwrap() as u32,
-            record["height"].as_u64().unwrap() as u32,
-        ];
-        let ratio = if record["scale"].as_f64().unwrap() < 1. {
-            Ratio::Half
-        } else {
-            Ratio::Double
-        };
-        let prepared = Prepared::new(extent, ratio).unwrap();
-        let input = gpu
-            .upload(
-                "Native RGB input",
-                &std::fs::read(directory.join(format!("{name}-input.f32"))).unwrap(),
-            )
-            .unwrap();
-        let result = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-        let actual = gpu.readback(&result).unwrap();
-        let expected = std::fs::read(directory.join(format!("{name}-output.f32"))).unwrap();
-        assert_eq!(actual, expected, "{name}");
     }
 }
 

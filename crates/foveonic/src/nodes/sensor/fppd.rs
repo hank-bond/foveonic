@@ -85,10 +85,6 @@ impl Prepared {
         self.params.shape[3] = 1;
         self
     }
-    #[cfg(test)]
-    pub(crate) fn gains(&self) -> &[f32] {
-        &self.gains
-    }
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }

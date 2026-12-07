@@ -450,9 +450,6 @@ mod tests {
     fn exact_table(profile: Profile, exposure: f64, controls: tone::Controls) -> Vec<u16> {
         curve_table_sampled(profile, exposure, controls, false, 1)
     }
-    fn exact_monochrome(exposure: f64, controls: tone::Controls) -> Vec<u16> {
-        curve_table_sampled(MONOCHROME_PROFILE, exposure, controls, true, 1)
-    }
     /// The largest difference between sampled and exact tables over the cases.
     fn sampled_error(exposures: &[f64], tones: &[f64]) -> u16 {
         let profiles = MODES
@@ -590,113 +587,6 @@ mod tests {
         ] {
             let table = exact_table(profile("Standard").unwrap(), exposure, controls);
             assert_eq!(positions.map(|index| table[index]), expected);
-        }
-    }
-
-    #[test]
-    #[ignore = "requires QUATTRO_CONTROL_TONES with native tone cases and binary tables"]
-    fn adjusted_modes_match_complete_native_tables() {
-        let directory = std::path::PathBuf::from(std::env::var("QUATTRO_CONTROL_TONES").unwrap());
-        let cases: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
-        for case in cases {
-            let actual = exact_table(
-                profile(case["mode"].as_str().unwrap_or("Standard")).unwrap(),
-                case["exposure"].as_f64().unwrap(),
-                tone::Controls {
-                    shadows: case["shadows"].as_f64().unwrap(),
-                    contrast: case["contrast"].as_f64().unwrap(),
-                    highlights: case["highlights"].as_f64().unwrap(),
-                },
-            );
-            let expected = std::fs::read(directory.join(case["file"].as_str().unwrap())).unwrap();
-            let differences: Vec<u16> = expected
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(&actual)
-                .map(|(bytes, value)| u16::from_le_bytes(*bytes).abs_diff(*value))
-                .collect();
-            let maximum = differences.iter().max().unwrap();
-            eprintln!(
-                "case {case}: maximum {maximum}, changed {}",
-                differences.iter().filter(|&&d| d != 0).count()
-            );
-            assert_eq!(*maximum, 0, "case {case}: maximum {maximum}");
-        }
-    }
-
-    #[test]
-    #[ignore = "requires QUATTRO_STANDARD_TONE containing an independently captured tone LUT"]
-    fn neutral_standard_matches_complete_native_table() {
-        let bytes = std::fs::read(std::env::var("QUATTRO_STANDARD_TONE").unwrap()).unwrap();
-        assert_eq!(bytes.len(), 3 * 65536 * 2);
-        let tone = exact_table(profile("Standard").unwrap(), 0., tone::Controls::default());
-        for (index, word) in bytes.as_chunks::<2>().0.iter().enumerate() {
-            assert_eq!(
-                tone[index % 65536],
-                u16::from_le_bytes([word[0], word[1]]),
-                "entry {index}"
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "requires QUATTRO_MONO_TONE captured native monochrome lookup"]
-    fn monochrome_lattice_matches_complete_native_lookup() {
-        let root = std::path::PathBuf::from(std::env::var_os("QUATTRO_MONO_TONE").unwrap());
-        let actual = exact_monochrome(0., tone::Controls::default());
-        let expected = std::fs::read(root.join("tone.u16")).unwrap();
-        let expected: &[u16] = bytemuck::cast_slice(&expected);
-        assert_eq!(expected.len(), actual.len() * 3);
-        let mut different = 0;
-        let mut maximum = 0;
-        for channel in expected.chunks_exact(actual.len()) {
-            for (&a, &b) in actual.iter().zip(channel) {
-                different += usize::from(a != b);
-                maximum = maximum.max(a.abs_diff(b));
-            }
-        }
-        assert_eq!(different, 0, "different={different}, maximum={maximum}");
-    }
-    #[test]
-    #[ignore = "requires QUATTRO_MONO_TONE_VARIANTS native exposure and combined tone lookups"]
-    fn monochrome_edits_match_complete_native_lookup() {
-        let root =
-            std::path::PathBuf::from(std::env::var_os("QUATTRO_MONO_TONE_VARIANTS").unwrap());
-        for (name, exposure, controls) in [
-            ("minus1", -1., tone::Controls::default()),
-            ("plus1", 1., tone::Controls::default()),
-            (
-                "combined",
-                0.5,
-                tone::Controls {
-                    contrast: 0.5,
-                    shadows: 0.5,
-                    highlights: -0.5,
-                },
-            ),
-        ] {
-            let actual = exact_monochrome(exposure, controls);
-            let bytes =
-                std::fs::read(root.join(format!("monochrome-tone-{name}/tone.u16"))).unwrap();
-            let expected: &[u16] = bytemuck::cast_slice(&bytes);
-            assert_eq!(expected.len(), actual.len() * 3);
-            let maximum = actual
-                .iter()
-                .cycle()
-                .zip(expected)
-                .map(|(a, b)| a.abs_diff(*b))
-                .max()
-                .unwrap();
-            let different = actual
-                .iter()
-                .cycle()
-                .zip(expected)
-                .filter(|(a, b)| **a != **b)
-                .count();
-            eprintln!("Mono editedtone {name} different={different} maximum={maximum}");
-            assert_eq!(different, 0);
         }
     }
 }

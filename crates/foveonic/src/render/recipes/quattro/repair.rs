@@ -82,27 +82,4 @@ mod tests {
             .insert("SensorISO".into(), scalar(200.));
         assert!(prepare(&metadata, false).unwrap().key() != preserve.key());
     }
-    #[test]
-    #[ignore = "requires SPARSE_NATIVE_BOUNDARY containing native control metadata"]
-    fn caller_noise_literals_match_native_control_words() {
-        let directory = std::path::PathBuf::from(
-            std::env::var_os("SPARSE_NATIVE_BOUNDARY").expect("set SPARSE_NATIVE_BOUNDARY"),
-        );
-        let controls: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(directory.join("sparse-boundary.json")).unwrap())
-                .unwrap();
-        for (name, expected) in [
-            ("rgb_noise", RGB_NOISE.as_slice()),
-            ("blue_noise", BLUE_NOISE.as_slice()),
-        ] {
-            let actual = controls[name].as_array().unwrap();
-            assert_eq!(actual.len(), expected.len());
-            for (&expected, actual) in expected.iter().zip(actual) {
-                assert_eq!(
-                    expected.to_bits(),
-                    (actual.as_f64().unwrap() as f32).to_bits()
-                );
-            }
-        }
-    }
 }

@@ -93,21 +93,6 @@ pub(super) fn nearest(m: &Metadata, wb: &str, ratio: f64) -> Result<Option<Strin
 }
 
 #[test]
-#[ignore = "requires CLASSIC_GRID_SOURCE original"]
-fn original_auto_selects_overcast_grid() {
-    let source =
-        crate::source::Source::open(std::env::var("CLASSIC_GRID_SOURCE").unwrap()).unwrap();
-    let iso = super::prepare::capture_iso(&source.metadata).unwrap();
-    let sensor = scalar(&source.metadata, "SensorISO", 100.).unwrap();
-    assert_eq!(
-        nearest(&source.metadata, "Auto", iso / sensor)
-            .unwrap()
-            .as_deref(),
-        Some("SpatialGain_Overcast")
-    );
-}
-
-#[test]
 fn cached_selection_compares_gain_weighted_matrices() {
     use crate::source::{Matrix, MatrixEncoding};
     let mut m = Metadata::synthetic(
