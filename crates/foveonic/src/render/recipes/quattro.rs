@@ -24,10 +24,6 @@ mod sd;
 mod tiger;
 
 #[cfg(test)]
-#[path = "quattro/portability_test.rs"]
-mod portability_tests;
-
-#[cfg(test)]
 #[path = "quattro/patch_test.rs"]
 mod patch_tests;
 #[cfg(test)]

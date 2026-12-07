@@ -866,10 +866,11 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR; prints completed despeckle timings"]
-fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
+    // Full sensors span many detector blocks and banks with camera thresholds,
+    // which the small synthetic chains above cannot reach.
     use crate::{inspection::Content, render::Settings, source::Source};
-    use web_time::Instant;
     let root = std::path::PathBuf::from(
         std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
     );
@@ -912,18 +913,7 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                     ..Default::default()
                 })
                 .unwrap();
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let start = Instant::now();
             let expected = serial_replay(&gpu, &input.buffer, &prepared);
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let serial_ms = start.elapsed().as_secs_f64() * 1000.;
-            let start = Instant::now();
             let actual = apply(
                 &gpu,
                 &input.buffer,
@@ -932,19 +922,10 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                 &mut Profile::new(crate::profile::Mode::Off),
             )
             .unwrap();
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let parallel_ms = start.elapsed().as_secs_f64() * 1000.;
             assert_eq!(
                 gpu.readback(&actual).unwrap(),
                 gpu.readback(&expected).unwrap(),
                 "{name}, threshold {threshold}"
-            );
-            println!(
-                "speckle_completed {}",
-                serde_json::json!({"source":name,"threshold":threshold,"serial_ms":serial_ms,"parallel_ms":parallel_ms})
             );
         }
     }

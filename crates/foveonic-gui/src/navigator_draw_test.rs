@@ -2,6 +2,7 @@
 
 use super::gpu_tests::{state, texture};
 use super::*;
+use foveonic::color_space::TiffColorSpace;
 
 fn pixels(rs: &egui_wgpu::RenderState, texture: &wgpu::Texture) -> Vec<u8> {
     let row =
@@ -237,10 +238,14 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
     }
 }
 
+/// Largest difference between drawing paths, in encoded half-float units, allowing one 8-bit step.
+const DRAWING_TOLERANCE: f32 = 1. / 255.;
+
 #[test]
 #[ignore = "requires a GPU; reports completed old/new navigator drawing without profiling synchronization"]
 fn ordinary_navigator_drawing_cost() {
-    let rs = state();
+    // Presentation and navigator tiles use half floats on every platform.
+    let rs = super::gpu_tests::state_for(wgpu::TextureFormat::Rgba16Float);
     let extent = [512, 341];
     let source = texture(
         &rs,
@@ -251,19 +256,19 @@ fn ordinary_navigator_drawing_cost() {
     let tile = texture(
         &rs,
         extent,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let old_target = texture(
         &rs,
         extent,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     let new_target = texture(
         &rs,
         extent,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     // Native-sized synthetic source, initialized entirely on GPU. No photographic samples are read back.
@@ -369,7 +374,35 @@ fn ordinary_navigator_drawing_cost() {
     draw_new();
     let old = pixels(&rs, &old_target);
     let new = pixels(&rs, &new_target);
-    assert!(old.iter().zip(&new).all(|(a, b)| a.abs_diff(*b) <= 1));
+    let floats = |bytes: Vec<u8>| -> Vec<f32> {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| half::f16::from_le_bytes(b).to_f32())
+            .collect()
+    };
+    // Preparation writes linear samples to float targets, and egui encodes
+    // the tile it samples for the encoded framebuffer.
+    let encoded = |(i, linear): (usize, &f32)| {
+        if i % 4 == 3 {
+            *linear
+        } else {
+            f32::from(foveonic::preview::encode_sample(
+                TiffColorSpace::Srgb,
+                *linear,
+            )) / 65535.
+        }
+    };
+    let (old, new) = (floats(old), floats(new));
+    let largest = old
+        .iter()
+        .enumerate()
+        .map(encoded)
+        .zip(&new)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max);
+    assert!(largest <= DRAWING_TOLERANCE, "largest difference {largest}");
     // Alternate the order so warming and clock changes do not favor one path.
     // Include preparation, submission, and completion but leave shared overlays out.
     let mut old_ms = Vec::new();

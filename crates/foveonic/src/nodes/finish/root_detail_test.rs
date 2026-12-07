@@ -112,7 +112,7 @@ fn gpu_detail_axis_order_keeps_quarter_turn_output() {
     if test_fixtures::updating() {
         test_fixtures::update("root-detail-rotated.json", |f| {
             let cases = f["cases"].as_array_mut().unwrap();
-            for (case, pair) in cases.iter_mut().zip(outputs.chunks_exact(2)) {
+            for (case, pair) in cases.iter_mut().zip(outputs.as_chunks::<2>().0) {
                 for (name, rotated) in pair {
                     case[*name] = serde_json::json!(rotated);
                 }

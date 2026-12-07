@@ -53,25 +53,3 @@ fn streamed_reduction_rejects_invalid_geometry_before_sampling() {
     input.extent = [u32::MAX; 2];
     assert!(input.linear_resized(256).is_err());
 }
-
-#[test]
-#[ignore = "explicit allocation probe, FOVEONIC_PREVIEW_ALLOCATION_PATH=materialized or streamed"]
-fn profile_preview_reduction_allocations() {
-    let input = preview([4096, 3072], TiffColorSpace::Srgb);
-    let mode =
-        std::env::var("FOVEONIC_PREVIEW_ALLOCATION_PATH").unwrap_or_else(|_| "streamed".into());
-    let began = web_time::Instant::now();
-    let image = match mode.as_str() {
-        "streamed" => input.linear_resized(2048).unwrap(),
-        "materialized" => resize_linear(&input.linear_image().unwrap(), [2048, 1536]),
-        _ => panic!("unknown preview allocation probe mode"),
-    };
-    println!(
-        "{mode}: {}x{}, {:.1} ms, crc32={:08x}",
-        image.width(),
-        image.height(),
-        began.elapsed().as_secs_f64() * 1000.,
-        crc32fast::hash(bytemuck::cast_slice(image.as_raw()))
-    );
-    std::hint::black_box(image);
-}

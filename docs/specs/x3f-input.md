@@ -21,7 +21,7 @@ implementation: conforming
 
 ## Validation
 
-Use the owner-provided SD1 Merrill LOW and DP3 Merrill LOW/MED originals and a full-resolution original from [Photography Blog’s SD1 Merrill review](https://www.photographyblog.com/reviews/sigma_sd1_merrill_review). Seek independent reduced originals for other cameras. Downloads remain local validation inputs. This requirement does not authorize redistribution or adding them to release demos.
+Validate Merrill HI, MED and LOW with the public DP2 Merrill and DP3 Merrill LOW and MED originals in the standard [test input set](../testing-coverage.md). Seek independent reduced originals for other cameras.
 
 Check source decoding, ordinary photographic and editable DNG exports, Full and Fast presentation, and corruption messages through public input APIs. Preserve existing full-resolution Merrill shader results.
 
