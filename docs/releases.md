@@ -120,16 +120,16 @@ Record interaction smoothness for both versions the same way, and compare them:
 
 ```sh
 python3 scripts/profiling/smoothness.py record --suite all --trials 3 \
-  --gui-binary PATH_TO_PREVIOUS_APP --source-dir PHOTOGRAPHS \
-  --directory .local/release-smoothness-before
+  --gui-binary PATH_TO_PREVIOUS_APP --editing-binary PATH_TO_PREVIOUS_PROFILE_EDITING \
+  --source-dir PHOTOGRAPHS --directory .local/release-smoothness-before
 python3 scripts/profiling/smoothness.py record --suite all --trials 3 \
-  --gui-binary PATH_TO_CANDIDATE_APP --source-dir PHOTOGRAPHS \
-  --directory .local/release-smoothness-after
+  --gui-binary PATH_TO_CANDIDATE_APP --editing-binary PATH_TO_CANDIDATE_PROFILE_EDITING \
+  --source-dir PHOTOGRAPHS --directory .local/release-smoothness-after
 python3 scripts/profiling/smoothness.py compare .local/release-smoothness-before \
   .local/release-smoothness-after
 ```
 
-It drives pans, zooms and loupe sweeps while the app is idle and while it renders, and records each interaction's median, p95, p99, p99.9 and maximum frame gap and its frames over budget. Review the tail and the maximum for each interaction, since a single long frame is the fault a user sees and the median hides it. These timings are compared between versions and are never a pass or fail threshold in the test plan. The [structural tests](./specs/render-scheduling.md#what-tests-prove-and-what-is-measured) are what fail when the app could make a frame wait.
+The headless edit cases run the `profile_editing` example, which packages do not include, so build it at each version's source revision with `cargo build --release -p foveonic --example profile_editing`. The recorder drives pans, zooms and loupe sweeps while the app is idle and while it renders, and records each interaction's median, p95, p99, p99.9 and maximum frame gap and its frames over budget. Review the tail and the maximum for each interaction, since a single long frame is the fault a user sees and the median hides it. These timings are compared between versions and are never a pass or fail threshold in the test plan. The [structural tests](./specs/render-scheduling.md#what-tests-prove-and-what-is-measured) are what fail when the app could make a frame wait.
 
 Use fresh output directories. The comparator requires complete behavior, checked uncontended timing and matching workload identities. Review each workflow's verdict and per-action median and p95 changes, first-photo and complete-group delivery, and UI-update gaps. A verdict needs a change past fixed floors and trials separated by an exact rank test, as [profiling](profiling.md#compare-two-builds) describes. The command exits with status 1 on a regression; review it before publication. These scenarios begin after the app and one active photograph have loaded. They do not measure cold process startup. Repeated exposure edits may reuse upstream recovery, so they do not establish ColorField or denoiser recomputation costs. Add the maintained [fresh-processing, checkpoint and native-detail measurements](profiling.md) needed by the declared coverage. The latency catalog alone does not cover every enabled feature or native-detail workflow.
 
