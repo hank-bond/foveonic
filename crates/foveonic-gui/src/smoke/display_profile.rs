@@ -428,6 +428,16 @@ pub(super) fn check(
         "display profile: {:?}",
         evaluation.error
     );
+    // The maintained Wayland hosts run compositors that offer color
+    // management, which convert to the output's profile.
+    #[cfg(linux)]
+    if !crate::display::is_x11(window).expect("the window's handle") {
+        assert!(
+            evaluation.system_converts == Some(true) && !status.profile_unknown(),
+            "{step}: Wayland answered {:?} rather than that the compositor converts",
+            evaluation.system_converts
+        );
+    }
     let expected = host
         .expectation(step)
         .expect("a display profile step has an expectation");
