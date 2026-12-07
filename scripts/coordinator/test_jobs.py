@@ -21,7 +21,7 @@ TOOL = from_checkout(TOOLS, HOST_TOOL)
 def host(name, platform, **capabilities):
     return {'name': name, 'rex_address': f'ssh://user@{name}', 'platform': platform,
             'gpu': 'test GPU', 'capabilities': {'gpu': False, 'display': False, 'interactive_desktop': False,
-                                                'trusted_timing': False, **capabilities},
+                                                'trusted_timing': False, 'virtual_display': False, **capabilities},
             'command_prefix': [], 'files': {}, 'setup': [], 'teardown': [], 'trace_processor': '', 'gui_prefix': []}
 
 
@@ -31,7 +31,8 @@ def registry(*rows):
 
 DESKTOP = {'gpu': True, 'display': True, 'interactive_desktop': True}
 REGISTRY = registry(host('mac', 'macos', gpu=True), host('win', 'windows'), host('linux', 'linux', gpu=True, display=True))
-DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP))
+DESKTOPS = registry(host('mac', 'macos', **DESKTOP), host('win', 'windows', **DESKTOP, virtual_display=True),
+                    host('linux', 'linux', **DESKTOP))
 
 
 def pairs(planned):
@@ -87,15 +88,22 @@ class PlanTests(unittest.TestCase):
     def test_the_change_gate_places_each_of_its_jobs_on_every_host_that_can_run_it(self):
         planned = plan(DESKTOPS, [CHANGE_GATE], JOBS)
         assigned = pairs(planned)
-        # Both hosts can run the shardable gate group, so it is split between them.
-        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win'))])
+        # Every host can run the shardable gate group, so it is split between them.
+        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win', 'linux'))])
         windows = {job for name, job in assigned if name == 'win'}
         # Every smoke job belongs to the gate, and smoke jobs are the only acceptance jobs Windows runs.
-        smoke = {entry['id'] for entry in json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())['jobs']
-                 if entry['driver'] == 'smoke'}
-        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke})
+        # A smoke job that names its platforms runs only there.
+        entries = json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())['jobs']
+        smoke = {entry['id'] for entry in entries if entry['driver'] == 'smoke' and 'platforms' not in entry}
+        linux_only = {entry['id'] for entry in entries if entry.get('platforms') == ['linux']}
+        self.assertEqual(linux_only, {'smoke-display-x11'})
+        windows_only = {entry['id'] for entry in entries if entry.get('platforms') == ['windows']}
+        self.assertEqual(windows_only, {'smoke-display-virtual'})
+        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke, *windows_only})
         mac = {job for name, job in assigned if name == 'mac'}
-        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none'})
+        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate}
+                         - {'core_synthetic-none', *linux_only, *windows_only})
+        self.assertLessEqual(linux_only, {job for name, job in assigned if name == 'linux'})
         self.assertIn('slider-matrix-change-gate', mac)
         self.assertIn('browser-lint', mac)
         self.assertIn('web-check', mac)
@@ -139,6 +147,8 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(JOBS['smoke-workspace'].platforms, frozenset({'macos', 'windows', 'linux'}))
         self.assertEqual(JOBS['scenario-initial'].platforms, frozenset({'macos', 'linux'}))
         self.assertEqual(JOBS['smoke-workspace'].needs, frozenset({'gpu', 'display', 'interactive_desktop'}))
+        self.assertEqual(JOBS['smoke-display-virtual'].needs, frozenset({*DESKTOP, 'virtual_display'}))
+        self.assertEqual(JOBS['smoke-display-virtual'].platforms, frozenset({'windows'}))
         self.assertEqual(JOBS['core_synthetic-none-macos'].platforms, frozenset({'macos'}))
         self.assertEqual(JOBS['core_synthetic-none'].needs, frozenset({'gpu'}))
         self.assertEqual(JOBS['encoding_options'].needs, frozenset())

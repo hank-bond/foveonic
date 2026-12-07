@@ -1840,7 +1840,7 @@ impl eframe::App for App {
             self.previews.invalidate();
         }
         let tile_selected = self.apply_tile_selection();
-        self.smoke_tick(ctx, frame.info().cpu_usage);
+        self.smoke_tick(ctx, frame);
         automation::begin_frame(ctx);
         automation::shown_photo(self.selected.as_deref(), self.view_busy());
         editor::advanced_color::sync_photo(ctx, self.selected.as_deref());

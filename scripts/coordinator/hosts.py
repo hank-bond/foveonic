@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 PLATFORMS = ('macos', 'windows', 'linux')
-CAPABILITIES = ('gpu', 'display', 'interactive_desktop', 'trusted_timing')
+CAPABILITIES = ('gpu', 'display', 'interactive_desktop', 'trusted_timing', 'virtual_display')
 
 
 @dataclass(frozen=True)

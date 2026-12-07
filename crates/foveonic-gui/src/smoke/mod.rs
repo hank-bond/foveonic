@@ -20,6 +20,7 @@ mod display_profile;
 mod journey;
 mod lifecycle;
 mod loupe;
+mod monitor_profile;
 mod motion;
 mod multi_edit;
 mod person_input;
@@ -31,6 +32,7 @@ mod source_loading;
 pub use screenshot::{screenshot_active, screenshot_recipe};
 mod slider;
 mod smoothness;
+mod test_monitor;
 mod transitions;
 
 /// Check display demand from observed geometry, independently of the application's resolver.
@@ -196,6 +198,15 @@ const DISPLAY_COLOR_TARGETS: &[&str] = &[
     "profile-adobe",
     "profile-settings",
     "profile-cleared",
+    "monitor-profile",
+    "monitor-profile-removed",
+    "color-mode-wcg",
+    "color-mode-sdr",
+    "color-mode-hdr",
+    "color-mode-hdr-cleared",
+    "color-mode-restored",
+    "host-abandoned",
+    "host-recovered",
     "gamut-settings",
     "finder-settings",
 ];
@@ -502,8 +513,10 @@ pub struct Smoke {
     smart_scrub_checked: bool,
     smart_reopen: Option<SmartReopen>,
     display_revision: Option<u64>,
-    /// The display check's screenshot without a Display profile.
-    display_baseline: Option<display_profile::Baseline>,
+    /// What the display check's later steps compare with.
+    display_comparison: Option<display_profile::Comparison>,
+    /// What the display check changed on the host.
+    display_host: display_profile::HostChanges,
     authored: Option<foveonic::render::Settings>,
     name_revision: Option<u64>,
     current_texture: Option<std::sync::Arc<foveonic::image::ImageTexture>>,
@@ -564,6 +577,7 @@ impl Smoke {
             // Inject focused input without moving the owner's system pointer or focus.
             input.focused = true;
         }
+        self.display_host.prepare_input(input);
         if let Some(events) = self.direct_events.pop_front() {
             input.events.push(egui::Event::WindowFocused(true));
             if self.targets == multi_edit::TARGETS || self.scenario.is_some() {
@@ -686,7 +700,8 @@ impl Smoke {
             smart_scrub_checked: false,
             smart_reopen: None,
             display_revision: None,
-            display_baseline: None,
+            display_comparison: None,
+            display_host: Default::default(),
             authored: None,
             name_revision: None,
             current_texture: None,
@@ -746,7 +761,7 @@ impl App {
                 }
             })
     }
-    fn smoke_check_deadline(&mut self) {
+    fn smoke_check_deadline(&mut self, frame: &eframe::Frame) {
         let Some(smoke) = &mut self.smoke else {
             return;
         };
@@ -766,10 +781,12 @@ impl App {
             return;
         }
         let target = smoke.targets[smoke.index];
+        let display_host = smoke.display_host.state(frame);
         let mut state = self.diagnostic_state();
         state["smoke_readiness"] = serde_json::json!({
             "target":target,"app_busy":self.busy,"opening":self.opening.is_some(),
             "selection_loaded":self.selection_loaded(),
+            "display_host":display_host,
             "scope_key":self.scope_key.map(|key|(key.request_id,key.region)),
             "scope_snapshot":self.scope_snapshot.as_ref().map(|snapshot|(snapshot.key.request_id,snapshot.key.region)),
             "navigator":self.navigator.smoke_state(self.navigator_source(),self.displayed_mapping()),
@@ -860,8 +877,9 @@ impl App {
             smoke.paint_observations = Some(observations);
         }
     }
-    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, previous_cpu_seconds: Option<f32>) {
-        self.smoke_check_deadline();
+    pub(super) fn smoke_tick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let previous_cpu_seconds = frame.info().cpu_usage;
+        self.smoke_check_deadline(frame);
         if self
             .smoke
             .as_ref()
@@ -1703,27 +1721,39 @@ impl App {
                     .unwrap();
                 }
                 if smoke.targets == DISPLAY_COLOR_TARGETS && !smoke.preview_pending() {
-                    let frame = self.active_image().unwrap();
-                    let revision = *smoke.display_revision.get_or_insert(frame.request.id.0);
+                    let shown = self.active_image().unwrap();
+                    let revision = *smoke.display_revision.get_or_insert(shown.request.id.0);
                     assert_eq!(
-                        frame.request.id,
+                        shown.request.id,
                         RequestId(revision),
                         "display choice submitted photographic work"
                     );
                     assert!(!self.busy);
                     let step = smoke.targets[smoke.index];
                     if step == display_profile::BASELINE {
-                        smoke.display_baseline = Some(display_profile::Baseline::new(
+                        smoke.display_comparison = Some(display_profile::Comparison::new(
                             image.clone(),
                             &self.display_status,
+                            &smoke.display_host,
+                            frame,
                         ));
                     }
                     let profile = display_profile::STEPS.contains(&step).then(|| {
-                        let baseline = smoke.display_baseline.as_ref().expect("baseline captured");
-                        display_profile::check(step, &self.display_status, &image, baseline)
+                        let comparison = smoke
+                            .display_comparison
+                            .as_mut()
+                            .expect("baseline captured");
+                        display_profile::check(
+                            step,
+                            &self.display_status,
+                            &image,
+                            comparison,
+                            &smoke.display_host,
+                            frame,
+                        )
                     });
                     let report = serde_json::json!({"gamut":self.preferences.value.display_gamut,
-                    "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&frame.request.path),
+                    "image_revision":revision,"thumbnail_revision":self.browser.rendered_revision(&shown.request.path),
                     "format":format!("{:?}",self.render_state.target_format),"display_profile":profile});
                     std::fs::write(
                         smoke
@@ -2520,24 +2550,39 @@ impl App {
                         }
                         self.browser.reveal_selection();
                     }
-                    "gamut-monitor"
+                    step @ ("gamut-monitor"
                     | "gamut-monitor-again"
                     | "gamut-adobe"
                     | "gamut-srgb"
-                    | "gamut-romm" => {
-                        self.preferences.value.display_gamut = match smoke.targets[smoke.index] {
+                    | "gamut-romm") => {
+                        if step == "gamut-monitor" {
+                            display_profile::apply(
+                                step,
+                                frame,
+                                &smoke.directory,
+                                &mut self.preferences.value,
+                                &mut self.settings_open,
+                                &mut smoke.display_host,
+                            );
+                        }
+                        self.preferences.value.display_gamut = match step {
                             "gamut-adobe" => crate::preferences::DisplayGamut::AdobeRgb,
                             "gamut-srgb" => crate::preferences::DisplayGamut::Srgb,
                             "gamut-romm" => crate::preferences::DisplayGamut::ProPhotoRgb,
                             _ => crate::preferences::DisplayGamut::Monitor,
                         };
                     }
-                    step @ ("profile-adobe" | "profile-settings" | "profile-cleared") => {
+                    step if display_profile::STEPS.contains(&step) => {
+                        if step == "monitor-profile" {
+                            assert!(self.preferences.value.display_profile.is_none());
+                        }
                         display_profile::apply(
                             step,
+                            frame,
                             &smoke.directory,
                             &mut self.preferences.value,
                             &mut self.settings_open,
+                            &mut smoke.display_host,
                         );
                     }
                     "gamut-settings" => self.settings_open = true,
@@ -3273,11 +3318,13 @@ impl App {
                         ));
                 let ready = ready
                     && (smoke.targets != DISPLAY_COLOR_TARGETS
-                        || !display_profile::STEPS.contains(&smoke.targets[smoke.index])
-                        || display_profile::ready(
-                            smoke.targets[smoke.index],
-                            &self.display_status,
-                        ));
+                        || (smoke.display_host.placed(frame)
+                            && (!display_profile::STEPS.contains(&smoke.targets[smoke.index])
+                                || display_profile::ready(
+                                    smoke.targets[smoke.index],
+                                    &self.display_status,
+                                    &smoke.display_host,
+                                ))));
                 // The error targets open a missing folder on the folder loader's thread. Its
                 // error reaches the activity log only when that open finishes.
                 let ready = ready

@@ -19,10 +19,10 @@ mod monitor;
 mod profile;
 #[cfg(windows)]
 #[path = "display/win32.rs"]
-mod win32;
+pub(crate) mod win32;
 #[cfg(linux)]
 #[path = "display/x11.rs"]
-mod x11;
+pub(crate) mod x11;
 pub use final_pass::FinalPass;
 pub use profile::Profile;
 
@@ -354,7 +354,7 @@ impl Host {
         profile: Option<&std::path::Path>,
     ) -> Result<()> {
         #[cfg(windows)]
-        let monitor = win32::monitor(window_handle(frame)?);
+        let monitor = window_monitor(frame)?;
         // X11's profile belongs to the root window, whichever monitor shows it.
         #[cfg(linux)]
         let monitor = {
@@ -408,11 +408,23 @@ impl Host {
     }
 }
 
+/// The monitor that evaluations answer for.
 #[cfg(windows)]
-fn window_handle(window: &impl raw_window_handle::HasWindowHandle) -> Result<isize> {
+pub fn window_monitor(window: &impl raw_window_handle::HasWindowHandle) -> Result<isize> {
     match window.window_handle()?.as_raw() {
-        raw_window_handle::RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
+        raw_window_handle::RawWindowHandle::Win32(handle) => Ok(win32::monitor(handle.hwnd.get())),
         _ => Err("Win32 window required for display color".into()),
+    }
+}
+
+/// Moves the window's corner just inside `monitor`'s top-left corner.
+#[cfg(windows)]
+pub fn move_window(window: &impl raw_window_handle::HasWindowHandle, monitor: isize) -> Result<()> {
+    match window.window_handle()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(handle) => {
+            Ok(win32::move_window(handle.hwnd.get(), monitor)?)
+        }
+        _ => Err("Win32 window required".into()),
     }
 }
 
@@ -422,14 +434,20 @@ fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
     Ok(Arc::new(|monitor| Some(win32::query(monitor))))
 }
 
+/// Whether the window is an X11 window, rather than a Wayland one.
+#[cfg(linux)]
+pub fn is_x11(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> {
+    use raw_window_handle::RawWindowHandle;
+    Ok(matches!(
+        window.window_handle()?.as_raw(),
+        RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+    ))
+}
+
 /// X11 sessions read the root window's profile. Wayland offers none.
 #[cfg(linux)]
 fn host(cc: &eframe::CreationContext<'_>) -> Result<monitor::Host> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let x11 = matches!(
-        cc.window_handle()?.as_raw(),
-        RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
-    );
+    let x11 = is_x11(cc)?;
     Ok(Arc::new(move |_| {
         x11.then(|| match x11::RootProfile::connect() {
             Ok(root) => root.query(),

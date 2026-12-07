@@ -5,7 +5,7 @@ use x11rb::{
     connection::Connection, protocol::xproto::ConnectionExt as _, rust_connection::RustConnection,
 };
 
-const PROPERTY: &[u8] = b"_ICC_PROFILE";
+pub const PROPERTY: &[u8] = b"_ICC_PROFILE";
 
 pub struct RootProfile {
     connection: RustConnection,

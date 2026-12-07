@@ -22,6 +22,17 @@ DXC_URL = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/
 DXC_SHA256 = 'ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1'
 DXC_CACHE = ROOT / '.local/test-dependencies/dxc_2026_09_29.zip'
 DXC_FILES = ('dxcompiler.dll', 'dxil.dll')
+# The open-source Virtual Display Driver gives Windows display tests a monitor with Advanced Color
+# (HDR and Auto Color Management), which test machines' own displays may lack. nefcon creates its
+# root device, as the driver's own silent installer does.
+VIRTUAL_DISPLAY_URL = ('https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/'
+                       '26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip')
+VIRTUAL_DISPLAY_SHA256 = '9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066'
+NEFCON_URL = 'https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip'
+NEFCON_SHA256 = 'a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669'
+VIRTUAL_DISPLAY_HARDWARE_ID = 'Root\\MttVDD'
+# The driver reads its settings, such as the monitor count, from this fixed folder.
+VIRTUAL_DISPLAY_SETTINGS = Path('C:/VirtualDisplayDriver/vdd_settings.xml')
 
 
 @dataclass(frozen=True)
@@ -164,6 +175,55 @@ def prepare_dxc(install=False, archive=DXC_CACHE, target=None):
     print('DirectX shader compiler: pinned archive and debug/release application and test paths verified')
 
 
+def download(url, sha256):
+    with urllib.request.urlopen(url, timeout=60) as response:
+        contents = response.read()
+    if hashlib.sha256(contents).hexdigest() != sha256:
+        raise ValueError('checksum mismatch: ' + url)
+    return zipfile.ZipFile(io.BytesIO(contents))
+
+
+def powershell(command):
+    return subprocess.run(['powershell', '-NoProfile', '-Command', command],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def prepare_virtual_display(install=False):
+    """Verify, or install with --install from an elevated prompt, the Windows virtual test display."""
+    if platform.system() != 'Windows':
+        raise ValueError('The virtual test display is set up on Windows only.')
+    status = lambda: powershell(f"(Get-PnpDevice -PresentOnly | Where-Object {{ $_.HardwareID -contains "
+                                f"'{VIRTUAL_DISPLAY_HARDWARE_ID}' }}).Status").split()
+    if status() and 'OK' not in status():
+        # Installing again would add a second device rather than repair this one.
+        raise ValueError('The virtual test display is installed but not running. See Device Manager.')
+    if not status():
+        if not install:
+            raise ValueError('Missing virtual test display. Run scripts/setup_tests.py --virtual-display '
+                             '--install from an administrator prompt')
+        if powershell('([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())'
+                      '.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)') != 'True':
+            raise ValueError('Installing the virtual test display needs an administrator prompt')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            download(VIRTUAL_DISPLAY_URL, VIRTUAL_DISPLAY_SHA256).extractall(folder / 'driver')
+            download(NEFCON_URL, NEFCON_SHA256).extractall(folder / 'nefcon')
+            # Keep an existing settings file, which the person may have changed.
+            if not VIRTUAL_DISPLAY_SETTINGS.exists():
+                VIRTUAL_DISPLAY_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(folder / 'driver/vdd_settings.xml', VIRTUAL_DISPLAY_SETTINGS)
+            # Windows installs the signed driver silently once its publisher is trusted.
+            powershell(f"$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection; "
+                       f"$c.Import('{folder / 'driver/MttVDD.cat'}'); foreach ($x in $c) {{ "
+                       f"$s = New-Object Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine'); "
+                       f"$s.Open('ReadWrite'); $s.Add($x); $s.Close() }}")
+            subprocess.run([str(folder / 'nefcon/x64/nefconw.exe'), 'install', str(folder / 'driver/MttVDD.inf'),
+                            VIRTUAL_DISPLAY_HARDWARE_ID], check=True)
+        if 'OK' not in status():
+            raise ValueError('The virtual test display did not start')
+    print(f'Virtual test display: {VIRTUAL_DISPLAY_HARDWARE_ID} running, settings in {VIRTUAL_DISPLAY_SETTINGS}')
+
+
 def prepare_python(install=False, directory=PYTHON_ENV):
     """Reuse one repository environment for every Python test suite."""
     python = directory / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
@@ -198,12 +258,19 @@ def main():
     parser.add_argument('--images', action='store_true', help='sync examples and verify pinned external samples')
     parser.add_argument('--offline', action='store_true', help='verify cached images without downloads')
     parser.add_argument('--source-dir', type=Path, default=ROOT / '.local/example-photographs')
+    parser.add_argument('--virtual-display', action='store_true',
+                        help='Windows: verify, or with --install as administrator install, the virtual test display')
     args = parser.parse_args()
     if args.install and args.offline:
         parser.error('--install cannot be combined with --offline')
+    if args.virtual_display and (args.images or args.offline):
+        parser.error('--virtual-display cannot be combined with --images or --offline')
     if sys.version_info < (3, 11):
         parser.error('Python 3.11 or later is required by the shared test dependencies')
     try:
+        if args.virtual_display:
+            prepare_virtual_display(args.install)
+            return
         check_tools(args.install, args.images, args.offline)
         prepare_python(args.install)
         prepare_dxc(args.install)
