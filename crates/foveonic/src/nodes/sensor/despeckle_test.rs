@@ -1,6 +1,10 @@
 //! Checks lookup rounding, deterministic detection/repair, and the two photographed residual defects.
 use super::*;
 use crate::test_fixtures::{self, fixture};
+
+/// Largest difference in codes from the recorded output, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.002;
 fn floats(value: &serde_json::Value) -> Vec<f32> {
     value
         .as_array()
@@ -189,7 +193,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
                 f["output"] = serde_json::json!(actual)
             });
         } else {
-            test_fixtures::assert_near("sample", &actual, &f["output"], 0.002);
+            test_fixtures::assert_near("sample", &actual, &f["output"], ADAPTER_TOLERANCE);
         }
     }
     // A capacity-one bank should keep the first record in row order, not

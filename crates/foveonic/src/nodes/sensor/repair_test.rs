@@ -1,4 +1,4 @@
-//! Compares ordered GPU camera repair to native mask/order fixtures and regresses the leaf defect block.
+//! Compares ordered GPU camera repair to recorded mask/order fixtures and regresses the leaf defect block.
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{

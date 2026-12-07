@@ -456,49 +456,35 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
     assert!(checked > 0);
 }
 
-/// A native render shows the photograph's size. A reduced one holds the whole
-/// stored cells of the photograph, so Medium keeps its stored shape and the
-/// display scales it.
-fn expected_extent(extent: &super::Extent, scale: crate::render::Scale) -> [u32; 2] {
-    if scale.is_native() {
-        return extent.shown();
-    }
-    let window = scale.snap(extent.window);
-    let divisor = scale.divisor();
-    let cells = [
-        (window[2] - window[0]) / divisor,
-        (window[3] - window[1]) / divisor,
-    ];
-    if matches!(extent.orientation, 90 | 270) {
-        [cells[1], cells[0]]
-    } else {
-        cells
-    }
-}
-
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill HI, MED and LOW originals"]
 fn original_merrill_resolutions_render_color_and_monochrome() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = crate::render::Engine::new().unwrap();
-    for (file, model, resolution, extent) in [
+    // Rendered extents at native and half scale. Native shows the photograph's
+    // size; half scale holds the whole stored cells, so Medium keeps its stored
+    // shape and the display scales it.
+    for (file, model, resolution, extent, rendered) in [
         (
             "merrill-hazy-coast.x3f",
             "SIGMA DP2 Merrill",
             "HI",
             [4928, 3264],
+            [[4704, 3136], [2352, 1568]],
         ),
         (
             "dp3-merrill-low.x3f",
             "SIGMA DP3 Merrill",
             "LOW",
             [2464, 1632],
+            [[1568, 2336], [784, 1168]],
         ),
         (
             "dp3-merrill-medium.x3f",
             "SIGMA DP3 Merrill",
             "MED",
             [4928, 1632],
+            [[2176, 3264], [784, 2352]],
         ),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(file)).unwrap());
@@ -527,10 +513,13 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 crate::render::MerrillNoiseMethod::Reference,
             ),
         ] {
-            for working_scale in [
+            for (working_scale, rendered) in [
                 crate::render::Scale::NATIVE,
                 crate::render::Scale::new(2).unwrap(),
-            ] {
+            ]
+            .into_iter()
+            .zip(rendered)
+            {
                 let mut settings = crate::render::Settings::new("Auto", "Standard");
                 settings.parameters.working_scale = working_scale;
                 settings.rendering = rendering;
@@ -557,7 +546,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 let image = artifacts[0].content.image().expect("image");
                 assert_eq!(
                     image.view().extent,
-                    expected_extent(&source.metadata.record.extent, working_scale),
+                    rendered,
                     "{file}: {rendering:?}, {method:?}, {working_scale:?}"
                 );
                 let bytes = engine.readback_image(image).unwrap();

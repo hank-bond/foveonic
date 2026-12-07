@@ -1,4 +1,4 @@
-//! Compares streamed linear reduction with materialized pixels and profiles transient allocations.
+//! Compares streamed linear reduction with materialized pixels.
 
 use super::*;
 

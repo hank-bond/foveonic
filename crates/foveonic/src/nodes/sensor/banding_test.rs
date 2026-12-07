@@ -30,7 +30,7 @@ fn metadata(w: usize, h: usize) -> Metadata {
     })
 }
 #[test]
-fn geometric_weights_keep_svd_for_all_selected_polynomial_bases() {
+fn geometric_weights_keep_basis_and_inverse_for_all_selected_polynomial_bases() {
     let mut f = fixture!("banding.json");
     for side in [31, 73, 151] {
         let (n, basis, inverse) = matrices(side, if side == 31 { 3 } else { 6 }).unwrap();

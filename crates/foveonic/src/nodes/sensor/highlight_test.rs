@@ -4,6 +4,10 @@ use super::*;
 use crate::gpu::Binding::{Read, Write};
 use crate::source::Matrix;
 use crate::test_fixtures::{self, fixture};
+
+/// Largest difference in codes from the recorded output, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.012;
 fn values(v: &serde_json::Value) -> Vec<f64> {
     v.as_array()
         .unwrap()
@@ -546,7 +550,7 @@ fn gpu_highlight_restoration_keeps_saturation_and_density() {
                 f["density"] = serde_json::json!(density);
             });
         } else {
-            test_fixtures::assert_near("sample", &output, &f["output"], 0.012);
+            test_fixtures::assert_near("sample", &output, &f["output"], ADAPTER_TOLERANCE);
             test_fixtures::assert_near("density", &density, &f["density"], 0.000001);
         }
         assert_eq!(

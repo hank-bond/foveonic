@@ -5,6 +5,11 @@ use crate::gpu::{Gpu, Kernel};
 use crate::nodes::sensor::calibration::EncodeParams;
 use crate::test_fixtures::{self, fixture};
 
+/// Largest differences in codes from the recorded output, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const SIGNAL_TOLERANCE: f32 = 0.004;
+const SHARPEN_TOLERANCE: f32 = 0.005;
+
 fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
 }
@@ -95,9 +100,14 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
             }
         });
     }
-    test_fixtures::assert_near("signal component", &signal, &fixture["signal"], 0.004);
+    test_fixtures::assert_near(
+        "signal component",
+        &signal,
+        &fixture["signal"],
+        SIGNAL_TOLERANCE,
+    );
     for (output, rgb) in fixture["outputs"].as_array().unwrap().iter().zip(&outputs) {
-        test_fixtures::assert_near("sharpen component", rgb, &output["rgb"], 0.005);
+        test_fixtures::assert_near("sharpen component", rgb, &output["rgb"], SHARPEN_TOLERANCE);
     }
 }
 

@@ -2,6 +2,10 @@
 use super::*;
 use crate::test_fixtures::{self, fixture};
 
+/// Largest difference from the recorded output, since parallel histogram
+/// accumulation order may differ between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.02;
+
 #[allow(clippy::approx_constant)] // Calibrated coefficient, unrelated to LOG10_E.
 const VARIANCE: [f64; 3] = [20.843, 0.4342, 8e-7];
 
@@ -106,8 +110,12 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             if !test_fixtures::updating() {
                 let expected = &fixture["cases"][case];
-                // Parallel histogram accumulation order may differ between adapters.
-                test_fixtures::assert_near(&format!("case {case}"), actual, expected, 0.02);
+                test_fixtures::assert_near(
+                    &format!("case {case}"),
+                    actual,
+                    expected,
+                    ADAPTER_TOLERANCE,
+                );
             }
             outputs.push(actual.to_vec());
             let radius = kernel / 2;

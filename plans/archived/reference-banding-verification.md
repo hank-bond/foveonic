@@ -1,5 +1,6 @@
 ---
-summary: "Record native Merrill banding presets, reached pixel consumers, and the remaining application-export checks."
+summary: "Record Merrill banding presets and the pixel consumers they reach. Application-export checks were not pursued."
+status: archived
 ---
 
 # Reference banding verification

@@ -43,18 +43,47 @@ fn recorded_balance_names_camera_choices_and_defaults_to_auto() {
     }
 }
 
+/// Replaces the values of the calibration matrix `name`, matched without case.
+fn set(metadata: &mut Metadata, name: &str, values: &[f64]) {
+    let matrix = metadata
+        .calibration
+        .matrices
+        .iter_mut()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, matrix)| matrix)
+        .unwrap_or_else(|| panic!("the original records {name}"));
+    matrix.values = values.to_vec();
+}
+
 #[test]
-fn other_cameras_are_not_supported() {
-    let metadata = with_scalars(&[("CamsysVersion", 3.)]);
-    assert!(!supported(&metadata));
-    assert!(prepare(&metadata).is_err());
+#[ignore = "requires QUATTRO_X3F, an ordinary DP Quattro original"]
+fn older_camera_software_other_bodies_and_tilted_rays_take_another_route() {
+    let original = original();
+    assert!(supported(&original));
+    let mut older = original.clone();
+    set(&mut older, "CamsysVersion", &[0., 3., 1.]);
+    assert!(!supported(&older));
+    assert!(prepare(&older).is_err());
+    let mut other = original.clone();
+    set(&mut other, "CAMERAID", &[90.]);
+    assert!(!supported(&other));
+    let mut tilted = original;
+    tilted.calibration.matrices.insert(
+        "ChiefRayAngle".into(),
+        Matrix {
+            encoding: MatrixEncoding::Float32,
+            representation: "f32",
+            dimensions: vec![1],
+            values: vec![1.],
+        },
+    );
+    assert!(!supported(&tilted));
 }
 
 #[test]
 #[ignore = "requires QUATTRO_X3F, an ordinary DP Quattro original"]
 fn dp_quattro_prepares_sparse_gains_for_high_and_low_storage() {
     let high = original();
-    assert!(supported(&high));
     let prepared = prepare(&high).unwrap();
     assert_eq!(
         prepared.extent(),

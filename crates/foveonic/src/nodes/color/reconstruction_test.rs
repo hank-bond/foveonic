@@ -5,6 +5,10 @@ use crate::gpu::Binding::{Read, Write};
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
 
+/// Largest difference in codes from recorded column correction, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const COLUMN_TOLERANCE: f32 = 0.12;
+
 fn array(v: &Value) -> Vec<f32> {
     v.as_array()
         .unwrap()
@@ -59,6 +63,8 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     let mut trace = gpu.trace(false, 1);
     filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace).unwrap();
     gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
+    // Each output's tolerance, in codes, allows for float32 filter weights
+    // that differ between graphics adapters.
     outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
     let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
     let global = filter(&gpu, filter_input, p, true, &mut Profile::default()).unwrap();
@@ -184,7 +190,7 @@ fn all_column_banding_presets_keep_their_windows_and_coefficients() {
         assert!(actual.iter().all(|v| v.is_finite()));
         if !test_fixtures::updating() {
             let label = format!("preset {} component", row["preset"]);
-            test_fixtures::assert_near(&label, &actual, &row["corrected"], 0.12);
+            test_fixtures::assert_near(&label, &actual, &row["corrected"], COLUMN_TOLERANCE);
         }
         assert_ne!(actual, source, "preset 0 is not Off");
         let half = p.column[1] as usize / 2;
@@ -261,7 +267,7 @@ fn column_conditioning_keeps_blocks_borders_gain_and_clamps() {
             }
         }
         assert!(
-            maximum < 0.12,
+            maximum < COLUMN_TOLERANCE,
             "column gain {gain}: maximum error {maximum}, component {position}"
         );
         assert!(floats(&gpu, &input)

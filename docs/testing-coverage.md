@@ -9,14 +9,15 @@ kind: reference
 
 Foveonic's processing is its own. Tests check behavior Foveonic promises, not agreement with another program's output. A test written to answer a research question, such as a measurement probe or a check on a one-off input, is exploration. Once it has answered, record the result in the plan or specification it informed and delete the test.
 
-Some stage tests compare GPU output for small synthetic inputs with JSON fixtures in [`crates/foveonic/tests/data`](../crates/foveonic/tests/data/README.md). The fixtures record Foveonic's own output, so these tests catch unintended changes. After an intentional behavior change, review the difference and rerecord the affected fixtures:
+Some stage tests compare output for small synthetic inputs with JSON fixtures in [`crates/foveonic/tests/data`](../crates/foveonic/tests/data/README.md). The fixtures record Foveonic's own output, so these tests catch unintended changes. The commit that records a fixture is its approved revision, and this section is its generation procedure. Rerecord only after an intentional, reviewed behavior change. Rerecording at the approved revision reproduces the committed fixture within the test's tolerance.
+
+With `FOVEONIC_UPDATE_FIXTURES=1`, fixture tests write their current output instead of checking it, and other tests run as usual. Set it for the ordinary library tests and for the planned `core_synthetic-none` and `core_public_original-standard` commands from the [ignored test inventory](#ignored-rust-test-inventory), after applying each command's environment removals:
 
 ```bash
-FOVEONIC_UPDATE_FIXTURES=1 FOVEONIC_FIXTURE_DIR=.local/example-photographs \
-  cargo test -p foveonic --lib -- --include-ignored --test-threads=1
+FOVEONIC_UPDATE_FIXTURES=1 cargo test -p foveonic --lib -- --test-threads=1
 ```
 
-With the variable set, fixture tests write their current output instead of checking it, and other tests run as usual. Run the suite again without it to confirm the new fixtures, and commit them with the change that explains them.
+Fixture tests sharing a file update it in turn, so keep one test thread. Run the same checks again without the variable to confirm the new fixtures, and commit them with the change that explains them.
 
 ## Acceptance catalog
 

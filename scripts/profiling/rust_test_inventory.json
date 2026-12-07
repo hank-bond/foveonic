@@ -416,7 +416,7 @@
         "dng::tests::technical_base_defers_presentation_and_bakes_spatial_and_signal_controls",
         "dng::writer::tests::uncompressed_file_preserves_samples_and_selected_profile_metadata",
         "interactive::scale_tests::session_scale_switch_diagnostic",
-        "nodes::color::noise::tests::camera_parameters",
+        "nodes::color::noise::tests::camera_noise_parameters_keep_their_metadata_derived_values",
         "nodes::finish::adaptive_tone::tests::adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera",
         "nodes::finish::adaptive_tone::tests::regional_app_response_bakes_exports_and_preserves_reference",
         "nodes::sensor::camera_repair::tests::flower_dark_defect_is_restored_by_complete_camera_repair",
@@ -634,7 +634,8 @@
         "render::recipes::quattro::hlp::tests::dp_quattro_prepares_sparse_gains_for_high_and_low_storage",
         "render::recipes::quattro::hlp::tests::preparation_rejects_unusable_aperture_and_geometry",
         "nodes::sensor::despeckle::tests::parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs",
-        "source::tests::original_merrill_resolutions_render_color_and_monochrome"
+        "source::tests::original_merrill_resolutions_render_color_and_monochrome",
+        "render::recipes::quattro::hlp::tests::older_camera_software_other_bodies_and_tilted_rays_take_another_route"
       ]
     },
     {
@@ -963,13 +964,13 @@
         "gpu::scheduling_tests::retiring_lower_tier_work_waits_at_the_tier_of_the_tick",
         "gpu::completion::tests::a_mapping_wait_fails_once_the_device_is_lost",
         "gpu::scheduling_tests::sensor_uploads_leave_the_device_free_for_a_present",
-        "nodes::color::chromatic_ratio::tests::large_noise_moves_green_onto_the_nearest_curve_and_keeps_blue",
+        "nodes::color::chromatic_ratio::tests::large_noise_moves_green_and_red_onto_the_nearest_curves_and_keeps_blue",
         "nodes::color::chromatic_ratio::tests::zero_noise_model_leaves_every_sample_unchanged",
         "nodes::color::packed_lab::tests::inverse_restores_rgb_codes_converted_forward",
         "nodes::color::packed_lab::tests::neutral_codes_have_centered_chroma_and_increasing_lightness",
         "nodes::color::scalar_bilateral::tests::filtering_smooths_noise_within_each_side_of_an_edge_and_keeps_margins",
         "nodes::color::scalar_bilateral::tests::flat_input_and_zero_blend_leave_samples_unchanged",
-        "nodes::color::sector_color::tests::each_pixel_uses_the_matrix_of_its_chroma_quadrant",
+        "nodes::color::sector_color::tests::each_pixel_uses_the_matrix_of_its_chroma_quadrant_and_ratio_bin",
         "nodes::color::spatial_color_gain::tests::constant_gains_scale_red_and_blue_and_keep_green",
         "nodes::color::spatial_color_gain::tests::gains_interpolate_between_knots_along_both_axes",
         "nodes::finish::code_channel_map::tests::equal_and_zero_weights_replicate_the_floored_integer_mean",

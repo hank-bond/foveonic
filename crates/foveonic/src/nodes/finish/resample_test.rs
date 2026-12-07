@@ -2,6 +2,10 @@
 use super::*;
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
+
+/// Largest difference in codes from the recorded output, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.005;
 fn floats(v: &Value) -> Vec<f32> {
     v.as_array()
         .unwrap()
@@ -97,7 +101,7 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             assert!(max < 0.005, "scalar {key} max {max}");
             if !test_fixtures::updating() {
                 let label = format!("{key} scale {}", v["scale"]);
-                test_fixtures::assert_near(&label, first, &v["pixels"], 0.005);
+                test_fixtures::assert_near(&label, first, &v["pixels"], ADAPTER_TOLERANCE);
             }
             values = first.to_vec();
             recorded.push(values.clone());

@@ -50,17 +50,33 @@ fn zero_noise_model_leaves_every_sample_unchanged() {
     assert_eq!(run(&input, [0.; 9]), input);
 }
 
+/// The shader's green-from-red and red-from-green fits: constant, linear and quadratic terms.
+const GREEN_FROM_RED: [[f32; 3]; 3] = [
+    [0.4315, 0.6411, -0.0886],
+    [0.6037, 0.7972, -0.3188],
+    [0.3911, 0.8612, -0.1793],
+];
+const RED_FROM_GREEN: [[f32; 3]; 3] = [
+    [-0.0234, -0.1164, 1.172],
+    [-1.3267, 2.2284, 0.],
+    [-2204.1, 4076.5, -1883.6],
+];
+/// A huge noise model gives every estimate a weight within this of one.
+const RELATIVE_TOLERANCE: f32 = 1e-3;
+
+/// The curve value at `x` nearest to `observed`.
+fn nearest(fits: &[[f32; 3]; 3], x: f32, observed: f32) -> f32 {
+    fits.map(|[c, l, q]| c + l * x + q * x * x)
+        .into_iter()
+        .min_by(|a, b| (a - observed).abs().total_cmp(&(b - observed).abs()))
+        .unwrap()
+}
+
 #[test]
 #[ignore = "requires a GPU"]
-fn large_noise_moves_green_onto_the_nearest_curve_and_keeps_blue() {
+fn large_noise_moves_green_and_red_onto_the_nearest_curves_and_keeps_blue() {
     let input = input();
     let output = run(&input, [1e12, 1e12, 1e12, 0., 0., 0., 0., 0., 0.]);
-    // The green estimate is blue times the curve value nearest the observed green/blue ratio.
-    let curves = [
-        [0.4315, 0.6411, -0.0886],
-        [0.6037, 0.7972, -0.3188],
-        [0.3911, 0.8612, -0.1793],
-    ];
     for (i, (before, after)) in input
         .as_chunks::<3>()
         .0
@@ -74,18 +90,22 @@ fn large_noise_moves_green_onto_the_nearest_curve_and_keeps_blue() {
             assert_eq!(after, before, "non-positive pixel {i} changed");
             continue;
         }
-        let ratio = before[0] / before[2];
-        let observed = before[1] / before[2];
-        let nearest = curves
-            .map(|[c, l, q]| c + l * ratio + q * ratio * ratio)
-            .into_iter()
-            .min_by(|a, b| (a - observed).abs().total_cmp(&(b - observed).abs()))
-            .unwrap();
-        let estimate = before[2] * nearest;
+        // Green follows the red/blue ratio; red then follows the new green/blue ratio.
+        let blue = before[2];
+        let ratio = before[0] / blue;
+        let green = blue * nearest(&GREEN_FROM_RED, ratio, before[1] / blue);
         assert!(
-            (after[1] - estimate).abs() < 0.01 * estimate,
-            "pixel {i}: green {} vs curve {estimate}",
+            (after[1] - green).abs() <= RELATIVE_TOLERANCE * green,
+            "pixel {i}: green {} vs curve {green}",
             after[1]
+        );
+        let red = blue * nearest(&RED_FROM_GREEN, after[1] / blue, ratio);
+        // A negative estimate is rejected and red keeps its sample.
+        let red = if red >= 0. { red } else { before[0] };
+        assert!(
+            (after[0] - red).abs() <= RELATIVE_TOLERANCE * red,
+            "pixel {i}: red {} vs curve {red}",
+            after[0]
         );
     }
 }

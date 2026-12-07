@@ -1,6 +1,6 @@
 //! Measures completed ordinary egui navigator drawing against repeated full-resolution float presentation.
 
-use super::gpu_tests::{state, texture};
+use super::gpu_tests::{state, state_for, texture};
 use super::*;
 use foveonic::color_space::TiffColorSpace;
 
@@ -238,14 +238,15 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
     }
 }
 
-/// Largest difference between drawing paths, in encoded half-float units, allowing one 8-bit step.
-const DRAWING_TOLERANCE: f32 = 1. / 255.;
+/// Largest difference between drawing paths: two half-float steps just below one,
+/// since the egui path stores and samples a half-float tile before encoding.
+const DRAWING_TOLERANCE: f32 = 1. / 1024.;
 
 #[test]
 #[ignore = "requires a GPU; reports completed old/new navigator drawing without profiling synchronization"]
 fn ordinary_navigator_drawing_cost() {
     // Presentation and navigator tiles use half floats on every platform.
-    let rs = super::gpu_tests::state_for(wgpu::TextureFormat::Rgba16Float);
+    let rs = state_for(wgpu::TextureFormat::Rgba16Float);
     let extent = [512, 341];
     let source = texture(
         &rs,
