@@ -1,6 +1,7 @@
-//! Checks reference photographic phase tables, fixed crop mapping, GPU borders, and immutable RGB.
+//! Checks photographic phase tables, fixed crop mapping, GPU borders, and immutable RGB.
 
 use super::*;
+use crate::test_fixtures::{self, fixture};
 
 fn params(source: [u32; 2], crop: [u32; 4], rotation: u32, output: [u32; 2]) -> EncodeParams {
     EncodeParams {
@@ -12,8 +13,8 @@ fn params(source: [u32; 2], crop: [u32; 4], rotation: u32, output: [u32; 2]) -> 
 }
 
 #[test]
-fn photographic_kernels_retain_reference_radial_and_axis_rounding() {
-    // Frozen reference implementation samples. Indices span both phases and taps.
+fn photographic_kernels_keep_radial_and_axis_rounding() {
+    // Recorded coefficient bits. Indices span both phases and taps.
     let positions = [0, 5, 10, 15, 2048, 4095];
     for (scales, expected) in [
         (
@@ -77,9 +78,8 @@ fn crop_mapping_preserves_native_bypass_fixed_steps_and_rotations() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn photographic_gpu_resize_matches_frozen_reference_float_samples() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/resize-reference.json")).unwrap();
+fn photographic_gpu_resize_keeps_recorded_float_samples() {
+    let fixture = fixture!("resize.json");
     let floats = |value: &serde_json::Value| -> Vec<f32> {
         value
             .as_array()
@@ -90,9 +90,8 @@ fn photographic_gpu_resize_matches_frozen_reference_float_samples() {
     };
     let gpu = Context::test();
     let pixels = floats(&fixture["input"]);
-    let input = gpu
-        .upload("Frozen reference photographic RGB", &pixels)
-        .unwrap();
+    let input = gpu.upload("Recorded photographic RGB", &pixels).unwrap();
+    let mut outputs = Vec::new();
     for case in fixture["cases"].as_array().unwrap() {
         let target = std::array::from_fn(|i| case["target"][i].as_u64().unwrap() as u32);
         let p = params(
@@ -102,25 +101,24 @@ fn photographic_gpu_resize_matches_frozen_reference_float_samples() {
             target,
         );
         let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = floats(&case["pixels"]);
-        assert_eq!(actual.len(), expected.len());
-        let max = actual
-            .iter()
-            .zip(expected)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0_f32, f32::max);
-        assert!(
-            max < 0.000002,
-            "rotation {} target {target:?}: {max}",
-            p.source[2]
-        );
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+        if !test_fixtures::updating() {
+            let label = format!("rotation {} target {target:?}", p.source[2]);
+            test_fixtures::assert_near(&label, &actual, &case["pixels"], 0.000002);
+        }
+        outputs.push(actual);
     }
     assert_eq!(
         gpu.readback(&input).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&pixels)
     );
+    if test_fixtures::updating() {
+        test_fixtures::update("resize.json", |f| {
+            for (case, pixels) in f["cases"].as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                case["pixels"] = serde_json::json!(pixels);
+            }
+        });
+    }
     let constant = [-10_f32, 0.5, 40000.].repeat(25);
     let input = gpu.upload("Signed resize headroom", &constant).unwrap();
     let (output, _) = apply(

@@ -7,9 +7,9 @@ summary: "Add a five-stop column-banding slider and deserialize omitted image-ed
 
 ## Closure
 
-The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. Pending-review statements below describe earlier checkpoints. Matching reference application exports remain tracked in the [verification plan](../reference-banding-verification.md).
+The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. Pending-review statements below describe earlier checkpoints. Matching reference application exports remain tracked in the [verification plan](./reference-banding-verification.md).
 
-The owner approved a snapping five-position slider and shared defaults for missing edit fields. Requirements: [column conditioning](../../docs/specs/column-conditioning.md), [noise/detail controls](../../docs/specs/detail-and-noise.md), and [editing sidecars](../../docs/specs/editing-sidecars.md). The [verification plan](../reference-banding-verification.md) records native evidence and the unresolved application-export boundary.
+The owner approved a snapping five-position slider and shared defaults for missing edit fields. Requirements: [column conditioning](../../docs/specs/column-conditioning.md), [noise/detail controls](../../docs/specs/detail-and-noise.md), and [editing sidecars](../../docs/specs/editing-sidecars.md). The [verification plan](./reference-banding-verification.md) records native evidence and the unresolved application-export boundary.
 
 ## Completed work
 

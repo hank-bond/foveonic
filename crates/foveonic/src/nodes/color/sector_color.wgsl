@@ -44,7 +44,7 @@ fn sector_color(@builtin(global_invocation_id) id: vec3<u32>) {
             let bin = bitcast<u32>(tables[base + 10u]);
             let ratio = select(ratios.y, ratios.x, (q&1u) == 1u);
             if q == quadrant && ratio <= tables[9u + bin-1u] && tables[9u + bin]<ratio {
-                // Preserve the native accumulation order: existing sum precedes
+                // Preserve the reference accumulation order: existing sum precedes
                 // green, red and blue terms rather than a precomputed dot product.
                 for (var ch = 0u;ch<3u;ch++) {
                     let row = base + ch * 3u;

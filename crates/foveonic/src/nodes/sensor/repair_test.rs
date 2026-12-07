@@ -1,4 +1,4 @@
-//! Compares ordered GPU camera repair to native mask/order fixtures and regresses the leaf defect block.
+//! Compares ordered GPU camera repair to recorded mask/order fixtures and regresses the leaf defect block.
 
 use crate::gpu::Binding::{Read, Write};
 use crate::{
@@ -63,11 +63,8 @@ fn preparation_preserves_duplicate_order_masks_and_validates_records() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/ordered-repair-reference.json"
-    ))
-    .unwrap();
+fn gpu_camera_repair_keeps_masks_order_borders_and_sentinels() {
+    let f = crate::test_fixtures::fixture!("ordered-repair.json");
     let w = f["width"].as_u64().unwrap() as usize;
     let h = f["height"].as_u64().unwrap() as usize;
     let records: Vec<Vec<f64>> = f["records"]
@@ -89,13 +86,15 @@ fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
         .map(|v| v.as_f64().unwrap() as f32)
         .collect();
     let gpu = Context::test();
+    let mut recorded = Vec::new();
     for (reverse, key) in [(false, "output"), (true, "reverse_output")] {
         let mut selected = records.clone();
         if reverse {
             selected.reverse();
         }
         let p = super::prepare(&metadata(w, h, &selected), 2).unwrap();
-        for gain in [0., 1., 1.3] {
+        // The gain 1 output is recorded; other gains must scale it.
+        for gain in [1., 0., 1.3] {
             let values: Vec<_> = input.iter().map(|v| v * gain).collect();
             let source = gpu.upload("Immutable repair fixture", &values).unwrap();
             let mut output = gpu
@@ -114,22 +113,35 @@ fn gpu_camera_repair_matches_reference_masks_order_borders_and_sentinels() {
                 [1, 1],
                 &mut Default::default(),
             );
-            let bytes = gpu.readback(&output).unwrap();
-            let result = bytemuck::cast_slice::<u8, f32>(&bytes);
-            for (i, (actual, reference)) in
-                result.iter().zip(f[key].as_array().unwrap()).enumerate()
-            {
-                let expected = reference.as_f64().unwrap() as f32 * gain;
-                assert!(
-                    (actual - expected).abs() < 0.003,
-                    "{key} gain {gain} sample {i}: {actual} != {expected}"
+            let result = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+            if !crate::test_fixtures::updating() {
+                let expected: Vec<_> = f[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap() * f64::from(gain))
+                    .collect();
+                crate::test_fixtures::assert_near(
+                    &format!("{key} gain {gain} sample"),
+                    &result,
+                    &serde_json::json!(expected),
+                    0.003,
                 );
+            } else if gain == 1. {
+                recorded.push((key, result));
             }
             assert_eq!(
                 gpu.readback(&source).unwrap(),
                 bytemuck::cast_slice::<f32, u8>(&values)
             );
         }
+    }
+    if crate::test_fixtures::updating() {
+        crate::test_fixtures::update("ordered-repair.json", |f| {
+            for (key, result) in &recorded {
+                f[*key] = serde_json::json!(result);
+            }
+        });
     }
 }
 

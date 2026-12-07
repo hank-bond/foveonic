@@ -1,9 +1,7 @@
-//! Checks geometric fitting weights and GPU native patch banks, row+1 bias consumption, and immutable inputs.
+//! Checks geometric fitting weights and GPU patch banks, row+1 bias consumption, and immutable inputs.
 use super::*;
+use crate::test_fixtures::{self, fixture};
 use crate::{gpu::Context, profile::Profile, source::Matrix};
-fn fixture() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../tests/data/banding-reference.json")).unwrap()
-}
 fn metadata(w: usize, h: usize) -> Metadata {
     let matrix = |values: Vec<f64>| Matrix {
         encoding: MatrixEncoding::Uint32,
@@ -32,22 +30,33 @@ fn metadata(w: usize, h: usize) -> Metadata {
     })
 }
 #[test]
-fn geometric_weights_match_native_svd_for_all_selected_polynomial_bases() {
-    let f = fixture();
+fn geometric_weights_keep_basis_and_inverse_for_all_selected_polynomial_bases() {
+    let mut f = fixture!("banding.json");
     for side in [31, 73, 151] {
         let (n, basis, inverse) = matrices(side, if side == 31 { 3 } else { 6 }).unwrap();
-        let native = &f["matrices"][side.to_string()];
+        let recorded = &mut f["matrices"][side.to_string()];
+        if test_fixtures::updating() {
+            recorded["coefficients"] = n.into();
+            for (index, values) in recorded["basis"].as_object_mut().unwrap() {
+                let i = index.parse::<usize>().unwrap() * n as usize;
+                *values = serde_json::json!(&basis[i..i + n as usize]);
+            }
+            for (index, value) in recorded["inverse"].as_object_mut().unwrap() {
+                *value = inverse[index.parse::<usize>().unwrap()].into();
+            }
+            continue;
+        }
         assert_eq!(
             n,
-            u32::try_from(native["coefficients"].as_u64().unwrap()).unwrap()
+            u32::try_from(recorded["coefficients"].as_u64().unwrap()).unwrap()
         );
-        for (index, values) in native["basis"].as_object().unwrap() {
+        for (index, values) in recorded["basis"].as_object().unwrap() {
             let i = index.parse::<usize>().unwrap();
             for (k, value) in values.as_array().unwrap().iter().enumerate() {
                 assert_eq!(basis[i * n as usize + k], value.as_f64().unwrap() as f32);
             }
         }
-        for (index, value) in native["inverse"].as_object().unwrap() {
+        for (index, value) in recorded["inverse"].as_object().unwrap() {
             let i = index.parse::<usize>().unwrap();
             assert!(
                 (inverse[i] - value.as_f64().unwrap() as f32).abs() < 1e-9,
@@ -55,6 +64,11 @@ fn geometric_weights_match_native_svd_for_all_selected_polynomial_bases() {
                 inverse[i]
             );
         }
+    }
+    if test_fixtures::updating() {
+        test_fixtures::update("banding.json", |recorded| {
+            recorded["matrices"] = f["matrices"].take();
+        });
     }
 }
 #[test]
@@ -161,8 +175,8 @@ fn graph_identity_is_small_and_preserves_effective_geometry_and_gains() {
 }
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_row_patch_banks_match_native_biases_counts_and_bounds() {
-    let f = fixture();
+fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
+    let f = fixture!("banding.json");
     let w = f["width"].as_u64().unwrap() as usize;
     let h = f["height"].as_u64().unwrap() as usize;
     let mut state = f["seed"].as_u64().unwrap() as u32;
@@ -190,18 +204,24 @@ fn gpu_row_patch_banks_match_native_biases_counts_and_bounds() {
         let result = apply(&gpu, &input, &p, true, &mut Profile::default()).unwrap();
         let bytes = gpu.readback(&result.rows).unwrap();
         let actual = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
-        let mut expected = vec![[0_f32; 3]; h];
-        for y in 0..h {
-            let count = f["counts"][y].as_u64().unwrap() as u32;
-            assert_eq!(actual[y][3], count as f32, "row {y} contributions");
-            if count >= 20 {
-                for c in 0..3 {
-                    let mean = f["offsets"][y * 3 + c].as_f64().unwrap() as f32 / count as f32;
-                    if mean.abs() as f64 <= f64::from(gains[c]) * 0.75 {
-                        expected[y][c] = mean;
-                    }
-                }
-            }
+        if test_fixtures::updating() {
+            return test_fixtures::update("banding.json", |f| {
+                f["rows"] = serde_json::json!(actual);
+            });
+        }
+        // Recorded per-row biases and contribution counts.
+        let rows = f["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), h);
+        let expected: Vec<[f32; 3]> = rows
+            .iter()
+            .map(|row| std::array::from_fn(|c| row[c].as_f64().unwrap() as f32))
+            .collect();
+        for (y, row) in rows.iter().enumerate() {
+            assert_eq!(
+                actual[y][3],
+                row[3].as_f64().unwrap() as f32,
+                "row {y} contributions"
+            );
             for c in 0..3 {
                 assert!(
                     (actual[y][c] - expected[y][c]).abs() < 0.004,

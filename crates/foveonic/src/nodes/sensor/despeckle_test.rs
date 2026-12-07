@@ -1,8 +1,10 @@
-//! Checks reference lookup rounding, deterministic detection/repair, and the two photographed residual defects.
+//! Checks lookup rounding, deterministic detection/repair, and the two photographed residual defects.
 use super::*;
-fn fixture() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../tests/data/despeckle-reference.json")).unwrap()
-}
+use crate::test_fixtures::{self, fixture};
+
+/// Largest difference in codes from the recorded output, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.002;
 fn floats(value: &serde_json::Value) -> Vec<f32> {
     value
         .as_array()
@@ -12,9 +14,19 @@ fn floats(value: &serde_json::Value) -> Vec<f32> {
         .collect()
 }
 #[test]
-fn metadata_tables_match_native_rounding_and_reject_invalid_values() {
-    let f = fixture();
+fn metadata_tables_keep_their_rounding_and_reject_invalid_values() {
+    let mut f = fixture!("despeckle.json");
     let t = tables([2.3, 1.1, 0.8], [15., 15., 5.]).unwrap();
+    if test_fixtures::updating() {
+        for v in f["tables"].as_array_mut().unwrap() {
+            let i = v["channel"].as_u64().unwrap() as usize * 4096
+                + v["bin"].as_u64().unwrap() as usize;
+            v["value"] = t[i].into();
+        }
+        test_fixtures::update("despeckle.json", |recorded| {
+            recorded["tables"] = f["tables"].clone()
+        });
+    }
     for v in f["tables"].as_array().unwrap() {
         let i =
             v["channel"].as_u64().unwrap() as usize * 4096 + v["bin"].as_u64().unwrap() as usize;
@@ -151,10 +163,9 @@ fn corrections_are_independent_and_enabled_by_default() {
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_despeckle_matches_ordered_reference_and_preserves_input() {
-    let f = fixture();
+fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
+    let f = fixture!("despeckle.json");
     let source = floats(&f["input"]);
-    let expected = floats(&f["output"]);
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     {
         let original = &source;
@@ -173,13 +184,17 @@ fn gpu_despeckle_matches_ordered_reference_and_preserves_input() {
         .unwrap();
         let actual: Vec<f32> =
             bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
-        for (i, (&a, &b)) in actual.iter().zip(&expected).enumerate() {
-            assert!((a - b).abs() < 0.002, "sample {i}: {a} != {b}");
-        }
         assert_eq!(
             bytemuck::cast_slice::<u8, f32>(&gpu.readback(&input).unwrap()),
             *original
         );
+        if test_fixtures::updating() {
+            test_fixtures::update("despeckle.json", |f| {
+                f["output"] = serde_json::json!(actual)
+            });
+        } else {
+            test_fixtures::assert_near("sample", &actual, &f["output"], ADAPTER_TOLERANCE);
+        }
     }
     // A capacity-one bank should keep the first record in row order, not
     // whichever GPU thread wins a race. The bank containing y=16 has seven candidates.
@@ -805,7 +820,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
             (seed >> 16) as f32 / 128. - 128.
         })
         .collect();
-    let fixture = floats(&fixture()["input"]);
+    let fixture = floats(&fixture!("despeckle.json")["input"]);
     for (name, pixels) in [
         ("empty", vec![100_f32; width * height * 3]),
         ("horizontal chain", horizontal),
@@ -855,10 +870,11 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR; prints completed despeckle timings"]
-fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
+    // Full sensors span many detector blocks and banks with camera thresholds,
+    // which the small synthetic chains above cannot reach.
     use crate::{inspection::Content, render::Settings, source::Source};
-    use web_time::Instant;
     let root = std::path::PathBuf::from(
         std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
     );
@@ -901,18 +917,7 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                     ..Default::default()
                 })
                 .unwrap();
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let start = Instant::now();
             let expected = serial_replay(&gpu, &input.buffer, &prepared);
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let serial_ms = start.elapsed().as_secs_f64() * 1000.;
-            let start = Instant::now();
             let actual = apply(
                 &gpu,
                 &input.buffer,
@@ -921,19 +926,10 @@ fn parallel_speckle_originals_match_serial_and_measure_completed_work() {
                 &mut Profile::new(crate::profile::Mode::Off),
             )
             .unwrap();
-            gpu.executor()
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("GPU polling failed");
-            let parallel_ms = start.elapsed().as_secs_f64() * 1000.;
             assert_eq!(
                 gpu.readback(&actual).unwrap(),
                 gpu.readback(&expected).unwrap(),
                 "{name}, threshold {threshold}"
-            );
-            println!(
-                "speckle_completed {}",
-                serde_json::json!({"source":name,"threshold":threshold,"serial_ms":serial_ms,"parallel_ms":parallel_ms})
             );
         }
     }

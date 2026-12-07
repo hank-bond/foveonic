@@ -457,34 +457,34 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_MERRILL_FIXTURE_DIR with HI, MED and LOW originals"]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill HI, MED and LOW originals"]
 fn original_merrill_resolutions_render_color_and_monochrome() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_MERRILL_FIXTURE_DIR").unwrap());
+    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = crate::render::Engine::new().unwrap();
-    for (file, model, resolution, extent) in [
+    // Rendered extents at native and half scale. Native shows the photograph's
+    // size; half scale holds the whole stored cells, so Medium keeps its stored
+    // shape and the display scales it.
+    for (file, model, resolution, extent, rendered) in [
         (
-            "sd1-merrill-full.x3f",
-            "SIGMA SD1 Merrill",
+            "merrill-hazy-coast.x3f",
+            "SIGMA DP2 Merrill",
             "HI",
             [4928, 3264],
-        ),
-        (
-            "sd1-merrill-low.x3f",
-            "SIGMA SD1 Merrill",
-            "LOW",
-            [2464, 1632],
+            [[4704, 3136], [2352, 1568]],
         ),
         (
             "dp3-merrill-low.x3f",
             "SIGMA DP3 Merrill",
             "LOW",
             [2464, 1632],
+            [[1568, 2336], [784, 1168]],
         ),
         (
             "dp3-merrill-medium.x3f",
             "SIGMA DP3 Merrill",
             "MED",
             [4928, 1632],
+            [[2176, 3264], [784, 2352]],
         ),
     ] {
         let source = std::sync::Arc::new(Source::open(root.join(file)).unwrap());
@@ -494,7 +494,6 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
         assert_eq!(source.samples().len(), extent[0] * extent[1] * 3);
         assert!(source.samples().iter().all(|v| (0. ..=4095.).contains(v)));
         assert!(!source.camf.is_empty());
-        let presentation = source.metadata.record.extent.shown();
         let mut session = crate::render::NativePhoto::new(source.clone());
         for (rendering, method) in [
             (
@@ -514,10 +513,13 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 crate::render::MerrillNoiseMethod::Reference,
             ),
         ] {
-            for working_scale in [
+            for (working_scale, rendered) in [
                 crate::render::Scale::NATIVE,
                 crate::render::Scale::new(2).unwrap(),
-            ] {
+            ]
+            .into_iter()
+            .zip(rendered)
+            {
                 let mut settings = crate::render::Settings::new("Auto", "Standard");
                 settings.parameters.working_scale = working_scale;
                 settings.rendering = rendering;
@@ -544,7 +546,7 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                 let image = artifacts[0].content.image().expect("image");
                 assert_eq!(
                     image.view().extent,
-                    working_scale.extent(presentation),
+                    rendered,
                     "{file}: {rendering:?}, {method:?}, {working_scale:?}"
                 );
                 let bytes = engine.readback_image(image).unwrap();
@@ -553,33 +555,30 @@ fn original_merrill_resolutions_render_color_and_monochrome() {
                     && rendering == crate::render::Rendering::Color
                     && method == crate::render::MerrillNoiseMethod::Reference
                 {
-                    for composed in [false, true] {
-                        let mut detail = settings.clone();
-                        if composed {
-                            detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
-                            detail.rotation.degrees = 17.;
-                            detail.parameters.output_size = Some([700, 1050]);
-                        }
-                        let baseline = if composed {
-                            engine
-                                .render(&source, &detail, &mut Default::default())
-                                .unwrap()
-                        } else {
-                            image.clone()
-                        };
-                        detail.parameters.preview_region = Some([32, 32, 160, 160]);
-                        assert!(!detail.regional_preview_available(&source.metadata));
-                        let whole = engine
-                            .render_samples(&source, &detail, &mut Default::default())
-                            .unwrap();
-                        assert_eq!(whole.view(), baseline.view());
-                        assert_eq!(whole.params().mapping, baseline.params().mapping);
-                        assert_eq!(whole.settings().parameters.preview_region, None);
-                        assert_eq!(
-                            engine.readback_image(&whole).unwrap(),
-                            engine.readback_image(&baseline).unwrap()
-                        );
-                    }
+                    let mut detail = settings.clone();
+                    detail.parameters.preview_region = Some([32, 32, 160, 160]);
+                    assert!(detail.regional_preview_available(&source.metadata));
+                    // An export size needs the whole composition, so a requested
+                    // region falls back to the complete image.
+                    detail.crop.bounds = [0.1, 0.2, 0.9, 0.8];
+                    detail.rotation.degrees = 17.;
+                    detail.parameters.output_size = Some([700, 1050]);
+                    assert!(!detail.regional_preview_available(&source.metadata));
+                    let mut composed = detail.clone();
+                    composed.parameters.preview_region = None;
+                    let baseline = engine
+                        .render(&source, &composed, &mut Default::default())
+                        .unwrap();
+                    let whole = engine
+                        .render_samples(&source, &detail, &mut Default::default())
+                        .unwrap();
+                    assert_eq!(whole.view(), baseline.view());
+                    assert_eq!(whole.params().mapping, baseline.params().mapping);
+                    assert_eq!(whole.settings().parameters.preview_region, None);
+                    assert_eq!(
+                        engine.readback_image(&whole).unwrap(),
+                        engine.readback_image(&baseline).unwrap()
+                    );
                 }
 
                 assert!(bytemuck::cast_slice::<u8, f32>(&bytes)

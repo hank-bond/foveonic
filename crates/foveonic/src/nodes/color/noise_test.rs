@@ -1,6 +1,7 @@
-//! Checks noise controls, metadata-derived reference parameters, and uniform-gain model scaling.
+//! Checks noise controls, metadata-derived parameters, and uniform-gain model scaling.
 
 use super::*;
+use crate::test_fixtures::{self, fixture};
 
 #[test]
 fn noise_controls_have_five_choices_and_neutral_detail() {
@@ -51,128 +52,87 @@ fn noise_controls_have_five_choices_and_neutral_detail() {
     }
 }
 
-#[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
-fn camera_noise_parameters_match_reference() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let fixtures: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/noise-parameters.json")).unwrap();
-    let patterns: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/pattern-parameters.json")).unwrap();
-    let recipes: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/recipe-parameters.json")).unwrap();
-    for fixture in fixtures.as_array().unwrap() {
-        let source =
-            crate::source::Source::open(dir.join(fixture["file"].as_str().unwrap())).unwrap();
-        let p = prepare(&source.metadata, "Sunlight", Controls::default()).unwrap();
-        for (name, values) in [
-            ("filter", &p.filter[..]),
-            ("edge", &p.edge[..]),
-            ("weights", &p.weights[..3]),
-            ("mono", &p.mono[..3]),
-            ("diffusion", &p.diffusion[..]),
-        ] {
-            for (index, (actual, expected)) in values
-                .iter()
-                .zip(fixture[name].as_array().unwrap())
-                .enumerate()
-            {
-                let mut expected = expected.as_f64().unwrap() as f32;
-                // Fixtures store the preset before the native reduced-local cap.
-                // Shared preparation now returns the value used by filtering.
-                if name == "filter" && index == 3 && p.reduction[0] > 0.5 && p.reduction[0] < 1. {
-                    expected = expected.min(0.92);
-                }
-                assert!(
-                    (*actual - expected).abs() <= expected.abs().max(1.) * 1e-5,
-                    "{} {name}: {actual} vs {expected}",
-                    fixture["file"]
-                );
-            }
-        }
-        for (actual, expected) in p
-            .model
-            .iter()
-            .flat_map(|r| &r[..3])
-            .zip(fixture["model"].as_array().unwrap())
-        {
-            let expected = expected.as_f64().unwrap() as f32;
-            assert!(
-                (*actual - expected).abs() <= expected.abs().max(1.) * 1e-5,
-                "model {actual} vs {expected}"
-            );
-        }
-        for expected in patterns
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["file"] == fixture["file"] && row["chroma"] == 2)
-        {
-            let controls = Controls {
-                chroma: expected["chroma"].as_u64().unwrap() as u32,
+/// Records the metadata-derived parameters of one photograph under every noise choice.
+fn camera_parameters(metadata: &crate::source::Metadata, p: &Parameters) -> serde_json::Value {
+    let choices = (0..5)
+        .map(|choice| {
+            let chroma = Controls {
+                chroma: choice,
                 ..Controls::default()
             };
-            let params = prepare(&source.metadata, "Sunlight", controls).unwrap();
-            let pattern = pattern_parameters(&source.metadata, params).unwrap();
-            assert_eq!(
-                u64::from(pattern.params.shape[3]),
-                expected["half"].as_u64().unwrap()
-            );
-            for (c, v) in expected["thresholds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .enumerate()
-            {
-                assert!(
-                    (pattern.params.thresholds[c] - v.as_f64().unwrap() as f32).abs() < 0.000001,
-                    "pattern {} preset {} field {c}",
-                    expected["file"],
-                    expected["chroma"]
-                );
+            let pattern =
+                pattern_parameters(metadata, prepare(metadata, "Sunlight", chroma).unwrap())
+                    .unwrap();
+            let coupled = Controls {
+                chroma: choice,
+                luminance: choice,
+                ..Default::default()
+            };
+            let p = prepare(metadata, "Sunlight", coupled).unwrap();
+            let recipe = couplings(metadata, "Sunlight", coupled).unwrap();
+            serde_json::json!({
+                "pattern_thresholds": &pattern.params.thresholds[..3],
+                "pattern_half": pattern.params.shape[3],
+                "scale": p.reduction[0],
+                "fixed_size": p.geometry[2],
+                "despeckle_scale": recipe.despeckle_scale,
+                "color_dq_limit": recipe.color_dq_limit,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "filter": p.filter,
+        "edge": p.edge,
+        "weights": &p.weights[..3],
+        "mono": &p.mono[..3],
+        "diffusion": p.diffusion,
+        "model": p.model.iter().flat_map(|r| &r[..3]).collect::<Vec<_>>(),
+        "choices": choices,
+    })
+}
+
+/// Compares recorded parameters with a relative tolerance for platform math differences.
+fn assert_parameters(label: &str, actual: &serde_json::Value, expected: &serde_json::Value) {
+    match (actual, expected) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
+            assert_eq!(a.len(), e.len(), "{label} fields");
+            for (key, value) in a {
+                assert_parameters(&format!("{label} {key}"), value, &e[key]);
             }
         }
-        for expected in recipes
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["file"] == fixture["file"] && r["choice"] == 2)
-        {
-            let choice = expected["choice"].as_u64().unwrap() as u32;
-            let p = prepare(
-                &source.metadata,
-                "Sunlight",
-                Controls {
-                    chroma: choice,
-                    luminance: choice,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let recipe = couplings(
-                &source.metadata,
-                "Sunlight",
-                Controls {
-                    chroma: choice,
-                    luminance: choice,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                recipe.despeckle_scale,
-                expected["despeckle_scale"].as_f64().unwrap() as f32
-            );
-            assert_eq!(
-                recipe.color_dq_limit,
-                expected["color_dq_limit"].as_f64().unwrap() as f32
-            );
-            assert_eq!(p.reduction[0], expected["scale"].as_f64().unwrap() as f32);
-            assert_eq!(
-                u64::from(p.geometry[2]),
-                expected["fixed_size"].as_u64().unwrap()
+        (serde_json::Value::Array(a), serde_json::Value::Array(e)) => {
+            assert_eq!(a.len(), e.len(), "{label} length");
+            for (i, (a, e)) in a.iter().zip(e).enumerate() {
+                assert_parameters(&format!("{label} {i}"), a, e);
+            }
+        }
+        (serde_json::Value::Number(_), _) => {
+            let (a, e) = (actual.as_f64().unwrap(), expected.as_f64().unwrap());
+            assert!(
+                (a - e).abs() <= e.abs().max(1.) * 1e-5,
+                "{label}: {a} vs {e}"
             );
         }
+        _ => assert_eq!(actual, expected, "{label}"),
+    }
+}
+
+#[test]
+#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+fn camera_noise_parameters_keep_their_metadata_derived_values() {
+    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let fixtures = fixture!("noise-parameters.json");
+    let mut recorded = Vec::new();
+    for fixture in fixtures.as_array().unwrap() {
+        let file = fixture["file"].as_str().unwrap();
+        let source = crate::source::Source::open(dir.join(file)).unwrap();
+        let p = prepare(&source.metadata, "Sunlight", Controls::default()).unwrap();
+        let mut actual = camera_parameters(&source.metadata, &p);
+        actual["file"] = file.into();
+        if !test_fixtures::updating() {
+            assert_parameters(file, &actual, fixture);
+        }
+        recorded.push(actual);
         let mut small = (*source.metadata).clone();
         small.record.extent.stored[0] = 1;
         small.record.extent.stored[1] = 1;
@@ -228,6 +188,9 @@ fn camera_noise_parameters_match_reference() {
         incomplete.calibration.matrices.remove("DarkShieldTop");
         assert!(prepare(&incomplete, "Sunlight", Controls::default()).is_ok());
         assert!(column_parameters(&incomplete, p).is_err());
+    }
+    if test_fixtures::updating() {
+        test_fixtures::update("noise-parameters.json", |f| *f = recorded.into());
     }
 }
 

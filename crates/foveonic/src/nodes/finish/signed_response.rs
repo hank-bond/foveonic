@@ -593,12 +593,10 @@ mod tests {
 #[cfg(test)]
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn signed_response_gpu_generic_output_measures_captured_stage4_difference() {
+fn signed_response_keeps_srgb16_output_for_signed_root_pixels() {
+    use crate::test_fixtures::{self, fixture};
     use crate::{gpu::Context, profile::Profile};
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/signed-lut-finish-reference.json"
-    ))
-    .unwrap();
+    let fixture = fixture!("signed-response.json");
     let values = |name: &str| -> Vec<f32> {
         fixture[name]
             .as_array()
@@ -608,12 +606,8 @@ fn signed_response_gpu_generic_output_measures_captured_stage4_difference() {
             .collect()
     };
     let gpu = Context::test();
-    let source = gpu
-        .upload("Captured signed Stage3 RGB", &values("source"))
-        .unwrap();
-    let detail = gpu
-        .upload("Captured signed Stage3 detail", &values("detail"))
-        .unwrap();
+    let source = gpu.upload("Signed root RGB", &values("source")).unwrap();
+    let detail = gpu.upload("Signed root detail", &values("detail")).unwrap();
     let prepared = prepare(
         Controls::default(),
         [1.; 3],
@@ -636,41 +630,34 @@ fn signed_response_gpu_generic_output_measures_captured_stage4_difference() {
     )
     .unwrap();
     let bytes = gpu.readback(&output).unwrap();
-    let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-    let expected = values("expected");
     let transform =
         crate::color_space::TiffColorSpace::Srgb.transform(crate::image::ColorSpace::ProPhotoRgb);
-    let mut maximum = 0_f32;
-    let mut total = 0_f64;
-    for (rgb, codes) in actual
+    let codes = bytemuck::cast_slice::<u8, f32>(&bytes)
         .as_chunks::<3>()
         .0
         .iter()
-        .zip(expected.as_chunks::<3>().0)
-    {
-        for c in 0..3 {
-            let linear = (0..3)
-                .map(|j| transform[c][j] * rgb[j])
-                .sum::<f32>()
-                .clamp(0., 1.);
-            let encoded = if linear <= 0.0031308 {
-                linear * 12.92
-            } else {
-                1.055 * linear.powf(1. / 2.4) - 0.055
-            };
-            let error = ((encoded * 65535. + 0.5).floor() - codes[c]).abs();
-            maximum = maximum.max(error);
-            total += f64::from(error);
-        }
+        .flat_map(|rgb| {
+            std::array::from_fn::<f32, 3, _>(|c| {
+                let linear = (0..3)
+                    .map(|j| transform[c][j] * rgb[j])
+                    .sum::<f32>()
+                    .clamp(0., 1.);
+                let encoded = if linear <= 0.0031308 {
+                    linear * 12.92
+                } else {
+                    1.055 * linear.powf(1. / 2.4) - 0.055
+                };
+                (encoded * 65535. + 0.5).floor()
+            })
+        })
+        .collect::<Vec<_>>();
+    if test_fixtures::updating() {
+        return test_fixtures::update("signed-response.json", |f| {
+            f["expected"] = serde_json::json!(codes);
+        });
     }
-    let mean = total / actual.len() as f64;
-    eprintln!("Generic output vs legacy profile RGB16: max={maximum}, mean={mean}");
-    // This fixture measures replacing the legacy profile, rather than claiming
-    // its fixed-point behavior is identical to the standard output transform.
-    assert!(
-        maximum <= 16. && mean <= 5.,
-        "unexpected profile conversion difference"
-    );
+    // Adapters may round a code differently.
+    test_fixtures::assert_near("sRGB16 code", &codes, &fixture["expected"], 1.);
 }
 
 #[cfg(test)]

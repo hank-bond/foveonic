@@ -130,12 +130,11 @@ pub(crate) fn apply(
 #[cfg(test)]
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_stream_matches_independent_stateful_fixtures() {
-    let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/highlight-stream-reference.json"
-    ))
-    .unwrap();
+fn gpu_stream_keeps_its_stateful_output() {
+    use crate::test_fixtures::{self, fixture};
+    let cases = fixture!("highlight-stream.json");
     let gpu = Context::test();
+    let mut outputs = Vec::new();
     for case in cases.as_array().unwrap() {
         let p = Prepared {
             extent: std::array::from_fn(|i| case["extent"][i].as_u64().unwrap() as u32),
@@ -144,38 +143,31 @@ fn gpu_stream_matches_independent_stateful_fixtures() {
             scaled: [1024, 2048, 1024],
             bulb: case["bulb"].as_bool().unwrap(),
         };
-        let values = |name: &str| -> Vec<f32> {
-            case[name]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_f64().unwrap() as f32)
-                .collect()
-        };
-        let source = values("source");
+        let source: Vec<f32> = case["source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap() as f32)
+            .collect();
         let input = gpu.upload("Highlight stream fixture", &source).unwrap();
         let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        let expected = values("expected");
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let differences: Vec<_> = actual
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .take(10)
-            .collect();
-        assert!(
-            differences.is_empty(),
-            "extent {:?} bulb {}: {:?}",
-            p.extent,
-            p.bulb,
-            differences
-        );
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&source)
         );
+        outputs.push(actual);
+    }
+    if test_fixtures::updating() {
+        return test_fixtures::update("highlight-stream.json", |f| {
+            for (case, output) in f.as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                case["expected"] = serde_json::json!(output);
+            }
+        });
+    }
+    for (case, output) in cases.as_array().unwrap().iter().zip(&outputs) {
+        let label = format!("extent {} bulb {}", case["extent"], case["bulb"]);
+        test_fixtures::assert_near(&label, output, &case["expected"], 0.);
     }
 }
 

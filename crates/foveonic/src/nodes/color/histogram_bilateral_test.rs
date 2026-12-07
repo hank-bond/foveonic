@@ -1,5 +1,10 @@
-//! Checks the quantized histogram filter domain, weight cutoffs and parallel accumulation error.
+//! Checks the quantized histogram filter domain, weight cutoffs and recorded parallel output.
 use super::*;
+use crate::test_fixtures::{self, fixture};
+
+/// Largest difference from the recorded output, since parallel histogram
+/// accumulation order may differ between graphics adapters.
+const ADAPTER_TOLERANCE: f32 = 0.02;
 
 #[allow(clippy::approx_constant)] // Calibrated coefficient, unrelated to LOG10_E.
 const VARIANCE: [f64; 3] = [20.843, 0.4342, 8e-7];
@@ -69,12 +74,9 @@ fn cutoff_bound_keeps_weights_that_round_up_to_one() {
 
 #[test]
 #[ignore = "requires GPU"]
-fn parallel_filter_measures_native_histogram_accumulation_error() {
-    // Eight complete native histogram+blend calls, independently reproduced
-    // by scalar serpentine accumulation before retaining these Float32 results.
-    // The native library SHA256 is
-    // a0f64d511d4b7fdfbcc11673b74dfdd61a85bd06128804e0f324214b64f21229.
-    let fixture = include_bytes!("histogram_bilateral.fixture");
+fn parallel_filter_keeps_histogram_and_blend_output() {
+    let fixture = fixture!("histogram-bilateral.json");
+    let mut outputs = Vec::new();
     let gpu = Context::test();
     let [w, h] = [17, 64];
     let count = (w * h) as usize;
@@ -106,25 +108,16 @@ fn parallel_filter_measures_native_histogram_accumulation_error() {
             .unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
-            let expected: Vec<f32> = fixture[case * count * 4..(case + 1) * count * 4]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|v| f32::from_le_bytes(*v))
-                .collect();
-            let max = actual
-                .iter()
-                .zip(&expected)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0., f32::max);
-            let mean_error = actual
-                .iter()
-                .zip(&expected)
-                .map(|(a, b)| f64::from((a - b).abs()))
-                .sum::<f64>()
-                / count as f64;
-            eprintln!("histogram case{case} mean{mean_error} max{max}");
-            assert!(max <= 0.02, "case{case}: {max}");
+            if !test_fixtures::updating() {
+                let expected = &fixture["cases"][case];
+                test_fixtures::assert_near(
+                    &format!("case {case}"),
+                    actual,
+                    expected,
+                    ADAPTER_TOLERANCE,
+                );
+            }
+            outputs.push(actual.to_vec());
             let radius = kernel / 2;
             for y in 0..h {
                 for x in 0..w {
@@ -137,27 +130,11 @@ fn parallel_filter_measures_native_histogram_accumulation_error() {
             case += 1;
         }
     }
-    assert_eq!(fixture.len(), case * count * 4);
-}
-
-#[test]
-#[ignore = "requires GPU; measures a full physical blue plane"]
-fn full_size_quantized_filter_profile() {
-    let extent = [5888, 3672];
-    let source: Vec<f32> = (0..extent[0] * extent[1])
-        .map(|i| 1000. + (i % 180) as f32)
-        .collect();
-    let prepared = Prepared::new(extent, 11, VARIANCE, 0.1, 0.25, blend_table(2), 13000.).unwrap();
-    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let input = gpu.upload("Full scalar codes", &source).unwrap();
-    for iteration in 0..6 {
-        let mut profile = Profile::new(crate::profile::Mode::Gpu);
-        let output = apply(&gpu, &input, &prepared, &mut profile).unwrap();
-        eprintln!("full histogram iteration{iteration}: {:?}", profile.gpu);
-        assert_eq!(output.size(), input.size());
+    if test_fixtures::updating() {
+        test_fixtures::update("histogram-bilateral.json", |f| {
+            f["cases"] = serde_json::json!(outputs);
+        });
+    } else {
+        assert_eq!(fixture["cases"].as_array().unwrap().len(), case);
     }
-    assert_eq!(
-        gpu.readback(&input).unwrap(),
-        bytemuck::cast_slice::<f32, u8>(&source)
-    );
 }

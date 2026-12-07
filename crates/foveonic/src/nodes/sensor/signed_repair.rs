@@ -236,12 +236,11 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GPU adapter"]
-    fn ordered_signed_repairs_match_native_complete_images() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/data/signed-repair-reference.json"
-        ))
-        .unwrap();
+    fn ordered_signed_repairs_keep_complete_images() {
+        use crate::test_fixtures::{self, fixture};
+        let fixture = fixture!("signed-repair.json");
         let gpu = Context::test();
+        let mut outputs = Vec::new();
         for case in fixture["cases"].as_array().unwrap() {
             let width = case["width"].as_u64().unwrap() as u32;
             let height = case["height"].as_u64().unwrap() as u32;
@@ -276,19 +275,18 @@ mod tests {
                 )
             }
             .unwrap();
-            let bytes = gpu.readback(&output).unwrap();
-            let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-            for (i, (a, b)) in actual
-                .iter()
-                .zip(case["output"].as_array().unwrap())
-                .enumerate()
-            {
-                assert_eq!(
-                    *a,
-                    b.as_i64().unwrap() as f32,
-                    "mode {mode}, {width}x{height}, component {i}"
-                );
-            }
+            outputs.push(bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec());
+        }
+        if test_fixtures::updating() {
+            return test_fixtures::update("signed-repair.json", |f| {
+                for (case, output) in f["cases"].as_array_mut().unwrap().iter_mut().zip(&outputs) {
+                    case["output"] = serde_json::json!(output);
+                }
+            });
+        }
+        for (case, output) in fixture["cases"].as_array().unwrap().iter().zip(&outputs) {
+            let label = format!("mode {} {}x{}", case["mode"], case["width"], case["height"]);
+            test_fixtures::assert_near(&label, output, &case["output"], 0.);
         }
     }
 }

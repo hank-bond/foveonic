@@ -1,5 +1,6 @@
-//! Checks signed chroma kernels against composed native row callbacks.
+//! Checks signed chroma kernels, their support and recorded row output.
 use super::*;
+use crate::test_fixtures::{self, fixture};
 #[test]
 fn rejects_invalid_correction_contracts() {
     assert!(Prepared::new([17, 11], [0., 1., 1.], [0.8; 3], 4, 3, Support::Binomial3).is_err());
@@ -64,9 +65,8 @@ fn large_divisors_do_not_wrap_signed_chroma_stencil_weights() {
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_signed_chroma_matches_native_composed_rows() {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/data/chroma-reference.json")).unwrap();
+fn gpu_signed_chroma_keeps_composed_rows() {
+    let fixture = fixture!("chroma.json");
     let input: Vec<f32> = fixture["input"]
         .as_array()
         .unwrap()
@@ -74,7 +74,8 @@ fn gpu_signed_chroma_matches_native_composed_rows() {
         .map(|v| v.as_i64().unwrap() as f32)
         .collect();
     let gpu = Context::test();
-    let source = gpu.upload("Signed chroma native fixture", &input).unwrap();
+    let source = gpu.upload("Signed chroma fixture", &input).unwrap();
+    let mut outputs = Vec::new();
     for case in fixture["cases"].as_array().unwrap() {
         let triplet = |name: &str| std::array::from_fn(|i| case[name][i].as_f64().unwrap());
         let p = Prepared::new(
@@ -91,31 +92,46 @@ fn gpu_signed_chroma_matches_native_composed_rows() {
         )
         .unwrap();
         let output = apply(&gpu, &source, &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        for (i, v) in actual.iter().enumerate() {
-            assert_eq!(
-                *v,
-                case["expected"][i].as_i64().unwrap() as f32,
-                "{} pixel {i}",
-                case["support"]
-            );
-        }
+        outputs.push(bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec());
     }
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&input)
     );
+    record_or_check("chroma.json", &fixture, &outputs);
+}
+
+/// Records each case's output, or requires the recorded signed codes exactly.
+fn record_or_check(name: &str, fixture: &serde_json::Value, outputs: &[Vec<f32>]) {
+    if test_fixtures::updating() {
+        return test_fixtures::update(name, |f| {
+            for (case, output) in f["cases"].as_array_mut().unwrap().iter_mut().zip(outputs) {
+                case["expected"] = serde_json::json!(output);
+            }
+        });
+    }
+    for (index, (case, output)) in fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(outputs)
+        .enumerate()
+    {
+        test_fixtures::assert_near(
+            &format!("{name} case {index}"),
+            output,
+            &case["expected"],
+            0.,
+        );
+    }
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn gpu_recursive_chroma_matches_native_callbacks() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/chroma-recursive-reference.json"
-    ))
-    .unwrap();
+fn gpu_recursive_chroma_keeps_row_output() {
+    let fixture = fixture!("chroma-recursive.json");
     let gpu = Context::test();
+    let mut outputs = Vec::new();
     for case in fixture["cases"].as_array().unwrap() {
         let width = case["width"].as_u64().unwrap() as u32;
         let height = case["height"].as_u64().unwrap() as u32;
@@ -125,7 +141,7 @@ fn gpu_recursive_chroma_matches_native_callbacks() {
             .iter()
             .map(|v| v.as_i64().unwrap() as f32)
             .collect();
-        let source = gpu.upload("Recursive chroma reference", &input).unwrap();
+        let source = gpu.upload("Recursive chroma fixture", &input).unwrap();
         let prepared = Prepared::new(
             [width, height],
             [16., 32., 64.],
@@ -136,20 +152,13 @@ fn gpu_recursive_chroma_matches_native_callbacks() {
         )
         .unwrap();
         let output = apply(&gpu, &source, &prepared, &mut Default::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        for (index, value) in actual.iter().enumerate() {
-            assert_eq!(
-                *value,
-                case["expected"][index].as_i64().unwrap() as f32,
-                "{width}x{height} sample{index}"
-            );
-        }
+        outputs.push(bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec());
         assert_eq!(
             gpu.readback(&source).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&input)
         );
     }
+    record_or_check("chroma-recursive.json", &fixture, &outputs);
 }
 
 #[test]

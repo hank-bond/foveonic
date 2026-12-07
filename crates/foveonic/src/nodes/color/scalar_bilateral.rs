@@ -146,3 +146,7 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
+
+#[cfg(test)]
+#[path = "scalar_bilateral_test.rs"]
+mod tests;

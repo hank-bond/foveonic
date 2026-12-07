@@ -253,23 +253,18 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
         let source = crate::source::Source::open(path).unwrap();
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/data/repair-reference.json"))
-                .unwrap();
+        // Sensor positions and raw layers of a bolt and a white edge that despeckling corrects.
+        let points = [
+            ([220, 705], [278., 144., 236.]),
+            ([3624, 2264], [159., 106., 287.]),
+        ];
         let samples = source.samples();
         for cutoff in 0..=3 {
             let selected = prepare(&source.metadata, cutoff).unwrap();
-            for point in fixture["points"].as_array().unwrap() {
-                let x = point["sensor"][0].as_u64().unwrap() as usize;
-                let y = point["sensor"][1].as_u64().unwrap() as usize;
+            for ([x, y], layers) in points {
                 let pixel = y * source.metadata.width() + x;
                 assert!(!selected.records.iter().any(|r| r[0] == pixel as u32));
-                for c in 0..3 {
-                    assert_eq!(
-                        samples[pixel * 3 + c],
-                        point["original_layers"][c].as_f64().unwrap() as f32
-                    );
-                }
+                assert_eq!(samples[pixel * 3..pixel * 3 + 3], layers);
             }
         }
     }

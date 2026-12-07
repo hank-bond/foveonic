@@ -1,10 +1,7 @@
 //! Reconstructs signed RGB from guided log residuals with caller-selected filtering controls.
 //!
 //! Pixel work uses Float32, including compensated edge statistics where the reference
-//! implementation uses Float64. Four bounded native fixtures match all 9,315 words.
-//! That observation bounds the tested inputs rather than promise bit-exact rendering.
-//! Zero gradient variance uses a finite limiting sigmoid input. Exceptional native
-//! scratch and floating-point behavior is not a portable processing requirement.
+//! implementation uses Float64. Zero gradient variance uses a finite limiting sigmoid input.
 
 use crate::{
     gpu::{

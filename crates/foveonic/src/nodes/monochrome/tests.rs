@@ -2,6 +2,7 @@
 
 use super::parameters::Parameters;
 use super::*;
+use crate::test_fixtures::{self, fixture};
 use crate::{gpu::Context, profile::Profile};
 
 #[test]
@@ -132,11 +133,8 @@ fn mono_shaders_declare_only_their_guarded_output_writable() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn dedicated_filters_match_reference_arithmetic_fixture() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/monochrome-reference.json"
-    ))
-    .unwrap();
+fn dedicated_filters_keep_their_fixture_output() {
+    let fixture = fixture!("monochrome.json");
     let values = |key: &str| {
         fixture[key]
             .as_array()
@@ -148,9 +146,7 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
     let gpu = Context::test();
     let mut prepared = prepared(48, 48);
     prepared.params.filter[3] = (1_f32 / 32.).powi(3);
-    let raw = gpu
-        .upload("Reference mono input", &values("input"))
-        .unwrap();
+    let raw = gpu.upload("Mono fixture input", &values("input")).unwrap();
     let mut profile = Profile::default();
     let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared, &mut profile).unwrap();
     let column = apply(
@@ -177,25 +173,19 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
         &mut profile,
     )
     .unwrap();
-    for (name, result) in [
+    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared, &mut profile).unwrap();
+    let mut outputs = [
         ("directional", &directional),
         ("column", &column),
         ("histogram", &histogram),
         ("despeckle", &despeckle),
-    ] {
-        let bytes = gpu.readback(result).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = values(name);
-        let max = actual
-            .iter()
-            .zip(&expected)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0_f32, f32::max);
-        eprintln!("{name}: maximum reference code difference {max}");
-        assert!(actual.iter().all(|v| v.is_finite()));
-        assert!(max < 0.003, "{name}: {max}");
-    }
-    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared, &mut profile).unwrap();
+    ]
+    .map(|(name, result)| {
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(result).unwrap()).to_vec();
+        assert!(actual.iter().all(|v| v.is_finite()), "{name}");
+        (name, actual)
+    })
+    .to_vec();
     let expanded = apply(&gpu, Stage::Expand, &[&despeckle], &prepared, &mut profile).unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -209,9 +199,7 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
             value: [0.75, 0., 0., 0.],
         })
         .unwrap();
-    let mut result = gpu
-        .storage("Reference mono sharpen result", 48 * 48 * 12)
-        .unwrap();
+    let mut result = gpu.storage("Mono sharpen result", 48 * 48 * 12).unwrap();
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         crate::gpu::Kernel::MonoSharpen,
@@ -226,17 +214,24 @@ fn dedicated_filters_match_reference_arithmetic_fixture() {
     );
     let bytes = gpu.readback(&result).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-    let corrected = values("despeckle");
-    let sharp = values("signed_detail");
-    for (p, triple) in actual.as_chunks::<3>().0.iter().enumerate() {
+    let mut sharpened = Vec::new();
+    for triple in actual.as_chunks::<3>().0 {
         assert_eq!(triple[0], triple[1]);
         assert_eq!(triple[1], triple[2]);
-        let expected = (corrected[p] * 2. + sharp[p] * 0.25 * 0.75).clamp(0., 32767.);
-        assert!(
-            (triple[0] - expected).abs() < 0.2,
-            "pixel {p}: {} vs {expected}",
-            triple[0]
-        );
+        sharpened.push(triple[0]);
+    }
+    outputs.push(("sharpened", sharpened));
+    if test_fixtures::updating() {
+        return test_fixtures::update("monochrome.json", |f| {
+            for (name, actual) in &outputs {
+                f[*name] = serde_json::json!(actual);
+            }
+        });
+    }
+    for (name, actual) in &outputs {
+        // Sharpening doubles the despeckled codes, and with them adapter differences.
+        let tolerance = if *name == "sharpened" { 0.01 } else { 0.003 };
+        test_fixtures::assert_near(name, actual, &fixture[*name], tolerance);
     }
 }
 

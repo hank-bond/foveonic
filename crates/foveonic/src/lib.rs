@@ -54,3 +54,5 @@ mod x3f;
 mod controls_test;
 #[cfg(test)]
 mod gpu_test;
+#[cfg(test)]
+mod test_fixtures;

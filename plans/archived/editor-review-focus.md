@@ -52,7 +52,7 @@ The existing read-only reference diagnostic library was replayed with Sunlight W
 - Bolt: 754.5583 → 124.3752.
 - White-edge region: 382.0426 → 38.1213.
 
-Green/blue samples remain unchanged. The detector emits 2679 records across this photograph. [The retained fixture](../../crates/foveonic/tests/data/repair-reference.json) and its [provenance](../../crates/foveonic/tests/data/README.md) preserve these results. The ignored camera-selection test checks the original samples and missing flags.
+Green/blue samples remain unchanged. The detector emits 2679 records across this photograph. The ignored [camera-selection test](../../crates/foveonic/src/nodes/sensor/repair.rs) checks the original samples and missing flags.
 
 This establishes the missing despeckle stage as the cause of the two reported residuals. The current immutable-neighbor shader's cluster rejection, merged masks, and arithmetic still differ from reference repair and warrant follow-on comparison for other defects. No direct application-output comparison was performed.
 

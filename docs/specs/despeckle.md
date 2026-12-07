@@ -32,8 +32,8 @@ Highlight restoration, fuller camera-record coverage, and distinct packed `BadCl
 
 ## Conformance
 
-Synthetic reference fixtures check every output sample, lookup rounding, peaks/valleys, seven layer masks, adjacent mixed-layer records, margins, headroom, bank capacity/order, and immutable input. Original-image checks verify both reported unlisted red speckles are corrected without changing their green/blue samples, and retained artifacts survive subsequent settings changes.
+[Despeckle tests](../../crates/foveonic/src/nodes/sensor/despeckle_test.rs) check every recorded output sample, recorded lookup rounding, peaks/valleys, seven layer masks, adjacent mixed-layer records, margins, headroom, bank capacity/order, and immutable input. Original-image checks verify both reported unlisted red speckles are corrected without changing their green/blue samples, and retained artifacts survive subsequent settings changes.
 
-Preparation tests check actual calibration factors across original-file WB presets, adjustment typing, and invalid inputs. A nonzero-threshold GPU regression preserves a marginal point incorrectly selected by the old scale while still correcting a stronger defect. Full-sensor reference replay with identical input/factors agrees within 0.001 camera codes on all six originals.
+Preparation tests check actual calibration factors across original-file WB presets, adjustment typing, and invalid inputs. A nonzero-threshold GPU regression preserves a marginal point incorrectly selected by the old scale while still correcting a stronger defect.
 
-All six originals render with both corrections, with reconstruction, and with both disabled. Disabled TIFFs match the previous neutral baseline byte-for-byte. Native captures, performance evidence, and owner acceptance are recorded in the [despeckle plan](../../plans/archived/despeckle.md).
+All six originals render with both corrections, with reconstruction, and with both disabled. Disabled TIFFs match the previous neutral baseline byte-for-byte. Performance evidence and owner acceptance are recorded in the [despeckle plan](../../plans/archived/despeckle.md).

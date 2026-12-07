@@ -1,4 +1,4 @@
-// Ordered masked arithmetic shared by camera-list and synthetic reference replay.
+// Ordered masked arithmetic shared by the camera-list repair kernels.
 // Adapted with permission from Foveonic repair.rs at e47af35.
 const camera_offsets = array<vec2<i32>, 8>(vec2(-1,-1),vec2(0,-1),vec2(1,-1),vec2(-1,0),vec2(1,0),vec2(-1,1),vec2(0,1),vec2(1,1));
 fn camera_color(p:u32)->vec3<f32>{return vec3(pixels[p*3u],pixels[p*3u+1u],pixels[p*3u+2u]);}

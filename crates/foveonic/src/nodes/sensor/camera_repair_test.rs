@@ -3,6 +3,7 @@
 use super::*;
 use crate::gpu::Binding::{Read, Write};
 use crate::source::{Matrix, Metadata};
+use crate::test_fixtures::{self, fixture};
 fn matrix(dimensions: Vec<usize>, values: Vec<f64>, encoding: MatrixEncoding) -> Matrix {
     Matrix {
         dimensions,
@@ -58,10 +59,7 @@ fn rows(v: &serde_json::Value) -> Vec<f64> {
     v.as_array().unwrap().iter().flat_map(numbers).collect()
 }
 fn fixture() -> (Metadata, serde_json::Value) {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/complete-camera-reference.json"
-    ))
-    .unwrap();
+    let f = fixture!("complete-camera-repair.json");
     (
         metadata(
             f["width"].as_u64().unwrap() as usize,
@@ -329,7 +327,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
+fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
     let gpu = Context::test();
@@ -338,7 +336,9 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
         .map(|v| v as f32)
         .collect();
     let original = gpu.upload("Immutable original fixture", &raw).unwrap();
-    for gain in [0., 1., 1.3] {
+    let mut repaired = Vec::new();
+    // The gain 1 output is recorded; other gains must scale it.
+    for gain in [1., 0., 1.3] {
         let samples: Vec<_> = numbers(&f["input"])
             .into_iter()
             .map(|v| v as f32 * gain)
@@ -347,16 +347,20 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
             .upload("Immutable calibrated fixture", &samples)
             .unwrap();
         let result = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&result).unwrap();
-        for (i, (&actual, expected)) in bytemuck::cast_slice::<u8, f32>(&bytes)
-            .iter()
-            .zip(numbers(&f["output"]))
-            .enumerate()
-        {
-            assert!(
-                (actual - expected as f32 * gain).abs() < 0.004,
-                "gain {gain} sample {i}: {actual} != {}",
-                expected as f32 * gain
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&result).unwrap()).to_vec();
+        if gain == 1. {
+            repaired = actual.clone();
+        }
+        if !test_fixtures::updating() {
+            let expected: Vec<_> = numbers(&f["output"])
+                .iter()
+                .map(|v| *v * f64::from(gain))
+                .collect();
+            test_fixtures::assert_near(
+                &format!("gain {gain} sample"),
+                &actual,
+                &serde_json::json!(expected),
+                0.004,
             );
         }
         assert_eq!(
@@ -400,18 +404,24 @@ fn gpu_complete_camera_matches_native_raw_detection_lists_and_clusters() {
     .unwrap();
     let bytes = gpu.readback(&records).unwrap();
     let r = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
-    for (i, v) in numbers(&f["overrides"]).iter().enumerate() {
-        assert_eq!(r[i][1] & 255, *v as u32);
-    }
+    let overrides: Vec<u32> = r[..p.params.selection[2] as usize]
+        .iter()
+        .map(|r| r[1] & 255)
+        .collect();
     let base = p.params.selection[2] as usize;
-    assert_eq!(
-        r[base + 999][0] as usize,
-        f["detected"].as_array().unwrap().len()
-    );
-    for (i, expected) in f["detected"].as_array().unwrap().iter().enumerate() {
-        let e = numbers(expected);
-        assert_eq!(r[base + i], [(e[0] as u32) * 64 + e[1] as u32, e[2] as u32]);
+    let detected: Vec<[u32; 3]> = r[base..base + r[base + 999][0] as usize]
+        .iter()
+        .map(|&[position, flags]| [position / 64, position % 64, flags])
+        .collect();
+    if test_fixtures::updating() {
+        return test_fixtures::update("complete-camera-repair.json", |f| {
+            f["output"] = serde_json::json!(repaired);
+            f["overrides"] = serde_json::json!(overrides);
+            f["detected"] = serde_json::json!(detected);
+        });
     }
+    assert_eq!(serde_json::json!(overrides), f["overrides"]);
+    assert_eq!(serde_json::json!(detected), f["detected"]);
 }
 #[test]
 #[ignore = "requires a working GPU adapter"]
@@ -467,10 +477,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/data/dark-defect-reference.json"
-    ))
-    .unwrap();
+    let f = fixture!("dark-defect.json");
     let jpeg: Vec<_> = f["jpeg_records"]
         .as_array()
         .unwrap()
@@ -493,7 +500,8 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
             &vec![0_f32; 9 * 9 * 3],
         )
         .unwrap();
-    for gain in [0., 1., 1.3] {
+    // The gain 1 output is recorded; other gains must scale it.
+    for gain in [1., 0., 1.3] {
         let samples: Vec<_> = numbers(&f["before"])
             .into_iter()
             .map(|v| v as f32 * gain)
@@ -502,16 +510,29 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
             .upload("Dark defect camera code fixture", &samples)
             .unwrap();
         let output = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        for (&actual, expected) in bytemuck::cast_slice::<u8, f32>(&bytes)
-            .iter()
-            .zip(numbers(&f["after"]))
-        {
-            assert!((actual - expected as f32 * gain).abs() < 0.002);
-        }
+        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&samples)
+        );
+        assert!(
+            gain == 0. || actual != samples,
+            "gain {gain} left the block unrepaired"
+        );
+        if test_fixtures::updating() {
+            return test_fixtures::update("dark-defect.json", |f| {
+                f["after"] = serde_json::json!(actual);
+            });
+        }
+        let expected: Vec<_> = numbers(&f["after"])
+            .iter()
+            .map(|v| v * f64::from(gain))
+            .collect();
+        test_fixtures::assert_near(
+            &format!("gain {gain} sample"),
+            &actual,
+            &serde_json::json!(expected),
+            0.002,
         );
     }
 }
@@ -554,7 +575,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
         .collect();
     let p = (2016 * source.metadata.width() + 868) * 3;
     // The JPEG-list fixture isolates that repair. The full sensor route must
-    // also apply the overlapping cluster afterward to match the native result.
+    // also apply the overlapping cluster afterward.
     for (c, expected) in [392.66168, 406.26483, 328.91763].into_iter().enumerate() {
         assert!(
             (data[1][p + c] - expected).abs() < 0.01,

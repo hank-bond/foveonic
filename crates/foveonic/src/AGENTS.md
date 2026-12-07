@@ -62,5 +62,6 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[shared_settings.rs](./shared_settings.rs)** Defines the application settings the app saves and the macOS Finder extensions read: presets, family defaults and preview choices.
 - **[sidecar.rs](./sidecar.rs)** Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 - **[source.rs](./source.rs)** Owns original sensor storage layouts and typed camera metadata.
+- **[test_fixtures.rs](./test_fixtures.rs)** Loads checked-in fixtures of Foveonic's own stage output and rewrites them on request.
 
 <!-- INDEX:END -->

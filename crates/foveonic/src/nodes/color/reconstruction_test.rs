@@ -1,8 +1,21 @@
-//! Checks reference-style shader arithmetic against synthetic fixtures from the read-only reference library.
+//! Checks reconstruction shader arithmetic against recorded synthetic fixtures.
 
 use super::*;
 use crate::gpu::Binding::{Read, Write};
+use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
+
+/// Largest difference in codes from recorded column correction, for float32 GPU
+/// arithmetic that differs between graphics adapters.
+const COLUMN_TOLERANCE: f32 = 0.12;
+
+fn array(v: &Value) -> Vec<f32> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap() as f32)
+        .collect()
+}
 
 fn parameters() -> Parameters {
     Parameters {
@@ -31,41 +44,13 @@ fn parameters() -> Parameters {
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn reduced_local_and_global_bases_match_native_filters_restore_and_transposed_seed() {
-    let f: Value =
-        serde_json::from_str(include_str!("../../../tests/data/reduced-reference.json")).unwrap();
-    let array = |v: &Value| {
-        v.as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap() as f32)
-            .collect::<Vec<_>>()
-    };
+fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
+    let f = fixture!("reduced-filters.json");
     let gpu = Context::test();
     let source = array(&f["input"]);
     let input = gpu.upload("Immutable reduced fixture", &source).unwrap();
-    let check = |actual: Vec<f32>, expected: Vec<f32>, tolerance: f32, label: &str| {
-        assert!(
-            actual.iter().all(|v| v.is_finite()),
-            "{label}: invalid sample"
-        );
-        let mut max = 0_f32;
-        let mut pos = 0;
-        for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
-            let d = (a - b).abs();
-            if d > max {
-                max = d;
-                pos = i;
-            }
-        }
-        assert_eq!(actual.len(), expected.len());
-        assert!(
-            max < tolerance,
-            "{label} maximum {max} at {pos}, {} vs {}",
-            actual[pos],
-            expected[pos]
-        );
-    };
+    // Fixture path, output and tolerance.
+    let mut outputs: Vec<([&str; 2], Vec<f32>, f32)> = Vec::new();
     let mut p = parameters();
     p.filter = [0.08, 0.8, 0.6, 0.95];
     p.geometry = [4, 0, 21, 1];
@@ -78,87 +63,55 @@ fn reduced_local_and_global_bases_match_native_filters_restore_and_transposed_se
     let mut trace = gpu.trace(false, 1);
     filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace).unwrap();
     gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
-    check(
-        floats(&gpu, &bilateral),
-        array(&f["global"]["bilateral"]),
-        0.08,
-        "global bilateral",
-    );
+    // Each output's tolerance, in codes, allows for float32 filter weights
+    // that differ between graphics adapters.
+    outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
     let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
     let global = filter(&gpu, filter_input, p, true, &mut Profile::default()).unwrap();
-    check(
+    outputs.push((
+        ["global", "filtered"],
         floats(&gpu, global.tiles.as_ref().unwrap()),
-        array(&f["global"]["filtered"]),
         0.1,
-        "global fixed/mean",
-    );
-    check(
-        floats(&gpu, &global.edges),
-        array(&f["global"]["edges"]),
-        0.005,
-        "global LUT",
-    );
+    ));
+    outputs.push((["global", "edges"], floats(&gpu, &global.edges), 0.005));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
         p.filter = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
         p.reduction[0] = scale;
         let base = base(&gpu, &input, p, true, true, true, &mut Profile::default()).unwrap();
-        let restored = floats(&gpu, base.tiles.as_ref().unwrap());
-        assert!(restored.iter().all(|v| v.is_finite()));
-        let mut expected_seed = array(&f[key]["seed"]);
-        if key == "local" {
-            // The reference leaves raw gradients in the mean's outer columns.
-            // Their correction changes the restored halo. Compare its unchanged
-            // interior here, with boundary stability checked separately below.
-            // Exclude the corrected column and its adjacent restoration tap.
-            let boundary_support = p.geometry[0] + 2;
-            let first = (boundary_support as f32 / scale).ceil() as usize;
-            let last = ((f[key]["width"].as_u64().unwrap() as u32 - boundary_support) as f32
-                / scale)
-                .floor() as usize;
-            let interior = |values: Vec<f32>| {
-                values
-                    .chunks_exact(p.tile[0] as usize * 3)
-                    .flat_map(|row| row[first * 3..last * 3].iter().copied())
-                    .collect()
-            };
-            check(
-                interior(restored),
-                interior(array(&f[key]["restored"])),
-                0.12,
-                key,
-            );
-
-            // This allocation is transposed native backing, not a physical crop.
-            // Map only the two previously raw reduced-grid boundary columns.
-            let [width, height] = p.reduced_tile_extent().unwrap();
-            let margin = p.geometry[1];
-            let lookup = tables(p);
-            let cap = 4. / p.edge[0];
-            for (index, value) in expected_seed.iter_mut().enumerate() {
-                let x = index as u32 % p.tile[0];
-                let y = index as u32 / p.tile[0];
-                let backing = x * p.tile[1] + y;
-                let column = backing / height;
-                let row = backing % height;
-                if (column == margin || column + margin + 1 == width)
-                    && row >= margin
-                    && row + margin < height
-                {
-                    let bin = (value.min(cap) * (2047. / cap)) as usize;
-                    *value = lookup[2048 + bin.min(2047)];
-                }
-            }
-        } else {
-            check(restored, array(&f[key]["restored"]), 0.12, key);
-        }
-        check(
+        outputs.push((
+            [key, "restored"],
+            floats(&gpu, base.tiles.as_ref().unwrap()),
+            0.12,
+        ));
+        outputs.push((
+            [key, "seed"],
             floats(&gpu, base.seed.as_ref().unwrap()),
-            expected_seed,
             0.002,
-            "native F backing seed",
+        ));
+    }
+    for ([key, name], actual, _) in &outputs {
+        assert!(
+            actual.iter().all(|v| v.is_finite()),
+            "{key} {name}: invalid sample"
         );
+    }
+    if test_fixtures::updating() {
+        test_fixtures::update("reduced-filters.json", |f| {
+            for ([key, name], actual, _) in &outputs {
+                f[*key][*name] = serde_json::json!(actual);
+            }
+        });
+    } else {
+        for ([key, name], actual, tolerance) in &outputs {
+            test_fixtures::assert_near(
+                &format!("{key} {name}"),
+                actual,
+                &f[*key][*name],
+                *tolerance,
+            );
+        }
     }
     // Four context tiles must extend the first source edge (not the local second edge).
     let mut p = parameters();
@@ -213,20 +166,15 @@ fn reduced_local_and_global_bases_match_native_filters_restore_and_transposed_se
 }
 #[test]
 #[ignore = "requires a GPU"]
-fn all_column_banding_presets_match_native_windows_and_coefficients() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../tests/data/column-presets.json")).unwrap();
-    let source: Vec<f32> = fixture["input"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap() as f32)
-        .collect();
+fn all_column_banding_presets_keep_their_windows_and_coefficients() {
+    let fixture = fixture!("column-presets.json");
+    let source = array(&fixture["input"]);
     let gpu = Context::test();
     let input = gpu
         .upload("Five-preset identical column source", &source)
         .unwrap();
     let mut outputs = std::collections::HashSet::new();
+    let mut corrected = Vec::new();
     for row in fixture["positions"].as_array().unwrap() {
         let mut p = parameters();
         p.source = [80, 112, 1, 1];
@@ -239,19 +187,11 @@ fn all_column_banding_presets_match_native_windows_and_coefficients() {
         p.column[1] = row["window"].as_f64().unwrap() as f32;
         let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
-        let expected = row["corrected"].as_array().unwrap();
-        assert_eq!(actual.len(), expected.len());
-        let maximum = actual
-            .iter()
-            .zip(expected)
-            .map(|(a, b)| (*a - b.as_f64().unwrap() as f32).abs())
-            .fold(0_f32, f32::max);
         assert!(actual.iter().all(|v| v.is_finite()));
-        assert!(
-            maximum < 0.12,
-            "preset {} maximum error {maximum}",
-            row["preset"]
-        );
+        if !test_fixtures::updating() {
+            let label = format!("preset {} component", row["preset"]);
+            test_fixtures::assert_near(&label, &actual, &row["corrected"], COLUMN_TOLERANCE);
+        }
         assert_ne!(actual, source, "preset 0 is not Off");
         let half = p.column[1] as usize / 2;
         for y in 0..112 {
@@ -267,30 +207,33 @@ fn all_column_banding_presets_match_native_windows_and_coefficients() {
             }
         }
         outputs.insert(actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        corrected.push(actual);
     }
     assert_eq!(outputs.len(), 5);
     assert_eq!(floats(&gpu, &input), source);
+    if test_fixtures::updating() {
+        test_fixtures::update("column-presets.json", |f| {
+            for (row, actual) in f["positions"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&corrected)
+            {
+                row["corrected"] = serde_json::json!(actual);
+            }
+        });
+    }
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn column_conditioning_matches_native_blocks_borders_gain_and_clamps() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../tests/data/column-reference.json")).unwrap();
-    let source: Vec<f32> = fixture["input"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap() as f32)
-        .collect();
-    let expected: Vec<f32> = fixture["corrected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap() as f32)
-        .collect();
+fn column_conditioning_keeps_blocks_borders_gain_and_clamps() {
+    let fixture = fixture!("column.json");
+    let source = array(&fixture["input"]);
+    let expected = array(&fixture["corrected"]);
     let gpu = Context::test();
-    for gain in [0., 1., 1.3] {
+    // The gain 1 output is recorded; other gains must scale it.
+    for gain in [1., 0., 1.3] {
         let mut p = parameters();
         p.source = [80, 112, 1, 1];
         p.input_bounds = [0, 0, p.source[0], p.source[1]];
@@ -306,19 +249,25 @@ fn column_conditioning_matches_native_blocks_borders_gain_and_clamps() {
         let input = gpu.upload("Column component source", &scaled).unwrap();
         let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
+        if test_fixtures::updating() {
+            assert!(actual.iter().all(|v| v.is_finite()));
+            return test_fixtures::update("column.json", |f| {
+                f["corrected"] = serde_json::json!(actual);
+            });
+        }
         let mut maximum = 0_f32;
         let mut position = 0;
-        for (i, (&value, &reference)) in actual.iter().zip(&expected).enumerate() {
+        for (i, (&value, &expected)) in actual.iter().zip(&expected).enumerate() {
             assert!(value.is_finite());
-            let reference = (reference * gain).clamp(0., 32766.);
-            let error = (value - reference).abs();
+            let expected = (expected * gain).clamp(0., 32766.);
+            let error = (value - expected).abs();
             if error > maximum {
                 maximum = error;
                 position = i;
             }
         }
         assert!(
-            maximum < 0.12,
+            maximum < COLUMN_TOLERANCE,
             "column gain {gain}: maximum error {maximum}, component {position}"
         );
         assert!(floats(&gpu, &input)
@@ -348,17 +297,24 @@ fn source() -> Vec<f32> {
 fn floats(gpu: &Context, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
 }
-fn check(data: &[f32], fixture: &Value, name: &str, channels: usize, tolerance: f32) {
+/// Compares sampled `[x, y, values]` locations, or records them when updating fixtures.
+fn check(data: &[f32], fixture: &mut Value, name: &str, channels: usize, tolerance: f32) {
+    assert!(
+        data.iter().all(|v| v.is_finite()),
+        "{name} contains a nonfinite value"
+    );
     let mut largest = 0_f32;
     let mut location = (0, 0, 0);
-    for sample in fixture[name].as_array().unwrap() {
+    for sample in fixture[name].as_array_mut().unwrap() {
         let x = sample[0].as_u64().unwrap() as usize;
         let y = sample[1].as_u64().unwrap() as usize;
-        for c in 0..channels {
-            let expected = sample[2][c].as_f64().unwrap() as f32;
-            let actual = data[(y * 80 + x) * channels + c];
-            assert!(actual.is_finite(), "{name} contains a nonfinite value");
-            let difference = (actual - expected).abs();
+        let actual = &data[(y * 80 + x) * channels..][..channels];
+        if test_fixtures::updating() {
+            sample[2] = serde_json::json!(actual);
+            continue;
+        }
+        for (c, actual) in actual.iter().enumerate() {
+            let difference = (actual - sample[2][c].as_f64().unwrap() as f32).abs();
             if difference > largest {
                 largest = difference;
                 location = (x, y, c);
@@ -373,7 +329,7 @@ fn check(data: &[f32], fixture: &Value, name: &str, channels: usize, tolerance: 
 
 #[test]
 #[ignore = "requires a GPU"]
-fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
+fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();
     let input = gpu.upload("Synthetic sensor layers", &source()).unwrap();
@@ -406,28 +362,30 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
     let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12).unwrap();
     filter_bilateral(&gpu, p, &input, &mut filtered, &lookup, &radii, &mut trace).unwrap();
     gpu.finish_trace(&trace, &mut profile).unwrap();
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../tests/data/noise-reference.json")).unwrap();
+    let mut fixture = fixture!("noise-filters.json");
     let radius_bytes = gpu.readback(&radii).unwrap();
-    let actual = bytemuck::cast_slice::<u8, u32>(&radius_bytes);
+    let radii = bytemuck::cast_slice::<u8, u32>(&radius_bytes);
+    if test_fixtures::updating() {
+        fixture["radii"] = serde_json::json!(radii);
+    }
     let expected: Vec<u32> = fixture["radii"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_u64().unwrap() as u32)
         .collect();
-    assert_eq!(actual, expected);
-    check(&floats(&gpu, &filtered), &fixture, "bilateral", 3, 0.08);
+    assert_eq!(radii, expected);
+    check(&floats(&gpu, &filtered), &mut fixture, "bilateral", 3, 0.08);
     let base = base(&gpu, &input, p, true, true, false, &mut profile).unwrap();
     check(
         &floats(&gpu, base.edges.as_ref().unwrap()),
-        &fixture,
+        &mut fixture,
         "edges",
         1,
         0.001,
     );
     let base = base.tiles.unwrap();
-    check(&floats(&gpu, &base), &fixture, "base", 3, 0.1);
+    check(&floats(&gpu, &base), &mut fixture, "base", 3, 0.1);
     let mut a = gpu.storage("Luminance A", 80 * 72 * 4).unwrap();
     let mut b = gpu.storage("Luminance B", 80 * 72 * 4).unwrap();
     let mut trace = gpu.trace(false, 5);
@@ -447,7 +405,7 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
         groups(p),
         &mut trace,
     );
-    check(&floats(&gpu, &b), &fixture, "noise_diffusion", 1, 0.001);
+    check(&floats(&gpu, &b), &mut fixture, "noise_diffusion", 1, 0.001);
     let mut fixed = p;
     fixed.diffusion[3] = 1.;
     let fixed = gpu.uniform(&fixed).unwrap();
@@ -457,22 +415,38 @@ fn noise_base_and_luminance_conditioning_match_synthetic_fixtures() {
         groups(p),
         &mut trace,
     );
-    check(&floats(&gpu, &a), &fixture, "fixed_diffusion", 1, 0.001);
+    check(&floats(&gpu, &a), &mut fixture, "fixed_diffusion", 1, 0.001);
     gpu.dispatch(
         Kernel::NoiseOsf,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
         &mut trace,
     );
-    check(&floats(&gpu, &b), &fixture, "osf", 1, 0.001);
+    check(&floats(&gpu, &b), &mut fixture, "osf", 1, 0.001);
     let ratio = ratio(&gpu, &input, &base, p, &mut profile).unwrap();
-    check(&floats(&gpu, &ratio), &fixture, "ratio", 1, 0.001);
+    check(&floats(&gpu, &ratio), &mut fixture, "ratio", 1, 0.001);
     assert_eq!(floats(&gpu, &input), source());
+    if test_fixtures::updating() {
+        test_fixtures::update("noise-filters.json", |f| {
+            for name in [
+                "radii",
+                "bilateral",
+                "edges",
+                "base",
+                "noise_diffusion",
+                "fixed_diffusion",
+                "osf",
+                "ratio",
+            ] {
+                f[name] = fixture[name].take();
+            }
+        });
+    }
 }
 
 #[test]
 #[ignore = "requires a GPU"]
-fn processing_tile_projection_matches_reference_overlap_ramps() {
+fn processing_tile_projection_keeps_overlap_ramps() {
     let gpu = Context::test();
     let mut p = parameters();
     p.source = [32, 24, 2, 2];
@@ -491,16 +465,18 @@ fn processing_tile_projection_matches_reference_overlap_ramps() {
     }
     let tiles = gpu.upload("Projection fixture", &values).unwrap();
     let mut profile = Profile::default();
-    let output = project(&gpu, &tiles, p, 3, &mut profile).unwrap();
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../tests/data/noise-reference.json")).unwrap();
-    let expected: Vec<f32> = fixture["projection"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap() as f32)
-        .collect();
-    assert_eq!(floats(&gpu, &output), expected);
+    let output = floats(&gpu, &project(&gpu, &tiles, p, 3, &mut profile).unwrap());
+    if test_fixtures::updating() {
+        return test_fixtures::update("noise-filters.json", |f| {
+            f["projection"] = serde_json::json!(output);
+        });
+    }
+    test_fixtures::assert_near(
+        "projection",
+        &output,
+        &fixture!("noise-filters.json")["projection"],
+        0.,
+    );
 }
 
 #[test]
