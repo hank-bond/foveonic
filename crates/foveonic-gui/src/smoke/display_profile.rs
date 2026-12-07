@@ -52,7 +52,9 @@ const DESKTOP_UNCHANGED_CHROMA_RATIO: f64 = 0.03;
 /// lasts as long as the change, so the next run finds what a killed run left
 /// although test runners give each run its own home and temporary folder: a
 /// WCS association stays with the Windows user, and an X11 root property with
-/// the session. macOS changes nothing on the host.
+/// the session. macOS changes nothing on the host. Without
+/// `XDG_RUNTIME_DIR` the record falls back to the run's temporary folder,
+/// and a killed run's X11 change is not put back.
 pub(super) fn record_file(name: &str) -> PathBuf {
     #[cfg(windows)]
     let folder = eframe::storage_dir(crate::preferences::APP_ID);
@@ -141,7 +143,7 @@ const RECOVERED_MODES: &str = "test monitor modes";
 struct Expectation {
     /// The app converts to the test profile.
     app_converts: bool,
-    /// Whether Windows converts, where the step switched a mode.
+    /// Whether Windows converts, where the step expects it to or not.
     system_converts: Option<bool>,
     screenshot: Shift,
     /// What the test monitor shows, where there is one.

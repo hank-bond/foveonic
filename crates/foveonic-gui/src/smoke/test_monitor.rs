@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// switches the monitor's modes. Elsewhere the host places the window.
 const MONITOR_VARIABLE: &str = "FOVEONIC_GUI_SMOKE_MONITOR";
 
-pub(super) fn named() -> Option<String> {
+fn named() -> Option<String> {
     std::env::var(MONITOR_VARIABLE).ok()
 }
 
@@ -90,7 +90,10 @@ pub(super) fn recover() -> Result<bool, String> {
     let Ok(name) = std::fs::read_to_string(record_path()) else {
         return Ok(false);
     };
-    host::Monitor::find(&name)?.switch_off()?;
+    // A monitor that is gone, such as a removed virtual one, has no modes on.
+    if let Ok(monitor) = host::Monitor::find(&name) {
+        monitor.switch_off()?;
+    }
     let _ = std::fs::remove_file(record_path());
     Ok(true)
 }
@@ -250,7 +253,9 @@ mod host {
                 let mut client = RECT::default();
                 GetClientRect(window, &mut client).map_err(error)?;
                 let mut corner = POINT::default();
-                let _ = ClientToScreen(window, &mut corner);
+                if !ClientToScreen(window, &mut corner).as_bool() {
+                    return Err("ClientToScreen failed".into());
+                }
                 let output = description.DesktopCoordinates;
                 let (left, top) = (corner.x - output.left, corner.y - output.top);
                 if left < 0
