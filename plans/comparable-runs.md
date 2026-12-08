@@ -74,6 +74,7 @@ The 0.9.0 tables were produced by hand-run scripts on the test hosts. Make each 
 - [ ] **Windows hosts.** Script the packaged check for the RTX 3090 and the Intel UHD 630 hosts; it was driven through hand-made scheduled tasks. The integrated host has no Python, so the check there ran the app directly. Measure latency and memory on Windows once the runner no longer needs POSIX process monitoring.
 - [ ] **Stage names from the render tool.** The app reports the last GPU stages when a device is lost; the headless tool does not.
 - [ ] **Render report with the release.** Record the previous tag and the candidate with the current cases and upload the comparison, as [designed](#render-runs). 0.9.0 shipped without it.
+- [ ] **Exact peak memory (after 0.11.0, owner 2026-12-08).** Report the kernel's lifetime-maximum physical footprint (`proc_pid_rusage` V4 `ri_lifetime_max_phys_footprint`) instead of the largest 100 ms sample. On workflows under 1.5 s the sampler takes 3–10 readings and missed the true peak by a median of 51–106 MiB, so the 0.11.0 release flags of +66..96 MiB were noise. The exact peak, over 72 interleaved trials per build, showed 0.11.0 about 6 MiB below 0.10.0.
 
 ## Open
 
