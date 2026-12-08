@@ -48,7 +48,8 @@ use objc2::{
 use objc2_foundation::{ns_string, NSString};
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
+    MTLComputeCommandEncoder,
     MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode, MTLDepthClipMode,
     MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType, MTLLanguageVersion, MTLLibrary,
     MTLPrimitiveType, MTLReadWriteTextureTier, MTLRenderCommandEncoder, MTLRenderPipelineState,
@@ -525,6 +526,8 @@ impl Queue {
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceCell::new(),
+                failed_command_buffers: Default::default(),
+                failing_submission: Default::default(),
             }),
             timestamp_period,
             icb: None,
@@ -533,6 +536,24 @@ impl Queue {
 
     pub fn as_raw(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
         &self.shared.raw
+    }
+
+    /// Foveonic: counts submitted command buffers that finished with
+    /// `MTLCommandBufferStatus::Error`, such as those macOS aborts under GPU
+    /// contention. The fence still advances past them, so their work counts
+    /// as complete although it did not run. A submission's failures are
+    /// counted before its fence value advances.
+    pub fn failed_command_buffers(&self) -> Arc<atomic::AtomicU64> {
+        Arc::clone(&self.shared.failed_command_buffers)
+    }
+
+    /// Foveonic: for the application's tests, count the `ahead`-th next
+    /// submission as failed, through the same completion handler as a real
+    /// failure. One counts the next submission.
+    pub fn fail_submission(&self, ahead: u64) {
+        self.shared
+            .failing_submission
+            .store(ahead, atomic::Ordering::Release);
     }
 
     /// Enable strict GPU-side ordering for [`Self::add_wait_event`].
@@ -671,7 +692,51 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceCell<Relay>,
+    // Foveonic: command buffers that finished with `MTLCommandBufferStatus::Error`.
+    failed_command_buffers: Arc<atomic::AtomicU64>,
+    // Foveonic: submissions until one tests make fail; zero for none.
+    failing_submission: atomic::AtomicU64,
 }
+
+/// Foveonic: one submission's command buffers. The fence advances once all
+/// of them have finished, after those that failed are counted, so whoever
+/// sees the fence value also sees the count. Metal can run command buffers
+/// of one queue concurrently, so the last one to finish need not be the
+/// last committed.
+struct SubmissionCompletion {
+    command_buffers: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    unfinished: atomic::AtomicUsize,
+    shared: Arc<QueueShared>,
+    fails: bool,
+    fence_sync: Arc<(wgpu_sync::CondvarMutex<crate::FenceValue>, Condvar)>,
+    signal_value: crate::FenceValue,
+}
+
+impl SubmissionCompletion {
+    fn finished(&self) {
+        if self.unfinished.fetch_sub(1, atomic::Ordering::AcqRel) != 1 {
+            return;
+        }
+        let failed = self
+            .command_buffers
+            .iter()
+            .filter(|cmd_buf| cmd_buf.status() == MTLCommandBufferStatus::Error)
+            .count() as u64
+            + u64::from(self.fails);
+        if failed > 0 {
+            self.shared
+                .failed_command_buffers
+                .fetch_add(failed, atomic::Ordering::AcqRel);
+        }
+        let mut value = self.fence_sync.0.lock();
+        *value = (*value).max(self.signal_value);
+        drop(value);
+        self.fence_sync.1.notify_all();
+    }
+}
+
+unsafe impl Send for SubmissionCompletion {}
+unsafe impl Sync for SubmissionCompletion {}
 
 #[derive(Debug)]
 pub struct Device {
@@ -786,14 +851,6 @@ impl crate::Queue for Queue {
             }
 
             let extra_command_buffer = {
-                let fence_sync = Arc::clone(&signal_fence.sync);
-                let block = block2::RcBlock::new(move |_cmd_buf| {
-                    let mut value = fence_sync.0.lock();
-                    *value = (*value).max(signal_value);
-                    drop(value);
-                    fence_sync.1.notify_all();
-                });
-
                 let raw = match command_buffers.last() {
                     Some(&cmd_buf) => cmd_buf.raw.clone(),
                     None => {
@@ -806,7 +863,33 @@ impl crate::Queue for Queue {
                     }
                 };
                 raw.setLabel(Some(ns_string!("(wgpu internal) Signal")));
-                unsafe { raw.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+                // Foveonic: every command buffer of the submission reports to
+                // one completion, which counts failures and then advances
+                // the fence.
+                let mut submitted: Vec<_> = command_buffers
+                    .iter()
+                    .map(|cmd_buf| cmd_buf.raw.clone())
+                    .collect();
+                if submitted.is_empty() {
+                    submitted.push(raw.clone());
+                }
+                let completion = Arc::new(SubmissionCompletion {
+                    unfinished: atomic::AtomicUsize::new(submitted.len()),
+                    command_buffers: submitted.clone(),
+                    shared: Arc::clone(&self.shared),
+                    fails: self.shared.failing_submission.fetch_update(
+                        atomic::Ordering::AcqRel,
+                        atomic::Ordering::Acquire,
+                        |left| left.checked_sub(1),
+                    ) == Ok(1),
+                    fence_sync: Arc::clone(&signal_fence.sync),
+                    signal_value,
+                });
+                for cmd_buf in &submitted {
+                    let completion = Arc::clone(&completion);
+                    let block = block2::RcBlock::new(move |_cmd_buf| completion.finished());
+                    unsafe { cmd_buf.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+                }
 
                 if let Some(shared_event) = &signal_fence.shared_event {
                     raw.encodeSignalEvent_value(shared_event.as_ref(), signal_value);

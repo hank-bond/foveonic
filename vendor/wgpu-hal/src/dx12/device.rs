@@ -2465,7 +2465,12 @@ impl crate::Device for super::Device {
         &self,
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
-        Ok(unsafe { fence.raw.GetCompletedValue() })
+        // Foveonic: a removed device reports every fence value as reached
+        // (UINT64_MAX), which would retire submissions that never ran.
+        match unsafe { fence.raw.GetCompletedValue() } {
+            u64::MAX => Err(crate::DeviceError::Lost),
+            value => Ok(value),
+        }
     }
     unsafe fn wait(
         &self,

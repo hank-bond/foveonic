@@ -216,6 +216,8 @@ impl crate::Adapter for super::Adapter {
                         pending_waits: Mutex::new(Vec::new()),
                         pending_signals: Mutex::new(Vec::new()),
                         relay: OnceCell::new(),
+                        failed_command_buffers: Default::default(),
+                        failing_submission: Default::default(),
                     }),
                     timestamp_period,
                     icb,
