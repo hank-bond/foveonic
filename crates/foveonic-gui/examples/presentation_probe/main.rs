@@ -70,7 +70,7 @@ impl Probe {
             _ => false,
         };
         // An sRGB attachment encodes in hardware.
-        let encoded = !rs.target_format.is_srgb() && !linear_space;
+        let encoded = !rs.target_format.has_srgb_suffix() && !linear_space;
         let shader = rs
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -791,7 +791,7 @@ fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner(
     // wgpu's own count of live buffers checks the books independently.
     let live = || {
         engine.wait_for_submitted_work().unwrap();
-        let buffers = engine.gpu.live_buffers() as isize;
+        let buffers = engine.gpu.live_buffers();
         (buffers, engine.gpu.memory_totals().charges as isize)
     };
     let before = live();

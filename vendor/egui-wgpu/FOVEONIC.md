@@ -9,7 +9,7 @@ Imported from the published egui-wgpu 0.37.0 crate by the egui authors. Upstream
 
 Local changes add an optional preferred framebuffer format, use it only if supported by the native surface, and preserve upstream UI blending. The client owns platform color-space tagging and matching shader transfer. The default framebuffer choice remains upstream behavior. This supports macOS display color management without changes to photographic arithmetic.
 
-The published manifest's license include paths are adjusted to the licenses retained in this vendored directory.
+The published manifest's license include paths are adjusted to the licenses retained in this vendored directory. The manifest names wgpu 31 rather than 30, and texture descriptors and the framebuffer check follow wgpu 31's API without changing behavior.
 
 Screenshot readback handles RGBA16Float's eight-byte pixels and converts encoded float components into bounded sRGB8 screenshots. Wide values remain available on screen but are clipped in these standard sRGB screenshots. The conversion uses the `half` dependency the manifest adds and runs only for requested captures. Ordinary eight-bit capture remains unchanged.
 

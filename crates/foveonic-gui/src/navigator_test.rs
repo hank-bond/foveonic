@@ -27,6 +27,7 @@ pub(crate) fn state_for(format: wgpu::TextureFormat) -> egui_wgpu::RenderState {
         memory_hints: Default::default(),
         trace: wgpu::Trace::Off,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        default_queue: wgpu::QueueDescriptor::default(),
     }))
     .unwrap();
     let renderer = egui_wgpu::Renderer::new(
@@ -71,6 +72,7 @@ pub(crate) fn texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 /// The thread's renderer handle can be the last one. Released after `main`

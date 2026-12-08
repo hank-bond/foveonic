@@ -59,6 +59,7 @@ fn target(device: &wgpu::Device) -> wgpu::Texture {
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> [f32; 4] {
@@ -122,6 +123,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         source.as_image_copy(),

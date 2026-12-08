@@ -435,7 +435,7 @@ impl App {
             support_context_due: None,
             support_log_open: false,
             activity: Default::default(),
-            srgb_target: rs.target_format.is_srgb(),
+            srgb_target: rs.target_format.has_srgb_suffix(),
             display_status: display,
             render_state: rs.clone(),
             smoke,

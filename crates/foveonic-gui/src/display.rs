@@ -156,7 +156,7 @@ impl Target {
     pub fn for_format(format: wgpu::TextureFormat) -> Self {
         if format == wgpu::TextureFormat::Rgba16Float {
             Self::ExtendedSrgbEncoded
-        } else if format.is_srgb() {
+        } else if format.has_srgb_suffix() {
             Self::SrgbLinear
         } else {
             Self::SrgbEncoded

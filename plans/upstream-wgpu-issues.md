@@ -1,12 +1,14 @@
 ---
-summary: "Two wgpu 30 defects for the owner to file upstream: dropped work-done callbacks during surface configuration, and Metal command-buffer aborts counted as completed."
+summary: "Two wgpu defects for the owner to file upstream: dropped work-done callbacks during surface configuration, which wgpu 31 appears to fix, and Metal command-buffer aborts counted as completed."
 ---
 
 # Upstream wgpu issues
 
 The owner files these on gfx-rs/wgpu. Neither is filed yet. The app works around both: the [render scheduling](../docs/specs/render-scheduling.md) specification states the configure drain and the failed-work rule, and the vendored wgpu-hal patch (`vendor/wgpu-hal/FOVEONIC.md`) reports failed command buffers. When upstream fixes land, drop the matching workaround.
 
-- [ ] File the configure-surface issue.
+wgpu 31 reworked surface configuration. `Surface::configure` now waits through the same path as unconfiguring, fires the work-done callbacks it collected, has no `GpuWaitTimeout` path and holds the device's queue-operation lock while it configures ([#10675](https://github.com/gfx-rs/wgpu/pull/10675), [#10686](https://github.com/gfx-rs/wgpu/pull/10686)). That reads as a fix for the first issue, but it has only been read in source, not tested without the app's configure drain. The Metal abort issue still applies to wgpu-hal 31.0.1.
+
+- [ ] Confirm on wgpu 31 that the race no longer drops callbacks without the configure drain, then drop the configure-surface issue.
 - [ ] File the Metal abort issue.
 - [ ] Link both from here and from the vendored patch notes.
 
@@ -60,8 +62,8 @@ and also `kIOGPUCommandBufferCallbackErrorHang` and `kIOGPUCommandBufferCallback
 
 wgpu-hal's Metal backend treats such a command buffer as completed:
 
-- `Fence::get_latest` (wgpu-hal 30.0.2, `src/metal/mod.rs`) matches `MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error` as reached.
-- On trunk, the completed handler added in `Queue::submit` ignores its command-buffer argument and advances the fence value unconditionally.
+- The completed handler added in `Queue::submit` (wgpu-hal 31.0.1, `src/metal/mod.rs`) ignores its command-buffer argument and advances the fence value unconditionally.
+- In wgpu-hal 30.0.2, `Fence::get_latest` also matched `MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error` as reached. wgpu-hal 31 reads only the fence value there.
 
 So `Device::poll`, `Queue::on_submitted_work_done` callbacks and `Buffer::map_async` all report success. The application reads whatever the destination storage held before (stale or uninitialized contents) and has no way to know. Nothing reaches the device-lost callback or an error scope.
 
@@ -81,7 +83,7 @@ An execution error is reported. WebGPU has no per-submission error, so the close
 
 ### Workaround we use
 
-A patched wgpu-hal 30.0.2:
+A patched wgpu-hal, first 30.0.2 and now 31.0.1:
 
 - Metal: every command buffer of a submission gets a completion handler that counts `MTLCommandBufferStatus::Error`. For the last buffer this runs in the fence's own handler, before the fence value advances, so a work-done callback always sees its submission's failure. `metal::Queue::failed_command_buffers()` exposes the count. The fence still advances, so nothing waits forever.
 - DX12: `get_fence_value` returns `DeviceError::Lost` for `UINT64_MAX`.
@@ -92,4 +94,4 @@ Not deterministic: it needs the system to abort a command buffer. A long-running
 
 ### Versions
 
-wgpu 30.0.2, wgpu-hal 30.0.2 (the trunk code reviewed on 2026-12-03 has the same behavior), macOS on Apple M1 Pro.
+First seen on wgpu 30.0.2 and wgpu-hal 30.0.2. wgpu-hal 31.0.1 has the same behavior, read in source on 2026-12-07. macOS on Apple M1 Pro.

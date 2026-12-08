@@ -17,8 +17,8 @@ version = "0.37.0"
 authors = ["Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"]
 build = false
 include = [
-    "../../LICENSE-APACHE",
-    "../../LICENSE-MIT",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
     "**/*.rs",
     "Cargo.toml",
     "data/icon.png",
@@ -374,7 +374,7 @@ features = [
 ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies.wgpu]
-version = "30.0"
+version = "31.0"
 features = ["std"]
 optional = true
 default-features = false

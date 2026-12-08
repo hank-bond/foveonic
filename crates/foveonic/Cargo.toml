@@ -9,7 +9,7 @@ publish = false
 arrayvec = { version = "0.7", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-wgpu = "30"
+wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 crc32fast = "1"
 tiff = "0.10"
@@ -36,9 +36,9 @@ pollster = "0.4"
 wasm-bindgen = "0.2"
 time = { version = "0.3", features = ["wasm-bindgen"] }
 # Marking browser GPU handles Send and Sync is sound only without worker threads.
-wgpu = { version = "30", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }
+wgpu = { version = "31", features = ["naga-ir", "fragile-send-sync-non-atomic-wasm"] }
 # Color Field kernels reflect their resource use from WGSL at run time.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 [features]
 # Counts live engine devices so dependent crates' tests can check that a
@@ -56,6 +56,9 @@ ash = { version = "0.38", default-features = false, features = ["std"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 
+[dev-dependencies]
+# wgpu's own buffer count, which tests compare with the engine's charges.
+wgpu = { version = "31", features = ["counters"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The process footprint, which counts Metal memory, for the memory accounting check.
