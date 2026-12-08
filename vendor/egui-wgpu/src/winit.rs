@@ -743,6 +743,7 @@ impl Painter {
                             size,
                             format,
                             render_state.surface_color_space,
+                            self.config.final_pass.as_ref().map(|pass| pass.pass_through_gamma),
                         )
                     });
                 capture_state.update(&render_state.device, size);

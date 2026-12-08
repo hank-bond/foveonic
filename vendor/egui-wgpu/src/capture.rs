@@ -17,9 +17,8 @@ use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 /// be captured.
 pub struct CaptureState {
     padding: BufferPadding,
-    /// Float captures of an scRGB surface hold linear values, others encoded ones. The
-    /// client describes a pass-through surface, and Foveonic describes it as scRGB.
-    linear: bool,
+    /// How float captures hold their values.
+    values: FloatValues,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -28,15 +27,17 @@ pub struct CaptureState {
 impl CaptureState {
     /// `size` and `format` are those of the surface we would otherwise render to.
     pub fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> Self {
-        Self::for_color_space(device, size, format, wgpu::SurfaceColorSpace::Auto)
+        Self::for_color_space(device, size, format, wgpu::SurfaceColorSpace::Auto, None)
     }
 
-    /// Like [`Self::new`], for a surface configured with `color_space`.
+    /// Like [`Self::new`], for a surface configured with `color_space`. A final pass
+    /// writes a pass-through surface's linear values decoded with `pass_through_gamma`.
     pub fn for_color_space(
         device: &wgpu::Device,
         size: wgpu::Extent3d,
         format: wgpu::TextureFormat,
         color_space: wgpu::SurfaceColorSpace,
+        pass_through_gamma: Option<f32>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("texture_copy.wgsl"));
 
@@ -72,10 +73,11 @@ impl CaptureState {
 
         Self {
             padding,
-            linear: matches!(
-                color_space,
-                wgpu::SurfaceColorSpace::ExtendedSrgbLinear | wgpu::SurfaceColorSpace::PassThrough
-            ),
+            values: match (color_space, pass_through_gamma) {
+                (wgpu::SurfaceColorSpace::ExtendedSrgbLinear, _) => FloatValues::ScRgb,
+                (wgpu::SurfaceColorSpace::PassThrough, Some(gamma)) => FloatValues::Power(gamma),
+                _ => FloatValues::Encoded,
+            },
             texture,
             pipeline,
             bind_group,
@@ -216,7 +218,7 @@ impl CaptureState {
         let format = self.texture.format();
         let tex_extent = self.texture.size();
         let padding = self.padding;
-        let linear = self.linear;
+        let values = self.values;
         let to_rgba = match format {
             wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2, 3],
             wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0, 3],
@@ -254,10 +256,14 @@ impl CaptureState {
                             let offset = channel * std::mem::size_of::<u16>();
                             let value = half::f16::from_le_bytes([pixel[offset], pixel[offset + 1]])
                                 .to_f32();
-                            let value = if linear && channel < 3 {
-                                srgb_encode(value.clamp(0.0, 1.0))
-                            } else {
-                                value
+                            let value = match values {
+                                FloatValues::ScRgb if channel < 3 => {
+                                    srgb_encode(value.clamp(0.0, 1.0))
+                                }
+                                FloatValues::Power(gamma) if channel < 3 => {
+                                    value.clamp(0.0, 1.0).powf(1.0 / gamma)
+                                }
+                                _ => value,
                             };
                             (value.clamp(0.0, 1.0) * 255.0).round() as u8
                         });
@@ -285,6 +291,17 @@ impl CaptureState {
             }
         });
     }
+}
+
+/// What a float capture's color values are.
+#[derive(Clone, Copy)]
+enum FloatValues {
+    /// Extended sRGB, encoded.
+    Encoded,
+    /// Linear, decoded with the sRGB curve (scRGB).
+    ScRgb,
+    /// Linear, decoded with this pure power.
+    Power(f32),
 }
 
 fn srgb_encode(linear: f32) -> f32 {

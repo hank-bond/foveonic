@@ -1017,7 +1017,7 @@
         "batch::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",
         "display::final_pass::tests::a_profile_converts_red_to_device_values_and_keeps_neutrals",
-        "display::final_pass::tests::a_wayland_pass_through_window_takes_scrgb_with_white_at_one",
+        "display::final_pass::tests::a_wayland_pass_through_window_decodes_as_the_desktop_with_white_at_one",
         "display::final_pass::tests::scrgb_keeps_extended_colors_in_linear_light_at_the_sdr_white",
         "display::final_pass::tests::surfaces_without_a_profile_show_the_composition",
         "display::tests::floating_egui_keeps_white_transparency_white",

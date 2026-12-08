@@ -8,6 +8,11 @@ use std::{collections::HashMap, sync::Arc};
 /// macOS, so UI blending and photographic encoding stay the same.
 pub const COMPOSITION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The pure power KWin and Mutter decode 8-bit sRGB windows with. The
+/// pass-through Wayland window decodes with it too, so it shows as the
+/// desktop's other windows do: on each platform the app matches how the system
+/// decodes other sRGB windows (owner, 2026-12-08).
+const PASS_THROUGH_GAMMA: f32 = 2.2;
 
 /// Shared between the painter, which draws with it, and the display host,
 /// which chooses the destination profile.
@@ -36,8 +41,8 @@ struct Gpu {
     shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     /// By output format, conversion, linear output and the bits of the output's
-    /// white.
-    pipelines: HashMap<(wgpu::TextureFormat, bool, bool, u32), wgpu::RenderPipeline>,
+    /// white and gamma.
+    pipelines: HashMap<(wgpu::TextureFormat, bool, bool, u32, u32), wgpu::RenderPipeline>,
     /// The LUT on the GPU and the profile it was built from.
     lut: Option<(Arc<Profile>, wgpu::TextureView)>,
     /// Bound in place of a LUT when nothing converts.
@@ -60,6 +65,7 @@ impl FinalPass {
         egui_wgpu::FinalPass {
             composition_format: COMPOSITION_FORMAT,
             draw: Arc::new(move |frame| pass.draw(frame)),
+            pass_through_gamma: PASS_THROUGH_GAMMA,
         }
     }
 
@@ -137,6 +143,11 @@ impl Presentation {
         )
     }
 
+    /// The pure power linear output decodes with, `None` for the sRGB curve.
+    fn output_gamma(&self) -> Option<f32> {
+        (self.color_space == wgpu::SurfaceColorSpace::PassThrough).then_some(PASS_THROUGH_GAMMA)
+    }
+
     /// The output value of SDR white. Only scRGB places white by value.
     fn output_white(&self, sdr_white: f32) -> f32 {
         if self.scrgb() {
@@ -194,12 +205,20 @@ impl Gpu {
     ) -> &wgpu::RenderPipeline {
         let linear = output.linear_output();
         let white = output.output_white(sdr_white);
-        let key = (output.format, convert, linear, white.to_bits());
+        let gamma = output.output_gamma().unwrap_or(0.);
+        let key = (
+            output.format,
+            convert,
+            linear,
+            white.to_bits(),
+            gamma.to_bits(),
+        );
         self.pipelines.entry(key).or_insert_with(|| {
             let constants = [
                 ("convert", f64::from(u8::from(convert))),
                 ("linear_output", f64::from(u8::from(linear))),
                 ("white", f64::from(white)),
+                ("output_gamma", f64::from(gamma)),
             ];
             let compilation_options = wgpu::PipelineCompilationOptions {
                 constants: &constants,
@@ -503,16 +522,26 @@ mod tests {
         }
     }
 
-    /// The app describes a Wayland window as linear extended sRGB with white at
-    /// 1, so the pass writes it as scRGB at Wayland's white.
+    /// The pass-through Wayland window decodes with a pure 2.2 power, as KWin
+    /// and Mutter decode 8-bit sRGB windows, and keeps white at 1 and colors
+    /// outside sRGB.
     #[test]
     #[ignore = "requires a GPU"]
-    fn a_wayland_pass_through_window_takes_scrgb_with_white_at_one() {
-        let float = wgpu::TextureFormat::Rgba16Float;
-        let wayland = present(float, wgpu::SurfaceColorSpace::PassThrough, None, 1.);
-        let scrgb = present(float, wgpu::SurfaceColorSpace::ExtendedSrgbLinear, None, 1.);
-        assert_eq!(wayland, scrgb);
-        assert_eq!(wayland[2][..3], [1.; 3], "white");
+    fn a_wayland_pass_through_window_decodes_as_the_desktop_with_white_at_one() {
+        let shown = present(
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::SurfaceColorSpace::PassThrough,
+            None,
+            1.,
+        );
+        for (texel, expected) in shown.iter().zip(COMPOSITION) {
+            for channel in 0..3 {
+                let value = expected[channel];
+                let light = value.signum() * value.abs().powf(PASS_THROUGH_GAMMA);
+                assert_near(texel[channel], light, HALF_TOLERANCE, "pass-through");
+            }
+        }
+        assert_eq!(shown[2][..3], [1.; 3], "white");
     }
 
     #[test]

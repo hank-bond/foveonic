@@ -6,6 +6,9 @@ override convert: bool;
 override linear_output: bool;
 // The linear output value of SDR white, above 1 for scRGB under Windows HDR.
 override white: f32 = 1.0;
+// Above 0, linear output decodes with this pure power, as the system decodes
+// its other sRGB windows. Otherwise it decodes with the sRGB curve.
+override output_gamma: f32 = 0.0;
 
 @group(0) @binding(0) var composition: texture_2d<f32>;
 @group(0) @binding(1) var lut: texture_3d<f32>;
@@ -26,6 +29,13 @@ fn decode(encoded: vec3<f32>) -> vec3<f32> {
         magnitude <= vec3<f32>(0.04045),
     );
     return sign(encoded) * curve;
+}
+
+fn decode_for_output(encoded: vec3<f32>) -> vec3<f32> {
+    if output_gamma > 0.0 {
+        return sign(encoded) * pow(abs(encoded), vec3<f32>(output_gamma));
+    }
+    return decode(encoded);
 }
 
 fn encode(light: vec3<f32>) -> vec3<f32> {
@@ -56,7 +66,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         encoded = textureSampleLevel(lut, lut_sampler, (coordinate * (size - 1.0) + 0.5) / size, 0.0).rgb;
     }
     if linear_output {
-        return vec4<f32>(decode(encoded) * white, color.a);
+        return vec4<f32>(decode_for_output(encoded) * white, color.a);
     }
     return vec4<f32>(encoded, color.a);
 }
