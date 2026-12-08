@@ -129,28 +129,35 @@ impl FinalPass {
 }
 
 impl Presentation {
-    /// scRGB surfaces and sRGB formats take linear values.
+    /// Linear float surfaces and sRGB formats take linear values.
     fn linear_output(&self) -> bool {
-        self.scrgb() || self.format.has_srgb_suffix()
+        self.linear_float() || self.format.has_srgb_suffix()
     }
 
-    /// The surface holds scRGB: it is tagged so, or it is pass-through, which
-    /// the app describes as scRGB with white at 1.
-    fn scrgb(&self) -> bool {
+    /// The surface takes linear float values whose white sits by value: it is
+    /// tagged scRGB, or it is pass-through, which the app describes as linear
+    /// extended sRGB with white at 1.
+    fn linear_float(&self) -> bool {
         matches!(
             self.color_space,
             wgpu::SurfaceColorSpace::ExtendedSrgbLinear | wgpu::SurfaceColorSpace::PassThrough
         )
     }
 
-    /// The pure power linear output decodes with, `None` for the sRGB curve.
-    fn output_gamma(&self) -> Option<f32> {
-        (self.color_space == wgpu::SurfaceColorSpace::PassThrough).then_some(PASS_THROUGH_GAMMA)
+    /// The pure power linear output decodes with, 0 for the sRGB curve, as the
+    /// shader takes it.
+    fn output_gamma(&self) -> f32 {
+        if self.color_space == wgpu::SurfaceColorSpace::PassThrough {
+            PASS_THROUGH_GAMMA
+        } else {
+            0.
+        }
     }
 
-    /// The output value of SDR white. Only scRGB places white by value.
+    /// The output value of SDR white. Only linear float surfaces place white by
+    /// value.
     fn output_white(&self, sdr_white: f32) -> f32 {
-        if self.scrgb() {
+        if self.linear_float() {
             sdr_white
         } else {
             1.
@@ -205,7 +212,7 @@ impl Gpu {
     ) -> &wgpu::RenderPipeline {
         let linear = output.linear_output();
         let white = output.output_white(sdr_white);
-        let gamma = output.output_gamma().unwrap_or(0.);
+        let gamma = output.output_gamma();
         let key = (
             output.format,
             convert,

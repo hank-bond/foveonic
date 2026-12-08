@@ -43,7 +43,7 @@ The last line shows on Linux only.
 
 Its Got it button dismisses it. Choosing a profile also dismisses it. Dismissals persist in the app settings, so the notice never returns. Settings notices share one mechanism that the Settings button reflects, and this is the only one so far.
 
-On each platform, linear output matches how the system decodes its other sRGB windows (owner, 2026-12-08): a pure 2.2 power for the Wayland pass-through window, and the sRGB curve elsewhere, as macOS and Windows keep. All hosts share one composition and one final full-window pass. The composition stays encoded extended sRGB in a floating texture, which keeps egui's UI blending. macOS and the browser present it directly. On other hosts the final pass applies a 3D LUT built with moxcms when a destination profile is set, then encodes for the surface tag.
+On each platform, the window's tones match how the system decodes its other sRGB windows (owner, 2026-12-08). The final pass decodes for the Wayland pass-through window with a pure 2.2 power, and with the sRGB curve on Windows and for linear sRGB formats. macOS presents encoded extended sRGB, which it decodes itself. All hosts share one composition and one final full-window pass. The composition stays encoded extended sRGB in a floating texture, which keeps egui's UI blending. macOS and the browser present it directly. On other hosts the final pass applies a 3D LUT built with moxcms when a destination profile is set, then encodes for the surface tag.
 
 ### Known limits
 
