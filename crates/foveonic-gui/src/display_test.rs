@@ -357,6 +357,7 @@ fn floating_egui_keeps_white_transparency_white() {
 /// every work-done callback registered for that other thread's submissions.
 /// wgpu 30 drops the callbacks of a configuration that a submission races, so
 /// the reconfiguration drains and holds submissions through the priority gate.
+/// wgpu 31 appears to fix the race, which is not yet confirmed without the gate.
 /// Without the gate this race dropped about 245 callbacks per run.
 ///
 /// A surface without a window needs a Core Animation layer, so the test

@@ -85,7 +85,7 @@ An execution error is reported. WebGPU has no per-submission error, so the close
 
 A patched wgpu-hal, first 30.0.2 and now 31.0.1:
 
-- Metal: every command buffer of a submission gets a completion handler that counts `MTLCommandBufferStatus::Error`. For the last buffer this runs in the fence's own handler, before the fence value advances, so a work-done callback always sees its submission's failure. `metal::Queue::failed_command_buffers()` exposes the count. The fence still advances, so nothing waits forever.
+- Metal: every command buffer of a submission reports to one shared completion. Whichever buffer finishes last, which need not be the last one committed, counts those whose status is `MTLCommandBufferStatus::Error` and then advances the fence value, so a work-done callback always sees its submission's failure. `metal::Queue::failed_command_buffers()` exposes the count. The fence still advances, so nothing waits forever.
 - DX12: `get_fence_value` returns `DeviceError::Lost` for `UINT64_MAX`.
 
 ### Reproduction
