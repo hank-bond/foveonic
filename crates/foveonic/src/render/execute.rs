@@ -2880,7 +2880,7 @@ mod observation_tests {
         // a buffer created without a charge raises it alone.
         let live = || {
             engine.wait_for_submitted_work().unwrap();
-            let buffers = engine.gpu.live_buffers() as isize;
+            let buffers = engine.gpu.live_buffers();
             (buffers, engine.gpu.memory_totals().charges as isize)
         };
         let before = live();

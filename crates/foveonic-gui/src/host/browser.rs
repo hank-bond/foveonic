@@ -123,7 +123,7 @@ pub fn main() {
         }),
         ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
-    let surface_gate = crate::display::SurfaceGate::default();
+    let queue_order = crate::display::QueueOrder::default();
     let final_pass = crate::display::FinalPass::default();
     let options = eframe::WebOptions {
         wgpu_options: crate::display::configure(
@@ -131,7 +131,7 @@ pub fn main() {
                 wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
                 ..Default::default()
             },
-            &surface_gate,
+            &queue_order,
             &final_pass,
         ),
         ..Default::default()
@@ -155,7 +155,7 @@ pub fn main() {
                         capture,
                         observations,
                         egui::ViewportBuilder::default(),
-                        surface_gate,
+                        queue_order,
                         final_pass,
                     )?))
                 }),

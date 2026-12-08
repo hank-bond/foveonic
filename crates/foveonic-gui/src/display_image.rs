@@ -160,6 +160,7 @@ impl Pixels {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         upload.check("creating preview texture")?;
         crate::viewport::outside_engine(rs, || {
@@ -326,6 +327,7 @@ impl Texture {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         crate::viewport::rotate_linear_preview(
             rs,

@@ -125,7 +125,7 @@ impl FinalPass {
 impl Presentation {
     /// scRGB surfaces and sRGB formats take linear values.
     fn linear_output(&self) -> bool {
-        self.scrgb() || self.format.is_srgb()
+        self.scrgb() || self.format.has_srgb_suffix()
     }
 
     fn scrgb(&self) -> bool {
@@ -317,6 +317,7 @@ fn lut_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
         format: LUT_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -362,6 +363,7 @@ mod tests {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let composition = texture(

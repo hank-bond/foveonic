@@ -125,12 +125,6 @@ pub struct Gate {
     /// motion wakes it only when held work may proceed sooner.
     lock: Mutex<[Option<Instant>; Motion::ALL.len()]>,
     wake: Condvar,
-    /// Threads between the start and end of a queue operation that can create
-    /// a GPU submission. Changed under `lock`.
-    submitting: AtomicUsize,
-    /// Set under `lock` while the display surface is reconfigured; queue
-    /// operations wait for it to clear.
-    reconfiguring: AtomicBool,
     /// The device's queue order: held while anything puts work on the queue.
     /// It counts the operations the engine's ledger does not track (the app's
     /// frames, uploads and previews, and diagnostic readbacks), so the ledger
@@ -152,53 +146,14 @@ pub struct Demand {
     priority: Priority,
 }
 
-/// Ends a queue operation counted by [`Gate::submitting`], even if it panics.
-struct Submitting<'a>(&'a Gate);
-impl Drop for Submitting<'_> {
-    fn drop(&mut self) {
-        let _motions = self.0.lock.lock().unwrap();
-        if self.0.submitting.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.0.wake.notify_all();
-        }
-    }
-}
-
-/// Lets queue operations run again when a reconfiguration ends, even if it panics.
-struct Reconfiguring<'a>(&'a Gate);
-impl Drop for Reconfiguring<'_> {
-    fn drop(&mut self) {
-        let _motions = self.0.lock.lock().unwrap();
-        self.0.reconfiguring.store(false, Ordering::Release);
-        self.0.wake.notify_all();
-    }
-}
-
 impl Gate {
-    /// Runs a queue operation that can create a GPU submission (a submit, or
-    /// a work-done callback, which flushes pending writes). It waits while the
-    /// display surface is reconfigured: wgpu drops the work-done callbacks it
-    /// collects when a submission lands during a reconfiguration's wait.
-    pub fn submitting<T>(&self, operation: impl FnOnce() -> T) -> T {
-        {
-            let mut motions = self.lock.lock().unwrap();
-            while self.reconfiguring.load(Ordering::Acquire) {
-                motions = self.wake.wait(motions).unwrap();
-            }
-            self.submitting.fetch_add(1, Ordering::AcqRel);
-        }
-        let _submitting = Submitting(self);
-        operation()
-    }
-
     /// Runs a queue operation the engine does not track: a submission, or an
     /// upload, which joins the queue ahead of the next submission, whoever
     /// makes it. It is counted in queue order, atomically with the operation.
     pub fn outside_engine<T>(&self, operation: impl FnOnce() -> T) -> T {
-        self.submitting(|| {
-            let mut outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
-            *outside += 1;
-            operation()
-        })
+        let mut outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
+        *outside += 1;
+        operation()
     }
 
     /// Command buffers on the device that finished without running to
@@ -228,24 +183,8 @@ impl Gate {
     /// Runs an engine queue operation in queue order, given how many outside
     /// operations came before it.
     pub(crate) fn in_queue_order<T>(&self, operation: impl FnOnce(u64) -> T) -> T {
-        self.submitting(|| {
-            let outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
-            operation(*outside)
-        })
-    }
-
-    /// Reconfigures the display surface with no GPU submission in progress or
-    /// started until it returns. Queue operations already under way finish first.
-    pub fn reconfigure<T>(&self, configure: impl FnOnce() -> T) -> T {
-        {
-            let mut motions = self.lock.lock().unwrap();
-            self.reconfiguring.store(true, Ordering::Release);
-            while self.submitting.load(Ordering::Acquire) > 0 {
-                motions = self.wake.wait(motions).unwrap();
-            }
-        }
-        let _reconfiguring = Reconfiguring(self);
-        configure()
+        let outside = self.queue_order.lock().unwrap_or_else(|p| p.into_inner());
+        operation(*outside)
     }
 
     /// Lower tiers pause at their next checkpoint and current lower-tier attempts are invalidated.
@@ -1149,64 +1088,6 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap();
             checkpoint(); // Contextless decode callers never wait on the gate.
         }
-    }
-
-    #[test]
-    fn a_reconfiguration_waits_for_submissions_under_way_and_holds_new_ones() {
-        let gate = Arc::new(Gate::default());
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let (entered, release) = (mpsc::channel::<()>(), mpsc::channel::<()>());
-        let first = {
-            let (gate, events) = (gate.clone(), events.clone());
-            let (entered, release) = (entered.0, release.1);
-            crate::platform::thread::spawn(move || {
-                gate.submitting(|| {
-                    entered.send(()).unwrap();
-                    release.recv().unwrap();
-                    events.lock().unwrap().push("first submission ends");
-                })
-            })
-        };
-        entered.1.recv().unwrap();
-        let configuring = {
-            let (gate, events) = (gate.clone(), events.clone());
-            crate::platform::thread::spawn(move || {
-                gate.reconfigure(|| {
-                    events.lock().unwrap().push("configure starts");
-                    let second = {
-                        let (gate, events) = (gate.clone(), events.clone());
-                        crate::platform::thread::spawn(move || {
-                            gate.submitting(|| events.lock().unwrap().push("second submission"))
-                        })
-                    };
-                    // Give a wrongly admitted submission every chance to run first.
-                    for _ in 0..10_000 {
-                        crate::platform::thread::yield_now();
-                    }
-                    events.lock().unwrap().push("configure ends");
-                    second
-                })
-            })
-        };
-        while !gate.reconfiguring.load(Ordering::Acquire) {
-            crate::platform::thread::yield_now();
-        }
-        assert!(
-            events.lock().unwrap().is_empty(),
-            "configured during a submission"
-        );
-        release.0.send(()).unwrap();
-        first.join().unwrap();
-        configuring.join().unwrap().join().unwrap();
-        assert_eq!(
-            *events.lock().unwrap(),
-            [
-                "first submission ends",
-                "configure starts",
-                "configure ends",
-                "second submission"
-            ]
-        );
     }
 
     /// An outside queue operation is counted atomically with itself, in the

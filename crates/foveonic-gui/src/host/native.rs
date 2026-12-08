@@ -181,7 +181,7 @@ fn run() -> eframe::Result {
     #[cfg(not(macos))]
     let event_loop_builder = None;
     let workspace_viewport = Arc::new(foveonic::platform::sync::Mutex::new(None));
-    let surface_gate = display::SurfaceGate::default();
+    let queue_order = display::QueueOrder::default();
     let final_pass = display::FinalPass::default();
     let options = eframe::NativeOptions {
         window_builder: Some({
@@ -224,7 +224,7 @@ fn run() -> eframe::Result {
                 }),
                 ..Default::default()
             },
-            &surface_gate,
+            &queue_order,
             &final_pass,
         ),
         ..Default::default()
@@ -255,7 +255,7 @@ fn run() -> eframe::Result {
                 startup_capture,
                 startup_observations,
                 workspace,
-                surface_gate,
+                queue_order,
                 final_pass,
             )?))
         }),

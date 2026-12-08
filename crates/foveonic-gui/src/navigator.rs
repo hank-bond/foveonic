@@ -176,6 +176,7 @@ impl Navigator {
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let memory = worker_staging.track(crate::memory::texture_bytes(&texture));
                 viewport::prepare_preview(

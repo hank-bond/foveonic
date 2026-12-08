@@ -154,18 +154,9 @@ impl Painter {
         }
 
         let _setup = configuration.setup_timer(crate::SetupStage::SurfaceConfiguration);
-        // wgpu waits for the device to go idle before reconfiguring, and fails the
-        // configuration (dropping pending work-done callbacks) when another thread
-        // submits during that wait. The caller's wrapper holds those submissions.
-        let mut configure = || {
-            surface_state
-                .surface
-                .configure(&render_state.device, &surf_config);
-        };
-        match &configuration.on_surface_configure {
-            Some(around) => around(&mut configure),
-            None => configure(),
-        }
+        surface_state
+            .surface
+            .configure(&render_state.device, &surf_config);
     }
 
     /// Drop the existing [`wgpu::Surface`] for `viewport_id` and create a fresh one for the
@@ -394,6 +385,7 @@ impl Painter {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[depth_format],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );
@@ -419,6 +411,7 @@ impl Painter {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[format],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );
@@ -446,6 +439,7 @@ impl Painter {
                         format: texture_format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[texture_format],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default()),
             );

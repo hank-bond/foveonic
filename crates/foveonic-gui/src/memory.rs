@@ -108,25 +108,12 @@ impl PendingImage {
     }
 }
 
+/// wgpu's estimate of a texture's size, the same one the engine charges.
+/// It counts the base mip level only, which is all the app's textures have.
 pub fn texture_bytes(texture: &eframe::wgpu::Texture) -> u64 {
-    let (block_width, block_height) = texture.format().block_dimensions();
-    let block_bytes = u64::from(texture.format().block_copy_size(None).unwrap_or(0));
-    (0..texture.mip_level_count())
-        .map(|level| {
-            let width = (texture.width() >> level).max(1).div_ceil(block_width);
-            let height = (texture.height() >> level).max(1).div_ceil(block_height);
-            let depth = if texture.dimension() == eframe::wgpu::TextureDimension::D3 {
-                (texture.depth_or_array_layers() >> level).max(1)
-            } else {
-                texture.depth_or_array_layers()
-            };
-            u64::from(width)
-                * u64::from(height)
-                * u64::from(depth)
-                * block_bytes
-                * u64::from(texture.sample_count())
-        })
-        .sum()
+    texture
+        .format()
+        .theoretical_memory_footprint(texture.size())
 }
 
 pub fn frame_key(frame: &worker::RenderResult, key: &mut Vec<u64>) {

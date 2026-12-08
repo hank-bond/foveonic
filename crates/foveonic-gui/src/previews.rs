@@ -414,6 +414,7 @@ fn scaled_texture(
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     viewport::prepare_preview(
         rs,
@@ -436,8 +437,8 @@ fn downsample(
     downsample_texture(rs, gate, source.texture(), source.description().space)
 }
 
-/// `gate` is the engine's: this thread submits on the display device, which
-/// a surface configuration must not race.
+/// `gate` is the engine's: this thread submits on the display device in its
+/// queue order.
 fn downsample_texture(
     rs: &egui_wgpu::RenderState,
     gate: &foveonic::priority::Gate,
@@ -529,59 +530,6 @@ fn downsample_texture(
 mod tests {
     use super::*;
 
-    /// The preview thread renders and reads back on the display device while
-    /// the UI thread may reconfigure the window surface. Every submission it
-    /// makes must go through the gate, or a configuration that it races fails
-    /// and drops other threads' work-done callbacks.
-    ///
-    /// The surface needs a Core Animation layer, as in the display test.
-    #[test]
-    #[ignore = "requires a GPU"]
-    #[cfg(macos)]
-    fn generating_a_preview_never_races_a_surface_reconfiguration() {
-        let rs = crate::navigator::gpu_tests::state();
-        let gate = std::sync::Arc::new(foveonic::priority::Gate::default());
-        let source = crate::navigator::gpu_tests::texture(
-            &rs,
-            [256, 256],
-            wgpu::TextureFormat::Rgba32Float,
-            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        // Engine work keeps the queue busy, so each configuration waits on it
-        // while the preview thread submits, as when an edit renders.
-        let engine_work = rs.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("engine work"),
-            size: 256 << 20,
-            usage: wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let submit = {
-            let (rs, gate) = (rs.clone(), gate.clone());
-            move || {
-                let mut encoder = rs.device.create_command_encoder(&Default::default());
-                encoder.clear_buffer(&engine_work, 0, None);
-                gate.submitting(|| rs.queue.submit([encoder.finish()]));
-                downsample_texture(
-                    &rs,
-                    &gate,
-                    &source,
-                    foveonic::image::Space::ToneMappedRgb(foveonic::image::ColorSpace::Srgb),
-                )
-                .unwrap();
-            }
-        };
-        let configure_errors = crate::display::tests::race_surface_reconfigures(
-            &rs.instance,
-            &rs.adapter,
-            &rs.device,
-            &gate,
-            submit,
-        );
-        assert_eq!(
-            configure_errors, 0,
-            "a preview submission raced a configuration"
-        );
-    }
     #[test]
     #[ignore = "requires a GPU"]
     fn cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected() {

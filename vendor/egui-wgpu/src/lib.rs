@@ -468,11 +468,6 @@ pub struct WgpuConfiguration {
     /// Keep the observer nonblocking.
     pub on_setup_stage: Option<Arc<dyn Fn(SetupTiming) + Send + Sync>>,
 
-    /// Optional wrapper around every surface configuration. It must call the given
-    /// function once; it can hold other threads' GPU submissions until it returns,
-    /// since wgpu fails a configuration that a concurrent submission races.
-    pub on_surface_configure: Option<SurfaceConfigure>,
-
     /// Optional wrapper around every operation the painter puts on the queue:
     /// texture and buffer uploads, and submissions. It must call the given
     /// function once. Another user of the device can keep its own queue
@@ -507,9 +502,6 @@ pub struct FinalPassFrame<'a> {
     pub output_color_space: wgpu::SurfaceColorSpace,
 }
 
-/// Wraps a surface configuration; see [`WgpuConfiguration::on_surface_configure`].
-pub type SurfaceConfigure = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
-
 /// Wraps a queue operation; see [`WgpuConfiguration::on_queue_operation`].
 pub type QueueOperation = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
@@ -539,7 +531,6 @@ impl core::fmt::Debug for WgpuConfiguration {
             on_surface_status: _,
             on_paint_stage: _,
             on_setup_stage: _,
-            on_surface_configure: _,
             on_queue_operation: _,
             final_pass,
         } = self;
@@ -572,7 +563,6 @@ impl Default for WgpuConfiguration {
             surface: SurfaceConfig::HIGH_THROUGHPUT,
             on_paint_stage: None,
             on_setup_stage: None,
-            on_surface_configure: None,
             on_queue_operation: None,
             final_pass: None,
 

@@ -436,9 +436,6 @@ pub struct Gpu {
     /// driver to abort the command buffer.
     #[cfg(test)]
     stalling_submission: std::sync::Arc<crate::platform::sync::Mutex<Option<u32>>>,
-    /// The instance a test device came from, for wgpu's own resource counts.
-    #[cfg(test)]
-    instance: Option<wgpu::Instance>,
 }
 
 /// A texture for showing an image, and its charge.
@@ -534,13 +531,14 @@ impl Gpu {
         }
     }
 
-    /// A texture for showing an image, charged to the display.
+    /// A texture for showing an image, charged to the display at wgpu's
+    /// estimate of its size.
     pub(crate) fn display_texture(
         &self,
         descriptor: &wgpu::TextureDescriptor<'_>,
-        bytes: u64,
     ) -> Result<DisplayTexture> {
         let label = descriptor.label.unwrap_or("Display texture");
+        let bytes = descriptor.theoretical_memory_footprint();
         let (texture, charge) = self.allocate(Owner::Display, label, bytes, |device| {
             device.create_texture(descriptor)
         })?;
@@ -560,18 +558,12 @@ impl Gpu {
         self.attribution.totals()
     }
 
-    /// Buffers wgpu holds for the application, counted by wgpu itself: an
-    /// independent check that every buffer is charged.
+    /// Buffers the device holds, counted by wgpu itself: an independent
+    /// check that every buffer is charged. wgpu counts only with its
+    /// `counters` feature, which the crate's dev-dependencies enable.
     #[cfg(test)]
-    pub(crate) fn live_buffers(&self) -> usize {
-        self.instance
-            .as_ref()
-            .expect("a device from Gpu::new")
-            .generate_report()
-            .expect("wgpu-core")
-            .hub
-            .buffers
-            .num_kept_from_user
+    pub(crate) fn live_buffers(&self) -> isize {
+        self.device.get_internal_counters().hal.buffers.read()
     }
 
     /// The engine's GPU limit and what the device holds now, read live so
@@ -812,8 +804,6 @@ impl Gpu {
             reported_memory: self.reported_memory.clone(),
             #[cfg(test)]
             stalling_submission: self.stalling_submission.clone(),
-            #[cfg(test)]
-            instance: self.instance.clone(),
         }
     }
     pub fn new() -> Result<Self> {
@@ -869,13 +859,7 @@ impl Gpu {
                 "capacity_source":"See system.gpu_inventory. API allocation limits are separate from physical capacity.",
             }),
         );
-        let gpu = Self::from_device(device, queue, adapter_name);
-        #[cfg(test)]
-        let gpu = Self {
-            instance: Some(instance),
-            ..gpu
-        };
-        Ok(gpu)
+        Ok(Self::from_device(device, queue, adapter_name))
     }
 
     pub fn activity(&self) -> crate::profile::GpuActivity {

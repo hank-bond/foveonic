@@ -9,7 +9,7 @@ Imported from the published egui-wgpu 0.37.0 crate by the egui authors. Upstream
 
 Local changes add an optional preferred framebuffer format, use it only if supported by the native surface, and preserve upstream UI blending. The client owns platform color-space tagging and matching shader transfer. The default framebuffer choice remains upstream behavior. This supports macOS display color management without changes to photographic arithmetic.
 
-The published manifest's license include paths are adjusted to the licenses retained in this vendored directory.
+The published manifest's license include paths are adjusted to the licenses retained in this vendored directory. The manifest names wgpu 31 rather than 30, and texture descriptors and the framebuffer check follow wgpu 31's API without changing behavior.
 
 Screenshot readback handles RGBA16Float's eight-byte pixels and converts encoded float components into bounded sRGB8 screenshots. Wide values remain available on screen but are clipped in these standard sRGB screenshots. The conversion uses the `half` dependency the manifest adds and runs only for requested captures. Ordinary eight-bit capture remains unchanged.
 
@@ -25,7 +25,7 @@ An optional setup observer reports host intervals for instance, adapter, device,
 
 After each presented frame the painter polls the device without waiting. Completed UI frame resources then retire incrementally, so wgpu's lifetime tracker does not accumulate hundreds of frames and stall a later queue submission when a worker thread polls.
 
-Surface configuration runs inside `WgpuConfiguration::on_surface_configure`, which the application uses to hold every other thread's GPU submissions and drain those already under way. wgpu waits for the device to go idle before reconfiguring and fails the configuration when another thread submits during that wait (`GpuWaitTimeout`), dropping the work-done callbacks it collected; a waiting thread then sees a closed completion channel. Retrying the configuration would not recover those callbacks, so the patch does not retry. The preferred framebuffer format and its colour space are one choice (`preferred_color_space`): the format is used only where the surface reports that colour space for it, and the surface is configured with it. The painter leaves eframe's resize state once AppKit reports no live resize, since eframe clears it only on a later window event that a programmatic resize may never get.
+The preferred framebuffer format and its colour space are one choice (`preferred_color_space`): the format is used only where the surface reports that colour space for it, and the surface is configured with it. The painter leaves eframe's resize state once AppKit reports no live resize, since eframe clears it only on a later window event that a programmatic resize may never get.
 
 Every operation the painter puts on the queue, the texture and buffer uploads before a frame, the frame's submission and the empty flush when nothing is drawn, runs inside the optional `WgpuConfiguration::on_queue_operation` wrapper. The application uses it to keep them in the queue order its engine shares, so the engine can tell which of its submissions had the painter's work between them.
 

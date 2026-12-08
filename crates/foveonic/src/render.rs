@@ -883,32 +883,23 @@ impl Engine {
             return Err("view exceeds GPU texture dimensions".into());
         }
         let start = Instant::now();
-        let bytes = u64::from(size[0])
-            * u64::from(size[1])
-            * u64::from(
-                format
-                    .block_copy_size(None)
-                    .expect("view formats are uncompressed"),
-            );
-        let texture = self.gpu.display_texture(
-            &wgpu::TextureDescriptor {
-                label: Some("Floating image view"),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
+        let texture = self.gpu.display_texture(&wgpu::TextureDescriptor {
+            label: Some("Floating image view"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
             },
-            bytes,
-        )?;
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })?;
         let mut trace = self.gpu.trace(profile.mode.gpu(), 1);
         self.gpu.view(
             &image.buffer,
