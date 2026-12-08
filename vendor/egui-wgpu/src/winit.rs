@@ -154,19 +154,9 @@ impl Painter {
         }
 
         let _setup = configuration.setup_timer(crate::SetupStage::SurfaceConfiguration);
-        // wgpu 30 waits for the device to go idle before reconfiguring, and fails the
-        // configuration (dropping pending work-done callbacks) when another thread
-        // submits during that wait. wgpu 31 appears to fix this, not yet confirmed.
-        // The caller's wrapper holds those submissions.
-        let mut configure = || {
-            surface_state
-                .surface
-                .configure(&render_state.device, &surf_config);
-        };
-        match &configuration.on_surface_configure {
-            Some(around) => around(&mut configure),
-            None => configure(),
-        }
+        surface_state
+            .surface
+            .configure(&render_state.device, &surf_config);
     }
 
     /// Drop the existing [`wgpu::Surface`] for `viewport_id` and create a fresh one for the

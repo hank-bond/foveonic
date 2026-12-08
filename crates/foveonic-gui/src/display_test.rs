@@ -355,10 +355,10 @@ fn floating_egui_keeps_white_transparency_white() {
 
 /// Reconfiguring a window surface while another thread submits must still run
 /// every work-done callback registered for that other thread's submissions.
-/// wgpu 30 drops the callbacks of a configuration that a submission races, so
-/// the reconfiguration drains and holds submissions through the priority gate.
-/// wgpu 31 appears to fix the race, which is not yet confirmed without the gate.
-/// Without the gate this race dropped about 245 callbacks per run.
+/// This guards against an upstream regression: wgpu 30 failed a configuration
+/// that a submission raced and dropped the callbacks it had collected, about
+/// 245 per run here. wgpu 31 fixed it, so the app no longer holds submissions
+/// while it configures a surface.
 ///
 /// A surface without a window needs a Core Animation layer, so the test
 /// exists only on macOS. The test inventory marks its group as macOS only.
@@ -368,7 +368,6 @@ fn floating_egui_keeps_white_transparency_white() {
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     use foveonic::platform::sync::{mpsc, Mutex};
     use std::sync::Arc;
-    let gate = Arc::new(foveonic::priority::Gate::default());
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
@@ -380,21 +379,19 @@ fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     });
     let markers = Arc::new(Mutex::new(Vec::new()));
     let submit = {
-        let (device, gate, markers) = (device.clone(), gate.clone(), markers.clone());
+        let (device, markers) = (device.clone(), markers.clone());
         move || {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.clear_buffer(&buffer, 0, None);
             let (sender, receiver) = mpsc::channel::<()>();
-            gate.submitting(|| {
-                queue.submit([encoder.finish()]);
-                queue.on_submitted_work_done(move || {
-                    let _ = sender.send(());
-                });
+            queue.submit([encoder.finish()]);
+            queue.on_submitted_work_done(move || {
+                let _ = sender.send(());
             });
             markers.lock().unwrap().push(receiver);
         }
     };
-    let configure_errors = race_surface_reconfigures(&instance, &adapter, &device, &gate, submit);
+    let configure_errors = race_surface_reconfigures(&instance, &adapter, &device, submit);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let dropped = markers
         .lock()
@@ -406,19 +403,18 @@ fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
         dropped, 0,
         "work-done callbacks were dropped without running"
     );
-    assert_eq!(configure_errors, 0, "a submission raced a configuration");
+    assert_eq!(configure_errors, 0, "a submission failed a configuration");
 }
 
-/// Reconfigure a Core Animation layer's surface 400 times through `gate`
-/// while another thread repeats `submit`, and count failed configurations.
+/// Reconfigure a Core Animation layer's surface 400 times while another
+/// thread repeats `submit`, and count failed configurations.
 /// Each configuration waits until `submit` has run twice since the last, so
 /// every one races fresh work.
 #[cfg(macos)]
-pub(crate) fn race_surface_reconfigures(
+fn race_surface_reconfigures(
     instance: &wgpu::Instance,
     adapter: &wgpu::Adapter,
     device: &wgpu::Device,
-    gate: &foveonic::priority::Gate,
     mut submit: impl FnMut() + Send + 'static,
 ) -> u32 {
     use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
@@ -455,12 +451,9 @@ pub(crate) fn race_surface_reconfigures(
             foveonic::platform::thread::yield_now();
         }
         config.width = 64 + step % 2 * 32;
-        let configure = || {
-            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            surface.configure(device, &config);
-            pollster::block_on(scope.pop()).is_some()
-        };
-        configure_errors += u32::from(gate.reconfigure(configure));
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        surface.configure(device, &config);
+        configure_errors += u32::from(pollster::block_on(scope.pop()).is_some());
     }
     stop.store(true, Ordering::Release);
     submitter.join().unwrap();

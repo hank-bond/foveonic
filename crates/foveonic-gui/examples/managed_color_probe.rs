@@ -121,12 +121,8 @@ fn main() -> eframe::Result {
             .with_inner_size([1000., 600.]),
         wgpu_options: display::configure(
             Default::default(),
-            &{
-                // The probe has no engine; its own gate still wraps each configuration.
-                let surface = display::SurfaceGate::default();
-                surface.attach(Default::default());
-                surface
-            },
+            // The probe has no engine, so no queue order to keep.
+            &display::QueueOrder::default(),
             &final_pass,
         ),
         ..Default::default()

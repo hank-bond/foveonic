@@ -197,8 +197,8 @@ pub(crate) fn set_gamut(rs: &egui_wgpu::RenderState, gamut: crate::preferences::
         .color_transform = transform;
 }
 
-/// `gate` is the display device's: UI-thread queue operations run through it.
-pub fn install(rs: &egui_wgpu::RenderState, gate: &crate::display::SurfaceGate) {
+/// UI-thread queue operations run in `queue_order`.
+pub fn install(rs: &egui_wgpu::RenderState, queue_order: &crate::display::QueueOrder) {
     let device = &rs.device;
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Image view"),
@@ -293,7 +293,7 @@ pub fn install(rs: &egui_wgpu::RenderState, gate: &crate::display::SurfaceGate) 
         binds: HashMap::new(),
         frame: None,
     });
-    renderer.callback_resources.insert(gate.clone());
+    renderer.callback_resources.insert(queue_order.clone());
 }
 
 pub fn clear(rs: &egui_wgpu::RenderState) {
@@ -309,7 +309,7 @@ pub fn clear(rs: &egui_wgpu::RenderState) {
 /// Reuse viewport display mapping for bounded navigator and photographic previews.
 /// Callers own scheduling and choose whether diagnostic mapping is appropriate.
 /// `gate` is the engine's: the navigator and preview threads submit on the
-/// display device, which a surface configuration must not race.
+/// display device in its queue order.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_preview(
     rs: &egui_wgpu::RenderState,
@@ -345,17 +345,17 @@ pub(crate) fn rotate_linear_preview(
     outside_engine(rs, || rs.queue.submit(Some(commands)));
 }
 
-/// Runs a UI-thread queue operation in the engine's queue order, through the
-/// gate kept with the display device's shared resources.
+/// Runs a UI-thread queue operation in the engine's queue order, kept with
+/// the display device's shared resources.
 pub(crate) fn outside_engine<T>(rs: &egui_wgpu::RenderState, operation: impl FnOnce() -> T) -> T {
-    let gate = rs
+    let queue_order = rs
         .renderer
         .read()
         .callback_resources
-        .get::<crate::display::SurfaceGate>()
+        .get::<crate::display::QueueOrder>()
         .cloned()
-        .expect("the display device's gate, stored at startup");
-    gate.outside_engine(operation)
+        .expect("the display device's queue order, stored at startup");
+    queue_order.outside_engine(operation)
 }
 
 fn render_preview(

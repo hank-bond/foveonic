@@ -267,7 +267,7 @@ pub(crate) struct Inputs {
     pub preferences: preferences::AppSettings,
     pub display: display::Status,
     pub path: Option<PathBuf>,
-    pub surface_gate: display::SurfaceGate,
+    pub queue_order: display::QueueOrder,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -637,7 +637,7 @@ impl Startup {
         mut capture: Capture,
         observations: Arc<Observations>,
         workspace: egui::ViewportBuilder,
-        surface_gate: display::SurfaceGate,
+        queue_order: display::QueueOrder,
         final_pass: display::FinalPass,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         observations.record(
@@ -679,7 +679,7 @@ impl Startup {
             preferences,
             display: display.status().clone(),
             path,
-            surface_gate,
+            queue_order,
         };
         let observed = observations.clone();
         let preparation = Preparation::new(move |progress| {

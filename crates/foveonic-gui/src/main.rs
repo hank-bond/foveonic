@@ -307,7 +307,7 @@ impl App {
             mut preferences,
             display,
             path,
-            surface_gate,
+            queue_order,
         } = input;
         let _context = foveonic::diagnostics::enter(foveonic::diagnostics::Context {
             purpose: "startup",
@@ -318,7 +318,7 @@ impl App {
             "startup.prepare_app",
         );
         let mut startup_profile = foveonic::profile::Profile::new(timing::mode());
-        viewport::install(&rs, &surface_gate);
+        viewport::install(&rs, &queue_order);
         let engine = Engine::from_device_with_progress(
             rs.device.clone(),
             rs.queue.clone(),
@@ -330,7 +330,7 @@ impl App {
             foveonic::support::report_error("startup.engine", error.as_ref(), Default::default());
             error.to_string()
         })?;
-        surface_gate.attach(engine.priority());
+        queue_order.attach(engine.priority());
         let engine = if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
             engine
                 .with_calibration_resources(directory)

@@ -207,16 +207,15 @@ fn failure_change(previous: &mut Option<String>, current: Option<&str>) -> Failu
     }
 }
 
-/// The priority gate of the engine sharing the display device, once it exists.
-/// Every surface configuration runs through it, so no GPU submission races the
-/// configuration's wait for an idle queue. Before the engine starts nothing else
-/// submits.
+/// Puts the app's queue operations in the queue order of the engine that
+/// shares the display device. It holds the engine's priority gate once the
+/// engine starts. Before then nothing else uses the queue.
 #[derive(Clone, Default)]
-pub struct SurfaceGate(
+pub struct QueueOrder(
     std::sync::Arc<foveonic::platform::sync::OnceLock<std::sync::Arc<foveonic::priority::Gate>>>,
 );
 
-impl SurfaceGate {
+impl QueueOrder {
     pub fn attach(&self, gate: std::sync::Arc<foveonic::priority::Gate>) {
         let _ = self.0.set(gate);
     }
@@ -230,14 +229,6 @@ impl SurfaceGate {
             None => operation(),
         }
     }
-
-    fn around(&self) -> egui_wgpu::SurfaceConfigure {
-        let gate = self.0.clone();
-        std::sync::Arc::new(move |configure: &mut dyn FnMut()| match gate.get() {
-            Some(gate) => gate.reconfigure(configure),
-            None => configure(),
-        })
-    }
 }
 
 /// macOS presents floating extended sRGB, which it converts. Windows and
@@ -247,13 +238,12 @@ impl SurfaceGate {
 /// path is checked on a compositor.
 pub fn configure(
     mut config: egui_wgpu::WgpuConfiguration,
-    surface: &SurfaceGate,
+    queue_order: &QueueOrder,
     final_pass: &FinalPass,
 ) -> egui_wgpu::WgpuConfiguration {
-    config.on_surface_configure = Some(surface.around());
-    let surface = surface.clone();
+    let queue_order = queue_order.clone();
     config.on_queue_operation = Some(std::sync::Arc::new(move |operation: &mut dyn FnMut()| {
-        surface.outside_engine(operation)
+        queue_order.outside_engine(operation)
     }));
     if FLOATING_SURFACE {
         config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);

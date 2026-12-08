@@ -50,7 +50,7 @@ pub(crate) fn state_for(format: wgpu::TextureFormat) -> egui_wgpu::RenderState {
         surface_color_space: wgpu::SurfaceColorSpace::Auto,
         renderer: Arc::new(egui::epaint::mutex::RwLock::new(renderer)),
     };
-    viewport::install(&rs, &crate::display::SurfaceGate::default());
+    viewport::install(&rs, &crate::display::QueueOrder::default());
     rs
 }
 pub(crate) fn texture(

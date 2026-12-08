@@ -1,47 +1,17 @@
 ---
-summary: "Two wgpu defects for the owner to file upstream: dropped work-done callbacks during surface configuration, which wgpu 31 appears to fix, and Metal command-buffer aborts counted as completed."
+summary: "A wgpu defect for the owner to file upstream: Metal command-buffer aborts counted as completed."
 ---
 
 # Upstream wgpu issues
 
-The owner files these on gfx-rs/wgpu. Neither is filed yet. The app works around both: the [render scheduling](../docs/specs/render-scheduling.md) specification states the configure drain and the failed-work rule, and the vendored wgpu-hal patch (`vendor/wgpu-hal/FOVEONIC.md`) reports failed command buffers. When upstream fixes land, drop the matching workaround.
+The owner files this on gfx-rs/wgpu. It is not filed yet. The app works around it: the [render scheduling](../docs/specs/render-scheduling.md) specification states the failed-work rule, and the vendored wgpu-hal patch (`vendor/wgpu-hal/FOVEONIC.md`) reports failed command buffers. When an upstream fix lands, drop the workaround. The issue still applies to wgpu-hal 31.0.1.
 
-wgpu 31 reworked surface configuration. `Surface::configure` now waits through the same path as unconfiguring, fires the work-done callbacks it collected, has no `GpuWaitTimeout` path and holds the device's queue-operation lock while it configures ([#10675](https://github.com/gfx-rs/wgpu/pull/10675), [#10686](https://github.com/gfx-rs/wgpu/pull/10686)). That reads as a fix for the first issue, but it has only been read in source, not tested without the app's configure drain. The Metal abort issue still applies to wgpu-hal 31.0.1.
+wgpu 30 also dropped work-done callbacks when a surface configuration raced a submission. wgpu 31 fixed it ([#10675](https://github.com/gfx-rs/wgpu/pull/10675), [#10686](https://github.com/gfx-rs/wgpu/pull/10686)): the race test passed 15 of 15 runs on wgpu 31 without the app's configure drain and failed on wgpu 30, so the drain is gone and the test guards against a regression.
 
-- [ ] Confirm on wgpu 31 that the race no longer drops callbacks without the configure drain, then drop the configure-surface issue.
 - [ ] File the Metal abort issue.
-- [ ] Link both from here and from the vendored patch notes.
+- [ ] Link it from here and from the vendored patch notes.
 
-The text under each heading below is ready to paste.
-
-## Dropped work-done callbacks during surface configuration
-
-**Title:** `Device::configure_surface` drops `on_submitted_work_done` callbacks when the idle wait races a submission (`GpuWaitTimeout`)
-
-**wgpu version:** 30.0.2 (wgpu-core 30.0.2), Metal, macOS 26, Apple M1 Pro. Read in source; the same code path exists on every backend.
-
-### Description
-
-`Queue::on_submitted_work_done` documents that the closure "is guaranteed to be called". `Device::configure_surface` (wgpu-core `device/resource.rs`) waits for the device to go idle with `self.maintain(PollType::wait_indefinitely(), ..)`, which triages finished submissions and returns their work-done closures as `user_callbacks`. If another thread submits during that wait, `maintain` returns `Ok(PollStatus::WaitSucceeded)` with work still queued and `configure_surface` takes `break 'error E::GpuWaitTimeout`. On that path (and every other error path after `maintain`) `user_callbacks` is dropped without `fire()`; only the success path fires it. Every work-done closure for submissions that finished during the wait is dropped unrun, so a waiter holding the receiving end of a channel sees it disconnected.
-
-In wgpu 25, `surface_configure` held `device.fence.read()` across the wait and `Queue::submit` needed `fence.write()`, so no submission could land during the wait and the error path was effectively unreachable. Since the fence is no longer behind that lock, a submission from another thread can race any surface configuration (window resize, display change, `Suboptimal`/`Outdated` handling).
-
-### Reproduction (windowless)
-
-1. Create a device and a surface from a bare `CAMetalLayer` (`Instance::create_surface_unsafe(SurfaceTargetUnsafe::CoreAnimationLayer(..))`).
-2. On a second thread, loop: encode `clear_buffer` on a 1 MiB buffer, `queue.submit`, then `queue.on_submitted_work_done(move || sender.send(()))`, keeping each receiver.
-3. On the first thread, configure the surface 400 times, alternating its width, each inside a validation error scope.
-4. Stop the second thread, `device.poll(PollType::wait_indefinitely())`, and count receivers whose `try_recv()` is `Disconnected`.
-
-Observed on an M1 Pro: 327-400 of 400 configurations fail with `GpuWaitTimeout`, and 155-247 work-done callbacks per run are dropped without being called. Expected: no callback is dropped (failed configurations aside).
-
-### Suggested fix
-
-Fire `user_callbacks` on the error paths of `configure_surface` too (they belong to submissions that genuinely finished), e.g. by firing before `break 'error` or by moving `user_callbacks` out of the labelled block so it is fired unconditionally.
-
-### Workaround we use
-
-Serialise surface configuration against every queue operation that can create a submission (submits and `on_submitted_work_done`, which flushes pending writes) in the application.
+The text under the heading below is ready to paste.
 
 ## Metal command buffers that fail count as completed
 
