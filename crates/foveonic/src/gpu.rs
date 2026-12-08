@@ -531,13 +531,14 @@ impl Gpu {
         }
     }
 
-    /// A texture for showing an image, charged to the display.
+    /// A texture for showing an image, charged to the display at wgpu's
+    /// estimate of its size.
     pub(crate) fn display_texture(
         &self,
         descriptor: &wgpu::TextureDescriptor<'_>,
-        bytes: u64,
     ) -> Result<DisplayTexture> {
         let label = descriptor.label.unwrap_or("Display texture");
+        let bytes = descriptor.theoretical_memory_footprint();
         let (texture, charge) = self.allocate(Owner::Display, label, bytes, |device| {
             device.create_texture(descriptor)
         })?;
