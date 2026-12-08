@@ -38,8 +38,8 @@ pub struct Presentation {
 
 /// macOS and Windows always request a floating surface, and the browser
 /// presents sRGB by design for now. Linux requests one only where the Wayland
-/// compositor can take the window's description (`configure`), and does not
-/// count the 8-bit surface it presents otherwise as a fallback.
+/// compositor can take the window's description (`configure`). Its 8-bit
+/// surface elsewhere is its expected presentation, not a fallback.
 const FLOATING_SURFACE: bool = cfg!(any(macos, windows));
 
 impl Presentation {
@@ -497,9 +497,12 @@ fn host_query(
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     let floating = presentation.color_space == wgpu::SurfaceColorSpace::PassThrough;
     match (cc.display_handle()?.as_raw(), cc.window_handle()?.as_raw()) {
-        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) if !floating => {
-            Ok(Arc::new(|_| x11::query()))
+        // The surface was chosen floating because a Wayland compositor
+        // answered, so an X11 window here has no one to describe it.
+        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) if floating => {
+            Err("a pass-through surface needs a Wayland window".into())
         }
+        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) => Ok(Arc::new(|_| x11::query())),
         // SAFETY: the window outlives the evaluator that owns the query,
         // which joins its last task when the app drops it.
         (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {

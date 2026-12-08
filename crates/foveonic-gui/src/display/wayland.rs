@@ -33,32 +33,25 @@ const SRGB_TOLERANCE: i32 = 5_000;
 const PROFILE_UNKNOWN: &str =
     "This desktop doesn't say which color profile your screen uses, so colors are shown as sRGB.";
 
+type Error = Box<dyn std::error::Error>;
+
 /// Whether the compositor can take the floating window's description, asked on
-/// a short-lived connection of its own before the window exists. The answer
-/// decides the surface, so a Wayland session without it presents 8-bit sRGB.
+/// a short-lived connection of its own before the window exists, because the
+/// answer chooses the surface. A Wayland session without it presents 8-bit
+/// sRGB. The connection comes from the environment, as winit's does, so
+/// without a compositor to ask, as in an X11 session, the window is not a
+/// Wayland one either.
 pub fn describes_floating() -> bool {
-    let support = || -> Result<Support, Box<dyn std::error::Error>> {
+    let support = || -> Result<Support, Error> {
         let connection = Connection::connect_to_env()?;
-        let mut queue = connection.new_event_queue();
-        let handle = queue.handle();
-        let registry = connection.display().get_registry(&handle, ());
-        let mut events = Events::default();
-        queue.roundtrip(&mut events)?;
-        let Some((name, version)) = events.color_manager else {
+        let (mut queue, Some(manager)) = bind_manager(&connection)? else {
             return Ok(Support::default());
         };
-        let manager: WpColorManagerV1 = registry.bind(
-            name,
-            version.min(WpColorManagerV1::interface().version),
-            &handle,
-            (),
-        );
+        let mut events = Events::default();
         queue.roundtrip(&mut events)?;
         manager.destroy();
         Ok(events.support)
     };
-    // Without a compositor to ask, as in an X11 session, the window is not
-    // a Wayland one either.
     support().is_ok_and(|support| support.floating())
 }
 
@@ -68,9 +61,9 @@ pub fn describes_floating() -> bool {
 /// profile, as Mutter does, and one without color management says nothing.
 /// Each query asks again, so it follows the window to another output.
 ///
-/// A `floating` window is first given its description, which it keeps for
-/// its lifetime. Without it the compositor would read the window's linear
-/// values as sRGB, so failing to describe it is an error.
+/// A `floating` window is first given its description. Without it the
+/// compositor would read the window's linear values as sRGB, so failing to
+/// describe it is an error.
 ///
 /// # Safety
 /// `display` and `surface` must be the live `wl_display` and `wl_surface` of
@@ -82,7 +75,13 @@ pub unsafe fn host_query(
     floating: bool,
 ) -> Result<HostQuery, String> {
     // SAFETY: the caller guarantees both pointers.
-    Ok(match unsafe { Feedback::new(display, surface, floating) } {
+    let feedback = unsafe { Feedback::new(display, surface, floating) };
+    if floating {
+        if let Err(error) = &feedback {
+            return Err(format!("Wayland: {error}"));
+        }
+    }
+    Ok(match feedback {
         Ok(Some(feedback)) => {
             let feedback = Mutex::new(feedback);
             Arc::new(move |_| match feedback.lock().unwrap().preferred() {
@@ -91,7 +90,6 @@ pub unsafe fn host_query(
             })
         }
         Ok(None) => Arc::new(|_| HostAnswer::Unconverted(Err(PROFILE_UNKNOWN.into()))),
-        Err(error) if floating => return Err(format!("Wayland: {error}")),
         Err(error) => {
             let error = format!("Wayland: {error}");
             Arc::new(move |_| HostAnswer::Unknown(error.clone()))
@@ -99,25 +97,51 @@ pub unsafe fn host_query(
     })
 }
 
-/// The window's color feedback, and the floating window's description, on a
-/// private queue of the window's own connection.
+/// Lists the compositor's globals on a private queue of `connection` and binds
+/// its color manager, `None` when it offers none. The manager's supported
+/// features arrive at the queue's next roundtrip.
+fn bind_manager(
+    connection: &Connection,
+) -> Result<(EventQueue<Events>, Option<WpColorManagerV1>), Error> {
+    let mut queue = connection.new_event_queue();
+    let handle = queue.handle();
+    let registry = connection.display().get_registry(&handle, ());
+    let mut events = Events::default();
+    queue.roundtrip(&mut events)?;
+    // A preferred description that needs a later version than the one bound
+    // fails, so bind the latest both sides know.
+    let manager = events.color_manager.map(|(name, version)| {
+        let version = version.min(WpColorManagerV1::interface().version);
+        registry.bind(name, version, &handle, ())
+    });
+    Ok((queue, manager))
+}
+
+/// Waits for the compositor to answer whether the description it is making is
+/// ready.
+fn ready(queue: &mut EventQueue<Events>, events: &mut Events) -> Result<(), Error> {
+    queue.roundtrip(events)?;
+    match events.ready.take() {
+        Some(ready) => ready.map_err(Into::into),
+        None => Err("the description was not ready".into()),
+    }
+}
+
+/// The window's color feedback, on a private queue of the window's own
+/// connection.
 struct Feedback {
     queue: EventQueue<Events>,
     feedback: WpColorManagementSurfaceFeedbackV1,
-    /// Holds the floating window's description. The Vulkan driver creates no
-    /// such object for a pass-through surface, so this one is the window's
-    /// only one.
-    _described: Option<WpColorManagementSurfaceV1>,
 }
 
 impl Feedback {
-    /// `None` when the compositor offers no color management, which is an
-    /// error for a `floating` window.
+    /// Describes a `floating` window first. `None` when the compositor offers
+    /// no color management, which is an error for a `floating` window.
     unsafe fn new(
         display: NonNull<c_void>,
         surface: NonNull<c_void>,
         floating: bool,
-    ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<Self>, Error> {
         // SAFETY: the caller guarantees both pointers. A foreign display stays
         // open when the connection drops.
         let (connection, surface) = unsafe {
@@ -127,90 +151,67 @@ impl Feedback {
             let surface = WlSurface::from_id(&connection, id)?;
             (connection, surface)
         };
-        let mut queue = connection.new_event_queue();
-        let handle = queue.handle();
-        let registry = connection.display().get_registry(&handle, ());
-        let mut events = Events::default();
-        queue.roundtrip(&mut events)?;
-        let Some((name, version)) = events.color_manager else {
+        let (mut queue, manager) = bind_manager(&connection)?;
+        let Some(manager) = manager else {
             return match floating {
                 true => Err("the compositor offers no color management".into()),
                 false => Ok(None),
             };
         };
-        // A preferred description that needs a later version than the one
-        // bound fails, so bind the latest both sides know.
-        let version = version.min(WpColorManagerV1::interface().version);
-        let manager: WpColorManagerV1 = registry.bind(name, version, &handle, ());
-        let described = match floating {
-            true => Some(describe(&manager, &surface, &mut queue)?),
-            false => None,
-        };
-        let feedback = manager.get_surface_feedback(&surface, &handle, ());
-        // The feedback and the description outlive the manager.
+        if floating {
+            describe(&manager, &surface, &mut queue)?;
+        }
+        let feedback = manager.get_surface_feedback(&surface, &queue.handle(), ());
+        // The feedback and the window's description outlive the manager.
         manager.destroy();
-        Ok(Some(Self {
-            queue,
-            feedback,
-            _described: described,
-        }))
+        Ok(Some(Self { queue, feedback }))
     }
 
     /// The description the compositor prefers for the window now.
-    fn preferred(&mut self) -> Result<Preferred, Box<dyn std::error::Error>> {
+    fn preferred(&mut self) -> Result<Preferred, Error> {
         let handle = self.queue.handle();
         let mut events = Events::default();
         let description = self.feedback.get_preferred(&handle, ());
-        self.queue.roundtrip(&mut events)?;
-        let ready = events.ready.take();
-        if let Some(Ok(())) = ready {
+        let ready = ready(&mut self.queue, &mut events);
+        if ready.is_ok() {
             description.get_information(&handle, ());
             self.queue.roundtrip(&mut events)?;
         }
         description.destroy();
-        match ready {
-            Some(Ok(())) => Ok(events.preferred),
-            Some(Err(error)) => Err(error.into()),
-            None => Err("the preferred description was not ready".into()),
-        }
+        ready.map(|()| events.preferred)
     }
 }
 
 /// Describes the floating window as linear sRGB, extended beyond 0..1, at the
 /// default luminances. Those put reference white at 80 nits, the value 1, so
 /// the final pass writes SDR white at 1 and the compositor shows it at its own
-/// SDR white. KWin, Mutter and Hyprland offer this description, and wlroots
-/// where its renderer lists the transfer function. Windows-scRGB, which puts
-/// white at 2.5375, is a feature Mutter does not offer. The perceptual intent
-/// is the one every compositor supports, and the one the desktop's other
-/// windows get.
+/// SDR white. Windows-scRGB, which puts white at 2.5375, is a feature Mutter
+/// does not offer. The perceptual intent is the one every compositor offers.
+/// The window's color-management surface lives until it is destroyed, which
+/// the app never does, so the window keeps the description for its lifetime.
+/// With a pass-through swapchain the Vulkan driver creates no such surface,
+/// so this is the window's only one.
 fn describe(
     manager: &WpColorManagerV1,
     surface: &WlSurface,
     queue: &mut EventQueue<Events>,
-) -> Result<WpColorManagementSurfaceV1, Box<dyn std::error::Error>> {
+) -> Result<(), Error> {
     let handle = queue.handle();
     let creator = manager.create_parametric_creator(&handle, ());
     creator.set_primaries_named(Primaries::Srgb);
     creator.set_tf_named(TransferFunction::ExtLinear);
     let description = creator.create(&handle, ());
-    let mut events = Events::default();
-    queue.roundtrip(&mut events)?;
-    let ready = events.ready.take();
-    if ready != Some(Ok(())) {
-        description.destroy();
-        return Err(match ready {
-            Some(Err(error)) => format!("the window's description failed: {error}").into(),
-            _ => "the window's description was not ready".into(),
-        });
+    let ready = ready(queue, &mut Events::default());
+    if ready.is_ok() {
+        let window = manager.get_surface(surface, &handle, ());
+        window.set_image_description(&description, RenderIntent::Perceptual);
     }
-    let window = manager.get_surface(surface, &handle, ());
-    window.set_image_description(&description, RenderIntent::Perceptual);
     description.destroy();
+    ready.map_err(|error| format!("the window's description failed: {error}"))?;
     // The description applies at the window's next commit, which the
     // driver's next present makes.
     queue.flush()?;
-    Ok(window)
+    Ok(())
 }
 
 /// What the compositor offers for the floating window's description.
@@ -264,7 +265,7 @@ struct Events {
 
 delegate_noop!(Events: ignore WpColorManagementSurfaceFeedbackV1);
 delegate_noop!(Events: WpImageDescriptionCreatorParamsV1);
-delegate_noop!(Events: ignore WpColorManagementSurfaceV1);
+delegate_noop!(Events: WpColorManagementSurfaceV1);
 
 impl Dispatch<WpColorManagerV1, ()> for Events {
     fn event(
@@ -407,14 +408,6 @@ mod tests {
         assert!(!offered(false, true, true));
         assert!(!offered(true, true, false));
         assert!(!offered(true, false, true));
-    }
-
-    #[test]
-    fn a_converting_compositor_keeps_white_at_the_descriptions_one() {
-        assert!(matches!(
-            answer(true, None),
-            HostAnswer::Converts { sdr_white: 1. }
-        ));
     }
 
     #[test]

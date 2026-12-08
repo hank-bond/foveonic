@@ -128,8 +128,8 @@ impl Presentation {
         self.scrgb() || self.format.has_srgb_suffix()
     }
 
-    /// Only Wayland windows are pass-through, and the app describes them as
-    /// linear extended sRGB with white at 1.
+    /// The surface holds scRGB: it is tagged so, or it is pass-through, which
+    /// the app describes as scRGB with white at 1.
     fn scrgb(&self) -> bool {
         matches!(
             self.color_space,
