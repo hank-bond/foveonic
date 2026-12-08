@@ -128,8 +128,13 @@ impl Presentation {
         self.scrgb() || self.format.has_srgb_suffix()
     }
 
+    /// Only Wayland windows are pass-through, and the app describes them as
+    /// linear extended sRGB with white at 1.
     fn scrgb(&self) -> bool {
-        self.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+        matches!(
+            self.color_space,
+            wgpu::SurfaceColorSpace::ExtendedSrgbLinear | wgpu::SurfaceColorSpace::PassThrough
+        )
     }
 
     /// The output value of SDR white. Only scRGB places white by value.
@@ -496,6 +501,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The app describes a Wayland window as linear extended sRGB with white at
+    /// 1, so the pass writes it as scRGB at Wayland's white.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_wayland_pass_through_window_takes_scrgb_with_white_at_one() {
+        let float = wgpu::TextureFormat::Rgba16Float;
+        let wayland = present(float, wgpu::SurfaceColorSpace::PassThrough, None, 1.);
+        let scrgb = present(float, wgpu::SurfaceColorSpace::ExtendedSrgbLinear, None, 1.);
+        assert_eq!(wayland, scrgb);
+        assert_eq!(wayland[2][..3], [1.; 3], "white");
     }
 
     #[test]

@@ -36,8 +36,10 @@ pub struct Presentation {
     pub color_space: wgpu::SurfaceColorSpace,
 }
 
-/// Only macOS and Windows request a floating surface. Linux and the browser
-/// present sRGB by design for now.
+/// macOS and Windows always request a floating surface, and the browser
+/// presents sRGB by design for now. Linux requests one only where the Wayland
+/// compositor can take the window's description (`configure`), and does not
+/// count the 8-bit surface it presents otherwise as a fallback.
 const FLOATING_SURFACE: bool = cfg!(any(macos, windows));
 
 impl Presentation {
@@ -234,8 +236,11 @@ impl QueueOrder {
 /// macOS presents floating extended sRGB, which it converts. Windows and
 /// Linux compose the same way into a texture, and the final pass presents it,
 /// converting to a profile when the host does not. Windows prefers a floating
-/// scRGB surface. Linux keeps the ordinary surface until Wayland's floating
-/// path is checked on a compositor.
+/// scRGB surface. On Wayland, where the compositor can take the description
+/// the app gives the window, the window is a floating pass-through surface:
+/// the Vulkan driver then describes nothing, and the app describes it as
+/// linear extended sRGB (`wayland::describes_floating`). Elsewhere Linux keeps
+/// the ordinary 8-bit surface.
 pub fn configure(
     mut config: egui_wgpu::WgpuConfiguration,
     queue_order: &QueueOrder,
@@ -253,6 +258,11 @@ pub fn configure(
         } else {
             wgpu::SurfaceColorSpace::ExtendedSrgbLinear
         };
+    }
+    #[cfg(linux)]
+    if wayland::describes_floating() {
+        config.preferred_framebuffer_format = Some(wgpu::TextureFormat::Rgba16Float);
+        config.preferred_color_space = wgpu::SurfaceColorSpace::PassThrough;
     }
     if cfg!(any(windows, linux)) {
         config.final_pass = Some(final_pass.configuration());
@@ -327,6 +337,9 @@ impl Host {
         };
         #[cfg(any(macos, browser))]
         let _ = final_pass;
+        #[cfg(any(windows, linux))]
+        let evaluator =
+            monitor::Evaluator::new(host_query(cc, &status.presentation)?, cc.egui_ctx.clone());
         Ok(Self {
             status,
             #[cfg(any(windows, linux))]
@@ -335,7 +348,7 @@ impl Host {
             #[cfg(macos)]
             platform,
             #[cfg(any(windows, linux))]
-            evaluator: monitor::Evaluator::new(host_query(cc)?, cc.egui_ctx.clone()),
+            evaluator,
             #[cfg(any(windows, linux))]
             focused: true,
         })
@@ -455,8 +468,11 @@ pub fn window_monitor(window: &impl raw_window_handle::HasWindowHandle) -> Resul
 }
 
 #[cfg(windows)]
-fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
-    let _ = cc;
+fn host_query(
+    cc: &eframe::CreationContext<'_>,
+    presentation: &Presentation,
+) -> Result<monitor::HostQuery> {
+    let _ = (cc, presentation);
     Ok(Arc::new(win32::query))
 }
 
@@ -471,16 +487,23 @@ pub fn is_x11(window: &impl raw_window_handle::HasWindowHandle) -> Result<bool> 
 }
 
 /// X11 sessions read the root window's profile. Wayland sessions ask the
-/// compositor which description it prefers for the window.
+/// compositor which description it prefers for the window, after describing a
+/// pass-through window, which only Wayland gets.
 #[cfg(linux)]
-fn host_query(cc: &eframe::CreationContext<'_>) -> Result<monitor::HostQuery> {
+fn host_query(
+    cc: &eframe::CreationContext<'_>,
+    presentation: &Presentation,
+) -> Result<monitor::HostQuery> {
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    let floating = presentation.color_space == wgpu::SurfaceColorSpace::PassThrough;
     match (cc.display_handle()?.as_raw(), cc.window_handle()?.as_raw()) {
-        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) => Ok(Arc::new(|_| x11::query())),
+        (RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_), _) if !floating => {
+            Ok(Arc::new(|_| x11::query()))
+        }
         // SAFETY: the window outlives the evaluator that owns the query,
         // which joins its last task when the app drops it.
         (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {
-            Ok(unsafe { wayland::host_query(display.display, window.surface) })
+            Ok(unsafe { wayland::host_query(display.display, window.surface, floating) }?)
         }
         _ => Err("X11 or Wayland window required for display color".into()),
     }

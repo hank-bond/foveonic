@@ -429,9 +429,16 @@ pub(super) fn check(
         evaluation.error
     );
     // The maintained Wayland host's test output carries the test profile,
-    // which KWin converts every window to.
+    // which KWin converts every window to. Its compositor and driver offer the
+    // floating window the app describes itself.
     #[cfg(linux)]
     if !crate::display::is_x11(window).expect("the window's handle") {
+        let presentation = &status.presentation;
+        assert!(
+            presentation.format == eframe::wgpu::TextureFormat::Rgba16Float
+                && presentation.color_space == eframe::wgpu::SurfaceColorSpace::PassThrough,
+            "{step}: Wayland presented {presentation:?} rather than the described floating window"
+        );
         assert!(
             evaluation.system_converts == Some(true) && !status.profile_unknown(),
             "{step}: Wayland answered {:?} rather than that the compositor converts",

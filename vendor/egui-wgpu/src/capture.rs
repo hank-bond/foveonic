@@ -17,7 +17,8 @@ use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 /// be captured.
 pub struct CaptureState {
     padding: BufferPadding,
-    /// Float captures of an scRGB surface hold linear values, others encoded ones.
+    /// Float captures of an scRGB surface hold linear values, others encoded ones. The
+    /// client describes a pass-through surface, and Foveonic describes it as scRGB.
     linear: bool,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
@@ -71,7 +72,10 @@ impl CaptureState {
 
         Self {
             padding,
-            linear: color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear,
+            linear: matches!(
+                color_space,
+                wgpu::SurfaceColorSpace::ExtendedSrgbLinear | wgpu::SurfaceColorSpace::PassThrough
+            ),
             texture,
             pipeline,
             bind_group,
