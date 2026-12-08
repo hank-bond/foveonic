@@ -7,7 +7,9 @@ kind: reference
 
 ## 0.11.0
 
-<!-- Add your release introduction here. -->
+Again a mostly internally focused release, this one doesn't come with any speed gains unfortunately.   I spent most of this release on back-of-house test harness related improvements, so nothing really there for users.
+
+That said, if you are on Windows or Linux and use a wide gamut (>100% sRGB) monitor you will want this release, as it should fix some issues where the preview was previewing more saturated then you would expect.  I am working on a new application guide to cover the intricacies here but hopefully everything is working as consistently on linux and windows as it does on macos.  You may see a warning in your settings now,  this happens when the application cannot confirm that your monitor 
 
 ### New functionality
 
@@ -37,14 +39,6 @@ kind: reference
 - After leaving Crop or rotating a photograph so that it shows larger, the view now renders the finer image it needs instead of staying on a coarser one.
 - Dehaze Auto can be turned off while the view renders in Speed.
 - macOS and Linux: Recipes, ratings, import history, imported copies and exports get ordinary file permissions, so other users of a shared folder can read them. A replaced file keeps its own permissions.
-
-### Development
-
-- A test coordinator runs the change gate and release checks on the macOS, Windows and Linux test machines at once and merges their results. It also compares two builds' latency and memory on one machine.
-- The change gate covers every native smoke and scenario job, a browser lint and the browser check. The display check covers monitor profiles on Windows and X11 and Windows Advanced Color hand-over on a virtual monitor.
-- The AppImage is started in a bare Ubuntu 22.04 container in CI, as the AppImage catalog tests it.
-- The app uses wgpu 31. Its own fix for resizing a window while GPU work is queued replaces the app's workaround, which held back GPU submissions while the window was reconfigured.
-- `--display NAME`, or `FOVEONIC_DISPLAY`, opens the window in borderless fullscreen on the named monitor, so test runs use the test monitor. A launch exits with status 3 when no monitor has that name.
 
 ## 0.10.0
 
