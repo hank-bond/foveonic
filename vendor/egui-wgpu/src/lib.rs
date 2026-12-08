@@ -488,6 +488,10 @@ pub struct FinalPass {
 
     /// Records the pass. Called once for each painted frame.
     pub draw: Arc<dyn Fn(FinalPassFrame<'_>) + Send + Sync>,
+
+    /// The pure power the pass decodes a pass-through surface's linear values
+    /// with. Capture readback encodes them with its inverse.
+    pub pass_through_gamma: f32,
 }
 
 /// What a [`FinalPass`] draws from and into.
