@@ -7,9 +7,7 @@ kind: reference
 
 ## 0.11.0
 
-Again a mostly internally focused release, this one doesn't come with any speed gains unfortunately.   I spent most of this release on back-of-house test harness related improvements, so nothing really there for users.
-
-That said, if you are on Windows or Linux and use a wide gamut (>100% sRGB) monitor you will want this release, as it should fix some issues where the preview was previewing more saturated then you would expect.  I am working on a new application guide to cover the intricacies here but hopefully everything is working as consistently on linux and windows as it does on macos.  You may see a warning in your settings now,  this happens when the application cannot confirm that your monitor 
+<!-- Add your release introduction here. -->
 
 ### New functionality
 
