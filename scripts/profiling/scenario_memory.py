@@ -1,7 +1,7 @@
 """Join a scenario's GPU memory log with its trace: per step and per node what admission estimated and what
 graphs allocated, held memory, device usage, and what admission's memory decisions cost."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import statistics
@@ -27,7 +27,15 @@ LIMITS = [
     'A release to admit a job names the photos it evicted. Cached images it dropped are in its bytes but not named.',
     'Uncounted memory is the process peak less the GPU and counted system-memory peaks. Those peaks can come '
     'from different moments, so it is a lower bound on what nothing counts at the process peak.',
+    "An allocation's time is its host scope: creating the buffer inside the out-of-memory scope, or for reused "
+    'storage, submitting its clear. GPU-side zeroing of fresh storage and textures outside the engine are not in it.',
+    "A waited job's estimate and added bytes are its graph's, matched by identity. Its added bytes include work "
+    'running beside it.',
+    'An upload is timed from its host scope, which includes copying its contents to staging.',
+    'Spare released as oversized includes storage too large to keep, released without ever waiting as spare.',
 ]
+# The nearest-rank percentile reported for wait and allocation times.
+PERCENTILE = 90
 
 
 def read_log(path):
@@ -101,17 +109,49 @@ def graph_summary(graphs):
                                   if ratios else None}
 
 
-def admission_costs(events):
-    """What admission's memory decisions cost: waits, releases, out-of-memory retries."""
+def nearest_rank(values, percent):
+    values = sorted(values)
+    return values[max(0, (len(values) * percent + 99) // 100 - 1)] if values else None
+
+
+def blocked_by(args):
+    """What kept a deferred job waiting: the target, the GPU limit, both, or a job without an estimate, which
+    runs only alone."""
+    if args.get('future_bytes') is None:
+        return 'no_estimate'
+    target = bool(args.get('target_short_cpu_bytes') or args.get('target_short_gpu_bytes'))
+    gpu = bool(args.get('gpu_limit_over_bytes'))
+    return {(True, True): 'both', (True, False): 'target', (False, True): 'gpu_limit'}[(target, gpu)]
+
+
+def waited_jobs(waits, graphs_by_id):
+    """Jobs admitted after waiting: what admission estimated beside what their graphs then added."""
+    graphs = [graphs_by_id[event['args']['graph_id']] for event in waits
+              if event['args'].get('graph_id') in graphs_by_id]
+    pairs = [(graph['estimated_bytes'], graph['added_bytes']) for graph in graphs
+             if graph['estimated_bytes'] is not None]
+    ratios = [added / estimated for estimated, added in pairs if estimated]
+    return {'matched': len(pairs), 'estimated_bytes': sum(estimated for estimated, _ in pairs),
+            'added_bytes': sum(added for _, added in pairs),
+            'added_to_estimated_median': statistics.median(ratios) if ratios else None}
+
+
+def admission_costs(events, graphs_by_id):
+    """What admission's memory decisions cost: waits and why, releases, out-of-memory retries."""
     named = defaultdict(list)
     for event in events:
         named[event['name']].append(event)
     released = named['memory.released_for_admission']
+    waits = named['memory.admitted_after_wait']
+    deferred = named['memory.admission_deferred']
     return {
-        'deferred': len(named['memory.admission_deferred']),
-        'running_returned': sum(event['args'].get('running') is True for event in named['memory.admission_deferred']),
-        'admitted_after_wait': len(named['memory.admitted_after_wait']),
-        'wait_ms': sum(event['args']['waited_ms'] for event in named['memory.admitted_after_wait']),
+        'deferred': len(deferred),
+        'running_returned': sum(event['args'].get('running') is True for event in deferred),
+        'deferred_by': dict(Counter(blocked_by(event['args']) for event in deferred)),
+        'admitted_after_wait': len(waits),
+        'wait_ms': sum(event['args']['waited_ms'] for event in waits),
+        f'wait_ms_p{PERCENTILE}': nearest_rank([event['args']['waited_ms'] for event in waits], PERCENTILE),
+        'waited_jobs': waited_jobs(waits, graphs_by_id),
         'waits_for_released': len(named['memory.wait_for_released']),
         'wait_for_released_ms': sum(max(event['dur_ns'], 0) for event in named['memory.wait_for_released']) / 1e6,
         'releases': len(released),
@@ -124,6 +164,30 @@ def admission_costs(events):
                                          for event in named['memory.out_of_gpu_memory']),
         'over_limit_alone': len(named['memory.over_limit_alone']),
     }
+
+
+def spare_released(events):
+    """Spare storage freed, by why."""
+    reasons = defaultdict(lambda: {'buffers': 0, 'bytes': 0})
+    for event in events:
+        if event['name'] == 'memory.spare_released':
+            row = reasons[event['args']['reason']]
+            row['buffers'] += event['args']['buffers']
+            row['bytes'] += event['args']['bytes']
+    return dict(reasons)
+
+
+def allocations(events):
+    """Storage created fresh, with the time of each creation, beside storage served from spare, and uploads."""
+    def created(rows):
+        times = [max(row['dur_ns'], 0) / 1e6 for row in rows]
+        return {'count': len(rows), 'bytes': sum(row['args'].get('bytes', 0) for row in rows), 'ms': sum(times),
+                f'p{PERCENTILE}_ms': nearest_rank(times, PERCENTILE), 'maximum_ms': max(times, default=None)}
+    storage = [event for event in events if event['name'] == 'gpu.storage']
+    reused = [event for event in storage if event['args'].get('reused') is True]
+    return {'fresh_storage': created([event for event in storage if event['args'].get('reused') is not True]),
+            'reused_storage': {'count': len(reused), 'bytes': sum(event['args'].get('bytes', 0) for event in reused)},
+            'uploads': created([event for event in events if event['name'] == 'gpu.upload'])}
 
 
 def released_identity(event):
@@ -194,12 +258,16 @@ def summarize(lines, analysis, process_peak):
     for step in analysis['steps']:
         mine = [by_id[graph_id] for graph_id in step['completed_graph_ids'] if graph_id in by_id]
         placed.update(graph['graph_id'] for graph in mine)
+        inside = [event for event in events if within(event['ts_ns'], step)]
         steps.append({'step': step['step'], 'action': step['action'], 'graphs': graph_summary(mine),
-                      'nodes': node_summary(mine), 'held': held(step),
-                      'admission': admission_costs([event for event in events if within(event['ts_ns'], step)]),
+                      'nodes': node_summary(mine), 'held': held(step), 'admitted_jobs': step.get('admitted_jobs'),
+                      'admission': admission_costs(inside, by_id), 'spare_released': spare_released(inside),
+                      'allocations': allocations(inside),
                       'churn': [row for row in again if within(row['admitted_ns'], step)]})
     return {'steps': steps,
             'run': {'graphs': graph_summary(graphs), 'graphs_outside_steps': len(graphs) - len(placed),
-                    'nodes': node_summary(graphs), 'admission': admission_costs(events), 'churn': again,
+                    'nodes': node_summary(graphs), 'admitted_jobs': analysis.get('admitted_jobs'),
+                    'admission': admission_costs(events, by_id), 'spare_released': spare_released(events),
+                    'allocations': allocations(events), 'churn': again,
                     'split': split(process_peak, analysis['counter_peaks'], graphs)},
             'limits': LIMITS}

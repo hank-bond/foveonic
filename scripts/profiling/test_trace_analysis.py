@@ -1,7 +1,7 @@
 """Check real-trace query decoding and scheduling-independent scenario assertions without GPU work."""
 
 import unittest
-from trace_analysis import expected_work, analyze_tables, csv_tables, decode_transport, loss_status, typed_arg, memory_snapshots
+from trace_analysis import expected_work, analyze_tables, csv_tables, decode_transport, loss_status, typed_arg, memory_snapshots, time_weighted
 
 
 
@@ -96,6 +96,17 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertEqual(result['counter_peaks'],{'memory.retained_bytes':12.})
         names=[row['name'] for row in result['resource_events']]
         self.assertIn('memory.admission_deferred',names);self.assertNotIn('memory.trim',names)
+
+    def test_jobs_running_together_are_weighted_by_how_long_each_count_held(self):
+        rows=[{'ts':str(ts),'value':str(value)} for ts,value in ((0,2.),(10,1.),(20,0.),(30,3.))]
+        # Two jobs from before the window until 10, one until 20, none until 30, then three.
+        self.assertEqual(time_weighted(rows,5,35),{'maximum':3.,'mean':(2*5+1*10+0*10+3*5)/30,
+                                                   'busy_mean':(2*5+1*10+3*5)/20,'busy_ms':20/1e6})
+        # With no earlier sample the window starts at the first.
+        self.assertEqual(time_weighted(rows[2:],15,40)['mean'],(0*10+3*10)/20)
+        self.assertEqual(time_weighted([],0,10),{'maximum':None,'mean':None,'busy_mean':None,'busy_ms':0.})
+        # Of two samples at one time, the one emitted last holds.
+        self.assertEqual(time_weighted([{'ts':'0','value':'2'},{'ts':'0','value':'1'}],0,10)['mean'],1.)
 
     def test_incomplete_group_stale_scale_and_pending_progress_fail_behavior(self):
         for mutate in [lambda rows:rows.pop(4),lambda rows:rows[4][2].update(scale_divisor=4),lambda rows:rows[5][2].update(progress_running=True),lambda rows:rows.pop()]:

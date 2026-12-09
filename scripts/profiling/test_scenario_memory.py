@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from scenario_memory import admission_costs, churn, read_log, summarize
+from scenario_memory import admission_costs, allocations, churn, read_log, spare_released, summarize
 
 MIB = 1 << 20
 
@@ -96,8 +96,47 @@ class ScenarioMemoryTests(unittest.TestCase):
 
     def test_wait_for_released_memory_is_timed_from_its_scope(self):
         costs = admission_costs([event('memory.wait_for_released', 10, dur=3_000_000),
-                                 event('memory.wait_for_released', 20, dur=-1)])
+                                 event('memory.wait_for_released', 20, dur=-1)], {})
         self.assertEqual((costs['waits_for_released'], costs['wait_for_released_ms']), (2, 3.))
+
+    def test_waits_name_what_blocked_them_and_compare_their_estimate_with_what_the_graph_added(self):
+        events = [event('memory.admission_deferred', 1, running=False, target_short_cpu_bytes=0,
+                        target_short_gpu_bytes=MIB, gpu_limit_over_bytes=0, future_bytes=MIB),
+                  event('memory.admission_deferred', 2, running=True, target_short_cpu_bytes=0,
+                        target_short_gpu_bytes=0, gpu_limit_over_bytes=MIB, future_bytes=MIB),
+                  event('memory.admission_deferred', 3, running=False, target_short_cpu_bytes=MIB,
+                        target_short_gpu_bytes=0, gpu_limit_over_bytes=MIB, future_bytes=MIB),
+                  event('memory.admission_deferred', 4, running=False, target_short_cpu_bytes=0,
+                        target_short_gpu_bytes=0, gpu_limit_over_bytes=0),
+                  event('memory.admitted_after_wait', 5, waited_ms=4., graph_id=7),
+                  event('memory.admitted_after_wait', 6, waited_ms=10., graph_id=99),
+                  event('memory.admitted_after_wait', 7, waited_ms=1.)]
+        costs = admission_costs(events, {7: {'estimated_bytes': 8 * MIB, 'added_bytes': 2 * MIB}})
+        self.assertEqual(costs['deferred_by'], {'target': 1, 'gpu_limit': 1, 'both': 1, 'no_estimate': 1})
+        self.assertEqual((costs['wait_ms'], costs['wait_ms_p90']), (15., 10.))
+        self.assertEqual(costs['waited_jobs'], {'matched': 1, 'estimated_bytes': 8 * MIB, 'added_bytes': 2 * MIB,
+                                                'added_to_estimated_median': .25})
+
+    def test_spare_released_and_storage_created_or_reused(self):
+        events = [event('memory.spare_released', 1, reason='oversized', buffers=1, bytes=4 * MIB),
+                  event('memory.spare_released', 2, reason='oversized', buffers=2, bytes=6 * MIB),
+                  event('memory.spare_released', 3, reason='admission', buffers=1, bytes=MIB),
+                  event('gpu.storage', 4, dur=2_000_000, bytes=4 * MIB, reused=False),
+                  event('gpu.storage', 5, dur=1_000_000, bytes=2 * MIB, reused=True),
+                  event('gpu.upload', 6, dur=500_000, bytes=MIB)]
+        self.assertEqual(spare_released(events), {'oversized': {'buffers': 3, 'bytes': 10 * MIB},
+                                                  'admission': {'buffers': 1, 'bytes': MIB}})
+        made = allocations(events)
+        self.assertEqual(made['fresh_storage'], {'count': 1, 'bytes': 4 * MIB, 'ms': 2., 'p90_ms': 2.,
+                                                 'maximum_ms': 2.})
+        self.assertEqual(made['reused_storage'], {'count': 1, 'bytes': 2 * MIB})
+        self.assertEqual((made['uploads']['count'], made['uploads']['ms']), (1, .5))
+        analysis = {'steps': [{**step(1, 0, 10, []), 'admitted_jobs': {'maximum': 2.}}], 'resource_events': events,
+                    'counter_peaks': {}, 'admitted_jobs': {'maximum': 3.}}
+        report = summarize([], analysis, None)
+        self.assertEqual((report['steps'][0]['admitted_jobs'], report['run']['admitted_jobs']),
+                         ({'maximum': 2.}, {'maximum': 3.}))
+        self.assertEqual(report['steps'][0]['allocations']['fresh_storage']['count'], 1)
 
     def test_churn_is_a_later_admission_of_what_was_released(self):
         events = [

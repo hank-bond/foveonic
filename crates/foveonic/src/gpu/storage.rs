@@ -165,6 +165,82 @@ impl UploadCache {
     }
 }
 
+/// Why spare storage was freed, which diagnostics record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpareRelease {
+    /// Larger than spare may hold: not kept as it was released, or freed
+    /// when the last job ended and the limit dropped to `MAX_IDLE_SPARE_BYTES`.
+    Oversized,
+    /// Over the spare limit, or over the running jobs' high-water mark.
+    Limit,
+    /// Retained memory left it no room under the target.
+    Target,
+    /// The same rule as `Target`, while cache was released to admit a job.
+    Admission,
+    /// Everything releasable went after the GPU ran out of memory.
+    OutOfMemory,
+    /// No photo was open to reuse it.
+    Unused,
+}
+
+impl SpareRelease {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Oversized => "oversized",
+            Self::Limit => "limit",
+            Self::Target => "target",
+            Self::Admission => "admission",
+            Self::OutOfMemory => "out_of_memory",
+            Self::Unused => "unused",
+        }
+    }
+}
+
+/// Spare buffers freed together, recorded once the recycler's lock is released.
+#[derive(Default)]
+struct Freed {
+    buffers: u64,
+    bytes: u64,
+}
+
+impl Freed {
+    fn add(&mut self, buffer: &wgpu::Buffer) {
+        self.buffers += 1;
+        self.bytes += buffer.size();
+    }
+
+    fn record(self, reason: SpareRelease) {
+        if self.buffers == 0 {
+            return;
+        }
+        #[cfg(test)]
+        FREED.with(|freed| freed.borrow_mut().push((reason, self.bytes)));
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.spare_released",
+            |fields| {
+                fields
+                    .str("reason", reason.name())
+                    .u64("buffers", self.buffers)
+                    .u64("bytes", self.bytes);
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Spare freed on this thread, by reason, for tests to read.
+    static FREED: std::cell::RefCell<Vec<(SpareRelease, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Take what spare this thread has freed since the last call, by reason.
+#[cfg(test)]
+pub(super) fn take_freed() -> Vec<(SpareRelease, u64)> {
+    FREED.with(|freed| freed.take())
+}
+
 /// Storage released by completed or ongoing renders, kept for later requests. One
 /// recycler serves every executor of a device, so the spare limits are app-wide.
 #[derive(Default)]
@@ -205,8 +281,9 @@ impl State {
     /// Active jobs cap spare at `MAX_SPARE_BYTES` and never lift held storage
     /// above their own high-water mark. Between jobs, spare stays within
     /// `MAX_IDLE_SPARE_BYTES`.
-    fn trim(&mut self) {
+    fn trim(&mut self) -> Trimmed {
         let limit = self.spare_limit();
+        let mut trimmed = Trimmed::default();
         // Drop buffers that individually exceed the current limit before FIFO
         // eviction so an oversized native buffer at the tail does not wipe out
         // smaller warm buffers ahead of it when transitioning to idle.
@@ -215,6 +292,7 @@ impl State {
                 true
             } else {
                 self.bytes -= spare.buffer.size();
+                trimmed.oversized.add(&spare.buffer);
                 false
             }
         });
@@ -223,7 +301,25 @@ impl State {
                 break;
             };
             self.bytes -= oldest.buffer.size();
+            trimmed.over_limit.add(&oldest.buffer);
         }
+        trimmed
+    }
+}
+
+/// What a trim of spare freed, for being too large and for the limit or the
+/// high-water mark.
+#[derive(Default)]
+struct Trimmed {
+    oversized: Freed,
+    over_limit: Freed,
+}
+
+impl Trimmed {
+    /// Call once the recycler's lock is released.
+    fn record(self) {
+        self.oversized.record(SpareRelease::Oversized);
+        self.over_limit.record(SpareRelease::Limit);
     }
 }
 
@@ -262,10 +358,13 @@ impl Recycler {
     }
 
     fn hold(&self, capacity: u64) {
-        let mut spare = self.state();
-        spare.live += capacity;
-        spare.high = spare.high.max(spare.live);
-        spare.trim();
+        let freed = {
+            let mut spare = self.state();
+            spare.live += capacity;
+            spare.high = spare.high.max(spare.live);
+            spare.trim()
+        };
+        freed.record();
     }
 
     fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
@@ -277,7 +376,14 @@ impl Recycler {
             charge.hand_over(Owner::Spare);
             spare.bytes += buffer.size();
             spare.buffers.push_back(Spare { buffer, charge });
-            spare.trim();
+            let freed = spare.trim();
+            drop(spare);
+            freed.record();
+        } else {
+            drop(spare);
+            let mut oversized = Freed::default();
+            oversized.add(&buffer);
+            oversized.record(SpareRelease::Oversized);
         }
     }
 
@@ -299,14 +405,19 @@ impl Recycler {
     }
 
     /// Free the spare released longest ago until at most `keep` bytes remain.
-    pub(super) fn trim_to(&self, keep: u64) {
-        let mut spare = self.state();
-        while spare.bytes > keep {
-            let Some(oldest) = spare.buffers.pop_front() else {
-                break;
-            };
-            spare.bytes -= oldest.buffer.size();
+    pub(super) fn trim_to(&self, keep: u64, reason: SpareRelease) {
+        let mut freed = Freed::default();
+        {
+            let mut spare = self.state();
+            while spare.bytes > keep {
+                let Some(oldest) = spare.buffers.pop_front() else {
+                    break;
+                };
+                spare.bytes -= oldest.buffer.size();
+                freed.add(&oldest.buffer);
+            }
         }
+        freed.record(reason);
     }
 
     pub(super) fn spare_bytes(&self) -> u64 {
@@ -319,7 +430,9 @@ impl Drop for ReuseScope {
         let mut spare = self.0.state();
         spare.jobs -= 1;
         if spare.jobs == 0 {
-            spare.trim();
+            let freed = spare.trim();
+            drop(spare);
+            freed.record();
         }
     }
 }

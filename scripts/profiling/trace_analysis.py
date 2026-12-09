@@ -23,9 +23,14 @@ QUERIES = {
     'tracks': 'SELECT t.id,hex(t.name) AS name_hex,th.utid,th.tid,CASE WHEN th.name IS NULL THEN NULL ELSE hex(th.name) END AS thread_name_hex,p.upid,p.pid,CASE WHEN p.name IS NULL THEN NULL ELSE hex(p.name) END AS process_name_hex FROM track t LEFT JOIN thread_track tt ON tt.id=t.id LEFT JOIN thread th ON th.utid=tt.utid LEFT JOIN process_track pt ON pt.id=t.id LEFT JOIN process p ON p.upid=coalesce(th.upid,pt.upid) ORDER BY t.id',
 }
 NULL = {'[NULL]', 'NULL'}
-# Admission's memory decisions, which resource_events keep beside cache events.
+# Admission's memory decisions and spare storage freed, which resource_events keep beside cache events.
 MEMORY_COST_EVENTS = ('memory.admission_deferred', 'memory.admitted_after_wait', 'memory.released_for_admission',
-                      'memory.wait_for_released', 'memory.out_of_gpu_memory', 'memory.over_limit_alone')
+                      'memory.wait_for_released', 'memory.out_of_gpu_memory', 'memory.over_limit_alone',
+                      'memory.spare_released')
+# GPU storage and uploads the engine allocated. A storage scope times one allocation; an upload's also copies it to staging.
+ALLOCATION_SCOPES = ('gpu.storage', 'gpu.upload')
+# How many render jobs run together, which steps report as a time-weighted mean beside its peak.
+ADMITTED_JOBS = 'render.admitted_jobs'
 
 
 def csv_tables(text):
@@ -474,6 +479,31 @@ def _by_name(rows):
     return grouped
 
 
+def time_weighted(rows, begin, end):
+    """A counter over [begin, end], each sample holding until the next: its largest value, its mean over the
+    time it was known, and its mean and duration while above zero. Before its first sample in the window it
+    holds the last earlier one; with none, the window starts at its first sample."""
+    # A stable sort keeps samples at one timestamp in emission order, so the last is the one that held.
+    samples = sorted(((int(row['ts']), float(row['value'])) for row in rows), key=lambda sample: sample[0])
+    earlier = [value for ts, value in samples if ts <= begin]
+    points = ([(begin, earlier[-1])] if earlier else []) + [(ts, value) for ts, value in samples if begin < ts <= end]
+    spans = [(value, min(following, end) - ts)
+             for (ts, value), following in zip(points, [ts for ts, _ in points[1:]] + [end])]
+    known = sum(duration for _, duration in spans)
+    busy = sum(duration for value, duration in spans if value > 0)
+    return {'maximum': max((value for value, _ in spans), default=None),
+            'mean': sum(value * duration for value, duration in spans) / known if known else None,
+            'busy_mean': sum(value * duration for value, duration in spans if value > 0) / busy if busy else None,
+            'busy_ms': busy / 1e6}
+
+
+def admitted_over_run(counters):
+    """Jobs running together from the counter's first sample to its last."""
+    rows = _by_name(counters)[ADMITTED_JOBS]
+    times = [int(row['ts']) for row in rows]
+    return time_weighted(rows, min(times), max(times)) if rows else None
+
+
 def analyze_tables(tables, capture_summary):
     events = events_from_tables(tables)
     markers = [event for event in events if event['name'] == 'scenario.step']
@@ -481,6 +511,7 @@ def analyze_tables(tables, capture_summary):
     for event in markers:
         grouped[event['args'].get('step')].append(event)
     steps, failures, incomplete = [], [], []
+    admitted_rows = _by_name(tables['counters'])[ADMITTED_JOBS]
     for step, rows in sorted(grouped.items(), key=lambda pair: min(row['ts'] for row in pair[1])):
         starts = [row for row in rows if row['args'].get('phase') == 'begin']
         ends = [row for row in rows if row['args'].get('phase') == 'settled']
@@ -542,6 +573,7 @@ def analyze_tables(tables, capture_summary):
                 last[counter['name']] = float(counter['value'])
         outcomes = Counter(event['name'] for event in window if event['name'] in
                            ('completed', 'completion_superseded', 'completion_removed', 'admitted'))
+        admitted_jobs = time_weighted(admitted_rows, begin['ts'], end['ts'])
         steps.append({**work, 'step': step, 'action': begin['args'].get('action'),
                       'interactions': interaction_events(window, begin['ts']),
                       'coverage': begin['args'].get('action_kind', begin['args'].get('coverage')), 'photo_count': expected_count,
@@ -554,7 +586,8 @@ def analyze_tables(tables, capture_summary):
                       'first_receipt_ms': min(((event['ts'] - begin['ts']) / 1e6 for event in accepted), default=None),
                       'first_native_encoding_ms': min(((event['ts'] - begin['ts']) / 1e6 for event in uses), default=None),
                       'outcomes': dict(outcomes), 'counter_peaks': {key: max(values) for key, values in peaks.items()},
-                      'counter_last': last, 'begin_ns': begin['ts'], 'settled_ns': end['ts'],
+                      'counter_last': last, 'admitted_jobs': admitted_jobs,
+                      'begin_ns': begin['ts'], 'settled_ns': end['ts'],
                       'completed_graph_ids': sorted(event['args']['graph_id'] for event in window
                                                     if event['name'] == 'graph.complete' and 'graph_id' in event['args']),
                       'photo_lifecycle':photo_lifecycle(window,by_source,begin['ts']),
@@ -588,9 +621,11 @@ def analyze_tables(tables, capture_summary):
             'checkpoint_explanations':explain_checkpoints(events, work, memory, validity['valid']),
             'resource_events': [{'name':event['name'], 'ts_ns':event['ts'], 'dur_ns':event['dur'], 'args':event['args']}
                                       for event in events if event['name'].startswith('cache.')
-                                      or event['name'] in ('source.read.complete', 'gpu.encode.dispatch', *MEMORY_COST_EVENTS)],
+                                      or event['name'] in ('source.read.complete', 'gpu.encode.dispatch',
+                                                           *MEMORY_COST_EVENTS, *ALLOCATION_SCOPES)],
             'counter_peaks': {name: max(float(row['value']) for row in rows)
                               for name, rows in _by_name(tables['counters']).items()},
+            'admitted_jobs': admitted_over_run(tables['counters']),
             'work_census': work,
             'event_counts': dict(Counter(event['name'] for event in events)),
             'flow_count': len(tables['flows']),

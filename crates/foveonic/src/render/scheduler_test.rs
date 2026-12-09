@@ -422,6 +422,13 @@ fn a_job_that_waited_for_memory_counts_once_when_admitted() {
     while scheduler.tick(&mut host) {}
     assert_eq!(host.rendered, ["first", "second"]);
     assert_eq!(scheduler.memory_waits(), 1);
+    // The target kept it waiting, not the roomy GPU limit.
+    assert!(!scheduler.shortfalls.is_empty());
+    for shortfall in &scheduler.shortfalls {
+        assert!(shortfall.target.gpu_bytes > 0, "{shortfall:?}");
+        assert_eq!(shortfall.over_gpu_limit_bytes, 0);
+        assert!(shortfall.future_bytes.is_some());
+    }
 }
 
 /// During a drag over photos that take turns, a job that does not fit beside
@@ -939,6 +946,7 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
             &MemoryReservation::default(),
             MemoryTarget::Combined(limit),
             target,
+            SpareRelease::Admission,
         );
         assert_eq!(other_optional_bytes(&scheduler.working, 2), 0);
         let kept: u64 = [1, 2]
@@ -1023,6 +1031,12 @@ fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
         1,
         "the patch did not fit free memory"
     );
+    // Its result lacked room under the target; the GPU limit is roomy.
+    let [shortfall] = scheduler.shortfalls.as_slice() else {
+        panic!("one wait: {:?}", scheduler.shortfalls)
+    };
+    assert!(shortfall.target.gpu_bytes > 0, "{shortfall:?}");
+    assert_eq!(shortfall.over_gpu_limit_bytes, 0);
     assert!(host.starts.iter().any(|(target, _)| *target == "whole"));
 }
 
@@ -1163,6 +1177,9 @@ fn the_gpu_limit_follows_the_budget_between_admissions() {
     scheduler.submit(job("second", 2, false));
     scheduler.tick(&mut host);
     assert_eq!(admitted(&scheduler), ["first"], "the second waited");
+    let shortfall = scheduler.shortfalls.last().expect("the wait is recorded");
+    assert!(shortfall.over_gpu_limit_bytes > 0, "{shortfall:?}");
+    assert_eq!(shortfall.gpu.map(|gpu| gpu.limit_bytes), Some(0));
     leave_gpu_room(&scheduler, ROOMY);
     while scheduler.tick(&mut host) {}
     assert_eq!(host.rendered, ["first", "second"]);
@@ -1287,7 +1304,13 @@ fn a_shortfall_releases_only_from_its_side() {
             gpu_bytes,
         };
         let (engine, working) = scheduler.engine_and_working();
-        engine.release_memory(working, target, target, &MemoryReservation::default())
+        engine.release_memory(
+            working,
+            target,
+            target,
+            &MemoryReservation::default(),
+            SpareRelease::Target,
+        )
     };
     let trim = release(&mut scheduler, 0, u64::MAX);
     assert!(trim.over_target_bytes > 0, "system memory stays short");

@@ -724,6 +724,11 @@ impl RenderExecution {
         self.recipe.future_bytes()
     }
 
+    /// The graph's identity while tracing or profiling, which its GPU memory log line carries.
+    pub(super) fn graph_id(&self) -> Option<u64> {
+        self.recipe.traversal.graph_id()
+    }
+
     pub(super) fn delivery_bytes(&self) -> Option<u64> {
         Some(self.recipe.reservation.as_ref()?.delivery_bytes)
     }

@@ -374,6 +374,7 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
     let gpu = Gpu::new().unwrap();
     let chunk = 64 * MIB;
+    take_freed();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("a", chunk).unwrap();
@@ -388,6 +389,7 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
         MAX_IDLE_SPARE_BYTES,
         "dropping the last scope trims spare down to MAX_IDLE_SPARE_BYTES"
     );
+    assert_eq!(take_freed(), [(SpareRelease::Limit, chunk)]);
 }
 
 #[test]
@@ -396,6 +398,7 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     let gpu = Gpu::new().unwrap();
     let small = 48 * MIB;
     let oversized = 224 * MIB;
+    take_freed();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("small a", small).unwrap();
@@ -421,6 +424,14 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
             .unwrap(),
     );
     assert_eq!(gpu.recycler.spare_bytes(), 2 * small);
+    assert_eq!(
+        take_freed(),
+        [
+            (SpareRelease::Oversized, oversized),
+            (SpareRelease::Oversized, oversized)
+        ],
+        "freed as the last scope dropped, then as it was released"
+    );
 }
 
 #[test]
@@ -620,11 +631,13 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     }
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload + MIB);
 
-    gpu.trim_kept_for_reuse(2 * upload);
+    take_freed();
+    gpu.trim_kept_for_reuse(2 * upload, SpareRelease::Target);
     assert_eq!(gpu.recycler.spare_bytes(), 0, "spare goes first");
+    assert_eq!(take_freed(), [(SpareRelease::Target, MIB)]);
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload);
 
-    gpu.trim_kept_for_reuse(upload);
+    gpu.trim_kept_for_reuse(upload, SpareRelease::Target);
     assert_eq!(gpu.kept_for_reuse_bytes(), upload);
     assert_eq!(
         gpu.test_context()

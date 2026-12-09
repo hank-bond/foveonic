@@ -1,6 +1,7 @@
 //! Inventories shared processing owners and trims retained memory back to one caller-set target.
 
 use super::{working_set::Trimmed, Engine, PhotoKey, WorkingSet};
+use crate::gpu::SpareRelease;
 use crate::recipe::RetainedBytes;
 use std::sync::Arc;
 
@@ -376,20 +377,21 @@ impl Engine {
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
         let target = target.into();
-        self.release_memory(working, target, target, reservation)
+        self.release_memory(working, target, target, reservation, SpareRelease::Target)
     }
 
     /// Trim as `trim_memory` does, down to `limit`, which admission sets
     /// below the target to make room for running photos together. An
     /// eviction-protected photo's finishing input goes only to meet the
     /// target: its next finishing edit restarts there, which is worth more
-    /// than running wider.
-    pub fn release_memory(
+    /// than running wider. `reason` names why for the spare this frees.
+    pub(crate) fn release_memory(
         &self,
         working: &mut WorkingSet,
         limit: MemoryTarget,
         target: MemoryTarget,
         reservation: &MemoryReservation,
+        reason: SpareRelease,
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
         let mut resources = self.memory_resources(working, reservation);
@@ -398,7 +400,8 @@ impl Engine {
         // retained goes before anything retained. Admission does not count
         // them, because the next render allocates out of them, so releasing
         // for admission, below the target, leaves them.
-        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
+        self.gpu
+            .trim_kept_for_reuse(target.gpu_room(&resources), reason);
         self.trim_while(
             working,
             reservation,
@@ -471,7 +474,8 @@ impl Engine {
             |_, working| working.trim_optional_protected(true),
         );
         // Storage released above returns as spare.
-        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
+        self.gpu
+            .trim_kept_for_reuse(target.gpu_room(&resources), reason);
         let over_target_bytes = target.over(&resources, Side::Any);
         use crate::diagnostics::{counter, Category::Memory};
         counter(
