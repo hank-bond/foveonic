@@ -7,8 +7,6 @@ kind: reference
 
 ## 0.11.0
 
-<!-- Add your release introduction here. -->
-
 ### New functionality
 
 - Try Foveonic in a web browser at [foveonic.app/try](https://foveonic.app/try/), without installing it. It follows the latest published release, and [foveonic.app/canary](https://foveonic.app/canary/) follows the development version. It needs WebGPU and JavaScript Promise Integration, which current desktop Chrome and Edge have. When the browser may write to the folder you choose, edits and ratings are saved there, and the page can reopen that folder next time. Exports arrive as downloads. JPEG XL export, the disk cache and import copies are not available there.
@@ -399,8 +397,6 @@ Retired experimental settings and migration readers have been removed. Older edi
 
 ## 0.6.0
 
-<!-- Add your release introduction here. -->
-
 ### Changes
 
 - Merrill Noise offers joint multiscale sensor-layer filtering, with Rows and Rows + Columns choices. Both reduce broad color blotches. Rows + Columns also applies broader shield-based correction and can change shadow tint. Reference remains the default.
@@ -419,8 +415,6 @@ Retired experimental settings and migration readers have been removed. Older edi
 - Unavailable destinations appear red. Workspace status and errors fit on one toolbar line with full details on hover. Destination availability is checked in the background.
 
 ## 0.5.0
-
-<!-- Add your release introduction here. -->
 
 ### Changes
 
@@ -446,8 +440,6 @@ Usability improvements to make importing a better experience.
 
 ## 0.4.1
 
-<!-- Add your release introduction here. -->
-
 ### Changes
 
 - Merrill Noise and Detail now have independent controls. Fine and Coarse detail each have an amount and size, with neutral defaults tuned for a gentler portrait rendering. Chroma and Luma cleanup no longer add the earlier detail contrast effect.
@@ -464,8 +456,6 @@ Usability improvements to make importing a better experience.
 Apple Silicon downloads target macOS 15 or later. They are Developer ID signed and unnotarized. First launch may require **Open Anyway** in macOS Privacy & Security settings. Interactive display behavior on macOS 15 and across multiple monitors still needs user testing.
 
 ## 0.4.0
-
-<!-- Add your release introduction here. -->
 
 ### Changes
 
