@@ -222,7 +222,6 @@ class ComparisonHostTests(unittest.TestCase):
 
     def test_the_first_unix_desktop_trusted_for_timing_is_the_default(self):
         self.assertEqual(comparison_host(self.hosts, compare_job('b', [])).name, 'linux')
-        self.assertEqual(comparison_host(self.hosts, compare_job('b', [], memory=True)).name, 'timed-mac')
         with self.assertRaisesRegex(ValueError, 'no registered host can compare builds'):
             comparison_host(registry(host('mac', 'macos', **DESKTOP)), compare_job('b', []))
 
@@ -231,8 +230,6 @@ class ComparisonHostTests(unittest.TestCase):
         for name, missing in (('mac', 'lacks trusted_timing'), ('win', 'linux or macos, not windows')):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, missing):
                 comparison_host(self.hosts, compare_job('b', []), name)
-        with self.assertRaisesRegex(ValueError, 'macos, not linux'):
-            comparison_host(self.hosts, compare_job('b', [], memory=True), 'linux')
 
 
 class RunIdTests(unittest.TestCase):

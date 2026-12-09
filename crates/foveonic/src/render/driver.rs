@@ -298,7 +298,7 @@ impl RecipeExecution {
                 })?;
             Ok((prepared, plan, traversal))
         });
-        let (prepared, plan, traversal) = match started {
+        let (prepared, plan, mut traversal) = match started {
             Ok(started) => started,
             Err(error) => {
                 // Recipe preparation may submit helper work. Retire it before the
@@ -308,6 +308,15 @@ impl RecipeExecution {
             }
         };
         let reservation = estimate(&prepared, &traversal, source.context());
+        if let Some(reservation) = &reservation {
+            traversal.log_estimate(|| {
+                super::allocation::GraphEstimate::new(
+                    &prepared.built.graph,
+                    &reservation.costs,
+                    reservation.delivery_bytes,
+                )
+            });
+        }
         Ok(Self {
             owner: engine.owner.clone(),
             prepared,

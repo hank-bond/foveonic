@@ -16,6 +16,16 @@ pub enum Resolution {
     Reduced,
 }
 
+impl Resolution {
+    /// The name diagnostics report.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Reduced => "reduced",
+        }
+    }
+}
+
 /// A photograph may have one working photo at each resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct PhotoKey {
@@ -234,6 +244,15 @@ impl WorkingSet {
             return Ok(());
         }
         self.remove(key)?;
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Cache,
+            "cache.processing.entry_inserted",
+            |fields| {
+                fields
+                    .u64("session", key.photo)
+                    .str("kind", key.resolution.name());
+            },
+        );
         self.entries.push(Entry {
             key,
             session,
@@ -471,13 +490,7 @@ impl WorkingSet {
             |fields| {
                 fields
                     .u64("session", entry.key.photo)
-                    .str(
-                        "kind",
-                        match entry.key.resolution {
-                            Resolution::Native => "native",
-                            Resolution::Reduced => "reduced",
-                        },
-                    )
+                    .str("kind", entry.key.resolution.name())
                     .u64("gpu_bytes", entry.session.cached_bytes());
             },
         );

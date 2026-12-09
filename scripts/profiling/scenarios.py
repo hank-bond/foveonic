@@ -21,7 +21,8 @@ from inputs import stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
 from cache_workflow import associate_trace, retention_assertion
-from process_memory import MemoryGuardExceeded, wait_guarded
+from process_memory import MemoryGuardExceeded, wait_measured
+import scenario_memory
 from correctness_cohort import CohortStopped
 
 NAMES = ('initial', 'warm-disk', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
@@ -312,6 +313,8 @@ def prepare_trial(args, selected, directory, source_hash):
                        'physical_memory_guard':({'limit_bytes':args.max_memory_mb * 1024 * 1024,
                            'sample_interval_ms':100,'metric':'macOS proc_pid_rusage physical footprint'}
                            if getattr(args,'max_memory_mb',None) is not None else None),
+                       'process_peak':'exact whole-process peak the kernel reports when the app exits; its metric differs by host',
+                       'memory_report':bool(getattr(args,'memory_report',False)),
                        'os_file_cache':'uncontrolled; input hashing warms filesystem cache',
                        'scenario_poll_ms':20,'numerical_equality':'verified separately by maintained headless cases',
                        'capture_images_after_scenario':bool(getattr(args, 'compare_images', None))},
@@ -349,6 +352,8 @@ def run_trial(args, selected, directory, source_hash):
     if getattr(args,'background',False):
         env['FOVEONIC_GUI_SCENARIO_BACKGROUND'] = '1'
     env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'] = manifest['cache_namespace']
+    if getattr(args, 'memory_report', False):
+        env[scenario_memory.GPU_MEMORY_LOG] = str(directory/'gpu-memory.jsonl')
     monitor = nullcontext() if args.no_monitor else workload_monitor(directory / 'workloads.jsonl')
     with monitor, (directory/'stdout.txt').open('x') as stdout, (directory/'stderr.txt').open('x') as stderr:
         manifest['preflight'] = require_quiet()
@@ -357,9 +362,9 @@ def run_trial(args, selected, directory, source_hash):
                                    stdout=stdout, stderr=stderr, start_new_session=True)
         try:
             memory_limit = getattr(args, 'max_memory_mb', None)
-            returncode = (process.wait(timeout=args.timeout) if memory_limit is None else
-                          wait_guarded(process, args.timeout, memory_limit * 1024 * 1024,
-                                       directory/'physical-memory.jsonl'))
+            returncode, manifest['process_peak'] = wait_measured(
+                process, args.timeout, limit_bytes=None if memory_limit is None else memory_limit * 1024 * 1024,
+                samples=directory/'physical-memory.jsonl')
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -445,6 +450,11 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
         except (ValueError, KeyError, TypeError) as error:
             assertion = {'name':'cache_workflow_actions', 'outcome':'failed', 'failure':str(error)}
         include_assertions(test_result, [assertion])
+    result['process_peak'] = manifest.get('process_peak')
+    if getattr(args, 'memory_report', False):
+        analysis = json.loads((capture_directory/'summary.json').read_text())['analysis']
+        result['memory'] = scenario_memory.summarize(
+            scenario_memory.read_log(directory/'gpu-memory.jsonl'), analysis, result['process_peak'])
     if args.scenario == 'background-edit':
         background = native_result.get('background') or {}
         at_edit = background.get('background_at_edit') or {}
@@ -575,6 +585,8 @@ def validated_inputs(args):
     args.cache_namespace = args.cache_namespace or 'scenario-'+uuid.uuid4().hex
     if re.fullmatch(r'[A-Za-z0-9_-]{1,64}',args.cache_namespace) is None:
         raise ValueError('cache namespace must be one ASCII alphanumeric, dash or underscore component (up to 64 characters)')
+    if getattr(args, 'memory_report', False) and args.mode == 'off':
+        raise ValueError('a memory report places graphs and admission events in steps from the trace; use --mode wall')
     if args.mode != 'off' and args.trace_processor is None:
         raise ValueError('diagnostic scenarios require an explicit local --trace-processor executable')
     if args.trace_processor:
@@ -687,6 +699,7 @@ def argument_parser():
     parser.add_argument('--timeout',type=int,default=600)
     parser.add_argument('--max-memory-mb',type=int,
                         help='kill the owned app if its sampled macOS physical footprint exceeds this limit')
+    parser.add_argument('--memory-report',action='store_true',help='log each graph run\'s GPU memory and admission estimate, and summarize memory per step')
     parser.add_argument('--no-monitor',action='store_true')
     parser.add_argument('--cache-namespace',help='explicit controlled reuse; default is unique and isolated from the owner cache')
     return parser

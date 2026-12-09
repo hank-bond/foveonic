@@ -82,6 +82,21 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertEqual(step['first_receipt_ms'],2.)
         self.assertEqual([row['task'] for row in step['current']],[22,11])
 
+    def test_steps_keep_their_clock_completed_graphs_settled_counters_and_memory_decisions(self):
+        rows=scenario()+[(1,'graph.complete',{'graph_id':4}),(9,'graph.complete',{'graph_id':5}),
+                         (2,'memory.admission_deferred',{'running':False}),(3,'memory.trim',{})]
+        data=tables(rows)
+        data['counters']=[{'ts':str(10_000_000_000+time*1_000_000),'value':str(value),'track_id':'2','name':'memory.retained_bytes'}
+                          for time,value in ((1,5.),(3,9.),(5,7.),(8,12.))]
+        result=analyze_tables(data,{'complete':True})
+        step=result['steps'][0]
+        self.assertEqual((step['begin_ns'],step['settled_ns']),(10_000_000_000,10_006_000_000))
+        self.assertEqual(step['completed_graph_ids'],[4])
+        self.assertEqual((step['counter_peaks']['memory.retained_bytes'],step['counter_last']['memory.retained_bytes']),(9.,7.))
+        self.assertEqual(result['counter_peaks'],{'memory.retained_bytes':12.})
+        names=[row['name'] for row in result['resource_events']]
+        self.assertIn('memory.admission_deferred',names);self.assertNotIn('memory.trim',names)
+
     def test_incomplete_group_stale_scale_and_pending_progress_fail_behavior(self):
         for mutate in [lambda rows:rows.pop(4),lambda rows:rows[4][2].update(scale_divisor=4),lambda rows:rows[5][2].update(progress_running=True),lambda rows:rows.pop()]:
             rows=scenario();mutate(rows)

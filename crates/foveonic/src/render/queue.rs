@@ -16,6 +16,9 @@ pub(super) struct Queued<J> {
     /// retries, jobs of its tier that wait behind it do not start, so a whole
     /// image never takes the room a patch is waiting for.
     pub short_of_room: bool,
+    /// When admission first put it back for lack of memory, for measuring
+    /// how long jobs wait. Replacing a queued job keeps it.
+    pub short_of_memory_since: Option<web_time::Instant>,
 }
 
 pub(super) struct Queue<J> {
@@ -66,6 +69,7 @@ impl<J: Job> Queue<J> {
             waiting: false,
             deferred: false,
             short_of_room: false,
+            short_of_memory_since: None,
         });
     }
 

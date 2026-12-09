@@ -190,9 +190,9 @@ def run_group(requests, directory, fixture, *, cohort=None):
                 progress = _progress_watchdog(prepared, session_id, process.pid,
                                               None if cohort is None else cohort.check_alive)
                 code = (_wait_for_exit(process, progress) if args.max_memory_mb is None else
-                        scenarios.wait_guarded(process, timeout, args.max_memory_mb*1024*1024,
-                                               directory/'physical-memory.jsonl',
-                                               on_poll=progress))
+                        scenarios.wait_measured(process, timeout, limit_bytes=args.max_memory_mb*1024*1024,
+                                                samples=directory/'physical-memory.jsonl',
+                                                on_poll=progress)[0])
             finally:
                 if process.poll() is None:
                     process.terminate()

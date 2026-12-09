@@ -37,6 +37,71 @@ impl GpuAllocation {
 pub(crate) struct NodeCost {
     pub allocation: GpuAllocation,
     pub released_bytes: u64,
+    /// Whether an audited contract gave the allocation, not the generic factor.
+    pub audited: bool,
+    /// The input extent the allocation was estimated from. `None` for a node
+    /// that does not run.
+    pub input_extent: Option<[u32; 2]>,
+}
+
+/// Admission's estimate for one graph run, written to the GPU memory log
+/// beside what the run allocated.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct GraphEstimate {
+    /// The graph's estimated peak with tile headroom. Admission adds the
+    /// delivered view to it.
+    pub peak_bytes: u64,
+    pub delivery_bytes: u64,
+    /// The largest input extent a node is sized from.
+    pub megapixels: f64,
+    /// Every node that runs, in graph order.
+    pub nodes: Vec<NodeEstimate>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct NodeEstimate {
+    pub node: usize,
+    /// The operation kind, which names the node's GPU memory owner.
+    pub kind: &'static str,
+    pub audited: bool,
+    pub output_bytes: u64,
+    pub temporary_bytes: u64,
+    pub released_bytes: u64,
+    /// The input extent the estimate was sized from.
+    pub megapixels: f64,
+}
+
+fn megapixels(extent: [u32; 2]) -> f64 {
+    f64::from(extent[0]) * f64::from(extent[1]) / 1e6
+}
+
+impl GraphEstimate {
+    pub(crate) fn new(
+        graph: &crate::graph::Graph,
+        costs: &[NodeCost],
+        delivery_bytes: u64,
+    ) -> Option<Self> {
+        let nodes: Vec<NodeEstimate> = costs
+            .iter()
+            .enumerate()
+            .filter_map(|(node, cost)| Some((node, cost, cost.input_extent?)))
+            .map(|(node, cost, input_extent)| NodeEstimate {
+                node,
+                kind: graph.nodes[node].operation.kind(),
+                audited: cost.audited,
+                output_bytes: cost.allocation.output_bytes,
+                temporary_bytes: cost.allocation.temporary_bytes,
+                released_bytes: cost.released_bytes,
+                megapixels: megapixels(input_extent),
+            })
+            .collect();
+        Some(Self {
+            peak_bytes: peak_bytes(costs)?,
+            delivery_bytes,
+            megapixels: nodes.iter().map(|node| node.megapixels).fold(0., f64::max),
+            nodes,
+        })
+    }
 }
 
 /// The most new memory the remaining nodes need beyond what is allocated now.

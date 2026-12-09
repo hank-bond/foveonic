@@ -1,5 +1,7 @@
-"""Identify owned macOS processes and guard their OS-accounted physical footprint."""
+"""Identify owned macOS processes, guard their OS-accounted physical footprint, and read each owned
+child's exact whole-process peak memory from the kernel when it exits."""
 
+from contextlib import nullcontext
 import ctypes
 import json
 import os
@@ -10,13 +12,46 @@ import time
 
 
 class RusageInfo(ctypes.Structure):
-    """The stable RUSAGE_INFO_V0 layout from the macOS sys/resource.h SDK."""
+    """The RUSAGE_INFO_V4 layout from the macOS sys/resource.h SDK. Each earlier version is a prefix."""
 
     _fields_ = [('uuid', ctypes.c_uint8 * 16)] + [
         (name, ctypes.c_uint64) for name in (
             'user_time', 'system_time', 'pkg_idle_wkups', 'interrupt_wkups',
             'pageins', 'wired_size', 'resident_size', 'phys_footprint',
-            'proc_start_abstime', 'proc_exit_abstime')]
+            'proc_start_abstime', 'proc_exit_abstime',
+            'child_user_time', 'child_system_time', 'child_pkg_idle_wkups',
+            'child_interrupt_wkups', 'child_pageins', 'child_elapsed_abstime',
+            'diskio_bytesread', 'diskio_byteswritten',
+            'cpu_time_qos_default', 'cpu_time_qos_maintenance', 'cpu_time_qos_background',
+            'cpu_time_qos_utility', 'cpu_time_qos_legacy', 'cpu_time_qos_user_initiated',
+            'cpu_time_qos_user_interactive', 'billed_system_time', 'serviced_system_time',
+            'logical_writes', 'lifetime_max_phys_footprint', 'instructions', 'cycles',
+            'billed_energy', 'serviced_energy', 'interval_max_phys_footprint', 'runnable_time')]
+
+
+RUSAGE_INFO_V4 = 4
+
+
+class MemoryCounters(ctypes.Structure):
+    """PROCESS_MEMORY_COUNTERS from the Windows psapi.h SDK."""
+
+    _fields_ = [('cb', ctypes.c_uint32), ('page_fault_count', ctypes.c_uint32)] + [
+        (name, ctypes.c_size_t) for name in (
+            'peak_working_set_size', 'working_set_size', 'quota_peak_paged_pool_usage',
+            'quota_paged_pool_usage', 'quota_peak_non_paged_pool_usage',
+            'quota_non_paged_pool_usage', 'pagefile_usage', 'peak_pagefile_usage')]
+
+
+# What each host's exact peak measures. They are different kinds of memory, so a peak is compared only
+# with peaks from the same host.
+MACOS_PEAK = 'macOS lifetime maximum physical footprint (proc_pid_rusage RUSAGE_INFO_V4)'
+WINDOWS_PEAK = 'Windows peak commit charge (GetProcessMemoryInfo PeakPagefileUsage)'
+LINUX_PEAK = ('Linux peak resident set, the VmHWM counter of /proc/<pid>/status, as wait4 reports it '
+              'at exit, with any children the process reaped')
+# Public winnt.h access rights.
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_VM_READ = 0x0010
+POLL_SECONDS = .1
 
 
 class MemoryGuardExceeded(RuntimeError):
@@ -39,7 +74,7 @@ def usage_reader():
 
     def sample(pid):
         usage = RusageInfo()
-        if read(pid, 0, ctypes.byref(usage)):
+        if read(pid, RUSAGE_INFO_V4, ctypes.byref(usage)):
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error))
         return usage
@@ -117,35 +152,87 @@ def birth_reader():
     return birth
 
 
-def wait_guarded(process, timeout, limit_bytes, samples, *, reader=None, on_poll=None):
-    """Stop an owned child above a sampled threshold, not a guaranteed peak ceiling."""
-    if limit_bytes <= 0:
+def windows_peak(pid):
+    """Read an owned Windows child's peak commit and working set. They stay readable after it exits
+    while its parent holds a handle, as subprocess does until the Popen object goes."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryCounters), ctypes.c_uint32]
+    kernel.K32GetProcessMemoryInfo.restype = ctypes.c_int
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        counters = MemoryCounters(cb=ctypes.sizeof(MemoryCounters))
+        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+    return {'metric': WINDOWS_PEAK, 'bytes': counters.peak_pagefile_usage,
+            'peak_working_set_bytes': counters.peak_working_set_size}
+
+
+def reap_with_peak(process):
+    """Reap an owned child that has exited and return the kernel's exact peak for its whole life, or
+    None while it runs. The record names the metric, which differs by host."""
+    if sys.platform == 'darwin':
+        if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+            return None
+        # Until it is reaped, an exited child keeps its final usage record.
+        peak = {'metric': MACOS_PEAK, 'bytes': usage_reader()(process.pid).lifetime_max_phys_footprint}
+        process.wait()
+        return peak
+    if sys.platform == 'win32':
+        return None if process.poll() is None else windows_peak(process.pid)
+    pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+    if pid == 0:
+        return None
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return {'metric': LINUX_PEAK, 'bytes': usage.ru_maxrss * 1024}
+
+
+def wait_measured(process, timeout, *, limit_bytes=None, samples=None, reader=None, on_poll=None):
+    """Wait for an owned child and return its exit status and exact whole-process peak. With
+    `limit_bytes`, also sample its macOS physical footprint into `samples` and stop it above that
+    limit: a sampled operational threshold, not a guaranteed ceiling."""
+    if limit_bytes is not None and limit_bytes <= 0:
         raise ValueError('physical-footprint limit must be positive')
-    read = reader or footprint_reader()
+    read = None if limit_bytes is None else reader or footprint_reader()
     deadline = time.monotonic() + timeout
-    with Path(samples).open('x') as stream:
-        while process.poll() is None:
+    with nullcontext() if read is None else Path(samples).open('x') as stream:
+        while (peak := reap_with_peak(process)) is None:
             if on_poll is not None:
                 on_poll()
-            try:
-                observed = read(process.pid)
-            except OSError:
-                if process.poll() is not None:
-                    break
-                raise
-            exceeded = observed > limit_bytes
-            stream.write(json.dumps({'monotonic_ns': time.monotonic_ns(),
-                                     'pid': process.pid, 'physical_footprint_bytes': observed,
-                                     'limit_bytes': limit_bytes, 'limit_exceeded': exceeded}) + '\n')
-            stream.flush()
-            if exceeded:
-                process.kill()
-                process.wait()
-                raise MemoryGuardExceeded(process.pid, observed, limit_bytes)
+            if read is not None:
+                try:
+                    observed = read(process.pid)
+                except OSError:
+                    if (peak := reap_with_peak(process)) is not None:
+                        break
+                    raise
+                exceeded = observed > limit_bytes
+                stream.write(json.dumps({'monotonic_ns': time.monotonic_ns(),
+                                         'pid': process.pid, 'physical_footprint_bytes': observed,
+                                         'limit_bytes': limit_bytes, 'limit_exceeded': exceeded}) + '\n')
+                stream.flush()
+                if exceeded:
+                    process.kill()
+                    process.wait()
+                    raise MemoryGuardExceeded(process.pid, observed, limit_bytes)
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(process.args, timeout)
-            time.sleep(.1)
-    return process.wait()
+            time.sleep(POLL_SECONDS)
+    return process.returncode, peak
+
+
+class Completed(subprocess.CompletedProcess):
+    """A finished child, with its exact whole-process peak when its memory was guarded."""
+
+    def __init__(self, args, returncode, stdout, stderr, peak=None):
+        super().__init__(args, returncode, stdout, stderr)
+        self.peak = peak
 
 
 def run_captured(command, *, limit_bytes=None, samples=None, timeout=600, env=None,
@@ -178,9 +265,10 @@ def run_captured(command, *, limit_bytes=None, samples=None, timeout=600, env=No
         try:
             if on_started is not None:
                 on_started(process.pid)
-            returncode = wait_guarded(process, timeout, limit_bytes, samples, on_poll=on_poll)
+            returncode, peak = wait_measured(process, timeout, limit_bytes=limit_bytes, samples=samples,
+                                             on_poll=on_poll)
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
-    return subprocess.CompletedProcess(command, returncode, output_path.read_text(), error_path.read_text())
+    return Completed(command, returncode, output_path.read_text(), error_path.read_text(), peak)

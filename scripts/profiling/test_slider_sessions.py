@@ -115,10 +115,10 @@ class SliderSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); requests = self.requests(root)
             for request in requests:request['args'].max_memory_mb = 2048
-            def guarded(process, timeout, limit, samples, on_poll):
+            def guarded(process, timeout, limit_bytes, samples, on_poll):
                 on_poll()
-                return process.wait(timeout=timeout)
-            with self.driver() as (_, _, popen, images), patch('scenarios.wait_guarded', side_effect=guarded):
+                return process.wait(timeout=timeout), None
+            with self.driver() as (_, _, popen, images), patch('scenarios.wait_measured', side_effect=guarded):
                 result = run_group(requests, root/'session', 'pair', cohort=policy)
             self.assertTrue(result['passed']); self.assertFalse(result['timing_valid'])
             self.assertFalse(popen.call_args.kwargs['start_new_session'])
@@ -134,7 +134,7 @@ class SliderSessionTests(unittest.TestCase):
             root = Path(temporary); requests = self.requests(root)
             for request in requests:request['args'].max_memory_mb = 2048
             def lost(*args, **kwargs):raise CohortStopped('controller no longer alive')
-            with self.driver() as (_, process, _, images), patch('scenarios.wait_guarded', side_effect=lost):
+            with self.driver() as (_, process, _, images), patch('scenarios.wait_measured', side_effect=lost):
                 with self.assertRaises(CohortStopped):run_group(requests, root/'session', 'pair', cohort=policy)
             process.terminate.assert_called_once(); images.assert_not_called()
             result = json.loads((root/'session/session-result.json').read_text())
@@ -303,7 +303,8 @@ class SliderSessionTests(unittest.TestCase):
                     process.wait.side_effect = wait
                     with patch('slider_sessions.time.monotonic', side_effect=lambda: clock[0]), \
                             patch('process_memory.time.sleep', side_effect=lambda duration: clock.__setitem__(0, clock[0] + duration)), \
-                            patch('process_memory.footprint_reader', return_value=lambda _: 512):
+                            patch('process_memory.footprint_reader', return_value=lambda _: 512), \
+                            patch('process_memory.reap_with_peak', lambda child: None if child.poll() is None else {}):
                         with self.assertRaises(subprocess.TimeoutExpired):
                             run_group(requests, root/'session', 'pair', cohort=policy)
                     self.assertLess(clock[0], 1.2)
@@ -396,9 +397,9 @@ class SliderSessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); fixture, cases = self.matrix(root)
             cases = [{**case, 'themes': ['dark'], 'processing_qualities': ['quality']} for case in cases]
-            def guarded(process, timeout, limit, samples, on_poll):
-                return process.wait(timeout=timeout)
-            with self.driver(image_failure=True), patch('scenarios.wait_guarded', side_effect=guarded), \
+            def guarded(process, timeout, limit_bytes, samples, on_poll):
+                return process.wait(timeout=timeout), None
+            with self.driver(image_failure=True), patch('scenarios.wait_measured', side_effect=guarded), \
                     redirect_stdout(io.StringIO()):
                 report = behavioral.run(root/'app', [fixture], cases, root/'matrix', compare_images=root/'renderer',
                                         max_memory_mb=2048, cohort=policy)

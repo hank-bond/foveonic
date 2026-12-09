@@ -23,6 +23,9 @@ QUERIES = {
     'tracks': 'SELECT t.id,hex(t.name) AS name_hex,th.utid,th.tid,CASE WHEN th.name IS NULL THEN NULL ELSE hex(th.name) END AS thread_name_hex,p.upid,p.pid,CASE WHEN p.name IS NULL THEN NULL ELSE hex(p.name) END AS process_name_hex FROM track t LEFT JOIN thread_track tt ON tt.id=t.id LEFT JOIN thread th ON th.utid=tt.utid LEFT JOIN process_track pt ON pt.id=t.id LEFT JOIN process p ON p.upid=coalesce(th.upid,pt.upid) ORDER BY t.id',
 }
 NULL = {'[NULL]', 'NULL'}
+# Admission's memory decisions, which resource_events keep beside cache events.
+MEMORY_COST_EVENTS = ('memory.admission_deferred', 'memory.admitted_after_wait', 'memory.released_for_admission',
+                      'memory.wait_for_released', 'memory.out_of_gpu_memory', 'memory.over_limit_alone')
 
 
 def csv_tables(text):
@@ -464,6 +467,13 @@ def memory_snapshots(events):
                       'Records lacking complete task identity are not paired.']}
 
 
+def _by_name(rows):
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row['name']].append(row)
+    return grouped
+
+
 def analyze_tables(tables, capture_summary):
     events = events_from_tables(tables)
     markers = [event for event in events if event['name'] == 'scenario.step']
@@ -525,10 +535,11 @@ def analyze_tables(tables, capture_summary):
         encoded = {identity(event) for event in uses if event['args'].get('scale') == artifact_scales[identity(event)]}
         if any(None in value for value in identities) or identities - encoded:
             issues.append('not every current photo identity reached native encoding at its actual artifact scale')
-        peaks = defaultdict(list)
+        peaks, last = defaultdict(list), {}
         for counter in tables['counters']:
             if begin['ts'] <= int(counter['ts']) <= end['ts']:
                 peaks[counter['name']].append(float(counter['value']))
+                last[counter['name']] = float(counter['value'])
         outcomes = Counter(event['name'] for event in window if event['name'] in
                            ('completed', 'completion_superseded', 'completion_removed', 'admitted'))
         steps.append({**work, 'step': step, 'action': begin['args'].get('action'),
@@ -543,6 +554,9 @@ def analyze_tables(tables, capture_summary):
                       'first_receipt_ms': min(((event['ts'] - begin['ts']) / 1e6 for event in accepted), default=None),
                       'first_native_encoding_ms': min(((event['ts'] - begin['ts']) / 1e6 for event in uses), default=None),
                       'outcomes': dict(outcomes), 'counter_peaks': {key: max(values) for key, values in peaks.items()},
+                      'counter_last': last, 'begin_ns': begin['ts'], 'settled_ns': end['ts'],
+                      'completed_graph_ids': sorted(event['args']['graph_id'] for event in window
+                                                    if event['name'] == 'graph.complete' and 'graph_id' in event['args']),
                       'photo_lifecycle':photo_lifecycle(window,by_source,begin['ts']),
                       'current': [{'source': source, **{key:event['args'].get(key) for key in ('task','revision','photo')}}
                                   for source, event in by_source.items()]})
@@ -572,9 +586,11 @@ def analyze_tables(tables, capture_summary):
             'steps': steps, 'incomplete_steps': incomplete,
             'memory_snapshots': memory,
             'checkpoint_explanations':explain_checkpoints(events, work, memory, validity['valid']),
-            'resource_events': [{'name':event['name'], 'ts_ns':event['ts'], 'args':event['args']}
+            'resource_events': [{'name':event['name'], 'ts_ns':event['ts'], 'dur_ns':event['dur'], 'args':event['args']}
                                       for event in events if event['name'].startswith('cache.')
-                                      or event['name'] in ('source.read.complete', 'gpu.encode.dispatch')],
+                                      or event['name'] in ('source.read.complete', 'gpu.encode.dispatch', *MEMORY_COST_EVENTS)],
+            'counter_peaks': {name: max(float(row['value']) for row in rows)
+                              for name, rows in _by_name(tables['counters']).items()},
             'work_census': work,
             'event_counts': dict(Counter(event['name'] for event in events)),
             'flow_count': len(tables['flows']),

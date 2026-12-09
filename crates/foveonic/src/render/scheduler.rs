@@ -198,6 +198,15 @@ pub struct Scheduler<J: Job> {
     /// First jobs that ran over a limit because nothing could make room.
     #[cfg(test)]
     over_limit_alone: u64,
+    /// Jobs admitted after waiting for memory.
+    #[cfg(test)]
+    memory_waits: u64,
+    /// Bytes released from cache to admit jobs.
+    #[cfg(test)]
+    released_for_admission: u64,
+    /// Jobs retried after GPU memory ran out.
+    #[cfg(test)]
+    out_of_memory_retries: u64,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
     /// target leaves when its job ends.
@@ -219,6 +228,12 @@ impl<J: Job> Scheduler<J> {
             abandoned: 0,
             #[cfg(test)]
             over_limit_alone: 0,
+            #[cfg(test)]
+            memory_waits: 0,
+            #[cfg(test)]
+            released_for_admission: 0,
+            #[cfg(test)]
+            out_of_memory_retries: 0,
             retried: Vec::new(),
         }
     }
@@ -267,8 +282,37 @@ impl<J: Job> Scheduler<J> {
         target: MemoryTarget,
         shortfall: SideBytes,
     ) {
-        let limit = target.lowered(&self.resources(retained), shortfall);
-        self.release_down_to(retained, limit, target);
+        let before = self.resources(retained);
+        let limit = target.lowered(&before, shortfall);
+        let (_, trim) = self.release_down_to(retained, limit, target);
+        let released = SideBytes {
+            cpu_bytes: before.cpu_bytes.saturating_sub(trim.resources.cpu_bytes),
+            gpu_bytes: before.gpu_bytes.saturating_sub(trim.resources.gpu_bytes),
+        };
+        if released.bytes() == 0 {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.released_for_admission += released.bytes();
+        }
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.released_for_admission",
+            |fields| {
+                let evicted: Vec<String> = trim
+                    .evicted_photos
+                    .iter()
+                    .map(|key| format!("{}:{}", key.photo, key.resolution.name()))
+                    .collect();
+                fields
+                    .u64("shortfall_cpu_bytes", shortfall.cpu_bytes)
+                    .u64("shortfall_gpu_bytes", shortfall.gpu_bytes)
+                    .u64("released_cpu_bytes", released.cpu_bytes)
+                    .u64("released_gpu_bytes", released.gpu_bytes)
+                    .str("evicted_photos", &evicted.join(","));
+            },
+        );
     }
 
     /// Host memory, cached images and the working set.
@@ -378,6 +422,21 @@ impl<J: Job> Scheduler<J> {
     #[cfg(test)]
     pub(crate) fn over_limit_alone(&self) -> u64 {
         self.over_limit_alone
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory_waits(&self) -> u64 {
+        self.memory_waits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn released_for_admission(&self) -> u64 {
+        self.released_for_admission
+    }
+
+    #[cfg(test)]
+    pub(crate) fn out_of_memory_retries(&self) -> u64 {
+        self.out_of_memory_retries
     }
 
     pub fn is_idle(&self) -> bool {
@@ -620,6 +679,19 @@ impl<J: Job> Scheduler<J> {
             self.abandon(execution, queued, render.profile);
             return false;
         }
+        if let Some(since) = queued.short_of_memory_since {
+            #[cfg(test)]
+            {
+                self.memory_waits += 1;
+            }
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Memory,
+                "memory.admitted_after_wait",
+                |fields| {
+                    fields.f64("waited_ms", since.elapsed().as_secs_f64() * 1000.);
+                },
+            );
+        }
         execution.edit_use = self.working.record_use(render.key, queued.job.purpose());
         self.admitted.push(Admitted {
             job: queued.job,
@@ -716,6 +788,10 @@ impl<J: Job> Scheduler<J> {
             if after.gpu.is_some_and(|gpu| gpu.in_flight_bytes > 0)
                 && over(self, after).is_some_and(|(_, over)| over > 0)
             {
+                let _wait = crate::diagnostics::scope(
+                    crate::diagnostics::Category::Memory,
+                    "memory.wait_for_released",
+                );
                 // A lost device fails the job's own work, so the error is its to report.
                 let _ = self.engine.wait_for_submitted_work();
             }
@@ -909,6 +985,7 @@ impl<J: Job> Scheduler<J> {
                     waiting: false,
                     deferred: false,
                     short_of_room: false,
+                    short_of_memory_since: None,
                 });
                 return;
             }
@@ -951,6 +1028,7 @@ impl<J: Job> Scheduler<J> {
         // A first job that missed free memory waits for room no admitted
         // job will free, so it holds nothing back.
         queued.short_of_room = !self.admitted.is_empty();
+        self.short_of_memory(&mut queued, false);
         self.queue.put_back(queued);
     }
 
@@ -964,7 +1042,27 @@ impl<J: Job> Scheduler<J> {
         let mut queued = self.release(admitted);
         queued.deferred = short_of_room;
         queued.short_of_room = short_of_room;
+        if short_of_room {
+            self.short_of_memory(&mut queued, true);
+        }
         self.queue.put_back(queued);
+    }
+
+    /// Record that a job waits for memory: it did not fit, or, `running`, it
+    /// no longer fit beside the jobs admitted with it.
+    fn short_of_memory(&self, queued: &mut Queued<J>, running: bool) {
+        queued
+            .short_of_memory_since
+            .get_or_insert_with(web_time::Instant::now);
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.admission_deferred",
+            |fields| {
+                fields
+                    .bool("running", running)
+                    .u64("admitted", self.admitted.len() as u64);
+            },
+        );
     }
 
     /// End a started job's execution without committing it.
@@ -989,6 +1087,7 @@ impl<J: Job> Scheduler<J> {
             waiting: false,
             deferred: false,
             short_of_room: false,
+            short_of_memory_since: None,
         }
     }
 
@@ -1000,12 +1099,26 @@ impl<J: Job> Scheduler<J> {
         error: &(dyn std::error::Error + Send + Sync + 'static),
         target: &J::Target,
     ) -> bool {
-        let retryable = error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error);
-        if !retryable || self.retried.contains(target) {
-            return false;
+        let out_of_memory = error.is::<crate::gpu::OutOfGpuMemory>();
+        let retryable = out_of_memory || crate::gpu::work_failed(error);
+        let retried = retryable && !self.retried.contains(target);
+        if out_of_memory {
+            #[cfg(test)]
+            {
+                self.out_of_memory_retries += u64::from(retried);
+            }
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Memory,
+                "memory.out_of_gpu_memory",
+                |fields| {
+                    fields.bool("retried", retried);
+                },
+            );
         }
-        self.retried.push(target.clone());
-        true
+        if retried {
+            self.retried.push(target.clone());
+        }
+        retried
     }
 
     fn forget_retry(&mut self, target: &J::Target) {

@@ -401,7 +401,27 @@ fn admission_keeps_cache_that_could_not_make_room() {
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["first"]);
     assert!(scheduler.working.contains(leftover));
+    assert_eq!(scheduler.released_for_admission(), 0);
     while scheduler.tick(&mut host) {}
+}
+
+/// A job put back for lack of memory counts as one wait when it is admitted,
+/// however often it was tried meanwhile.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_that_waited_for_memory_counts_once_when_admitted() {
+    let needed = needed_by_two_edits();
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_memory_preference(Some(needed / 2));
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first"]);
+    assert_eq!(scheduler.memory_waits(), 0);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(scheduler.memory_waits(), 1);
 }
 
 /// During a drag over photos that take turns, a job that does not fit beside
@@ -596,6 +616,8 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
         while scheduler.tick(&mut host) {}
         assert!(scheduler.is_idle());
         assert_eq!(host.starts, [("short", true), ("short", true)]);
+        // A second shortage fails the job instead of retrying it.
+        assert_eq!(scheduler.out_of_memory_retries(), 1);
         if rendered {
             assert_eq!(host.rendered, ["short"]);
         } else {
@@ -1190,6 +1212,7 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
         photo_bytes(&scheduler.working, leftover.photo) < before,
         "the leftover made room"
     );
+    assert!(scheduler.released_for_admission() > 0);
     assert_eq!(scheduler.over_limit_alone(), 0);
     while scheduler.tick(&mut host) {}
 }

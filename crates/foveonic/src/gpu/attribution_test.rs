@@ -77,6 +77,7 @@ fn scratch_a_node_let_go_counts_to_it_at_a_later_peak_until_its_work_retires() {
     assert_eq!(first_bytes.in_flight_bytes, 3 * MIB);
     assert_eq!(first_bytes.at_peak_bytes, 3 * MIB);
     assert_eq!(report.peak_bytes, 7 * MIB);
+    assert_eq!(report.opened_bytes, 3 * MIB);
     assert_eq!(report.in_flight_bytes, 3 * MIB);
     gpu.wait_for_submitted_work().unwrap();
     let retired = window.report();

@@ -15,10 +15,16 @@ from scenarios import argument_parser, validated_inputs, application_result, che
 from results import include_assertions
 
 
+PEAK={'metric':'test peak','bytes':1<<30}
+
+
 class ScenarioTests(unittest.TestCase):
     def setUp(self):
         quiet=patch('scenarios.require_quiet',return_value={'monotonic_ns':1,'potential_workloads':[]})
         self.quiet=quiet.start();self.addCleanup(quiet.stop)
+        # The fake app's exit, with the peak the kernel would report.
+        measured=patch('scenarios.wait_measured',lambda process,timeout,**_:(process.wait(timeout=timeout),PEAK))
+        measured.start();self.addCleanup(measured.stop)
 
     def test_background_overlap_needs_the_edit_delivered_while_the_batch_progresses(self):
         def background(**changes):
@@ -209,6 +215,17 @@ class ScenarioTests(unittest.TestCase):
             self.assertNotIn('FOVEONIC_GUI_SCENARIO_BACKGROUND',env)
             self.assertNotIn('FOVEONIC_DIAGNOSTICS_DIR',env)
 
+    def test_the_gpu_memory_log_is_only_set_for_a_memory_report(self):
+        with patch.dict(os.environ,{'FOVEONIC_GPU_MEMORY_LOG':'/inherited.jsonl'}):
+            env=scenario_environment(Path('/owned/home'),Path('/owned/evidence'),Path('/owned/launch.json'))
+        self.assertNotIn('FOVEONIC_GPU_MEMORY_LOG',env)
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); binary=root/'app'; binary.write_bytes(b'app'); source=root/'a.x3f'; source.write_bytes(b'raw')
+            parsed=argument_parser().parse_args(['--binary',str(binary),'--source',str(source),'--directory',str(root/'out'),
+                                                 '--scenario','initial','--mode','off','--memory-report'])
+            with self.assertRaisesRegex(ValueError,'memory report'):
+                validated_inputs(parsed)
+
     def arguments(self,root):
         binary=root/'app';binary.write_bytes(b'executable')
         source=root/'source.x3f';source.write_bytes(b'raw')
@@ -232,7 +249,9 @@ class ScenarioTests(unittest.TestCase):
             self.assertTrue((root/'run'/'evidence'/'test-result.json').exists())
             self.assertFalse(result['timing_valid']);self.assertFalse(result['contention']['checked'])
             self.assertFalse((root/'run'/'capture'/'trace.pftrace').exists())
+            self.assertEqual(result['process_peak'],PEAK)
             manifest=json.loads((root/'run'/'launch.json').read_text())
+            self.assertEqual(manifest['process_peak'],PEAK)
             self.assertEqual(manifest['source_tree_sha256'],'tree-hash')
             self.assertEqual(manifest['scenario']['quality'],'quality')
             process.terminate.assert_not_called()

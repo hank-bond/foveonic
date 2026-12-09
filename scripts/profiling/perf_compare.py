@@ -27,18 +27,14 @@ DEFAULT_TRIALS = 8
 # than when the set was measured, the workflow is measured again with both builds alternating.
 CACHE_HOURS = 24
 DRIFT_TRIALS = 2
-# Peak memory comes from the scenario's physical-footprint sampler, which reads macOS process usage
-# and needs a limit. The limit only stops a runaway app: no workflow comes near it. Memory trials are
-# separate from timing trials, which run without the sampler.
-MEMORY_GUARD_MB = 16384
-# The sampler reads every 100 ms and can miss a short spike. The trials' spread covers that; this
-# floor ignores changes the size of allocator and driver rounding.
+# Peak memory is the exact whole-process peak the kernel reports when the app exits, which the scenario
+# records for every trial. Memory still runs in trials of its own, as it did when it was sampled. This floor ignores changes the size of allocator and driver rounding.
 MEMORY_FLOOR_MIB = 32
 # No comparison of identical builds' peak memory has set a percent floor of its own yet, so memory
 # borrows the timing one for drift between sessions.
 MEMORY_FLOOR_PERCENT = NOISE_FLOOR_PERCENT
 MIB = 1024 * 1024
-PEAK_FOOTPRINT = 'peak footprint'
+PEAK_MEMORY = 'peak memory'
 
 
 def select(catalog, names, full):
@@ -58,7 +54,7 @@ def check_trials(trials):
                          'first equally often and the rank test can decide')
 
 
-def scenario_command(job, binary, cases, directory, memory):
+def scenario_command(job, binary, cases, directory):
     """One natural Off trial of a workflow, in a background window."""
     command = [sys.executable, str(HERE / 'scenarios.py'), '--binary', str(binary), '--cases', str(cases),
                '--directory', str(directory), '--scenario', job['scenario'], '--count', str(job.get('count', 1)),
@@ -69,8 +65,6 @@ def scenario_command(job, binary, cases, directory, memory):
         command += ['--memory-cache-bytes', str(job['memory_cache_bytes'])]
     if 'step_timeout' in job:
         command += ['--step-timeout', str(job['step_timeout'])]
-    if memory:
-        command += ['--max-memory-mb', str(MEMORY_GUARD_MB)]
     return command
 
 
@@ -80,13 +74,10 @@ def trial_order(index):
     return ('before', 'after') if index % 2 == 0 else ('after', 'before')
 
 
-def peak_footprint(directory):
-    """The app's largest sampled physical footprint in one trial, in MiB."""
-    samples = directory / 'trial-00' / 'physical-memory.jsonl'
-    values = [json.loads(line)['physical_footprint_bytes'] for line in samples.read_text().splitlines() if line]
-    if not values:
-        raise RuntimeError(f'no memory sample in {samples}')
-    return max(values) / MIB
+def exact_peak(report):
+    """The app's exact whole-process peak in a one-trial report: MiB, and what the host measures."""
+    peak = report['trials'][0]['process_peak']
+    return peak['bytes'] / MIB, peak['metric']
 
 
 def warm_up(job, binary, cases, directory):
@@ -95,26 +86,26 @@ def warm_up(job, binary, cases, directory):
     directory.parent.mkdir(parents=True, exist_ok=True)
     log = directory.with_suffix('.log')
     with log.open('x') as output:
-        code = subprocess.run(scenario_command(job, binary, cases, directory, False), stdout=output,
+        code = subprocess.run(scenario_command(job, binary, cases, directory), stdout=output,
                               stderr=subprocess.STDOUT).returncode
     if code:
         raise RuntimeError(f"{job['id']}: the warm-up launch failed (status {code}); see {log}")
 
 
 def run_trial(job, binary, cases, directory, memory):
-    """Run one trial and return its report and, for a `memory` trial, its peak footprint, or fail
-    naming its log. A timing trial must also have valid timing."""
+    """Run one trial and return its report and, for a `memory` trial, its exact peak and metric, or
+    fail naming its log. A timing trial must also have valid timing."""
     directory.parent.mkdir(parents=True, exist_ok=True)
     log = directory.with_suffix('.log')
     with log.open('x') as output:
-        code = subprocess.run(scenario_command(job, binary, cases, directory, memory), stdout=output,
+        code = subprocess.run(scenario_command(job, binary, cases, directory), stdout=output,
                               stderr=subprocess.STDOUT).returncode
     report_path = directory / 'regression.json'
     if code or not report_path.is_file():
         raise RuntimeError(f"{job['id']}: the scenario failed (status {code}); see {log}")
     report = json.loads(report_path.read_text())
     if memory:
-        return report, peak_footprint(directory)
+        return report, exact_peak(report)
     if report.get('timing_valid') is not True:
         workloads = [item for trial in report['trials'] for item in trial.get('contention', {}).get('other_workloads', [])]
         raise RuntimeError(f"{job['id']}: the trial's timing is not valid"
@@ -185,11 +176,11 @@ def reports(measured, side, kind='timing'):
 
 
 def peaks(measured, side):
-    return [peak for _, peak in measured.get((side, 'memory'), [])]
+    return [mib for _, (mib, _) in measured.get((side, 'memory'), [])]
 
 
 def peak_change(before, after):
-    return {'metric': PEAK_FOOTPRINT, 'unit': 'MiB', **change(before, after, MEMORY_FLOOR_PERCENT, MEMORY_FLOOR_MIB)}
+    return {'metric': PEAK_MEMORY, 'unit': 'MiB', **change(before, after, MEMORY_FLOOR_PERCENT, MEMORY_FLOOR_MIB)}
 
 
 def drift(entry, measured, memory):
@@ -202,7 +193,7 @@ def drift(entry, measured, memory):
     moved = [row['action'] for row in rows if abs(row['trial_median']['delta_ms']) > row['trial_median']['floor_ms']]
     if memory:
         peak = peak_change(entry['peaks'], peaks(measured, 'before'))
-        moved += [PEAK_FOOTPRINT] if abs(peak['delta']) > peak['floor'] else []
+        moved += [PEAK_MEMORY] if abs(peak['delta']) > peak['floor'] else []
     return ', '.join(moved) or None
 
 
@@ -229,7 +220,8 @@ def compare_workflow(job, binaries, cases, directory, trials, kinds, cache_path,
                 'workload_key': comparison['workload_key']['sha256'], 'memory': None}
     verdicts = {comparison['verdict']}
     if memory:
-        workflow['memory'] = peak_change(before_peaks, peaks(measured, 'after'))
+        _, (_, measures) = measured['after', 'memory'][0]
+        workflow['memory'] = {**peak_change(before_peaks, peaks(measured, 'after')), 'measures': measures}
         verdicts.add(workflow['memory']['verdict'])
     workflow['verdict'] = overall(verdicts)
     return workflow, None if entry else (before_report, before_peaks)
@@ -242,8 +234,6 @@ def compare_builds(jobs, before, after, cases, directory, trials, cache=None, me
     with it. The comparison so far is written to comparison.json in `directory` after each workflow, so
     a failure keeps the finished ones."""
     check_trials(trials)
-    if memory and sys.platform != 'darwin':
-        raise ValueError('peak memory is sampled on macOS only')
     kinds = ('timing', 'memory') if memory else ('timing',)
     directory.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -254,7 +244,8 @@ def compare_builds(jobs, before, after, cases, directory, trials, cache=None, me
               'before': {'binary': str(before), 'binary_sha256': shas['before']},
               'after': {'binary': str(after), 'binary_sha256': shas['after']},
               'cases': {'path': str(cases), 'sha256': cases_sha256},
-              'memory': 'sampled macOS physical footprint, in trials of its own' if memory else 'not measured',
+              'memory': ('exact whole-process peak the kernel reports at app exit, in trials of its own'
+                         if memory else 'not measured'),
               'verdict': None, 'workflows': [], 'seconds': None,
               'limits': ['A verdict needs the median of per-trial medians to move past fixed floors and the trials '
                          'to be separated by an exact one-sided rank test; it covers these builds on this host only.',
@@ -283,7 +274,7 @@ def summary(result):
         rows = [(row['action'], 'ms', {key: row['trial_median'][key + '_ms'] for key in ('before', 'after', 'delta', 'floor')},
                  row['trial_median'], row['verdict']) for row in workflow['actions']]
         if memory := workflow['memory']:
-            rows.append((PEAK_FOOTPRINT, memory['unit'], memory, memory, memory['verdict']))
+            rows.append((PEAK_MEMORY, memory['unit'], memory, memory, memory['verdict']))
         for name, unit, values, chances, verdict in rows:
             before, delta = values['before'], values['delta']
             percent = f' ({100 * delta / before:+.1f}%)' if before else ''
@@ -303,7 +294,7 @@ def main():
     parser.add_argument('--workflow', action='append', default=[], help="a latency job of the acceptance catalog; "
                         "repeat for more (default: the catalog's build_comparison default)")
     parser.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
-    parser.add_argument('--memory', action='store_true', help='also compare peak memory, in separate trials (macOS)')
+    parser.add_argument('--memory', action='store_true', help='also compare exact peak memory, in separate trials')
     parser.add_argument('--trials', type=int, default=DEFAULT_TRIALS, help=f'trials per build (default {DEFAULT_TRIALS})')
     parser.add_argument('--cache', type=Path, help='folder of before-sets to reuse and keep')
     parser.add_argument('--fresh-before', action='store_true', help='measure the before build even when cached')

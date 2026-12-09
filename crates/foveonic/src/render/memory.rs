@@ -444,13 +444,7 @@ impl Engine {
                             "cache.processing.evicted",
                             |fields| {
                                 fields.u64("session", key.photo);
-                                fields.str(
-                                    "kind",
-                                    match key.resolution {
-                                        super::Resolution::Native => "native",
-                                        super::Resolution::Reduced => "reduced",
-                                    },
-                                );
+                                fields.str("kind", key.resolution.name());
                                 fields.str("reason", "memory_target");
                             },
                         );
