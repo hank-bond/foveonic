@@ -29,13 +29,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A deployment from a release run reports success but leaves the site
+  # unchanged (actions/deploy-pages#383), which kept 0.11.0 off /try/. A
+  # release therefore starts a manual run on main, which deploys normally
+  # and builds /try/ from the latest release.
+  redeploy:
+    name: Deploy the release from main
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref "$MAIN"
+
   build:
     name: Assemble foveonic.app
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
-    # A release run may build both apps from scratch.
+    # After a new release, a run may build both apps from scratch.
     timeout-minutes: 90
     steps:
-      # A release event runs at its tag, but the site itself always comes from main.
+      # The site always comes from main, whichever ref a manual run names.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -107,8 +124,7 @@ jobs:
           else
             echo "$TAG predates the browser build; publishing without /try/"
           fi
-      # A release's build never changes, so it is kept by tag. GitHub keeps a
-      # cache per triggering ref, so main and a release run each build it once.
+      # A release's build never changes, so it is kept by tag.
       - id: built
         if: steps.web.outputs.build == 'true'
         uses: actions/cache@v4
