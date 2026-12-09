@@ -471,14 +471,6 @@ Apple Silicon downloads target macOS 15 or later. They are Developer ID signed a
 
 ## 0.3.0
 
-So the two big changes here are
-1. Added the first iteration of the Import mode, which does not save any sidecar data to the loaded directory, and offers "already imported" hiding if you tend to not format your cards very often.  Expect this to change as I refine my taste here.
-2. Merrill now supports its own implementation of Smart preview.  Currently it does not do viewport rendering, only 1/4 res with noise and detail reconstruction off, and Full res with it on upon zoom.
-
-Also I am retargeting to support macOS 15, but unsure if it actually works so it will need testing.
-
-A guided walkthru mode and better user facing documentation will come later once the experience starts to stabilize.
-
 ### Changes
 
 - Apple Silicon builds now target macOS 15 Sequoia or later, with compatible icon resources. Sequoia runtime testing is still pending user feedback.
@@ -495,8 +487,6 @@ Apple Silicon downloads target macOS 15 or later. They are Developer ID signed a
 
 ## 0.2.0
 
-The big change here is support for the other sensor architectures.  I'm trying out a bunch of optimization techniques to get latency down as much as possible.  The common approach is that we are progressively rendering and caching.  A new smart rendering mode will open the image in a 1/4 downscale, a double click will then render the full size for the viewport only, and then immediately render the full size for the whole sensor.  This makes interacting with quattro and quattro h files really snappy.  We also decode the files to the cache ahead of time, which shaves off about 400-600ms (on an M1 Pro) at the cost of using temporary directory space.  This gets cleared by your system when you restart, so you don't have to worry about clearing it out.
-
 ### Changes
 
 - Classic camera support with color and monochrome rendering, TIFF export, and experimental editable DNG export.
@@ -508,8 +498,6 @@ The big change here is support for the other sensor architectures.  I'm trying o
 
 ## 0.1.1
 
-Small changes here.  Added the color space export UI element if you wanted to export in a space different from what you selected in camera.  Spacing around buttons has also been improved.
-
 ### Changes
 
 - Grouped Open and TIFF export controls, with TIFF color-space selection beside Export TIFF.
@@ -519,12 +507,6 @@ Small changes here.  Added the color space export UI element if you wanted to ex
 - Higher-quality TIFF resizing using the reference implementation's photographic filter instead of bilinear sampling.
 
 ## 0.1.0
-
-This is the first release that covers the core functinality.  The focus in on replicating the original Merril look we are all used to.  There are some slight processing improvements like the Highlight correction having a brightness inclusion threshold, which helps to avoid artifacts.
-
-Notable features are (some) hover tool tips, DNG Support with Dng Camera Profile based Color Mode implementation.  Both a CLI and GUI backed by the same WebGPU shader rendering pipeline.  
-
-The UI is a bit spartan and lacks polish, right now I'm mostly focused on basic functional parity.
 
 ### Changes
 
