@@ -28,6 +28,8 @@ COMPARE_NEEDS = NATIVE_NEEDS | {'trusted_timing'}
 # Every GPU resource in the Rust inventory needs a working adapter.
 RESOURCE_NEEDS = {'gpu': frozenset({'gpu'}), 'gpu_sdk': frozenset({'gpu'}), 'gpu_exiftool': frozenset({'gpu'}),
                   'exiftool': frozenset()}
+# The job and step of one command run by hand on a host.
+EXEC, EXEC_STEP = 'exec', 'command'
 # The selector that names every job marked for the change gate.
 CHANGE_GATE = 'change-gate'
 
@@ -38,6 +40,8 @@ class Step:
     name: str
     argv: tuple
     environment: dict = field(default_factory=dict)
+    # Seconds without progress after which the step is stopped, or None for the runner's STALL_SECONDS.
+    stall_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -235,6 +239,14 @@ def compare_job(base, options, memory=False):
     platforms = frozenset({'macos'}) if memory else DRIVER_PLATFORMS['scenario']
     return Job(COMPARE, platforms, COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
                evidence=(f'{COMPARISON}/comparison.json', f'{COMPARISON}/summary.txt'))
+
+
+def command_job(argv, stall_seconds=None):
+    """One command, run in the host's checkout through its command prefix, on any host. It needs no
+    stage, so nothing is built that the command does not build itself.
+    """
+    return Job(EXEC, ALL_PLATFORMS, frozenset(),
+               lambda host: [Step(EXEC_STEP, tuple(argv), stall_seconds=stall_seconds)])
 
 
 def load_jobs(read):

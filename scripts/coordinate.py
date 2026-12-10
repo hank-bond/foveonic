@@ -1,10 +1,11 @@
 """Run selected test jobs for one revision on registered hosts through Rex and merge their results,
-compare a revision's app with a base commit's on one host, empty hosts' caches, or put back what an
-interrupted run left on a host.
+compare a revision's app with a base commit's on one host, run one command on a host under its lock,
+empty hosts' caches, or put back what an interrupted run left on a host.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import datetime
 import json
 import os
@@ -18,14 +19,17 @@ import time
 
 from coordinator.hosts import load_registry
 from coordinator.layout import GIB
-from coordinator.jobs import CHANGE_GATE, COMPARE, Placement, Plan, compare_job, eligible, load_jobs, plan
+from coordinator.jobs import (CHANGE_GATE, COMPARE, EXEC, Placement, Plan, command_job, compare_job, eligible, load_jobs,
+                             plan)
 from coordinator.report import merge
 from coordinator.rex import Rex
-from coordinator.runner import UNKNOWN, HostRun
+from coordinator.runner import STALL_SECONDS, UNKNOWN, HostRun
 from coordinator.shards import ShardPool
 from coordinator.shipping import Repository, Shipment
 
 ROOT = Path(__file__).resolve().parents[1]
+# How often `exec --wait` tries a busy host again.
+WAIT_RETRY_SECONDS = 60
 
 
 def cleanup_command(registry, host):
@@ -141,15 +145,16 @@ def tested_revision(repository, revision):
     return revision, {'head': head, 'uncommitted_changes': revision != head}
 
 
-def execute(args, registry, repository, revision, snapshot, planned, *others):
+def execute(args, registry, repository, revision, snapshot, planned, *others, command=None):
     """Run the planned jobs for `revision` on their hosts, shipping `others` with it, and write and
-    return the merged result with its directory.
+    return the merged result with its directory. A `command` run by hand is named in the lock's owner.
     """
     run_id = new_run_id(revision, datetime.datetime.now(), os.getpid())
     directory = (args.directory or ROOT / '.local/coordinator' / run_id).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     owner = {'run': run_id, 'coordinator': socket.gethostname(), 'pid': os.getpid(), 'revision': revision,
-             'started': datetime.datetime.now().astimezone().isoformat(timespec='seconds')}
+             'started': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
+             **({'command': command} if command else {})}
     pool = ShardPool(planned.split())
     started = time.monotonic()
 
@@ -277,6 +282,43 @@ def comparison_outcome(host_report):
     return '\n'.join(lines)
 
 
+def exec_command(args, registry, sleep=time.sleep, clock=time.monotonic):
+    """Run one command in a host's checkout at a revision, as a run with one job, and print its output.
+    Return its exit status, or 1 when it did not run or the host was not put back."""
+    # argparse may keep the `--` that ends the options, depending on its version.
+    argv = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
+    if not argv:
+        raise ValueError('give the command after --')
+    stall = None if args.stall_minutes is None else round(args.stall_minutes * 60)
+    if stall is not None and stall < 1:
+        raise ValueError('--stall-minutes must be at least a second')
+    repository = Repository(ROOT)
+    revision, snapshot = tested_revision(repository, args.revision)
+    host = registry.host(args.host)
+    if not args.gui:
+        # Display setup is for GUI work; a build or probe leaves the display alone. Teardown still
+        # runs, as it does after `clean`, so it puts back whatever an abandoned run this one reclaims set up.
+        host = dataclasses.replace(host, setup=())
+    planned = Plan((Placement(command_job(argv, stall), (host,), split=False),))
+    deadline = clock() + 60 * (args.wait or 0)
+    while True:
+        result, directory = execute(args, registry, repository, revision, snapshot, planned, command=argv)
+        report = result['hosts'][host.name]
+        if report['status'] != 'busy' or clock() + WAIT_RETRY_SECONDS > deadline:
+            break
+        print(f'trying again in {WAIT_RETRY_SECONDS} s', file=sys.stderr)
+        sleep(WAIT_RETRY_SECONDS)
+    ran = next((job['steps'][0] for job in report['jobs'] if job['id'] == EXEC and job['steps']), None)
+    if ran is not None:
+        sys.stdout.write(Path(ran['log']).read_text())
+    elif report['reason']:
+        print(report['reason'], file=sys.stderr)
+    print(directory / 'result.json', file=sys.stderr)
+    if ran is None or result['left_behind']:
+        return 1
+    return ran['returncode']
+
+
 def main_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -307,6 +349,21 @@ def main_parser():
     running.add_argument('--list', action='store_true', help="print the revision's jobs and exit")
     running.add_argument('--directory', type=Path, help='new output directory (default .local/coordinator/RUN)')
     running.add_argument('--plan-only', action='store_true', help='print the placements without running anything')
+    executing = commands.add_parser('exec', help=(
+        "run one command in a host's checkout at a revision, holding the host's lock, in the coordinator's "
+        'environment and folders, and print its output'))
+    executing.add_argument('--host', required=True, help='the host to run on')
+    executing.add_argument('--revision', help='commit to check out (default: a snapshot of the tracked working tree, '
+                                              'including uncommitted changes)')
+    executing.add_argument('--wait', type=float, metavar='MINUTES',
+                           help='while another run holds the host, try again for this long (default: fail at once)')
+    executing.add_argument('--stall-minutes', type=float, metavar='MINUTES',
+                           help='stop the command once its output has not changed for this long '
+                                f'(default {STALL_SECONDS // 60})')
+    executing.add_argument('--gui', action='store_true', help="run the host's setup commands, which prepare its display for GUI work")
+    executing.add_argument('argv', nargs=argparse.REMAINDER, metavar='-- COMMAND [ARG...]',
+                           help='the command, started directly, not through a shell')
+    executing.set_defaults(directory=None)
     cleaning = commands.add_parser('cleanup', help=(
         'put back what an interrupted run left on a host: kill its coordinator Rex sessions, run its teardown '
         'commands and release its lock. Use it only when no run is using the host.'))
@@ -315,7 +372,7 @@ def main_parser():
         "empty the coordinator's caches on hosts: Cargo targets, base builds, measurements and the last run's "
         'files. The checkout and example originals stay.'))
     emptying.add_argument('--host', action='append', required=True, help='a host to empty; repeat for more')
-    for command in (running, comparing, cleaning, emptying):
+    for command in (running, comparing, executing, cleaning, emptying):
         command.add_argument('--hosts', type=Path, required=True, help='host registry JSON (kept outside the repository)')
     return parser
 
@@ -327,7 +384,8 @@ def main():
     sys.stdout.reconfigure(line_buffering=True)
     try:
         registry = load_registry(args.hosts)
-        return {'run': run, 'compare': compare, 'cleanup': clean_up, 'clean': empty_caches}[args.command](args, registry)
+        return {'run': run, 'compare': compare, 'exec': exec_command, 'cleanup': clean_up,
+                'clean': empty_caches}[args.command](args, registry)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
     except KeyboardInterrupt:

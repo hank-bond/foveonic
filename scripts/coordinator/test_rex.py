@@ -1,5 +1,6 @@
 """Check how Rex answers become blocks, exit statuses, session lists and errors, with a stand-in for the Rex command."""
 
+import json
 import subprocess
 import time
 import unittest
@@ -61,6 +62,17 @@ class RexTests(unittest.TestCase):
         runner, _ = answering((1, ''), (1, ''))
         with self.assertRaises(RexError):
             Rex('rex', 'ssh://h', runner).wait('s', 'b1', 60)
+
+    def test_progress_is_the_output_length_and_the_reported_statuses_without_their_report_times(self):
+        status = {'id': 'run/job', 'state': 'working', 'msg': '3/9 cases', 'progress': 33}
+        runner, calls = answering((0, '{"content": "x", "total": 812, "eof": false, "id": 4}'),
+                                  (0, json.dumps({'records': [{**status, 'updated_at': '2026-12-10T15:49:04Z'}]})))
+        self.assertEqual(Rex('rex', 'ssh://h', runner).progress('s', 'b1'), (812, [status]))
+        self.assertEqual(calls, [['block', 'call', '-s', 's', '-b', 'b1', 'format', '{"max_bytes": 1}'],
+                                 ['block', 'call', '-s', 's', '-b', 'b1', 'program_status']])
+        # Rex leaves the length out for an empty terminal.
+        runner, _ = answering((0, '{"content": "", "eof": true}'), (0, '{"records": []}'))
+        self.assertEqual(Rex('rex', 'ssh://h', runner).progress('s', 'b1'), (0, []))
 
     def test_several_files_go_to_a_folder_in_one_copy(self):
         runner, calls = answering((0, ''))

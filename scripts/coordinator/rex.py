@@ -15,7 +15,9 @@ class RexError(RuntimeError):
 
 
 class StepTimeout(Exception):
-    """A command ran past its time limit. Rex answered, so this fails the command, not the host."""
+    """A command ran past its time limit, or showed no progress for too long. Rex answered, so this
+    fails the command, not the host.
+    """
 
 
 class Rex:
@@ -90,6 +92,17 @@ class Rex:
         None while it runs.
         """
         return self._json('block', 'call', '-s', session, '-b', block, 'process')
+
+    def progress(self, session, block):
+        """What the terminal shows of the command's progress, which changes whenever it does: the
+        length of its screen and scrollback, and the program statuses it reported (OSC 7501) without
+        their report times, since the host tool repeats an unchanged status.
+        """
+        # Asking for one byte returns the whole output's length without sending the output.
+        shown = self._json('block', 'call', '-s', session, '-b', block, 'format', '{"max_bytes": 1}')
+        statuses = self._json('block', 'call', '-s', session, '-b', block, 'program_status')['records']
+        return shown.get('total', 0), [{name: value for name, value in record.items() if name != 'updated_at'}
+                                       for record in statuses]
 
     def capture(self, session, block):
         """The terminal's screen and scrollback (about 64 MiB) as plain text."""
