@@ -150,7 +150,7 @@ Checks:
   | this change | 10/10 | 0 (0) | 78 | 9976 (9672–10172) | 7493–8301 |
   | this change without freeing spare for a lone job | 10/10 | 0 (0) | 78 | 9839 (9638–9982) | 7409–8030 |
 
-  Neither build ran out of memory at 1 GiB, so these trials cannot show the fix. Earlier series had 1 fatal in 5 there and 3 in 16 at a 2 GiB preference with the 512 MiB spare cap. Every job still starts alone over the limit, as expected: its estimate is about 5.6 GiB against a 4.4 GiB limit, and eviction-protected photos left nothing to release. The step is about 10% slower. Most of it is the wait for submitted work before each such start, about 12 ms each over 78 starts. Freeing spare adds about 140 ms. Both costs come from estimates that never fit and should go once learned estimates do.
+  Neither build ran out of memory at 1 GiB, so these trials cannot show the fix. Earlier series had 1 fatal in 5 there and 3 in 16 at a 2 GiB preference with the 512 MiB spare cap. Every job still starts alone over the limit, as expected: its estimate is about 5.6 GiB against a 4.4 GiB limit, and eviction-protected photos left nothing to release. The step is about 10% slower. The wait for submitted work and freeing spare were first taken for the cause. Traces showed otherwise (below): the wait took 30–50 ms a trial.
 - [x] media-box, the same workflow at the default memory cache with a 2 GiB GPU preference, 16 trials. The base ran out of memory in 3 of 16 trials across its earlier series. Its latency and wait are from its 3-trial run of 2026-12-09.
 
   | build | trials passed | out of memory, fatal (recovered) | started alone over the limit | step latency ms, median (range) | admission wait ms a trial |
@@ -158,7 +158,20 @@ Checks:
   | base | 13/16 across series | 3 (0) | 73 | 8901 (8808–8908) | 6283–6539 |
   | this change | 16/16 | 0 (0) | 73 | 10103 (9746–10401) | 7617–8645 |
 
-  No trial ran out of memory, so none needed the retry: releasing cache and spare and waiting before each lone start kept the device clear of the refusals. Three in sixteen against none in sixteen is suggestive, not conclusive. The step is about 13% slower, for the same reason as at 1 GiB.
+  No trial ran out of memory, so none needed the retry: releasing cache and spare and waiting before each lone start kept the device clear of the refusals. Three in sixteen against none in sixteen is suggestive, not conclusive. The step is about 13% slower. The cause and its removal are below.
+
+**The slowdown was memory walks (2026-12-10).** Both builds did the same work: the same trace event counts, 73 lone starts, 772 fresh allocations. In this workload the lone job released no cache and about 320 MiB of spare a trial. The render thread did no more GPU work. It sat between scopes about 850 ms longer a trial. Each lone start spent six units of about 3.4 ms before its first node, where the base spent two. Each unit was one walk of everything held (`memory_resources`, which deduplicates every owner and buffer of eight full-resolution photos). `make_room_alone` checked the GPU limit three times through `needed()`, which walks, though `over_gpu_limit` reads only the device's usage and the estimate. `release_shortfall`, `release_down_to` and `release_memory` each walked the same state again.
+
+- [x] The GPU-limit check takes the remaining peaks and needs no walk. Releasing starts from its caller's walk, and `release_memory` takes that walk rather than walking again. A lone job over the limit walks once, and every scheduler trim walks once instead of twice. Behaviour is otherwise unchanged. Test: `a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits`. It counted 6 walks against 1 before the change, and 1 against 0 after.
+- [x] media-box, the same workflow at the default cache, interleaved runs of 5 trials, 2026-12-10:
+
+  | build | trials passed | out of memory, fatal (recovered) | started alone over the limit | step latency ms, median (range) | admission wait ms a trial |
+  |---|---|---|---|---|---|
+  | base b7c10e8a | 10/11 | 1 (1) | 73 | 8521 (8462–8839) | 6831 |
+  | out-of-memory fix cc7ae945 | 10/10 | 0 (0) | 73 | 9717 (9563–9974) | 8441 |
+  | this change | 15/15 | 0 (0) | 73 | 7904 (7788–8043) | 5705 |
+
+  The fix is now 7% faster than the base rather than 14% slower. Each lone start spends one 3.4 ms walk before its first node, where the base spent two. Each scheduler trim also walks once instead of twice. The base's fatal shortage was its first trial of one run, in Directional highlight work. All runs used the dummy plug at 3840x2160@30.
 
 Open:
 
