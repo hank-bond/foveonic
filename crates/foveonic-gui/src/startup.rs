@@ -23,10 +23,11 @@ mod tests;
 #[cfg(not(browser))]
 pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
 
-/// Launches on the test hosts reached the workspace within 1.7 s, and the slowest
-/// known host builds its pipelines in about 4 s. A launch still not ready after
-/// this is waiting for something that is not coming, such as frames from a
-/// compositor that has stopped asking for them, so it fails rather than waits.
+/// Warm launches on the test hosts reached the workspace within 1.7 s and a
+/// cold one on windows-box's integrated graphics within about 13 s. A test
+/// launch still not ready after this is waiting for something that is not
+/// coming, such as frames from a compositor that has stopped asking for them,
+/// so it fails rather than waits.
 #[cfg(not(browser))]
 const READY_LIMIT: Duration = Duration::from_secs(10);
 
@@ -529,7 +530,7 @@ impl Observations {
     }
 }
 
-/// Fails a launch that is not ready within [`READY_LIMIT`] of process entry.
+/// Fails a test launch that is not ready within [`READY_LIMIT`] of process entry.
 /// Nothing else ends a startup whose window never draws, and the waiting UI
 /// thread cannot check. The watch ends when the returned guard drops.
 #[cfg(not(browser))]

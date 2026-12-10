@@ -14,6 +14,7 @@ kind: reference
 
 ### Bug fixes
 
+- The first launch no longer quits with "The workspace was not ready in time" when preparing graphics programs takes more than 10 seconds, as it can on integrated graphics.
 - Presets and family defaults from Foveonic 0.9 and earlier, which 0.10 and 0.11 no longer read, can be brought over again, along with every setting saved by 0.10 and 0.11. When earlier settings are found and none from this version, the app asks once whether to bring them over or start fresh. Settings lists them under Earlier versions, with Bring over and Remove, until you remove them. Bringing them over adds only what your current settings lack and leaves the earlier files as they were.
 
 ### Behavior changes
