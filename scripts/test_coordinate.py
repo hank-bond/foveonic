@@ -81,6 +81,16 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(job['coverage_error'], 'not exactly one report from shards slider-matrix.3')
         self.assertNotIn('coverage', job)
 
+    def test_a_split_test_group_whose_shards_bring_back_no_reports_has_no_coverage(self):
+        # Group shards copy back no evidence, so there is no coverage to combine.
+        shards = [{'id': f'gpu.{index}-of-2', 'shard_of': 'gpu', 'outcome': 'passed', 'evidence': []} for index in (1, 2)]
+        result = {'hosts': {'a': {'jobs': shards[:1]}, 'b': {'jobs': shards[1:]}},
+                  'jobs': [{'host': None, 'job': 'gpu', 'outcome': 'passed',
+                            'shards': [{'id': shard['id']} for shard in shards]}]}
+        combine_coverage(WorkingTree(), 'HEAD', result)
+        self.assertEqual(result['jobs'][0], {'host': None, 'job': 'gpu', 'outcome': 'passed',
+                                             'shards': [{'id': 'gpu.1-of-2'}, {'id': 'gpu.2-of-2'}]})
+
 
 def sharded_result(reports, shards):
     """A passed slider job of `shards` shards, the first of which brought back `reports`, one each."""
