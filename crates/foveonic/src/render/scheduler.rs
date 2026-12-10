@@ -139,11 +139,13 @@ struct Bounds {
 }
 
 impl Bounds {
-    /// How far every job at its peak would take the device past the GPU limit.
-    fn over_gpu_limit(self, needed: Needed) -> u64 {
+    /// How far jobs whose remaining peaks are `future_bytes` would take the
+    /// device past the GPU limit. The device's usage already counts what is
+    /// held, so this needs no walk of it.
+    fn over_gpu_limit(self, future_bytes: u64) -> u64 {
         self.gpu.map_or(0, |gpu| {
             gpu.used_bytes
-                .saturating_add(needed.future_bytes)
+                .saturating_add(future_bytes)
                 .saturating_sub(gpu.limit_bytes)
         })
     }
@@ -170,14 +172,14 @@ impl Bounds {
                 target.cpu_bytes <= releasable.cpu_bytes && target.gpu_bytes <= releasable.gpu_bytes
             }
         };
-        target_reached && self.over_gpu_limit(needed) <= releasable.gpu_bytes
+        target_reached && self.over_gpu_limit(needed.future_bytes) <= releasable.gpu_bytes
     }
 
     /// What the target and the GPU limit lack with every job at its peak.
     fn missing(self, needed: Needed) -> Shortfall {
         Shortfall {
             target: self.target.shortfall(&needed.at_peak()),
-            over_gpu_limit_bytes: self.over_gpu_limit(needed),
+            over_gpu_limit_bytes: self.over_gpu_limit(needed.future_bytes),
             future_bytes: Some(needed.future_bytes),
             gpu: self.gpu,
         }
@@ -308,7 +310,8 @@ impl<J: Job> Scheduler<J> {
     /// memory plus the cached images that remain, and the trim.
     pub fn trim(&mut self, retained: &MemoryReservation) -> (MemoryReservation, MemoryTrim) {
         let target = self.bounds(false).target;
-        self.release_down_to(retained, target, target, SpareRelease::Target)
+        let resources = self.resources(retained);
+        self.release_down_to(retained, resources, target, target, SpareRelease::Target)
     }
 
     /// The target and, when `admitting`, the GPU limit, from one reading.
@@ -335,7 +338,8 @@ impl<J: Job> Scheduler<J> {
     ) {
         let before = self.resources(retained);
         let limit = target.lowered(&before, shortfall);
-        let (_, trim) = self.release_down_to(retained, limit, target, SpareRelease::Admission);
+        let (_, trim) =
+            self.release_down_to(retained, before, limit, target, SpareRelease::Admission);
         let released = SideBytes {
             cpu_bytes: before.cpu_bytes.saturating_sub(trim.resources.cpu_bytes),
             gpu_bytes: before.gpu_bytes.saturating_sub(trim.resources.gpu_bytes),
@@ -406,20 +410,27 @@ impl<J: Job> Scheduler<J> {
             cpu_bytes: 0,
             gpu_bytes: u64::MAX,
         };
-        let limit = self
-            .bounds(false)
-            .target
-            .lowered(&self.resources(&retained), shortfall);
+        let resources = self.resources(&retained);
+        let limit = self.bounds(false).target.lowered(&resources, shortfall);
         // Absent when it was never loaded, or when a job for it still runs.
         let guard = self.working.guard(photo).ok();
-        self.release_down_to(&retained, limit, limit, SpareRelease::OutOfMemory);
+        self.release_down_to(
+            &retained,
+            resources,
+            limit,
+            limit,
+            SpareRelease::OutOfMemory,
+        );
         drop(guard);
         self.wait_for_released();
     }
 
+    /// Release down to `limit`, starting from `resources`, the caller's walk
+    /// of what is held now: a walk costs far more than the decisions it feeds.
     fn release_down_to(
         &mut self,
         retained: &MemoryReservation,
+        resources: MemoryResources,
         limit: MemoryTarget,
         target: MemoryTarget,
         reason: SpareRelease,
@@ -429,7 +440,7 @@ impl<J: Job> Scheduler<J> {
             let resources = scheduler.engine.memory_resources(&scheduler.working, &held);
             (held, resources)
         };
-        let mut walked = walk(self);
+        let mut walked = (self.with_cached_images(retained.clone()), resources);
         // Cached images are GPU memory.
         super::memory::bounded_trim(
             self,
@@ -439,11 +450,11 @@ impl<J: Job> Scheduler<J> {
             walk,
             |scheduler| scheduler.image_cache.drop_oldest(),
         );
-        let (held, _) = walked;
+        let (held, resources) = walked;
         // Dropped image storage returns as spare, which the trim counts.
-        let trim = self
-            .engine
-            .release_memory(&mut self.working, limit, target, &held, reason);
+        let trim =
+            self.engine
+                .release_memory(&mut self.working, limit, target, &held, resources, reason);
         (held, trim)
     }
 
@@ -743,7 +754,8 @@ impl<J: Job> Scheduler<J> {
             let needed = self.needed(&held, Some(&execution));
             let shortfall = Shortfall {
                 target: self.result_shortfall(&held, &execution, bounds.target),
-                over_gpu_limit_bytes: needed.map_or(0, |needed| bounds.over_gpu_limit(needed)),
+                over_gpu_limit_bytes: needed
+                    .map_or(0, |needed| bounds.over_gpu_limit(needed.future_bytes)),
                 future_bytes: needed.map(|needed| needed.future_bytes),
                 gpu: bounds.gpu,
             };
@@ -854,16 +866,15 @@ impl<J: Job> Scheduler<J> {
     /// A job still over the limit then runs alone, since only the device can
     /// tell whether a large estimate is right, and a shortage retries it once.
     fn make_room_alone(&mut self, retained: &MemoryReservation, execution: &RenderExecution) {
-        let over = |scheduler: &Self| {
-            let bounds = scheduler.bounds(true);
-            let held = scheduler.with_cached_images(retained.clone());
-            let needed = scheduler.needed(&held, Some(execution))?;
-            Some((bounds, needed, bounds.over_gpu_limit(needed)))
-        };
         // A job without an estimate runs alone.
-        let Some((bounds, _, shortfall)) = over(self) else {
+        let Some(future_bytes) = execution.future_bytes() else {
             return;
         };
+        let over = |scheduler: &Self| {
+            let bounds = scheduler.bounds(true);
+            (bounds, bounds.over_gpu_limit(future_bytes))
+        };
+        let (bounds, shortfall) = over(self);
         if shortfall == 0 {
             return;
         }
@@ -872,7 +883,8 @@ impl<J: Job> Scheduler<J> {
             gpu_bytes: shortfall,
         };
         self.release_shortfall(retained, bounds.target, gpu_side);
-        if over(self).is_some_and(|(_, _, over)| over > 0) {
+        let (_, still_over) = over(self);
+        if still_over > 0 {
             // Spare does not count as used, but a full device cannot place a
             // request no spare buffer fits.
             self.engine
@@ -880,9 +892,7 @@ impl<J: Job> Scheduler<J> {
                 .trim_kept_for_reuse(0, SpareRelease::Admission);
             self.wait_for_released();
         }
-        let Some((bounds, needed, shortfall)) = over(self) else {
-            return;
-        };
+        let (bounds, shortfall) = over(self);
         if shortfall == 0 {
             return;
         }
@@ -895,7 +905,7 @@ impl<J: Job> Scheduler<J> {
             "memory.over_limit_alone",
             |fields| {
                 fields.u64("over_bytes", shortfall);
-                fields.u64("future_bytes", needed.future_bytes);
+                fields.u64("future_bytes", future_bytes);
                 if let Some(gpu) = bounds.gpu {
                     fields.u64("gpu_used_bytes", gpu.used_bytes);
                     fields.u64("gpu_limit_bytes", gpu.limit_bytes);

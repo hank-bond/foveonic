@@ -951,8 +951,10 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
         // Admission wants room below what is held; the target has room or not.
         scheduler.set_memory_preference(Some(if room { total } else { limit }));
         let target = scheduler.bounds(false).target;
+        let resources = scheduler.resources(&MemoryReservation::default());
         scheduler.release_down_to(
             &MemoryReservation::default(),
+            resources,
             MemoryTarget::Combined(limit),
             target,
             SpareRelease::Admission,
@@ -1263,6 +1265,39 @@ fn a_job_too_large_for_the_limit_runs_alone() {
     assert_eq!(scheduler.over_limit_alone(), 2);
 }
 
+/// A walk of everything held costs milliseconds with full-resolution photos.
+/// A lone job over the GPU limit checks the limit against the device's usage,
+/// which needs no walk, and releases from one walk. Nothing here is
+/// releasable, so trimming takes no step that would walk again.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits() {
+    use crate::render::memory::WALKS;
+    let walks_to_admit = |over_the_limit: bool| {
+        let mut scheduler = scheduler();
+        protect(&mut scheduler, &[1]);
+        // A discrete device, so only GPU memory is released.
+        let gpu = &scheduler.engine().gpu;
+        gpu.report_memory(crate::gpu::DeviceMemory {
+            budget_bytes: Some(if over_the_limit { 1 } else { ROOMY }),
+            ..Default::default()
+        });
+        scheduler.submit(job("first", 1, false));
+        let walks = WALKS.with(|walks| walks.get());
+        assert!(scheduler.tick(&mut RecordingHost::default()));
+        assert_eq!(scheduler.over_limit_alone(), u64::from(over_the_limit));
+        assert_eq!(scheduler.released_for_admission(), 0);
+        WALKS.with(|walks| walks.get()) - walks
+    };
+    let fits = walks_to_admit(false);
+    let over = walks_to_admit(true);
+    assert_eq!(
+        over,
+        fits + 1,
+        "{over} walks over the limit, {fits} when it fits"
+    );
+}
+
 /// Memory the engine does not hold, such as other programs' or the GUI's,
 /// counts as used: a job waits when it fills the
 /// GPU limit, though the engine itself holds little.
@@ -1313,11 +1348,14 @@ fn a_shortfall_releases_only_from_its_side() {
             gpu_bytes,
         };
         let (engine, working) = scheduler.engine_and_working();
+        let reservation = MemoryReservation::default();
+        let resources = engine.memory_resources(working, &reservation);
         engine.release_memory(
             working,
             target,
             target,
-            &MemoryReservation::default(),
+            &reservation,
+            resources,
             SpareRelease::Target,
         )
     };
