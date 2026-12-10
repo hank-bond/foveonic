@@ -25,7 +25,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[correctness_cohort.py](./correctness_cohort.py)** Authorize owned macOS slider workers without weakening ordinary quiet-host checks.
 - **[correctness_workers.py](./correctness_workers.py)** Schedule finite isolated slider groups and validate their complete case evidence.
 - **[fetch_samples.py](./fetch_samples.py)** Fetch pinned external RAW samples and verify cached originals without replacing them.
-- **[file_hash.py](./file_hash.py)** Hash profiling inputs and tools without retaining their complete file contents.
+- **[file_hash.py](./file_hash.py)** Hash profiling inputs and tools without retaining their contents, and reuse a settled file's digest within a run.
 - **[image_replay.py](./image_replay.py)** Validate captured image identity and compare its pixels with independent fresh graphs.
 - **[inputs.py](./inputs.py)** Stage owned test inputs and recipes without modifying the supplied originals.
 - **[interaction_latency.py](./interaction_latency.py)** Describe comparable application workloads and summarize observed UI timing.
