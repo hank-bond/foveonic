@@ -724,6 +724,10 @@ impl RenderExecution {
         self.recipe.future_bytes()
     }
 
+    pub(super) fn key(&self) -> PhotoKey {
+        self.key
+    }
+
     /// The graph's identity while tracing or profiling, which its GPU memory log line carries.
     pub(super) fn graph_id(&self) -> Option<u64> {
         self.recipe.traversal.graph_id()

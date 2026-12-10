@@ -482,10 +482,11 @@ pub struct OutOfGpuMemory {
     /// What the device reported this process using, or where it reports no
     /// usage, what the engine held and had in flight.
     used_bytes: u64,
-    /// The driver's budget for this process, or the device's size where it
-    /// reports no budget. Drivers have refused allocations a few hundred MiB
-    /// under it.
+    /// The driver's budget for this process. Drivers have refused
+    /// allocations a few hundred MiB under it.
     budget_bytes: Option<u64>,
+    /// The device's size, reported where there is no budget.
+    size_bytes: Option<u64>,
 }
 impl std::fmt::Display for OutOfGpuMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -502,8 +503,10 @@ impl std::fmt::Display for OutOfGpuMemory {
             mib(self.bytes),
             mib(self.used_bytes)
         )?;
-        if let Some(budget) = self.budget_bytes {
-            write!(f, " of the device's {} MiB budget", mib(budget))?;
+        match (self.budget_bytes, self.size_bytes) {
+            (Some(budget), _) => write!(f, " of the device's {} MiB budget", mib(budget))?,
+            (None, Some(size)) => write!(f, " of the device's {} MiB", mib(size))?,
+            (None, None) => {}
         }
         Ok(())
     }
@@ -535,7 +538,8 @@ impl Gpu {
                 label: label.into(),
                 bytes,
                 used_bytes: device.usage_bytes.unwrap_or_else(|| self.counted_bytes()),
-                budget_bytes: device.budget_bytes.or(device.size_bytes),
+                budget_bytes: device.budget_bytes,
+                size_bytes: device.size_bytes,
             }))
         };
         // fetch_update remains available on the workspace minimum Rust version.
@@ -730,13 +734,6 @@ impl Gpu {
             self.recycler
                 .trim_to(keep.saturating_sub(self.uploads.bytes()), reason);
         }
-    }
-
-    /// Free every spare buffer. Spare does not count as used, since the next
-    /// render allocates out of it, but a full device cannot place a request
-    /// no spare buffer fits.
-    pub(crate) fn release_spare(&self, reason: SpareRelease) {
-        self.recycler.trim_to(0, reason);
     }
 
     /// Resident storage kept only to make later work cheaper: spare buffers

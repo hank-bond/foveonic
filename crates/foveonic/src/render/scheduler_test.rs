@@ -633,8 +633,11 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
             // The error names what asked, for how much, and how full the device was.
             let message = &failed[0].1;
             assert!(message.contains("not enough GPU memory"), "{message}");
-            let (_, owner) = message.split_once(" (").expect("the owner is named");
-            assert!(owner.contains("): "), "{message}");
+            // The photo's first allocation is its sensor codes.
+            assert!(
+                message.contains("Packed sensor codes (Source): "),
+                "{message}"
+            );
             assert!(message.contains("MiB requested with"), "{message}");
             assert!(message.contains("MiB budget"), "{message}");
         }
@@ -1353,10 +1356,11 @@ fn added_by_an_edit() -> u64 {
 }
 
 /// A lone job whose estimate does not fit the GPU limit releases what it
-/// can before it starts: cache, here a photo rendered earlier that nothing
-/// needs, and spare storage, and it waits for released memory to retire.
-/// The device then has the room the job really needs, which its estimate
-/// cannot tell, so it never runs out of memory.
+/// can before it starts, here a photo rendered earlier that nothing needs,
+/// though the estimate says releasing cannot make the room. The device then
+/// has the room the job really needs, which its estimate cannot tell, so it
+/// never runs out of memory. The leftover's spare fits the edit, so this
+/// does not show that freeing spare is needed.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
