@@ -16,6 +16,7 @@ class Storage {
   values = new Map();
   getItem(key) { return this.values.get(key) ?? null; }
   setItem(key, value) { this.values.set(key, value); }
+  removeItem(key) { this.values.delete(key); }
 }
 // The first ratings write closes last, so only ordered writes leave the second.
 const ratingsCloseDelays = [20, 0];
@@ -125,6 +126,8 @@ out.otherFilesStayInPage = storage.getItem("foveonic:/chosen/other/notes.json");
 
 records.writeRecord("/foveonic/settings.json", "settings", storage);
 out.settings = storage.getItem("foveonic:/foveonic/settings.json");
+records.forgetRecord("/foveonic/settings.json", storage);
+out.forgottenSettings = records.readRecord("/foveonic/settings.json", storage);
 out.pickedNames = ["b.X3F.foveonic.json", "ratings.json", "b.X3F", "notes.json"].map(records.pickedPath);
 console.log(JSON.stringify(out));
 """
@@ -183,6 +186,9 @@ class RecordsTests(unittest.TestCase):
 
     def test_settings_stay_in_page_storage(self):
         self.assertEqual(self.out["settings"], "settings")
+
+    def test_forgotten_settings_are_gone(self):
+        self.assertIsNone(self.out["forgottenSettings"])
 
     def test_picked_records_go_where_the_engine_looks(self):
         self.assertEqual(self.out["pickedNames"],

@@ -1,0 +1,2164 @@
+{
+  "last_folder": null,
+  "last_folder_mode": "Browse",
+  "processing_destination": null,
+  "browse_processing": {
+    "format": "Dng",
+    "encoding": {
+      "tiff_compression": "None",
+      "jpeg_quality": 95,
+      "png_depth": "Sixteen",
+      "jxl_lossless": true,
+      "jxl_quality": 90,
+      "jxl_effort": 7
+    },
+    "tiff_color_space": null,
+    "copy_only": false,
+    "conflict": "Overwrite",
+    "dng_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "tiff_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jpeg_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "png_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jxl_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    }
+  },
+  "import_processing": {
+    "format": "Dng",
+    "encoding": {
+      "tiff_compression": "None",
+      "jpeg_quality": 95,
+      "png_depth": "Sixteen",
+      "jxl_lossless": true,
+      "jxl_quality": 90,
+      "jxl_effort": 7
+    },
+    "tiff_color_space": null,
+    "copy_only": false,
+    "conflict": "Overwrite",
+    "dng_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "tiff_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jpeg_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "png_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    },
+    "jxl_sections": {
+      "tone": true,
+      "saturation": true,
+      "color_editor": true,
+      "noise": true,
+      "detail": true,
+      "sharpening": true,
+      "corrections": true
+    }
+  },
+  "organizer": "List",
+  "browser_sort": {
+    "field": "Name",
+    "reverse": false
+  },
+  "browser_show_ratings": false,
+  "editor": {
+    "defaults": {
+      "families": {
+        "Merrill": {
+          "all": null,
+          "tools": {
+            "Tone": {
+              "crop": {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                "aspect": "original",
+                "flipped": false
+              },
+              "rotation": {
+                "turns": 0,
+                "degrees": 0.0
+              },
+              "dehaze": {
+                "amount": 0.0,
+                "shadow": [
+                  0.5,
+                  0.5,
+                  0.5
+                ]
+              },
+              "rendering": "color",
+              "monochrome": {
+                "mix": [
+                  0.33333334,
+                  0.33333334,
+                  0.33333334
+                ],
+                "noise": 2,
+                "banding": 2,
+                "detail_enabled": true,
+                "texture": {
+                  "fine": 1.0,
+                  "coarse": 1.0,
+                  "fine_size": 1.0,
+                  "coarse_size": 1.0
+                }
+              },
+              "monochrome_smoothness": null,
+              "white_balance": "",
+              "white_balance_bias": {
+                "neutral": null,
+                "warmth": 0.0,
+                "tint": 0.0
+              },
+              "color_mode": "",
+              "exposure": -0.4,
+              "exposure_auto": false,
+              "exposure_auto_compensation": "both",
+              "tone_enabled": true,
+              "saturation_enabled": true,
+              "corrections_enabled": true,
+              "prevent_color_clipping": true,
+              "color_editor_enabled": true,
+              "sharpening_enabled": true,
+              "tone": {
+                "contrast": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0
+              },
+              "tonal_ranges": {
+                "blacks": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0,
+                "whites": 0.0
+              },
+              "saturation": 0.6,
+              "photographic": {
+                "tone_method": "reference",
+                "base_response": "camera",
+                "saturation_method": "reference",
+                "perceptual": {
+                  "saturation": 0.0,
+                  "contrast": 0.0,
+                  "bands": [
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    }
+                  ]
+                },
+                "brightness": 0.0,
+                "color_editor": {
+                  "bands": [
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    }
+                  ],
+                  "master": {
+                    "hue": 0.0,
+                    "saturation": 0.0,
+                    "lightness": 0.0
+                  },
+                  "advanced": []
+                },
+                "local_contrast": 0.0,
+                "sharpening": {
+                  "method": "reference",
+                  "amount": 0.0,
+                  "radius": 0.8,
+                  "threshold": 0.01,
+                  "halo_suppression": 0.5
+                }
+              },
+              "color_dq_gain": null,
+              "repair": "camera",
+              "despeckle": true,
+              "merrill_speckles": {
+                "method": "reference",
+                "threshold": 1.0,
+                "size": 3
+              },
+              "neutralize_shadows": {
+                "strength": 0.0,
+                "shadow_ev": -4.0,
+                "color_tolerance": 0.25,
+                "hue_width": 35.0
+              },
+              "highlight_restoration": true,
+              "highlight_amount": null,
+              "highlight_threshold_ev": null,
+              "highlight_mode": "classic",
+              "color_field": {
+                "selectivity": 0.0,
+                "approach": "faithful"
+              },
+              "row_correction": true,
+              "merrill_noise_method": "reference",
+              "merrill_banding": {
+                "enabled": true,
+                "method": "reference",
+                "rows": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                },
+                "columns": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                }
+              },
+              "reconstruction": {
+                "noise_enabled": true,
+                "detail_enabled": true,
+                "chroma": 2,
+                "luminance": 2,
+                "banding": 2,
+                "detail": 1.0,
+                "texture": {
+                  "fine": 1.0,
+                  "coarse": 1.0,
+                  "fine_size": 1.0,
+                  "coarse_size": 1.0
+                }
+              },
+              "sharpen_amount": null
+            }
+          }
+        },
+        "Classic": {
+          "all": null,
+          "tools": {
+            "Tone": {
+              "crop": {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                "aspect": "original",
+                "flipped": false
+              },
+              "rotation": {
+                "turns": 0,
+                "degrees": 0.0
+              },
+              "dehaze": {
+                "amount": 0.0,
+                "shadow": [
+                  0.5,
+                  0.5,
+                  0.5
+                ]
+              },
+              "rendering": "color",
+              "monochrome": {
+                "mix": [
+                  0.33333334,
+                  0.33333334,
+                  0.33333334
+                ],
+                "noise": 2,
+                "banding": 2,
+                "detail_enabled": true,
+                "texture": {
+                  "fine": 1.0,
+                  "coarse": 1.0,
+                  "fine_size": 1.0,
+                  "coarse_size": 1.0
+                }
+              },
+              "monochrome_smoothness": null,
+              "white_balance": "",
+              "white_balance_bias": {
+                "neutral": null,
+                "warmth": 0.0,
+                "tint": 0.0
+              },
+              "color_mode": "",
+              "exposure": -0.4,
+              "exposure_auto": false,
+              "exposure_auto_compensation": "both",
+              "tone_enabled": true,
+              "saturation_enabled": true,
+              "corrections_enabled": true,
+              "prevent_color_clipping": true,
+              "color_editor_enabled": true,
+              "sharpening_enabled": true,
+              "tone": {
+                "contrast": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0
+              },
+              "tonal_ranges": {
+                "blacks": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0,
+                "whites": 0.0
+              },
+              "saturation": 0.6,
+              "photographic": {
+                "tone_method": "reference",
+                "base_response": "camera",
+                "saturation_method": "reference",
+                "perceptual": {
+                  "saturation": 0.0,
+                  "contrast": 0.0,
+                  "bands": [
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    }
+                  ]
+                },
+                "brightness": 0.0,
+                "color_editor": {
+                  "bands": [
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    }
+                  ],
+                  "master": {
+                    "hue": 0.0,
+                    "saturation": 0.0,
+                    "lightness": 0.0
+                  },
+                  "advanced": []
+                },
+                "local_contrast": 0.0,
+                "sharpening": {
+                  "method": "reference",
+                  "amount": 0.0,
+                  "radius": 0.8,
+                  "threshold": 0.01,
+                  "halo_suppression": 0.5
+                }
+              },
+              "color_dq_gain": null,
+              "repair": "camera",
+              "despeckle": true,
+              "merrill_speckles": {
+                "method": "reference",
+                "threshold": 1.0,
+                "size": 3
+              },
+              "neutralize_shadows": {
+                "strength": 0.0,
+                "shadow_ev": -4.0,
+                "color_tolerance": 0.25,
+                "hue_width": 35.0
+              },
+              "highlight_restoration": true,
+              "highlight_amount": null,
+              "highlight_threshold_ev": null,
+              "highlight_mode": "classic",
+              "color_field": {
+                "selectivity": 0.0,
+                "approach": "faithful"
+              },
+              "row_correction": true,
+              "merrill_noise_method": "reference",
+              "merrill_banding": {
+                "enabled": true,
+                "method": "reference",
+                "rows": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                },
+                "columns": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                }
+              },
+              "reconstruction": {
+                "noise_enabled": true,
+                "detail_enabled": true,
+                "chroma": 2,
+                "luminance": 2,
+                "banding": 2,
+                "detail": 1.0,
+                "texture": {
+                  "fine": 1.0,
+                  "coarse": 1.0,
+                  "fine_size": 1.0,
+                  "coarse_size": 1.0
+                }
+              },
+              "sharpen_amount": null
+            }
+          }
+        },
+        "Quattro": {
+          "all": null,
+          "tools": {
+            "Tone": {
+              "crop": {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                "aspect": "original",
+                "flipped": false
+              },
+              "rotation": {
+                "turns": 0,
+                "degrees": 0.0
+              },
+              "dehaze": {
+                "amount": 0.0,
+                "shadow": [
+                  0.5,
+                  0.5,
+                  0.5
+                ]
+              },
+              "rendering": "color",
+              "monochrome": {
+                "mix": [
+                  0.32998657,
+                  0.32998657,
+                  0.34002686
+                ],
+                "noise": 2,
+                "banding": 2,
+                "detail_enabled": true,
+                "texture": {
+                  "fine": 1.0,
+                  "coarse": 1.0,
+                  "fine_size": 1.0,
+                  "coarse_size": 1.0
+                }
+              },
+              "monochrome_smoothness": null,
+              "white_balance": "",
+              "white_balance_bias": {
+                "neutral": null,
+                "warmth": 0.0,
+                "tint": 0.0
+              },
+              "color_mode": "",
+              "exposure": -0.4,
+              "exposure_auto": false,
+              "exposure_auto_compensation": "both",
+              "tone_enabled": true,
+              "saturation_enabled": true,
+              "corrections_enabled": true,
+              "prevent_color_clipping": true,
+              "color_editor_enabled": true,
+              "sharpening_enabled": true,
+              "tone": {
+                "contrast": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0
+              },
+              "tonal_ranges": {
+                "blacks": 0.0,
+                "shadows": 0.0,
+                "highlights": 0.0,
+                "whites": 0.0
+              },
+              "saturation": 0.6,
+              "photographic": {
+                "tone_method": "reference",
+                "base_response": "camera",
+                "saturation_method": "reference",
+                "perceptual": {
+                  "saturation": 0.0,
+                  "contrast": 0.0,
+                  "bands": [
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    },
+                    {
+                      "saturation": 0.0
+                    }
+                  ]
+                },
+                "brightness": 0.0,
+                "color_editor": {
+                  "bands": [
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    },
+                    {
+                      "hue": 0.0,
+                      "saturation": 0.0,
+                      "lightness": 0.0
+                    }
+                  ],
+                  "master": {
+                    "hue": 0.0,
+                    "saturation": 0.0,
+                    "lightness": 0.0
+                  },
+                  "advanced": []
+                },
+                "local_contrast": 0.0,
+                "sharpening": {
+                  "method": "reference",
+                  "amount": 0.0,
+                  "radius": 0.8,
+                  "threshold": 0.01,
+                  "halo_suppression": 0.5
+                }
+              },
+              "color_dq_gain": null,
+              "repair": "camera",
+              "despeckle": true,
+              "merrill_speckles": {
+                "method": "reference",
+                "threshold": 1.0,
+                "size": 3
+              },
+              "neutralize_shadows": {
+                "strength": 0.0,
+                "shadow_ev": -4.0,
+                "color_tolerance": 0.25,
+                "hue_width": 35.0
+              },
+              "highlight_restoration": true,
+              "highlight_amount": null,
+              "highlight_threshold_ev": null,
+              "highlight_mode": "classic",
+              "color_field": {
+                "selectivity": 0.0,
+                "approach": "faithful"
+              },
+              "row_correction": true,
+              "merrill_noise_method": "reference",
+              "merrill_banding": {
+                "enabled": true,
+                "method": "reference",
+                "rows": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                },
+                "columns": {
+                  "bands": [
+                    {
+                      "size": 27,
+                      "strength": 1.0
+                    },
+                    {
+                      "size": 119,
+                      "strength": 0.0
+                    }
+                  ]
+                }
+              },
+              "reconstruction": null,
+              "sharpen_amount": null
+            }
+          }
+        }
+      }
+    },
+    "presets": [
+      {
+        "name": "Merrill newer look",
+        "family": "Merrill",
+        "scope": "All",
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.33333334,
+              0.33333334,
+              0.33333334
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": {
+            "noise_enabled": true,
+            "detail_enabled": true,
+            "chroma": 2,
+            "luminance": 2,
+            "banding": 2,
+            "detail": 1.0,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "sharpen_amount": null
+        }
+      },
+      {
+        "name": "Shared tone",
+        "family": "Merrill",
+        "scope": {
+          "Tool": "Tone"
+        },
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.33333334,
+              0.33333334,
+              0.33333334
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": {
+            "noise_enabled": true,
+            "detail_enabled": true,
+            "chroma": 2,
+            "luminance": 2,
+            "banding": 2,
+            "detail": 1.0,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "sharpen_amount": null
+        }
+      },
+      {
+        "name": "Quattro newer look",
+        "family": "Quattro",
+        "scope": "All",
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.32998657,
+              0.32998657,
+              0.34002686
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": null,
+          "sharpen_amount": null
+        }
+      },
+      {
+        "name": "Shared tone",
+        "family": "Quattro",
+        "scope": {
+          "Tool": "Tone"
+        },
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.32998657,
+              0.32998657,
+              0.34002686
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": null,
+          "sharpen_amount": null
+        }
+      },
+      {
+        "name": "Classic newer look",
+        "family": "Classic",
+        "scope": "All",
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.33333334,
+              0.33333334,
+              0.33333334
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": {
+            "noise_enabled": true,
+            "detail_enabled": true,
+            "chroma": 2,
+            "luminance": 2,
+            "banding": 2,
+            "detail": 1.0,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "sharpen_amount": null
+        }
+      },
+      {
+        "name": "Shared tone",
+        "family": "Classic",
+        "scope": {
+          "Tool": "Tone"
+        },
+        "settings": {
+          "crop": {
+            "bounds": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "aspect": "original",
+            "flipped": false
+          },
+          "rotation": {
+            "turns": 0,
+            "degrees": 0.0
+          },
+          "dehaze": {
+            "amount": 0.0,
+            "shadow": [
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "rendering": "color",
+          "monochrome": {
+            "mix": [
+              0.33333334,
+              0.33333334,
+              0.33333334
+            ],
+            "noise": 2,
+            "banding": 2,
+            "detail_enabled": true,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "monochrome_smoothness": null,
+          "white_balance": "",
+          "white_balance_bias": {
+            "neutral": null,
+            "warmth": 0.0,
+            "tint": 0.0
+          },
+          "color_mode": "",
+          "exposure": -0.4,
+          "exposure_auto": false,
+          "exposure_auto_compensation": "both",
+          "tone_enabled": true,
+          "saturation_enabled": true,
+          "corrections_enabled": true,
+          "prevent_color_clipping": true,
+          "color_editor_enabled": true,
+          "sharpening_enabled": true,
+          "tone": {
+            "contrast": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0
+          },
+          "tonal_ranges": {
+            "blacks": 0.0,
+            "shadows": 0.0,
+            "highlights": 0.0,
+            "whites": 0.0
+          },
+          "saturation": 0.6,
+          "photographic": {
+            "tone_method": "reference",
+            "base_response": "camera",
+            "saturation_method": "reference",
+            "perceptual": {
+              "saturation": 0.0,
+              "contrast": 0.0,
+              "bands": [
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                },
+                {
+                  "saturation": 0.0
+                }
+              ]
+            },
+            "brightness": 0.0,
+            "color_editor": {
+              "bands": [
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                },
+                {
+                  "hue": 0.0,
+                  "saturation": 0.0,
+                  "lightness": 0.0
+                }
+              ],
+              "master": {
+                "hue": 0.0,
+                "saturation": 0.0,
+                "lightness": 0.0
+              },
+              "advanced": []
+            },
+            "local_contrast": 0.0,
+            "sharpening": {
+              "method": "reference",
+              "amount": 0.0,
+              "radius": 0.8,
+              "threshold": 0.01,
+              "halo_suppression": 0.5
+            }
+          },
+          "color_dq_gain": null,
+          "repair": "camera",
+          "despeckle": true,
+          "merrill_speckles": {
+            "method": "reference",
+            "threshold": 1.0,
+            "size": 3
+          },
+          "neutralize_shadows": {
+            "strength": 0.0,
+            "shadow_ev": -4.0,
+            "color_tolerance": 0.25,
+            "hue_width": 35.0
+          },
+          "highlight_restoration": true,
+          "highlight_amount": null,
+          "highlight_threshold_ev": null,
+          "highlight_mode": "classic",
+          "color_field": {
+            "selectivity": 0.0,
+            "approach": "faithful"
+          },
+          "row_correction": true,
+          "merrill_noise_method": "reference",
+          "merrill_banding": {
+            "enabled": true,
+            "method": "reference",
+            "rows": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            },
+            "columns": {
+              "bands": [
+                {
+                  "size": 27,
+                  "strength": 1.0
+                },
+                {
+                  "size": 119,
+                  "strength": 0.0
+                }
+              ]
+            }
+          },
+          "reconstruction": {
+            "noise_enabled": true,
+            "detail_enabled": true,
+            "chroma": 2,
+            "luminance": 2,
+            "banding": 2,
+            "detail": 1.0,
+            "texture": {
+              "fine": 1.0,
+              "coarse": 1.0,
+              "fine_size": 1.0,
+              "coarse_size": 1.0
+            }
+          },
+          "sharpen_amount": null
+        }
+      }
+    ]
+  },
+  "finder_preview": {
+    "resolution": "Reduced",
+    "quality": "speed",
+    "recipes": {}
+  },
+  "direct_color": {
+    "gestures": [
+      "horizontal",
+      "alt_vertical",
+      "vertical"
+    ],
+    "sensitivity": 50.0
+  },
+  "crop_ratios": [],
+  "scope": "Histogram",
+  "scope_viewport": true,
+  "zoom_snap": "Percent200",
+  "loupe": {
+    "size": "medium",
+    "zoom": "percent100",
+    "centered": false
+  },
+  "processing_quality": "speed",
+  "white_viewport_background": false,
+  "equal_viewport_grid": false,
+  "disk_cache": {
+    "enabled": true,
+    "max_bytes": 10000000000,
+    "prefetch_behind": 3,
+    "prefetch_ahead": 7
+  },
+  "memory_cache_bytes": 2147483648,
+  "background_full_image_completion": true,
+  "multi_edit_limit": 5,
+  "noise_profile": "Provided",
+  "display_gamut": "monitor",
+  "help_popovers": "on-hover",
+  "display_profile": null,
+  "dismissed_notices": [],
+  "adaptive_tone_tuning": {
+    "natural": {
+      "blacks": 0.075,
+      "shadows": 0.25,
+      "highlights": 0.35,
+      "whites": 1.0
+    },
+    "strong": {
+      "blacks": 0.115,
+      "shadows": 0.55,
+      "highlights": 0.65,
+      "whites": 1.0
+    }
+  },
+  "sections": [
+    "Navigator",
+    "Scopes",
+    "Editing",
+    "Metadata"
+  ],
+  "editing_sections": [
+    "WhiteBalance",
+    "Mix",
+    "Tone",
+    "Saturation",
+    "ColorEditor",
+    "Noise",
+    "Detail",
+    "Sharpening",
+    "Corrections"
+  ],
+  "collapsed": []
+}

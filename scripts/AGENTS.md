@@ -23,6 +23,7 @@ Keep measurement orchestration outside the Rust processing and GUI layers. Do no
 - **[color_field_report.py](./color_field_report.py)** Build a private, color-managed, toggleable report from saved-edit GPU comparisons.
 - **[coordinate.py](./coordinate.py)** Run selected test jobs for one revision on registered hosts through Rex and merge their results, compare a revision's app with a base commit's on one host, empty hosts' caches, or put back what an interrupted run left on a host.
 - **[setup_tests.py](./setup_tests.py)** Prepare shared test tools, Python dependencies and reproducible example images.
+- **[verify_finder_preview.py](./verify_finder_preview.py)** Verify an installed release's Finder preview reads the application's settings file.
 - **[verify_gui_release.py](./verify_gui_release.py)** Verify a packaged release reaches real native GUI smoke checkpoints on a desktop.
 - **[web_build.py](./web_build.py)** Build the browser interface into a static directory and optionally serve it locally.
 - **[web_check.py](./web_check.py)** Check the browser build: confirm a browser without JSPI sees the unsupported message without loading the interface, that reloads come from the service worker's cache and pick up a new build, export one photo per camera family and compare it with a native export, open a memory card's folder tree, check where editing recipes are kept, measure frame pacing while photos load, then open large photos in a row and record the peak heap.

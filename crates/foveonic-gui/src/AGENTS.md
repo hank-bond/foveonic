@@ -31,6 +31,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[display/](./display/AGENTS.md)** Display presentation submodules convert the window's composition to a destination profile where the host does not, and ask each host whether it converts.
 - **[editor/](./editor/AGENTS.md)** Editor workflow separates scoped settings, application presets and defaults from authored photos and transient comparisons.
 - **[host/](./host/AGENTS.md)** The host starts the interface in a native window or a browser page and owns the dialogs and storage location for each.
+- **[migrations/](./migrations/AGENTS.md)** Migration steps bring what earlier versions saved into the current settings format, apart from the code that reads current settings.
 - **[noise_calibration/](./noise_calibration/AGENTS.md)** Calibration separates capture storage and availability, background job control, and shared-metadata presentation.
 - **[rendering/](./rendering/AGENTS.md)** Render coordination separates request meaning, work matching, target scheduling, delivery and serialized execution.
 - **[smoke/](./smoke/AGENTS.md)** Native app checks keep scenario expectations separate from shared input, capture and observation support.

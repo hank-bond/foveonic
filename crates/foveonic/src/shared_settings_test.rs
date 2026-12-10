@@ -159,7 +159,7 @@ fn the_shared_part_loads_from_a_larger_file_and_bad_files_give_defaults() {
 fn the_macos_file_sits_in_the_applications_storage_folder() {
     assert_eq!(
         macos_file(Path::new("/Users/someone"), "foveonic"),
-        Path::new("/Users/someone/Library/Application Support/foveonic/settings.json")
+        Path::new("/Users/someone/Library/Application Support/foveonic/settings.v1.json")
     );
 }
 

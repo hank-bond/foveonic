@@ -145,6 +145,12 @@ export function writeRecord(path, text, storage = globalThis.localStorage) {
   return written;
 }
 
+// Removes a record the page keeps for the app itself, such as settings an
+// earlier version saved. Records in a chosen folder are never removed.
+export function forgetRecord(path, storage = globalThis.localStorage) {
+  storage.removeItem(STORE_PREFIX + path);
+}
+
 async function writeFile(directory, names, text) {
   for (const name of names.slice(0, -1)) directory = await directory.getDirectoryHandle(name, { create: true });
   const writer = await (await directory.getFileHandle(names.at(-1), { create: true })).createWritable();

@@ -50,6 +50,8 @@ CI imports the identity into a temporary keychain and removes it and temporary c
    cargo xtask bundle --tag v0.3.0
    ```
 
+   If a saved file's format version went up since the last release, its migration step must ship a file in the outgoing format, as [saved-file migrations](specs/saved-file-migrations.md) requires. The workspace checks then test it.
+
    Packaging does not install or launch the app. `cargo xtask run -- path/to/photo.x3f` builds and launches it for interactive review. Both build commands accept `--offline` after dependencies are cached. Local debug builds use `--debug` instead of `--tag`.
 
 4. Review and commit any remaining changes before creating a tag. Push the reviewed commit to GitHub.
@@ -152,6 +154,14 @@ python3 scripts/verify_gui_release.py --binary path/to/Foveonic.app/Contents/Mac
 ```
 
 On Windows, use `--binary path/to/foveonic-gui.exe` from a desktop terminal or a task running with the logged-on user's interactive token. A noninteractive SSH session may fail surface creation even for working releases. On Linux, use `--binary path/to/Foveonic-X.Y.Z-x86_64.AppImage`, adding `--launcher appimage-run` on NixOS, which cannot run AppImages directly. Over SSH, set `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` to the Wayland desktop session's values. Supply `--source path/to/blue-parking-sign.x3f` if the pinned [example photograph](testing-coverage.md) is elsewhere. The verifier copies it into an owned folder, isolates smoke settings, requires successful exit and all ten workspace checkpoints, and saves stdout, stderr, captures and `result.json`. It rejects an existing output directory. Confirm the report's executable hash matches the extracted release executable, or the AppImage's `SHA256SUMS` entry. Do not enlarge the application's stack for this check. This startup/rendering smoke supplements the complete acceptance suites and does not establish native file-dialog or every editing workflow's coverage.
+
+Then check the Finder preview. Install the extracted macOS app in `/Applications`, remove other Foveonic copies there and elsewhere (`pluginkit -m -v -A -i org.foveonic.foveonic.preview` lists every registered preview), launch it once and quit it. Then run the [Finder preview check](../scripts/verify_finder_preview.py) from the release's checkout:
+
+```sh
+python3 scripts/verify_finder_preview.py --directory .local/release-finder-preview-X.Y.Z
+```
+
+It previews one Merrill original twice through Quick Look, with no settings file (camera defaults) and then with a [settings file](../crates/foveonic-quicklook/tests/fixtures/finder-preview-without-color.json) that chooses a preset without color, and passes only when the second preview loses its color and the extension that ran is the installed one. It writes the settings file the checkout's source names, so a new settings version is checked without changing the script. Your own settings file is put back afterwards. The screen must stay unlocked while it runs, and an unsigned build first asks to be opened. It closes any Quick Look window already open.
 
 Review the draft notes and download the archive through a browser so macOS applies its normal download checks. Releases target macOS 15 Sequoia or later. Sequoia runtime testing remains pending user feedback. Verify the executable and bundle both target 15.0, and test the app on available supported systems before publishing. Downloads are Developer ID signed and notarized, so the first launch shows only the ordinary confirmation for a downloaded app.
 

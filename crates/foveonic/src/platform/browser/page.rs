@@ -22,11 +22,13 @@ extern "C" {
 }
 #[wasm_bindgen(module = "/src/platform/browser/records.js")]
 extern "C" {
-    // Page storage can refuse to be read or written, so both catch.
+    // Page storage can refuse to be read or written, so these catch.
     #[wasm_bindgen(js_name = readRecord, catch)]
     fn read_record(path: &str) -> Result<Option<String>, JsValue>;
     #[wasm_bindgen(js_name = writeRecord, catch)]
     fn write_record(path: &str, text: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = forgetRecord, catch)]
+    fn forget_record(path: &str) -> Result<(), JsValue>;
     /// What the page calls when the person chooses files.
     #[wasm_bindgen(thread_local_v2, js_name = records)]
     pub static RECORDS: JsValue;
@@ -131,6 +133,13 @@ pub(super) fn store(key: &str, value: &[u8]) -> io::Result<()> {
     write_record(key, text).map_err(|error| {
         io::Error::other(format!(
             "the browser refused to store the record: {error:?}"
+        ))
+    })
+}
+pub(super) fn forget(key: &str) -> io::Result<()> {
+    forget_record(key).map_err(|error| {
+        io::Error::other(format!(
+            "the browser refused to remove the record: {error:?}"
         ))
     })
 }

@@ -265,6 +265,7 @@ pub(crate) struct Inputs {
     pub context: egui::Context,
     pub render_state: egui_wgpu::RenderState,
     pub preferences: preferences::AppSettings,
+    pub earlier: crate::migrations::Offer,
     pub display: display::Status,
     pub path: Option<PathBuf>,
     pub queue_order: display::QueueOrder,
@@ -663,6 +664,14 @@ impl Startup {
         let icons = crate::icon::startup_icons(&cc.egui_ctx);
         let preferences = preferences::AppSettings::load();
         foveonic::support::update_context("preferences", preferences.value.support_context());
+        let earlier = crate::migrations::Offer::new(
+            crate::migrations::Earlier::find(
+                cc.storage,
+                crate::host::storage_directory().as_deref(),
+            ),
+            preferences.loaded(),
+        );
+        crate::migrations::clean_up();
         widgets::install_style(&cc.egui_ctx);
         if crate::smoke::screenshot_active() {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -677,6 +686,7 @@ impl Startup {
             context: cc.egui_ctx.clone(),
             render_state: rs.clone(),
             preferences,
+            earlier,
             display: display.status().clone(),
             path,
             queue_order,

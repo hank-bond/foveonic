@@ -126,8 +126,6 @@ pub const DEFAULT_MULTI_EDIT_LIMIT: usize = 8;
 pub const MIB: u64 = 1024 * 1024;
 /// The target has no upper bound, so large machines can raise it freely.
 pub const MIN_MEMORY_CACHE_BYTES: u64 = 64 * MIB;
-/// The default earlier versions saved as a number before Automatic existed.
-const EARLIER_DEFAULT_MEMORY_CACHE_BYTES: u64 = 2048 * MIB;
 pub const DEFAULT_THUMBNAIL_BYTES: u64 = foveonic::render::DEFAULT_COMBINED_TARGET_BYTES / 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,12 +274,8 @@ impl Preferences {
             self.adaptive_tone_tuning = Default::default();
         }
         self.direct_color.normalize();
-        // An earlier default loads as Automatic, so it brings no GPU cap
-        // nobody chose. A number chosen now that equals it loads as
-        // Automatic too, which is the same on unified memory.
         self.memory_cache_bytes = self
             .memory_cache_bytes
-            .filter(|&bytes| bytes != EARLIER_DEFAULT_MEMORY_CACHE_BYTES)
             .map(|bytes| bytes.max(MIN_MEMORY_CACHE_BYTES));
         crate::editor::normalize_sections(&mut self.editing_sections);
         let mut seen = BTreeSet::new();
@@ -345,13 +339,15 @@ pub struct AppSettings {
     /// The value at the last `commit`.
     seen: Preferences,
     unsaved: bool,
+    /// Settings in the current format were read from the file at startup.
+    loaded: bool,
     writer: Option<Writer>,
 }
 impl AppSettings {
     pub fn load() -> Self {
         Self::at(crate::host::storage_directory().map(|directory| directory.join(SETTINGS_FILE)))
     }
-    fn at(path: Option<std::path::PathBuf>) -> Self {
+    pub(crate) fn at(path: Option<std::path::PathBuf>) -> Self {
         let saved = path.as_deref().map_or(Ok(None), |path| {
             foveonic::json_file::read(path, MAX_SETTINGS_BYTES)
         });
@@ -371,13 +367,31 @@ impl AppSettings {
                 );
             }
         }
-        let value = Preferences::restored(parsed.flatten());
+        let parsed = parsed.flatten();
+        let loaded = parsed.is_some();
+        let value = Preferences::restored(parsed);
         Self {
             seen: value.clone(),
             value,
             unsaved: false,
+            loaded,
             writer: path.map(Writer::new),
         }
+    }
+    /// Whether settings in the current format were read from the file at startup.
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+    /// Replace the settings with `value`, the JSON form the file holds. The
+    /// next `commit` reports the change, as it reports any other, and saves it.
+    pub fn replace_with(&mut self, value: serde_json::Value) -> Result<(), serde_json::Error> {
+        self.value = Preferences::restored(Some(serde_json::from_value(value)?));
+        self.unsaved = true;
+        Ok(())
+    }
+    /// Save the settings at the next `commit`, even when they have not changed.
+    pub fn save_soon(&mut self) {
+        self.unsaved = true;
     }
     /// Call once a frame. Returns the value at the last call when it has
     /// changed since. A changed value is saved as soon as `editing` says no
@@ -1021,21 +1035,6 @@ mod tests {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    /// Earlier versions saved their 2 GiB default as a number. It loads as
-    /// Automatic, so nobody gets a GPU cap they never chose. Any other saved
-    /// number was chosen and stays.
-    #[test]
-    fn a_saved_earlier_default_loads_as_automatic() {
-        let load = |bytes: u64| {
-            let mut loaded: Preferences =
-                serde_json::from_value(serde_json::json!({ "memory_cache_bytes": bytes })).unwrap();
-            loaded.normalize();
-            loaded.memory_cache_bytes
-        };
-        assert_eq!(load(2048 * MIB), None);
-        assert_eq!(load(1024 * MIB), Some(1024 * MIB));
-        assert_eq!(load(6144 * MIB), Some(6144 * MIB));
-    }
     #[test]
     fn master_memory_defaults_round_trips_and_bounds_thumbnail_share() {
         let old: Preferences = serde_json::from_str("{}").unwrap();

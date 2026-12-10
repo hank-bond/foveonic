@@ -1,8 +1,6 @@
 //! Schedules bounded cache writes, read-ahead and eviction behind foreground work.
 
-use super::{
-    previews, prune, Command, Control, Identity, Settings, Watched, NAMESPACE, OLD_NAMESPACE,
-};
+use super::{previews, prune, Command, Control, Identity, Settings, Watched, NAMESPACE};
 use crate::diagnostics::{self as diag, Category};
 use crate::platform::sync::{mpsc, Mutex};
 use crate::priority::{self, Gate};
@@ -69,9 +67,6 @@ pub(super) fn start(
                             for entry in entries.flatten().filter(|e| e.path() != root) {
                                 let _ = fs::remove_dir_all(entry.path());
                             }
-                        }
-                        if let Some(temporary) = parent.parent() {
-                            let _ = fs::remove_dir_all(temporary.join(OLD_NAMESPACE));
                         }
                     }
                     initialized = true;

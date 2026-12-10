@@ -57,6 +57,8 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 foveonic = { path = "../foveonic", features = ["test-support"] }
 pollster = "0.4"
+# Reads eframe's app.ron in tests, as eframe itself does.
+ron = "0.12"
 sha2 = "0.10"
 # The presentation probe example reads window handles.
 raw-window-handle = "0.6"
