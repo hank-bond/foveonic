@@ -66,7 +66,7 @@ The scenarios currently run through several drivers with their own step bookkeep
 
 The 0.9.0 tables were produced by hand-run scripts on the test hosts. Make each of these a maintained part of the release check.
 
-- [ ] **Declared groups.** Track the mixed set and one group of eight per camera family in the [test inputs](../scripts/profiling/test_inputs.json), with Merrill noise reduction on. Add Quattro H photographs so it can have a group, and enough Quattro and Classic photographs that none repeats.
+- [ ] **Declared groups.** Track the mixed set and one group of eight per camera family in the [test inputs](../scripts/profiling/test_inputs.json), with Merrill noise reduction on. Add Quattro H photographs so it can have a group, enough Quattro and Classic photographs that none repeats, and a genuine photographic Quattro LOW original, which the [early sensor reduction](./archived/early-sensor-reduction.md) work lacked.
 - [ ] **One command for the app comparison.** Run the timing trials and the separate memory pass for both apps and every group, and write one report.
 - [ ] **Tables from the report.** Generate the release tables from that report: milliseconds, percentage change, and a camera family's row only where the families differ by more than ten percentage points (owner, 2026-11-24).
 - [ ] **A full-size row.** Every 0.9.0 row renders at fitted size, so node savings at full size, such as the skipped Merrill pattern step (68 ms of 471 ms), do not appear.

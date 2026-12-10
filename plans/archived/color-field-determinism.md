@@ -5,7 +5,7 @@ status: archived
 
 # Deterministic color-field solver ordering
 
-The owner approved deterministic GPU row ordering after the [production investigation](../color-field-production.md) captured a small recovery-rounding difference crossing the downstream speckle detector's strict boundary. Preserve the [accepted recovery requirements](../../docs/specs/color-field.md), all numerical bounds, solver iteration caps, compensated color arithmetic and exactly 64 Local brightness sweeps. Do not change Classic or its detector.
+The owner approved deterministic GPU row ordering after the [production investigation](./color-field-production.md) captured a small recovery-rounding difference crossing the downstream speckle detector's strict boundary. Preserve the [accepted recovery requirements](../../docs/specs/color-field.md), all numerical bounds, solver iteration caps, compensated color arithmetic and exactly 64 Local brightness sweeps. Do not change Classic or its detector.
 
 ## Design
 

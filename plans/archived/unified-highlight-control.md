@@ -11,7 +11,7 @@ The owner selected the local mixed-evidence cutoff after the [selectivity invest
 
 Follow the [color-field requirements](../../docs/specs/color-field.md). Preserve per-cell original neutral coefficients, immutable source reliability, healthy samples, full-sensor geometry, Local's 64 sweeps, compensated iterates, true-residual checks and existing stopping/error bounds. Use WGSL for recovery. Remove the neutral-restraint processing path and CLI option. Migrate retired automatic and neutral-restraint settings to 0 during decoding, without rewriting owner files or retaining a second recovery implementation. Preserve independent Classic and color-field settings across method switches.
 
-The owner subsequently approved commit, merge and worktree removal through the [production plan](../color-field-production.md). Do not install, launch or replace the running app. Preserve investigation evidence and report cache differences honestly.
+The owner subsequently approved commit, merge and worktree removal through the [production plan](./color-field-production.md). Do not install, launch or replace the running app. Preserve investigation evidence and report cache differences honestly.
 
 ## Steps
 

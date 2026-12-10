@@ -5,7 +5,7 @@ status: archived
 
 # Quattro early reduction
 
-Requirements: [small previews](../../docs/specs/small-previews.md). This completed slice follows the [early-reduction plan](../early-sensor-reduction.md), which retains wider acceptance work. The owner requested Quattro-first profiling and a lighter Classic audit. After reviewing the native LOW clue, the owner selected LOW-style processing for Draft and Thumb. Full and Fast retain their current representation.
+Requirements: [small previews](../../docs/specs/small-previews.md). This completed slice follows the [early-reduction plan](./early-sensor-reduction.md), which retains wider acceptance work. The owner requested Quattro-first profiling and a lighter Classic audit. After reviewing the native LOW clue, the owner selected LOW-style processing for Draft and Thumb. Full and Fast retain their current representation.
 
 - [x] Map native corrections, repairs, highlights and the current reduction boundary.
 - [x] Measure resident-source fresh processing across DP and interchangeable-lens Quattro models, with representative Classic controls.

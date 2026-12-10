@@ -99,7 +99,7 @@ Layout supplies viewport geometry. A photo-keyed UI owner retains each photograp
 | Render runtime | The application-level owner of wanted render results, work service and completion decisions. | A second numerical graph, a generic actor framework or ownership of every cache. |
 | Requested set | The current collection of wanted per-photo results. A single photo uses the same collection contract with one member. | Identical recipes or one shared mutable settings object. |
 
-Do not equate a job finishing, its request settling, its pixels being retained, its image being admitted to a view and the UI applying that image. Names for the smallest observable operations should preserve their different effects. The [first migration unit](../../plans/render-runtime.md#result-handler-review-unit) defines the result handler's ownership and behavior before introducing replacement runtime types.
+Do not equate a job finishing, its request settling, its pixels being retained, its image being admitted to a view and the UI applying that image. Names for the smallest observable operations should preserve their different effects. The [first migration unit](../../plans/archived/render-runtime.md#result-handler-review-unit) defines the result handler's ownership and behavior before introducing replacement runtime types.
 
 Running several photographs together is now part of the [Scheduler](#scheduling-vocabulary) rather than a separate execution path. It does not imply one shader dispatch across images. The [earlier investigation](../../plans/archived/wide-rendering.md) keeps its historical evidence.
 

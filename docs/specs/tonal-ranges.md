@@ -33,4 +33,4 @@ Review portraits, bright skies, textured objects and deep shadows. Check exact n
 
 The earlier regional-only half-resolution guide experiment and its pending photographic comparison remain recorded in the [loupe investigation](../../plans/loupe-motion-diagnostics.md#separate-reduced-dynamic-range-guide). The selected Quality/Speed contract now controls approximation independently of regional bounds.
 
-Implementation, source-study findings and measured limitations belong in the [experiment plan](../../plans/tonal-ranges.md).
+Implementation, source-study findings and measured limitations are recorded in the [experiment plan](../../plans/archived/tonal-ranges.md). Further work needs a new plan.

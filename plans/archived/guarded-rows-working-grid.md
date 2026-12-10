@@ -5,7 +5,7 @@ status: archived
 
 # Merrill guarded rows on resized layers
 
-Implements [small previews](../../docs/specs/small-previews.md) and [Merrill banding](../../docs/specs/merrill-banding.md). Cross-family work and broader application acceptance remain in the [early-reduction plan](../early-sensor-reduction.md).
+Implements [small previews](../../docs/specs/small-previews.md) and [Merrill banding](../../docs/specs/merrill-banding.md). Cross-family work and broader application acceptance remain in the [early-reduction plan](./early-sensor-reduction.md).
 
 The owner approved moving the remaining Merrill guarded-row estimator after resizing. Keep native shield measurement, calibration and mapped repairs. Reduced measurement uses area means of the original and post-shield raw codes. Those buffers describe the correction already applied and stay separate from the repaired calibrated numerical input. Full retains its original order and equations.
 

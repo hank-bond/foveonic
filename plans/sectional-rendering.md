@@ -6,7 +6,7 @@ summary: "Reduce native sectional rendering work through explicit input support 
 
 The owner approved an optimization loop after a loss-free manual eight-photo capture showed two zoomed exposure edits rebuilding native sessions under the 2 GB memory budget. Improve native sectional rendering first. Keep the mechanism suitable for other working scales, preserve Whole rendering, and compare sectional output against the same region of an independently rendered Whole photograph. SSD checkpoint spilling remains an unselected alternative.
 
-Follow the [regional bounds inventory](./regional-bounds.md), [regional completion findings](./regional-preview-completion.md), [viewport requirements](../docs/specs/viewport-workflows.md) and [measurement contract](../docs/specs/performance-diagnostics.md). Keep recipe construction, numerical processing, scheduling and cache ownership separate. Do not combine this work with wide execution or a scheduler rewrite.
+Follow the [viewport requirements](../docs/specs/viewport-workflows.md) and [measurement contract](../docs/specs/performance-diagnostics.md). The [regional bounds inventory](./archived/regional-bounds.md) and [regional completion findings](./archived/regional-preview-completion.md) record earlier findings. Keep recipe construction, numerical processing, scheduling and cache ownership separate. Do not combine this work with wide execution or a scheduler rewrite.
 
 ## Baseline findings
 

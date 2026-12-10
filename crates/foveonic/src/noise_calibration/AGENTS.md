@@ -4,7 +4,7 @@ summary: "Cap calibration separates capture review, GPU reductions, statistical 
 
 # Cap calibration
 
-Follow [sensor defect calibration](../../../../docs/specs/sensor-defect-calibration.md) and [the training plan](../../../../plans/archived/merrill-noise-training.md). Keep decoded sources immutable. Reduce image samples on the GPU and fit only the small resulting tables on the CPU. Process one capture group at a time. Learned sparse locations require a matching camera serial and native geometry, with a current-shot outlier check. The bundled calibration remains immutable.
+Follow [sensor defect calibration](../../../../docs/specs/sensor-defect-calibration.md). [The training plan](../../../../plans/archived/merrill-noise-training.md) records how it was built. Keep decoded sources immutable. Reduce image samples on the GPU and fit only the small resulting tables on the CPU. Process one capture group at a time. Learned sparse locations require a matching camera serial and native geometry, with a current-shot outlier check. The bundled calibration remains immutable.
 
 <!-- INDEX:START -->
 

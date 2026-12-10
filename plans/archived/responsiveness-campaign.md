@@ -9,7 +9,7 @@ status: archived
 
 The owner authorized a broad optimization campaign covering startup, browsing, redundant processing, reusable analysis, operation ordering and Smart preview scheduling. The requested crop-first Smart experience concerns the visible region while zoomed in, not a saved photographic crop. Reduced-resolution Dehaze and Adaptive analysis may be investigated with explicit accuracy comparisons. Promising changes may be integrated on a new branch after review. Use parallel isolated worktrees and shared Rust dependency artifacts. Preserve existing unrelated edits.
 
-The coordinator assigns work, reviews simplicity and architectural fit, and records successes and failures here. Terra 6.1 handles initial investigations and implementation. Sol 6.1 is available for difficult reviews. This direction reopens the broader optimization scope previously closed in the [editing handoff](../editing-optimization-handoff.md).
+The coordinator assigns work, reviews simplicity and architectural fit, and records successes and failures here. Terra 6.1 handles initial investigations and implementation. Sol 6.1 is available for difficult reviews. This direction reopens the broader optimization scope previously closed in the [editing handoff](./editing-optimization-handoff.md).
 
 The owner subsequently requested autonomous continuation while asleep until credible avenues have been investigated, a net improvement in reusable profiling tools, and small useful project-organization improvements. Do not depend on live answers for routine implementation choices. Evidence and unresolved limitations remain explicit.
 
@@ -100,7 +100,7 @@ The integrated workspace passed offline tests (416 core and 314 GUI tests), stri
 
 No aggregate end-to-end speedup is inferred by adding independent timings. No physical-memory reduction, card/network discovery speed, universal cold-start bound, or screen-scanout latency is claimed. Tests and matched cases support the implemented scope. Reduced Dehaze analysis, Adaptive fit caching, lazy startup, speculative display traversal changes and additional persistent tone caches were rejected or deferred for the reasons recorded here. Small early-property cloning has no measured material cost. Future optimization should begin from the maintained profiler and target a reproducible remaining cost.
 
-Earlier rejected CPU tone-table reuse and submission-specific view waits remain documented in the [editing handoff](../editing-optimization-handoff.md). They are not presumed wins in this campaign.
+Earlier rejected CPU tone-table reuse and submission-specific view waits remain documented in the [editing handoff](./editing-optimization-handoff.md). They are not presumed wins in this campaign.
 
 A final owned native smoke queued regional edits before changing zoom and entering or leaving Crop. It rejected stale detail and settled with current settings and revision-matched scopes, then matching browser previews and subsequent Full output. Focused Smart tests passed (three passed, one fixture test ignored). Two harness preflight assumptions were corrected during development: controller state must be observed after the real submit path, and a multiple of Fit is not necessarily above 100% native zoom. Neither failed attempt established a production bug.
 

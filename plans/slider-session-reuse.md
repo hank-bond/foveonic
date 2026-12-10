@@ -21,7 +21,7 @@ The updated pilot passed seven standalone and seven reused cases for Merrill HIG
 
 The first standalone command took 39.4 seconds and the reused command took 23.3 seconds. These are descriptive whole-command durations, including staging and independent fresh renders, from one ordered pair. Cache and run-order effects were uncontrolled. They do not establish application latency or a general speedup. Select opt-in reuse for the broader release correctness matrix. Keep process-boundary checks and latency workloads in their existing modes.
 
-Final acceptance combines the passing 1,440-case matrix in 20 reused groups at source `ea35235` with all 46 non-matrix jobs on the signed `232e232` package from [release CI](https://github.com/hank-bond/foveonic/actions/runs/43879368810). Reviewed processing-source equivalence connects the matrix to the final package. Each proof retains its original source and binary identity. This is coverage of the 47 declared catalog jobs across those proofs. Publication remains subject to the unresolved native access-violation risk in the [release regression plan](./gui-release-regressions.md).
+Final acceptance combines the passing 1,440-case matrix in 20 reused groups at source `ea35235` with all 46 non-matrix jobs on the signed `232e232` package from [release CI](https://github.com/hank-bond/foveonic/actions/runs/43879368810). Reviewed processing-source equivalence connects the matrix to the final package. Each proof retains its original source and binary identity. This is coverage of the 47 declared catalog jobs across those proofs. Publication was subject to the native access-violation risk recorded in the [release regression plan](./archived/gui-release-regressions.md).
 
 ## Reuse by default
 

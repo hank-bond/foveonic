@@ -9,7 +9,7 @@ status: archived
 
 The owner clarified that the desired slider selects or rejects color evidence locally. The implemented neutral-restraint adjustment is not that control. The owner approved another experiment round. Keep neutral restraint off, do not change the GUI or promote a new default, and retain the optimized brightness methods, full-sensor geometry, Local's 64 sweeps and existing solver bounds. Recovery arithmetic stays in WGSL. Originals, sidecars, retained evidence and the running app remain untouched. Do not commit or install.
 
-Follow the [color-field requirements](../../docs/specs/color-field.md). This round supersedes the tuning acceptance direction in the [neutral-restraint plan](../color-field-restraint.md), not its recorded measurements or unresolved cache observations.
+Follow the [color-field requirements](../../docs/specs/color-field.md). This round supersedes the tuning acceptance direction in the [neutral-restraint plan](./color-field-restraint.md), not its recorded measurements or unresolved cache observations.
 
 ## Questions
 

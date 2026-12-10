@@ -1,12 +1,12 @@
 ---
-summary: "Archived plans record completed implementation slices, their checks, and historical limitations."
+summary: "Archived plans record landed or set-aside work, its checks and findings, and what was left undone."
 ---
 
 # Archived plans
 
-These plans are historical records, not instructions to resume implementation. Their scoped work is complete. Recorded limitations and separate acceptance work are not claims of broader conformance.
+These plans are historical records, not instructions to resume implementation. Their work landed or was set aside; unchecked items were left undone. Recorded limitations and separate acceptance work are not claims of broader conformance.
 
-Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings when archiving a plan, update relative links, and remove obsolete continuation instructions. Use `status: archived` and regenerate both indexes.
+Follow-ups still wanted belong in the open plan that will do them, in the [plans index](../AGENTS.md). Preserve findings when archiving a plan, update relative links, and remove obsolete continuation instructions. Use `status: archived` and regenerate both indexes.
 
 <!-- INDEX:START -->
 
@@ -22,6 +22,7 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[cache-and-smart-cleanup](./cache-and-smart-cleanup.md)** _(archived)._ Organize cache and Smart preview responsibilities and explain constants while preserving processing behavior.
 - **[cache-prefetch-window](./cache-prefetch-window.md)** _(archived)._ Bound background decoding around the selected photograph and retain nearby results under the disk budget.
 - **[cache-status-dots](./cache-status-dots.md)** _(archived)._ Replace the provisional cache checkmark with muted caption dots backed by explicit queue and disk states.
+- **[cache-workflow-measurements](./cache-workflow-measurements.md)** _(archived)._ Measure memory ownership and latency across editing workflows before recommending cache budgets or changing retention policy.
 - **[camera-family](./camera-family.md)** _(archived)._ One owner per camera family: a summary carries the family, a Family trait answers controls, defaults, inspection and cache policy, and the GUI keeps no copy.
 - **[camera-repair-default](./camera-repair-default.md)** _(archived)._ Camera-record repair uses source-derived cutoffs with a manual override; ordered correction now fixes the subsequently reported leaf cluster.
 - **[capture-record-slices](./capture-record-slices.md)** _(archived)._ The capture record's first three steps: every family states its extent, decoded metadata is the record plus calibration, and each family describes its part of the record in one call.
@@ -39,15 +40,22 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[classic-pipeline](./classic-pipeline.md)** _(archived)._ Build and validate an isolated end-to-end Classic GPU recipe to evaluate functional operations and shared engine machinery.
 - **[clickable-states](./clickable-states.md)** _(archived)._ Group editing corrections and share rounded clickable states without changing processing defaults.
 - **[color-editor](./color-editor.md)** _(archived)._ Shared eight-range Color Editor, saved-edit migration and chromatic DNG baking are ready for photographic review.
+- **[color-field](./color-field.md)** _(archived)._ Implement GPU color-field highlight reconstruction, validate against the pinned reference, and compare quality/performance experiments using saved edits.
 - **[color-field-bleeding](./color-field-bleeding.md)** _(archived)._ Profile color-field parameters that may reduce yellow bleeding into the 0170 striped skirt without losing genuine highlight color.
+- **[color-field-boundaries](./color-field-boundaries.md)** _(archived)._ Prepare the reviewed Color Field boundary recovery with separate evidence and application masks for a scoped commit.
+- **[color-field-controls](./color-field-controls.md)** _(archived)._ Investigate whether color agreement and boundary controls produce visible changes independently of GUI and cache behavior.
 - **[color-field-determinism](./color-field-determinism.md)** _(archived)._ Make color-field GPU solver row ordering deterministic without changing equations, tolerances, Classic processing or per-image controls.
+- **[color-field-production](./color-field-production.md)** _(archived)._ Remove exploratory color-field paths, resolve the strict Output blocker, and prepare reviewed integration onto current main.
+- **[color-field-restraint](./color-field-restraint.md)** _(archived)._ Expose one per-image highlight color restraint adjustment and remove rejected shader experiments while preserving optimized Local/Global defaults.
 - **[color-field-selectivity](./color-field-selectivity.md)** _(archived)._ Experiment with local color-evidence acceptance thresholds, without added neutral bias, to reduce bleeding while preserving compatible reconstructed color.
 - **[color-field-speed](./color-field-speed.md)** _(archived)._ Measure simple color-field optimizations while preserving recovery equations, solver limits and numerical acceptance.
 - **[compact-decoded-cache](./compact-decoded-cache.md)** _(archived)._ Store decoded sensor codes as lossless 16-bit integers within the existing disk cache.
+- **[coordination-overhead-profile](./coordination-overhead-profile.md)** _(archived)._ Measure data movement, preparation, scheduling, synchronization and delivery overhead before selecting current-architecture optimizations.
 - **[cropping](./cropping.md)** _(archived)._ Add saved crop geometry, a shared viewport tool strip and direct crop gestures.
 - **[decode-cache-and-smart-preview](./decode-cache-and-smart-preview.md)** _(archived)._ Implement bounded decoded-source disk reuse, app settings and Quattro regional Smart refinement.
 - **[decode-cache-module](./decode-cache-module.md)** _(archived)._ Gather decoded-cache implementation and tests into a directory module for release 0.5.0.
 - **[decoder-optimization](./decoder-optimization.md)** _(archived)._ Measure compatible decoder candidates and integrate the smallest exact-sample improvement on stable Rust.
+- **[dehaze](./dehaze.md)** _(archived)._ Adapt recovered haze estimation and patch picking into a saved GPU Dehaze correction.
 - **[despeckle](./despeckle.md)** _(archived)._ GPU speckle detection and ordered correction fix the two reported red defects; separate repair/despeckle controls default on, and the owner's Dock icon is integrated.
 - **[despeckle-parallel-repair](./despeckle-parallel-repair.md)** _(archived)._ Eight parallel Merrill speckle repair rounds preserve ordered results while reducing low-threshold stalls.
 - **[despeckle-wb-scale](./despeckle-wb-scale.md)** _(archived)._ Align despeckle threshold WB with the actual calibration factors while retaining independent adjustment and Sensor-gain behavior.
@@ -57,20 +65,29 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[direct-color-production](./direct-color-production.md)** _(archived)._ Align direct color editing with shared controls, worker jobs and GPU selection contracts.
 - **[direct-color-tool](./direct-color-tool.md)** _(archived)._ Added guide-based color picking, simultaneous HSL dragging and persistent gesture preferences.
 - **[directional-banding-continuity](./directional-banding-continuity.md)** _(archived)._ The selected residual Coarse banding fit and Fine strength correction are integrated and validated.
+- **[early-sensor-reduction](./early-sensor-reduction.md)** _(archived)._ Move the sensor reduction boundary earlier with working-resolution inputs, preserved native algorithms and existing recipe ownership.
 - **[editing-harness](./editing-harness.md)** _(archived)._ Measure warm multi-photo editing, host scheduling and graph boundary costs before changing production execution.
+- **[editing-optimization-handoff](./editing-optimization-handoff.md)** _(archived)._ Continue native editing measurements with guarded GPU ownership while preserving the deferred mismatch evidence.
 - **[editing-section-layout](./editing-section-layout.md)** _(archived)._ Color Editor has an independent checkbox and editing sections persist their visual drag order without changing processing.
+- **[editing-sidecars](./editing-sidecars.md)** _(archived)._ Persist shared photographic settings in atomic versioned JSON sidecars and restore them independently of render completion.
 - **[editor-review-focus](./editor-review-focus.md)** _(archived)._ Linked reconstruction controls, grouped inspection, folder restoration, and viewport reporting are implemented; the two identified residual speckles are corrected by the new GPU despeckle stage.
 - **[editor-workflow](./editor-workflow.md)** _(archived)._ Implemented section recipes, configurable defaults, white-balance bias and isolated Before rendering through the existing editor paths.
 - **[embedded-thumbnails](./embedded-thumbnails.md)** _(archived)._ Read Classic bitmap thumbnails through an encoding-based embedded-preview path.
+- **[exif-export](./exif-export.md)** _(archived)._ Audit and preserve X3F capture metadata across all supported export formats.
 - **[export-toolbar](./export-toolbar.md)** _(archived)._ Move TIFF color selection from Editing to a padded, grouped Open/Export toolbar.
 - **[family-controls](./family-controls.md)** _(archived)._ Separate family editing panels and centralize processing control constraints before reviewing broader organization.
 - **[fast-preview-controls](./fast-preview-controls.md)** _(archived)._ Separate quarter-resolution Fast controls from Smart's reconstruction-bypassing Draft recipe and publish the verified release.
 - **[finishing-optimization](./finishing-optimization.md)** _(archived)._ Restored practical brightness guides and optimized finishing bottlenecks with reproducible comparisons.
+- **[first-conversion](./first-conversion.md)** _(archived)._ Establish the shortest Merrill X3F conversion path through the shader graph to DNG and TIFF.
+- **[full-option-scaled-pipeline](./full-option-scaled-pipeline.md)** _(archived)._ Replace recipe-wide scale exceptions with numeric working grids, graph-owned dependency cuts and complete downstream option support.
+- **[graph-node-performance](./graph-node-performance.md)** _(archived)._ Measured graph and shader experiments track rendering latency, memory use and output equivalence across Merrill and Quattro.
 - **[group-before-and-layout](./group-before-and-layout.md)** _(archived)._ Apply transient Before to the editing group, simplify tile outlines and keep pane resizing live.
 - **[group-editing-parity](./group-editing-parity.md)** _(archived)._ Every photograph in an editing group behaves alike: one version per stage under one memory policy, the crop and rotate tools on every target, no texture flicker and a stable arrangement.
 - **[group-viewing](./group-viewing.md)** _(archived)._ Link Shift viewing gestures across viewport editing targets while retaining independent photo views.
 - **[guarded-gpu-storage](./guarded-gpu-storage.md)** _(archived)._ Replace raw processing-buffer handles and recycling flags with guarded ownership, explicit bindings and allocation diagnostics.
 - **[guarded-rows-working-grid](./guarded-rows-working-grid.md)** _(archived)._ Moves Merrill guarded-row estimation onto resized evidence with shared calibration, projected noise and bounded native rounding differences.
+- **[gui-and-batch](./gui-and-batch.md)** _(archived)._ Expose the working conversion engine through a minimal GUI and batch CLI using shared settings.
+- **[gui-release-regressions](./gui-release-regressions.md)** _(archived)._ Resolve GUI and GPU correctness failures and require packaged desktop checks before a release.
 - **[gui-screenshot](./gui-screenshot.md)** _(archived)._ Share example-photo syncing through Cargo and explicitly refresh a lossless WebP GUI screenshot for the README.
 - **[help-comparisons](./help-comparisons.md)** _(archived)._ Manage release-hosted example photographs, explicit comparison rendering, and checked-in images through one shared popover template.
 - **[highlight-donor-reuse](./highlight-donor-reuse.md)** _(archived)._ Reuse exact donor-bin provenance while preserving corrected 0.8.2 pixels and measuring the highlight recovery cost.
@@ -86,6 +103,8 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[layered-detail-presentation](./layered-detail-presentation.md)** _(archived)._ Keep the latest native section visible over an overview while loupe and zoom request replacement coverage.
 - **[lens-correction-audit](./lens-correction-audit.md)** _(archived)._ Audit available lens corrections and defer chromatic aberration after finding no supported vignetting or distortion profile route.
 - **[lightness-inversion](./lightness-inversion.md)** _(archived)._ Remove the experimental lightness inversion controls, recipe fields and GPU operation after owner review.
+- **[memory-sweep](./memory-sweep.md)** _(archived)._ Reduce peak and retained application memory through measured, behavior-preserving changes.
+- **[merrill-banding-width](./merrill-banding-width.md)** _(archived)._ Compare scale-separated native row and column correction against the accepted fine-band baseline.
 - **[merrill-chroma-outliers](./merrill-chroma-outliers.md)** _(archived)._ Investigate green shadow pixels that intensify with Chroma cleanup before selecting a narrowly scoped correction.
 - **[merrill-chroma-safeguard](./merrill-chroma-safeguard.md)** _(archived)._ The approved chroma safeguard is fused into Merrill texture restoration with matching photographic output and small measured cost.
 - **[merrill-fast-noise](./merrill-fast-noise.md)** _(archived)._ Bypass optional Merrill Noise and Detail in Fast while preserving requested controls for Full.
@@ -105,15 +124,19 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[monochrome-performance](./monochrome-performance.md)** _(archived)._ Column-parallel GPU histogram storage cuts monochrome render time roughly three to four times with exact photographic output.
 - **[monochrome-refinement](./monochrome-refinement.md)** _(archived)._ Validated independent monochrome detail and shared color sensitivity while preserving the sensor mixture.
 - **[monochrome-rendering](./monochrome-rendering.md)** _(archived)._ GPU monochrome rendering, a triangular layer mixer, mode-specific editing, and linear monochrome DNG export are implemented and checked.
+- **[multi-edit-latency](./multi-edit-latency.md)** _(archived)._ Reduce multi-edit application latency through work avoidance, reusable preparation, scale-aware execution and coordinated delivery.
 - **[multiscale-working-grid](./multiscale-working-grid.md)** _(archived)._ Moves Merrill Multiscale filtering onto resized calibrated layers with explicit repair evidence and preserved native processing.
 - **[no-predecode](./no-predecode.md)** _(archived)._ Decode photos only when the display or an export needs them: remove decoded samples from the disk cache and all decoding or preparation ahead of use.
 - **[ordered-repair-and-node-audit](./ordered-repair-and-node-audit.md)** _(archived)._ Ordered camera repair fixes the leaf defect; the node audit led to the approved WB-scale fix and identifies remaining camera coverage gaps.
+- **[perceptual-editing](./perceptual-editing.md)** _(archived)._ Evaluate shared colorfulness and an Exposure, spatial HDR and anchored Brightness workflow.
 - **[perfetto-recorder](./perfetto-recorder.md)** _(archived)._ Establish a shared bounded Perfetto recorder with scalar context and source/cache/CPU boundary observations.
 - **[photographic-exports](./photographic-exports.md)** _(archived)._ Add shared JPEG, PNG and JPEG XL exports and lossless TIFF compression.
+- **[photographic-help](./photographic-help.md)** _(archived)._ Replace technical hover copy with photographic explanations, then review a small set of obvious A/B examples before expanding coverage.
 - **[pipeline-performance](./pipeline-performance.md)** _(archived)._ Completed full-pipeline profiling and output-equivalent optimization reduced six-photo render latency roughly five to seven times.
 - **[preview-color-management](./preview-color-management.md)** _(archived)._ Normalize embedded camera previews using their declared color space across all camera architectures.
 - **[processing-node-audit](./processing-node-audit.md)** _(archived)._ Audit graph execution, validate bounded repair preparation reuse, and record the selected and rejected cleanup trials.
 - **[profiling-consolidation](./profiling-consolidation.md)** _(archived)._ Consolidate retained core, GUI and native profiling into explicit modes and reusable structured reports.
+- **[quality-speed](./quality-speed.md)** _(archived)._ Replace five preview modes with consistent Quality and Speed processing, dense intermediates and policy-aware reuse.
 - **[quattro-dng](./quattro-dng.md)** _(archived)._ Add ordinary Quattro color and monochrome DNG export with a canonical technical base and one approximate embedded appearance.
 - **[quattro-early-reduction](./quattro-early-reduction.md)** _(archived)._ Record LOW-style Quattro Draft and Thumb working layers with original source calibration and measured preview quality.
 - **[quattro-integration](./quattro-integration.md)** _(archived)._ Implement Quattro input, calibration and reconstruction through family-owned multiresolution recipes.
@@ -122,13 +145,19 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[quattro-performance-and-fast-preview](./quattro-performance-and-fast-preview.md)** _(archived)._ Measure Quattro latency and retain simple optimizations that preserve demonstrated photographic output.
 - **[quattro-review](./quattro-review.md)** _(archived)._ Review Quattro Fast integration for recipe ownership, named numerical controls, clear geometry and preserved output.
 - **[quattro-smart-special-pixels](./quattro-smart-special-pixels.md)** _(archived)._ Correct sd Quattro sparse sensor sites before reduced Smart and Fast reconstruction.
+- **[quick-look-previews](./quick-look-previews.md)** _(archived)._ Ship Quick Look X3F previews in 0.9.2 with one source of a photograph's defaults for the app, the command line and the extensions.
 - **[reduced-raw](./reduced-raw.md)** _(archived)._ Reduced RAW modes use shared family recipes with real Merrill and synthetic Classic/Quattro validation.
 - **[reduced-raw-review](./reduced-raw-review.md)** _(archived)._ Reduced RAW integration keeps family recipes, shared preview policy and numerical node contracts consistent.
 - **[reference-banding-verification](./reference-banding-verification.md)** _(archived)._ Record Merrill banding presets and the pixel consumers they reach. Application-export checks were not pursued.
+- **[regional-bounds](./regional-bounds.md)** _(archived)._ Inventory regional storage, active samples and delivered coverage before a separate geometry consolidation slice.
+- **[regional-preview-completion](./regional-preview-completion.md)** _(archived)._ Complete native visible-region rendering for adaptive tone, monochrome and authored rotation, with whole-image comparisons and measured app latency.
 - **[release-coherence](./release-coherence.md)** _(archived)._ Record the release component review, structural cleanup and validation before grouped commits.
+- **[release-test-efficiency](./release-test-efficiency.md)** _(archived)._ Reduce healthy release validation toward thirty minutes with bounded correctness workers, reusable verification and explicit isolation.
 - **[remove-sensor-gain](./remove-sensor-gain.md)** _(archived)._ Remove global Sensor gain and migrate local sidecars directly without a legacy reader.
+- **[render-coordination-consistency](./render-coordination-consistency.md)** _(archived)._ Inventory coordination, scheduling and cache inconsistencies before choosing small current-architecture cleanup slices.
 - **[render-progress](./render-progress.md)** _(archived)._ Replace loading text with discrete source/render progress and request-to-image milliseconds.
 - **[render-resources-and-optimization](./render-resources-and-optimization.md)** _(archived)._ Profile conversion, establish owned GPU render resources, and optimize decoding and scratch allocation without interactive caching.
+- **[render-runtime](./render-runtime.md)** _(archived)._ Clarify render ownership and responsibilities through one owner-reviewed concept at a time. Execution now belongs to the render scheduler plan.
 - **[rendering-organization](./rendering-organization.md)** _(archived)._ Group processing nodes and separate recipe construction from execution before adding monochrome rendering.
 - **[responsiveness-campaign](./responsiveness-campaign.md)** _(archived)._ Coordinate measured startup, browsing and rendering optimization trials, including rejected approaches and integration evidence.
 - **[rotation-and-small-preview](./rotation-and-small-preview.md)** _(archived)._ Prototype Draft and Thumb sensor reconstruction after committing rotation and preview-retention fixes.
@@ -139,27 +168,42 @@ Keep active follow-ups in the [plans index](../AGENTS.md). Preserve findings whe
 - **[sd1-input](./sd1-input.md)** _(archived)._ Validate SD1 Merrill HI and LOW originals and make damaged-file failures actionable across input readers.
 - **[selection-context-lock](./selection-context-lock.md)** _(archived)._ Prevent coalesced Pointer clicks from reacquiring the egui context lock during selection bookkeeping.
 - **[sensor-to-rgb-boundary](./sensor-to-rgb-boundary.md)** _(archived)._ Sensor areas stated by each family, the frame handed over with its window, one boundary-condition function, whole-cell reduced photographs and one handover to the shared edits.
+- **[sequoia-compatibility](./sequoia-compatibility.md)** _(archived)._ Ship a macOS 15-targeted Apple Silicon build for Sequoia user testing while retaining explicit runtime coverage limits.
+- **[shader-caches](./shader-caches.md)** _(archived)._ Keep compiled GPU shaders between launches: the Linux test harness keeps the driver's cache. A Windows disk cache for DXC output was measured and declined.
 - **[shared-framing-plane](./shared-framing-plane.md)** _(archived)._ Unify Crop and Rotate presentation while keeping their drag controls independent.
 - **[shared-linear-edits](./shared-linear-edits.md)** _(archived)._ Shared pre-curve edits and DNG baking cover Classic, Merrill and Quattro with per-output section choices.
+- **[shared-photographic-finishing](./shared-photographic-finishing.md)** _(archived)._ Integrate shared photographic tone, monochrome sensitivity, local contrast and sharpening with camera recipes and bounded interactive reuse.
 - **[signed-releases](./signed-releases.md)** _(archived)._ Sign macOS release builds with Developer ID and upload unnotarized archives to draft GitHub Releases.
 - **[single-read-cache](./single-read-cache.md)** _(archived)._ Prepare all browsing and rendering inputs from one original read and keep cache hits independent of card I/O.
 - **[smart-preview-response](./smart-preview-response.md)** _(archived)._ Show Full viewport detail first for zoomed Smart edits while retaining the previous image.
 - **[smart-preview-reuse](./smart-preview-reuse.md)** _(archived)._ Preserve completed Smart detail during scrubbing and reuse warm regional and whole-frame inputs across refinement.
 - **[smooth-editing-integration](./smooth-editing-integration.md)** _(archived)._ Smooth editing merged and matured: motion holds in the priority gate, spare storage counted against the memory target, and the render thread as the one owner of trimming.
+- **[smooth-editing-performance](./smooth-editing-performance.md)** _(archived)._ Measured interactive smoothness, buffer reuse, LUT caching, and neighborhood tiling experiments across Apple M1 Pro and NVIDIA RTX 3050.
 - **[startup-progress](./startup-progress.md)** _(archived)._ Present a responsive loading window and capture startup host work before photographic-engine preparation.
+- **[support-logging](./support-logging.md)** _(archived)._ Astra and eight Terra audits map missing user-support evidence to shared error reporting and staged logging work.
 - **[thumbnail-and-preview-cache](./thumbnail-and-preview-cache.md)** _(archived)._ Refresh rendered thumbnails, cache sharper asynchronous previews, and collect recipes in a visible source-folder directory.
 - **[thumbnail-priority](./thumbnail-priority.md)** _(archived)._ Load visible thumbnails first, greedily prepare the folder, and coordinate work behind the selected photo.
+- **[tiff-color-and-auto-sharpen](./tiff-color-and-auto-sharpen.md)** _(archived)._ Add selectable TIFF destination color spaces and camera-derived Auto sharpening without changing existing defaults.
 - **[tiff-controls-and-batch](./tiff-controls-and-batch.md)** _(archived)._ Add straightforward TIFF controls, optional corrective nodes, resizing, and shared-engine batch processing.
 - **[tiger-integration](./tiger-integration.md)** _(archived)._ Complete Tiger's native full-resolution rendering before consolidating and evaluating portable methods on ordinary Quattro.
 - **[tiger-smart-preview](./tiger-smart-preview.md)** _(archived)._ Enable Tiger Fast and Smart previews through the shared overview, regional refinement and whole-frame continuation.
+- **[tonal-ranges](./tonal-ranges.md)** _(archived)._ Implement and evaluate coordinated Merrill HDR controls after researching spatial tone mapping.
 - **[tool-foundation-cleanup](./tool-foundation-cleanup.md)** _(archived)._ Consolidate photograph-tool ownership, shared framing and menu geometry, then verify and commit.
+- **[ui-responsiveness](./ui-responsiveness.md)** _(archived)._ Measure full-quality slider feedback with active-edit input reuse, image-first replies, deferred navigator presentation, and safe supersession.
 - **[unified-highlight-control](./unified-highlight-control.md)** _(archived)._ Replace neutral restraint with a bounded color-consistency cutoff and share one Highlights/A row across Classic, Local and Global.
+- **[view-planning](./view-planning.md)** _(archived)._ Move each viewport photo's request staging and layer choice into one view planner, then add settling and cancellation for moving views.
+- **[viewport-overnight](./viewport-overnight.md)** _(archived)._ Complete the approved viewport workflow slices in reviewed commits, then investigate wide execution with isolated measurements.
 - **[viewport-scopes](./viewport-scopes.md)** _(archived)._ Viewport scopes follow the visible crop, keep plots visible during updates, and use smooth waveform placement.
+- **[viewport-workflows](./viewport-workflows.md)** _(archived)._ Review small ownership and quality-policy changes supporting Smart comparisons, persistent zoom and a Full-detail loupe.
 - **[visibility-tone-experiment](./visibility-tone-experiment.md)** _(archived)._ Historical visibility-tone experiments led to the selected regional Adaptive tone response.
+- **[web-build-spike](./web-build-spike.md)** _(archived)._ Closed spike that ran the shared engine and then the desktop interface in a browser; its findings led to the web build plan.
 - **[white-balance-picker](./white-balance-picker.md)** _(archived)._ Implement and verify a shared neutral-patch white-balance eyedropper and saved Custom balance.
 - **[wide-rendering](./wide-rendering.md)** _(archived)._ Compare serial, threaded and stage-interleaved rendering in an isolated probe with exact outputs and bounded resource ownership.
 - **[wide-rendering-cleanup](./wide-rendering-cleanup.md)** _(archived)._ Finish shared execution migration, remove redundant work and validate the simplified rendering paths.
 - **[wide-rendering-integration](./wide-rendering-integration.md)** _(archived)._ Experiment with wide execution through the real worker, measure latency and memory, then review a shared execution lifecycle and production admission.
+- **[windows-release](./windows-release.md)** _(archived)._ Build and validate a Windows x64 test archive from a release branch.
+- **[windows-work-area](./windows-work-area.md)** _(archived)._ Finish and release the 0.9.x fix that keeps the restored window inside the Windows work area, clear of the taskbar.
 - **[workspace-status](./workspace-status.md)** _(archived)._ Separate browser-footer progress, concise live activity and acknowledged session history.
+- **[x3f-plane-decode-performance](./x3f-plane-decode-performance.md)** _(archived)._ Reduce full sensor decode latency for Merrill and Quattro using measured bit-reader, packing, and shared-pool decoder changes.
 
 <!-- INDEX:END -->

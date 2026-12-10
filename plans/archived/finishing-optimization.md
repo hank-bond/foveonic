@@ -32,7 +32,7 @@ Record observed UI-update gaps separately from render latency. The flower invest
 
 ## Starting evidence
 
-The [Quality/Speed plan](../quality-speed.md#owner-review-flower-latency-and-ui-stalls) records the dense-guide checkpoint. The flower's single Off render took 2.47 seconds at divisor two and 14.78 seconds at native Quality. The same divisor-two recipe took 0.41 seconds in Speed. Instrumented native Quality attributed about 10.74 seconds to two brightness guides, 1.76 seconds to Dehaze estimation and 1.39 seconds to Adaptive fitting. These figures identify initial candidates, not the ranking after restoring half-grid guidance.
+The [Quality/Speed plan](./quality-speed.md#owner-review-flower-latency-and-ui-stalls) records the dense-guide checkpoint. The flower's single Off render took 2.47 seconds at divisor two and 14.78 seconds at native Quality. The same divisor-two recipe took 0.41 seconds in Speed. Instrumented native Quality attributed about 10.74 seconds to two brightness guides, 1.76 seconds to Dehaze estimation and 1.39 seconds to Adaptive fitting. These figures identify initial candidates, not the ranking after restoring half-grid guidance.
 
 The broader data-structure and resource-lifetime memory pass stays deferred. Continue using explicit sampled physical-footprint guards during test runs.
 
@@ -122,4 +122,4 @@ The enlargement slice passed four targeted GUI policy tests, all 185 Python prof
 
 ## Deferred work
 
-The remaining release-workflow baseline linkage belongs to [performance diagnostics](../performance-diagnostics.md). The data-structure/peak-memory pass and successful-admission retention policy belong to [cache workflow measurements](../cache-workflow-measurements.md). Current-build regional versus Whole latency averages remain unmeasured and belong to [sectional rendering](../sectional-rendering.md). These are separate follow-up units rather than unfinished implementation in this finishing pass.
+The remaining release-workflow baseline linkage belongs to [performance diagnostics](../performance-diagnostics.md). The data-structure/peak-memory pass and successful-admission retention policy belong to [cache workflow measurements](./cache-workflow-measurements.md). Current-build regional versus Whole latency averages remain unmeasured and belong to [sectional rendering](../sectional-rendering.md). These are separate follow-up units rather than unfinished implementation in this finishing pass.

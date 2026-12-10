@@ -4,7 +4,7 @@ summary: "Make the browser build a supported build and test target with one plat
 
 # Web build
 
-Implements [the web build specification](../docs/specs/web-build.md). It follows [the web build spike](./web-build-spike.md), whose findings it keeps. The owner approved the design on 2026-12-05.
+Implements [the web build specification](../docs/specs/web-build.md). It follows [the web build spike](./archived/web-build-spike.md), whose findings it keeps. The owner approved the design on 2026-12-05.
 
 ## Steps
 

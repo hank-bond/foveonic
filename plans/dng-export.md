@@ -4,7 +4,7 @@ summary: "Implement uncompressed uint16 DNG export through the existing TIFF wri
 
 # DNG export
 
-Requirements: [output strategies](../docs/specs/output-strategies.md). The [sidecar checkpoint](./editing-sidecars.md) is complete. [Classic DNG](./archived/classic-dng.md) tracks the additional family preparation and appearance measurements.
+Requirements: [output strategies](../docs/specs/output-strategies.md). The [sidecar checkpoint](./archived/editing-sidecars.md) is complete. [Classic DNG](./archived/classic-dng.md) tracks the additional family preparation and appearance measurements.
 
 ## Steps
 

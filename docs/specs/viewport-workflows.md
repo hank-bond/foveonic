@@ -7,7 +7,7 @@ implementation: incomplete
 
 # Viewport workflows
 
-The [viewport plan](../../plans/viewport-workflows.md) records the reviewed implementation slices. [Smart](./smart-preview.md) specifies automatic preview quality and [multi-edit](./multi-edit.md) specifies selection and persistent per-photo viewing.
+The [viewport plan](../../plans/archived/viewport-workflows.md) records the reviewed implementation slices. [Smart](./smart-preview.md) specifies automatic preview quality and [multi-edit](./multi-edit.md) specifies selection and persistent per-photo viewing.
 
 ## Processing quality
 

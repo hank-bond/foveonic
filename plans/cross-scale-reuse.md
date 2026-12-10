@@ -24,7 +24,7 @@ A node requests a buffer at a working scale, for example whole-photo pre-tone RG
 - No branch may depend on the size a full buffer is rendered at.
 - A reduced finer buffer is not less correct than one built at the smaller scale. Differences are judged by A/B comparison, not by which path came first.
 - Enable in Speed first. Quality follows only if A/B comparisons show no visible difference.
-- The per-node Adaptive Tone shortcut was reverted for this design. Its measurements are in the [graph-node performance plan](./graph-node-performance.md#adaptive-tone-at-reduced-fit-resolutions).
+- The per-node Adaptive Tone shortcut was reverted for this design. Its measurements are in the [graph-node performance plan](./archived/graph-node-performance.md#adaptive-tone-at-reduced-fit-resolutions).
 
 ## Design to agree
 

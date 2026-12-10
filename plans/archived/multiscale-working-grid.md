@@ -5,7 +5,7 @@ status: archived
 
 # Merrill Multiscale on resized layers
 
-Implements [small previews](../../docs/specs/small-previews.md) and [Merrill Multiscale noise](../../docs/specs/merrill-multiscale-noise.md). Remaining native work stays in the [early-reduction plan](../early-sensor-reduction.md).
+Implements [small previews](../../docs/specs/small-previews.md) and [Merrill Multiscale noise](../../docs/specs/merrill-multiscale-noise.md). Remaining native work stays in the [early-reduction plan](./early-sensor-reduction.md).
 
 The owner approved moving Multiscale first, with native Full unchanged. Keep native black/shield correction, calibration and mapped repairs. Reduced Color and Monochrome run Multiscale after their sensor pool and before highlight recovery. Guarded rows remain native in this slice.
 
