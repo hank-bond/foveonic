@@ -1,5 +1,5 @@
 ---
-summary: "Fail a launch whose workspace is not ready in 10 s, so a startup that waits forever for frames reports what it saw instead of hanging."
+summary: "Fail a test launch whose workspace is not ready in 10 s, so a startup that waits forever for frames reports what it saw instead of hanging."
 ---
 
 # Startup watch
@@ -25,7 +25,7 @@ Milliseconds from `launch.started` to the app's `startup.first_present` and `sta
 | MacBook Pro, M1 Pro, Metal | 23 | 132–175 | 160–228 |
 | gaming-box-win, RTX 3090, DX12 | 23 | 307–331 | 1494–1548; DXC compiles every launch |
 
-The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./archived/shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch and more than twice that host's estimate.
+The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./archived/shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch. That estimate was wrong for a cold first launch: on 2026-12-10 windows-box had prepared only 155 of 310 graphics programs at 10 s, which is why only test launches are watched.
 
 ## Findings
 

@@ -146,11 +146,17 @@ Do not publish with missing comparisons or unexplained regressions without an ex
 
 ## Publish manually
 
-Run all maintained correctness checks in the [test inventory](testing-coverage.md), including native GUI acceptance on available supported platforms. List unavailable inputs and unperformed checks for owner review.
+Run all maintained correctness checks in the [test inventory](testing-coverage.md), including native GUI acceptance on available supported platforms. List unavailable inputs and unperformed checks for owner review. The hosted workflow's workspace tests include GUI unit tests, while its packaged `--help` checks only load the executable. The 0.8.1 Windows main-thread stack overflow escaped those checks because `--help` returns before graphics and the application handoff. Native smoke on an interactive Windows desktop reproduces the failure in the original archive and passes after heap-owning the prepared application.
 
-Run them in parallel across the test hosts, in one [coordinator](testing-coverage.md#test-coordinator) run of the release revision that names every job `run --list` prints for it. The coordinator splits the work so no host repeats what another already covers: each platform-specific job runs on every host of its platform, and the jobs whose results do not depend on the platform are [sharded](testing-coverage.md#sharded-jobs) between all eligible hosts. Before starting, check that no other run is using a host; if one is, leave that host out and use another of its platform. The hosted workflow's workspace tests include GUI unit tests, while its packaged `--help` checks only load the executable. The 0.8.1 Windows main-thread stack overflow escaped those checks because `--help` returns before graphics and the application handoff. Native smoke on an interactive Windows desktop reproduces the failure in the original archive and passes after heap-owning the prepared application.
+Run those checks in parallel across the test hosts, as one [coordinator](testing-coverage.md#test-coordinator) run of the release revision, so each platform runs only what needs it:
 
-Before publishing, download the exact draft packages, extract the archives, verify `SHA256SUMS`, and run the [packaged GUI verifier](../scripts/verify_gui_release.py) on macOS, an interactive Windows desktop and a Linux desktop. Each platform's check, and the Finder preview check below, runs on its own host, so start them all at once rather than one after another:
+- Name each [shardable job](testing-coverage.md#sharded-jobs) alone (`--job slider-matrix`), so its shards are shared between every eligible host.
+- Name each other job once for every platform it supports, on one free host of that platform (`--job smoke-workspace@media-box`). Named alone, a job runs on every eligible host, so two hosts of one platform would repeat it.
+- Leave out the `-change-gate` jobs, which repeat part of a job already named.
+
+`run --list` prints each job's platforms, and `run --plan-only` shows where each job will go before anything runs. A host another run is using refuses the run, so name a free host of the same platform instead.
+
+Before publishing, download the exact draft packages, extract the archives, verify `SHA256SUMS`, and run the [packaged GUI verifier](../scripts/verify_gui_release.py) on macOS, an interactive Windows desktop and a Linux desktop. Start the three platforms' checks at the same time, one on each host. On a Mac, run the Finder preview check below after its packaged check, not beside it: it needs the app closed and the screen to itself. On windows-box's integrated graphics, the first launch of a new package can fail at the [startup limit](specs/gui-workspace.md) while it is still preparing graphics programs; its log then shows `startup.timed_out` with preparation progress, and a second run is the check:
 
 ```sh
 python3 scripts/verify_gui_release.py --binary path/to/Foveonic.app/Contents/MacOS/foveonic-gui --directory .local/release-smoke-macos

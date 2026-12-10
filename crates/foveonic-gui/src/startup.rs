@@ -1,4 +1,4 @@
-//! Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
+//! Presents a responsive loading window while one worker prepares the photographic application, and fails a test launch that is not ready in time.
 
 use crate::{diagnostics, display, preferences, timing, widgets, App};
 #[cfg(not(browser))]
@@ -23,11 +23,11 @@ mod tests;
 #[cfg(not(browser))]
 pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
 
-/// Warm launches on the test hosts reached the workspace within 1.7 s and a
-/// cold one on windows-box's integrated graphics within about 13 s. A test
-/// launch still not ready after this is waiting for something that is not
-/// coming, such as frames from a compositor that has stopped asking for them,
-/// so it fails rather than waits.
+/// Warm launches on the test hosts reached the workspace within 1.7 s. A test
+/// launch still not ready after this is usually waiting for something that is
+/// not coming, such as frames from a compositor that has stopped asking for
+/// them, so it fails rather than waits. A cold first launch on windows-box's
+/// integrated graphics can take longer and is rerun.
 #[cfg(not(browser))]
 const READY_LIMIT: Duration = Duration::from_secs(10);
 
