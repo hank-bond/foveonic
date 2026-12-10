@@ -374,10 +374,19 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
-    /// After the GPU ran out of memory: the device is short, which the target
-    /// does not describe, so everything on the GPU side goes that running
-    /// jobs and eviction-protected photos do not hold, finishing inputs too.
-    fn release_for_gpu_shortage(&mut self, retained: &MemoryReservation) {
+    /// Return a job whose allocation the device refused to the queue, through
+    /// `requeue`, with room made for its one retry. The device refused what
+    /// the estimate allowed, so no figure says how much the job needs, and
+    /// everything on the GPU side goes that running jobs and eviction-protected
+    /// photos do not hold, finishing inputs too. Cache goes first, while a
+    /// failed execution still guards the photo its retry needs. Spare goes
+    /// after `requeue`, since the failed attempt's storage returns as spare
+    /// only once the job is released.
+    fn retry_after_shortage(
+        &mut self,
+        retained: &MemoryReservation,
+        requeue: impl FnOnce(&mut Self),
+    ) {
         let shortfall = SideBytes {
             cpu_bytes: 0,
             gpu_bytes: u64::MAX,
@@ -387,6 +396,8 @@ impl<J: Job> Scheduler<J> {
             .target
             .lowered(&self.resources(retained), shortfall);
         self.release_down_to(retained, limit, limit, SpareRelease::OutOfMemory);
+        requeue(self);
+        self.free_released(SpareRelease::OutOfMemory);
     }
 
     fn release_down_to(
@@ -687,9 +698,13 @@ impl<J: Job> Scheduler<J> {
                 return true;
             }
             Err(error) if self.retries_once(&*error, queued.job.target()) => {
-                self.queue.put_back(queued);
                 if error.is::<crate::gpu::OutOfGpuMemory>() {
-                    self.release_for_gpu_shortage(&host.retained());
+                    let retained = host.retained();
+                    self.retry_after_shortage(&retained, |scheduler| {
+                        scheduler.queue.put_back(queued);
+                    });
+                } else {
+                    self.queue.put_back(queued);
                 }
                 return false;
             }
@@ -817,49 +832,35 @@ impl<J: Job> Scheduler<J> {
 
     /// The first job runs whatever the target, which describes the steady
     /// state: trimming after the tick returns memory to it. It must still fit
-    /// the GPU limit beside what is held, so this releases GPU-side cache and
-    /// waits for released memory its submitted work still uses. A job that
-    /// cannot fit even then runs alone, since nothing that will finish holds
-    /// the memory it lacks, and a shortage retries it once. Cache that could
-    /// not make the room stays.
+    /// the GPU limit beside what is held. When its estimate does not, it
+    /// releases what it can: GPU-side cache in the trimming order, then spare
+    /// storage, and it waits for released memory that submitted work still
+    /// uses. No other job of this scheduler is admitted to free memory for it.
+    /// A job still over the limit then runs alone, since only the device can
+    /// tell whether a large estimate is right, and a shortage retries it once.
     fn make_room_alone(&mut self, retained: &MemoryReservation, execution: &RenderExecution) {
-        let over = |scheduler: &Self, bounds: Bounds| {
+        let over = |scheduler: &Self| {
+            let bounds = scheduler.bounds(true);
             let held = scheduler.with_cached_images(retained.clone());
             let needed = scheduler.needed(&held, Some(execution))?;
-            Some((needed, bounds.over_gpu_limit(needed)))
+            Some((bounds, needed, bounds.over_gpu_limit(needed)))
         };
-        let bounds = self.bounds(true);
         // A job without an estimate runs alone.
-        let Some((_, shortfall)) = over(self, bounds) else {
+        let Some((bounds, _, shortfall)) = over(self) else {
             return;
         };
         if shortfall == 0 {
             return;
         }
-        // Memory in flight is free once submitted work retires, which this
-        // waits for, unlike admission beside running jobs.
-        let in_flight = bounds.gpu.map_or(0, |gpu| gpu.in_flight_bytes);
-        if shortfall <= self.releasable_bytes().gpu_bytes.saturating_add(in_flight) {
-            let gpu_side = SideBytes {
-                cpu_bytes: 0,
-                gpu_bytes: shortfall,
-            };
-            self.release_shortfall(retained, bounds.target, gpu_side);
-            // What was just released can still be in use by submitted work.
-            let after = self.bounds(true);
-            if after.gpu.is_some_and(|gpu| gpu.in_flight_bytes > 0)
-                && over(self, after).is_some_and(|(_, over)| over > 0)
-            {
-                let _wait = crate::diagnostics::scope(
-                    crate::diagnostics::Category::Memory,
-                    "memory.wait_for_released",
-                );
-                // A lost device fails the job's own work, so the error is its to report.
-                let _ = self.engine.wait_for_submitted_work();
-            }
+        let gpu_side = SideBytes {
+            cpu_bytes: 0,
+            gpu_bytes: shortfall,
+        };
+        self.release_shortfall(retained, bounds.target, gpu_side);
+        if over(self).is_some_and(|(_, _, over)| over > 0) {
+            self.free_released(SpareRelease::Admission);
         }
-        let bounds = self.bounds(true);
-        let Some((needed, shortfall)) = over(self, bounds) else {
+        let Some((bounds, needed, shortfall)) = over(self) else {
             return;
         };
         if shortfall == 0 {
@@ -881,6 +882,20 @@ impl<J: Job> Scheduler<J> {
                 }
             },
         );
+    }
+
+    /// Free spare storage and wait for submitted work, so memory released
+    /// for a job is free on the device before the job allocates. Spare does
+    /// not count as used, but a full device cannot place a request no spare
+    /// buffer fits, and released memory stays in use until its work retires.
+    fn free_released(&mut self, reason: SpareRelease) {
+        self.engine.gpu.release_spare(reason);
+        let _wait = crate::diagnostics::scope(
+            crate::diagnostics::Category::Memory,
+            "memory.wait_for_released",
+        );
+        // A lost device fails the job's own work, so the error is its to report.
+        let _ = self.engine.wait_for_submitted_work();
     }
 
     /// What retained memory, every admitted execution and the candidate need
@@ -1017,11 +1032,13 @@ impl<J: Job> Scheduler<J> {
                     .as_ref()
                     .is_err_and(|error| error.is::<crate::gpu::OutOfGpuMemory>())
                 {
-                    // The failed execution still guards its photo, so releasing
-                    // cache first keeps the photo the retry needs.
-                    self.release_for_gpu_shortage(&host.retained());
+                    let retained = host.retained();
+                    self.retry_after_shortage(&retained, |scheduler| {
+                        scheduler.requeue(admitted, None);
+                    });
+                } else {
+                    self.requeue(admitted, None);
                 }
-                self.requeue(admitted, None);
             } else {
                 self.finish(admitted, outcome, host);
             }
@@ -1047,19 +1064,28 @@ impl<J: Job> Scheduler<J> {
             ..
         } = admitted;
         let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
-        // Work that did not run is found when the job retires its work, here.
-        // Its stages are already released, so it goes back as it came.
+        // Work that did not run is found when the job retires its work, here,
+        // and packaging its results can run out of memory. Its execution has
+        // ended, so it goes back as it came.
         if let Err(error) = &rendered {
             if self.retries_once(&**error, job.target()) {
-                self.memory_changed();
-                self.queue.put_back(Queued {
-                    job,
-                    order,
-                    waiting: false,
-                    deferred: false,
-                    short_of_room: false,
-                    short_of_memory_since: None,
-                });
+                let requeue = |scheduler: &mut Self| {
+                    scheduler.memory_changed();
+                    scheduler.queue.put_back(Queued {
+                        job,
+                        order,
+                        waiting: false,
+                        deferred: false,
+                        short_of_room: false,
+                        short_of_memory_since: None,
+                    });
+                };
+                if error.is::<crate::gpu::OutOfGpuMemory>() {
+                    let retained = host.retained();
+                    self.retry_after_shortage(&retained, requeue);
+                } else {
+                    requeue(self);
+                }
                 return;
             }
         }
@@ -1197,8 +1223,8 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Whether a job gets its one retry: after GPU memory ran out, when the
-    /// caller frees every cache that running jobs and protected photos do not
-    /// hold, or after its GPU work did not run, which is transient.
+    /// caller makes room through `retry_after_shortage`, or after its GPU
+    /// work did not run, which is transient.
     fn retries_once(
         &mut self,
         error: &(dyn std::error::Error + Send + Sync + 'static),

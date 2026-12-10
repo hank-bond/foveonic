@@ -751,6 +751,8 @@ impl Gpu {
             #[cfg(test)]
             reported_memory: Default::default(),
             #[cfg(test)]
+            capacity: Default::default(),
+            #[cfg(test)]
             stalling_submission: Default::default(),
         }
     }
