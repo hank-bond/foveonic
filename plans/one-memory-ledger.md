@@ -151,10 +151,18 @@ Checks:
   | this change without freeing spare for a lone job | 10/10 | 0 (0) | 78 | 9839 (9638–9982) | 7409–8030 |
 
   Neither build ran out of memory at 1 GiB, so these trials cannot show the fix. Earlier series had 1 fatal in 5 there and 3 in 16 at a 2 GiB preference with the 512 MiB spare cap. Every job still starts alone over the limit, as expected: its estimate is about 5.6 GiB against a 4.4 GiB limit, and eviction-protected photos left nothing to release. The step is about 10% slower. Most of it is the wait for submitted work before each such start, about 12 ms each over 78 starts. Freeing spare adds about 140 ms. Both costs come from estimates that never fit and should go once learned estimates do.
+- [x] media-box, the same workflow at the default memory cache with a 2 GiB GPU preference, 16 trials. The base ran out of memory in 3 of 16 trials across its earlier series. Its latency and wait are from its 3-trial run of 2026-12-09.
+
+  | build | trials passed | out of memory, fatal (recovered) | started alone over the limit | step latency ms, median (range) | admission wait ms a trial |
+  |---|---|---|---|---|---|
+  | base | 13/16 across series | 3 (0) | 73 | 8901 (8808–8908) | 6283–6539 |
+  | this change | 16/16 | 0 (0) | 73 | 10103 (9746–10401) | 7617–8645 |
+
+  No trial ran out of memory, so none needed the retry: releasing cache and spare and waiting before each lone start kept the device clear of the refusals. Three in sixteen against none in sixteen is suggestive, not conclusive. The step is about 13% slower, for the same reason as at 1 GiB.
 
 Open:
 
-- [ ] **Freeing spare for a lone job over the limit.** Today's estimates never fit at full resolution, so this frees spare before every such job, though spare does not count as used and freeing it never changes the decision. No test needs it: the second independent review removed it and every test still passed. Measured on media-box below. For the owner: keep it, drop it until learned estimates land, or free spare only when the device's usage including spare nears its budget.
+- [ ] **Freeing spare for a lone job over the limit.** Today's estimates never fit at full resolution, so this frees spare before every such job, though spare does not count as used and freeing it never changes the decision. No test needs it: the second independent review removed it and every test still passed. Measured on media-box above. For the owner: keep it, drop it until learned estimates land, or free spare only when the device's usage including spare nears its budget.
 - [ ] **The error reports the driver's budget, not the engine's limit** that decision 2 named. The engine's limit is the budget less a margin, lowered by the preference to 1 or 2 GiB in the field runs, which says less about why the device refused. For the owner to confirm.
 - [ ] Eviction-protected editing photos alone held about 3.3 GiB on the 6 GB card, over a 1 or 2 GiB GPU limit set by the preference. Nothing can be released for a lone job then, so it still runs over the limit. Whether protection should give way when protected photos alone exceed the GPU limit, rather than only the target, is for the owner.
 - [ ] The engine limit's margin is a tenth of the budget, at least 256 MiB. The driver refused allocations up to 400 MiB under its budget. Whether the margin should grow on Vulkan, or follow the learned peaks, can be decided once lone jobs no longer run over the limit.
