@@ -3,10 +3,12 @@
 use eframe::egui::{Context, Theme};
 
 /// Under the System appearance, egui shows the system's theme where the host
-/// reports one and this fallback otherwise. Light, because dark is for people
-/// who ask for it.
+/// reports one and this otherwise. Light, because dark is for people who ask
+/// for it.
+pub const UNREPORTED: Theme = Theme::Light;
+
 pub fn follow_system(ctx: &Context) {
-    set_fallback(ctx, Theme::Light);
+    set_fallback(ctx, UNREPORTED);
     #[cfg(linux)]
     portal::follow(ctx.clone());
 }
@@ -37,10 +39,12 @@ mod portal {
         let Ok(settings) = Settings::new().await else {
             return;
         };
+        // Subscribed before reading, so a change between the two is not lost.
+        let changes = settings.receive_color_scheme_changed().await;
         if let Ok(scheme) = settings.color_scheme().await {
             apply(ctx, scheme);
         }
-        let Ok(mut changes) = settings.receive_color_scheme_changed().await else {
+        let Ok(mut changes) = changes else {
             return;
         };
         while let Some(scheme) = changes.next().await {

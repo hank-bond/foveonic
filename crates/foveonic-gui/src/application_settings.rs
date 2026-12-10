@@ -1,4 +1,4 @@
-//! Configures display, help popovers, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
+//! Configures display, appearance, help popovers, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
 
 use crate::{preferences, widgets};
 use eframe::egui;

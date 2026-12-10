@@ -144,6 +144,7 @@ jobs:
           appdir="$RUNNER_TEMP/Foveonic.AppDir"
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "foveonic-gui") | .version')
           # The AppImage catalog expects App-1.0-x86_64.AppImage.
+          test -n "$version"
           name="Foveonic-$version-x86_64.AppImage"
           image="$RUNNER_TEMP/$name"
           echo "name=$name" >> "$GITHUB_OUTPUT"
@@ -162,11 +163,13 @@ jobs:
           ln -s usr/bin/foveonic-gui "$appdir/AppRun"
           cp "$appdir/usr/share/applications/$id.desktop" "$appdir/usr/share/icons/hicolor/512x512/apps/$id.png" "$appdir/"
           # appimagetool writes the update file into the working folder.
+          update="gh-releases-zsync|hank-bond|foveonic|latest|Foveonic-*-x86_64.AppImage.zsync"
           cd "$RUNNER_TEMP"
-          ARCH=x86_64 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" \
-            -u "gh-releases-zsync|hank-bond|foveonic|latest|Foveonic-*-x86_64.AppImage.zsync" "$appdir" "$image"
+          ARCH=x86_64 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" -u "$update" "$appdir" "$image"
           test -s "$image.zsync"
-          "$image" --appimage-updateinformation
+          # The runtime reads its update information without mounting, but with
+          # extraction forced it would start the app instead.
+          test "$(env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-updateinformation)" = "$update"
           "$image" --help
 
       # The AppImage catalog starts each AppImage offline under Xvfb and

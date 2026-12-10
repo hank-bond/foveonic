@@ -734,7 +734,8 @@ mod tests {
     #[test]
     fn a_system_that_reports_no_appearance_gets_light_and_a_choice_overrides_the_system() {
         let ctx = eframe::egui::Context::default();
-        crate::host::appearance::follow_system(&ctx);
+        // Set as follow_system does, without starting its Linux desktop reader.
+        ctx.options_mut(|options| options.fallback_theme = crate::host::appearance::UNREPORTED);
         Appearance::System.configure(&ctx);
         assert_eq!(ctx.theme(), eframe::egui::Theme::Light);
         Appearance::Dark.configure(&ctx);
