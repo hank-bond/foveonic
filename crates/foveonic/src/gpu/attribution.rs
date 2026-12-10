@@ -1,7 +1,8 @@
 //! Charges every GPU resource the engine creates to the owner that asked for
 //! it. Bytes an owner lets go stay counted to it until the GPU work that used
 //! them retires. Each node run is an owner of its own, so the books also keep
-//! the most each node kind took per pixel of its input.
+//! the most each node kind took: outputs per declared byte, scratch per
+//! pixel of its input.
 
 use crate::platform::sync::{Mutex, MutexGuard};
 use std::collections::BTreeMap;
@@ -103,6 +104,7 @@ pub struct OwnerBytes {
     /// opened. For a node kind, the most one of its runs held.
     pub peak_bytes: u64,
     /// What it held and had in flight when all owners together had the most.
+    /// For a node kind, summed over its runs, so it can exceed `peak_bytes`.
     pub at_peak_bytes: u64,
 }
 
@@ -128,6 +130,7 @@ pub struct MemoryReport {
 }
 
 impl MemoryReport {
+    /// For a node run's owner this finds its kind's entry; prefer [`Self::node`].
     pub fn owner(&self, owner: Owner) -> Option<&OwnerBytes> {
         self.owners.iter().find(|entry| {
             entry.category == owner.category()
@@ -182,8 +185,7 @@ impl Rate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NodeMemory {
     /// The storage it returned as outputs, per byte of its declared
-    /// outputs. Below one when it passes an input on, above when a reused
-    /// spare buffer is larger than asked.
+    /// outputs. Above one when a reused spare buffer is larger than asked.
     pub(crate) output: Rate,
     /// What it held beyond its outputs at its peak, per pixel of its input.
     pub(crate) scratch: Rate,
@@ -213,13 +215,19 @@ pub(crate) struct RunBytes {
 /// One node run's owner. Its peak is kept while the handle lives.
 pub(crate) struct Run {
     attribution: Arc<Attribution>,
-    kind: &'static str,
     owner: Owner,
 }
 
 impl Run {
     pub(crate) fn owner(&self) -> Owner {
         self.owner
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        let Owner::Node { kind, .. } = self.owner else {
+            unreachable!("a run's owner is a node")
+        };
+        kind
     }
 
     /// Learn from this run, which returned `output_bytes` of its own
@@ -238,7 +246,7 @@ impl Run {
         };
         books
             .learned
-            .entry(self.kind)
+            .entry(self.kind())
             .and_modify(|learned| learned.raise(run))
             .or_insert(run);
         bytes
@@ -531,7 +539,6 @@ impl Attribution {
         books.runs.insert(owner, 0);
         Run {
             attribution: self.clone(),
-            kind,
             owner,
         }
     }

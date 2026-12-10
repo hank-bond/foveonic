@@ -342,6 +342,55 @@ fn a_finished_node_run_is_learned_for_its_declared_outputs_and_input_pixels() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
+fn a_run_that_passes_an_input_on_is_not_learned() {
+    let gpu = Gpu::new().unwrap();
+    let outputs = [crate::gpu::DeclaredOutput {
+        name: "out",
+        bytes: Some(MIB),
+    }];
+    let input = gpu.test_context().storage("input", MIB).unwrap();
+    // As a sharpen at zero returns its input.
+    let passing = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);
+    passing.returned(0, &input);
+    assert_eq!(passing.learn(), None);
+    drop(passing);
+    assert_eq!(gpu.learned("probe"), None);
+    // A later run that writes the output is learned as it was.
+    let writing = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);
+    let output = writing.output(0).unwrap();
+    writing.returned(0, &output);
+    assert!(writing.learn().is_some());
+    drop(writing);
+    assert_eq!(gpu.learned("probe").unwrap().output.at(MIB), Some(MIB));
+    drop((input, output));
+    consistent(&gpu);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn a_run_that_rewrites_its_only_input_is_learned_as_writing_its_output() {
+    let gpu = Gpu::new().unwrap();
+    let outputs = [crate::gpu::DeclaredOutput {
+        name: "out",
+        bytes: Some(MIB),
+    }];
+    let input = gpu.test_context().storage("input", MIB).unwrap();
+    let node = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);
+    assert!(node.rewrites(&input));
+    node.returned(0, &input);
+    assert_eq!(
+        node.learn(),
+        Some(RunBytes {
+            output_bytes: MIB,
+            scratch_bytes: 0
+        })
+    );
+    drop((node, input));
+    consistent(&gpu);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
 fn runs_of_one_kind_beside_each_other_learn_only_their_own_memory() {
     let gpu = Gpu::new().unwrap();
     // An earlier run, over a larger input, whose scratch is still in flight.

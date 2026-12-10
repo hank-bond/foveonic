@@ -167,21 +167,22 @@ fn input_extent(
         .unwrap_or_else(|| context.extent())
 }
 
-/// The extent and byte length the plan gives a node's output in `slot`:
-/// its image description, or the widest layout without one.
+/// The byte length the plan gives a node's output in `slot`, from its image
+/// description or the widest layout without one, and the extent it passes
+/// on. Like a run's values, only a described output passes one on.
 fn planned_output(
     graph: &Graph,
     node: &crate::graph::Node,
     slot: usize,
     input_extent: [u32; 2],
-) -> Option<([u32; 2], u64)> {
+) -> Option<(Option<[u32; 2]>, u64)> {
     let extent = node.operation.output_extent(slot, input_extent);
     match graph.outputs[node.outputs[slot]]
         .data
         .image_description(extent)
     {
-        Some(description) => Some((description.extent, description.byte_len())),
-        None => Some((extent, super::allocation::undescribed_bytes(extent)?)),
+        Some(description) => Some((Some(description.extent), description.byte_len())),
+        None => Some((None, super::allocation::undescribed_bytes(extent)?)),
     }
 }
 
@@ -641,7 +642,7 @@ impl Traversal {
             for (slot, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
                 if *required {
                     let (extent, bytes) = planned_output(graph, node, slot, input_extent)?;
-                    extents[id] = Some(extent);
+                    extents[id] = extent;
                     sizes[id] = bytes;
                     output_bytes = output_bytes.checked_add(bytes)?;
                 }
@@ -990,14 +991,17 @@ impl Traversal {
                     .map(|description| description.byte_len()),
                 })
                 .collect();
-            let mut planned_bytes = 0_u64;
-            for (slot, id) in node.outputs.iter().enumerate() {
-                if required[*id] {
-                    planned_bytes += planned_output(graph, node, slot, inherited)
-                        .ok_or("output size overflow")?
-                        .1;
-                }
-            }
+            // Sized as the plan sizes them, so what the run teaches scales
+            // the plan's own figures.
+            let planned_bytes = node
+                .outputs
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| required[**id])
+                .try_fold(0_u64, |total, (slot, _)| {
+                    total.checked_add(planned_output(graph, node, slot, inherited)?.1)
+                })
+                .ok_or("output size overflow")?;
             let node_gpu =
                 engine
                     .gpu
@@ -2684,7 +2688,9 @@ impl Traversal {
                     value.view = Some(view);
                 }
                 if let Some(value) = values[id].as_ref() {
-                    node_gpu.returned(slot, &value.buffer);
+                    if !cached[id] {
+                        node_gpu.returned(slot, &value.buffer);
+                    }
                     execution.store(&graph.outputs[id].cache_name(), value);
                 }
             }

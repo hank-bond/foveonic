@@ -29,13 +29,14 @@ enum Held<'a> {
 /// One node run: its owner, declared outputs in order, and sizes.
 struct NodeRun<'a> {
     run: super::attribution::Run,
-    kind: &'static str,
     outputs: &'a [DeclaredOutput],
     /// What the plan sizes the outputs it requires at.
     declared_bytes: u64,
     input_pixels: u64,
     /// Bytes of this run's own storage it returned as outputs.
     returned_bytes: std::cell::Cell<u64>,
+    /// Whether it returned storage that was not its own.
+    passed_on: std::cell::Cell<bool>,
 }
 
 pub(crate) struct Context<'a> {
@@ -71,11 +72,11 @@ impl Gpu {
             owner: run.owner(),
             node: Some(NodeRun {
                 run,
-                kind,
                 outputs,
                 declared_bytes,
                 input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
                 returned_bytes: Default::default(),
+                passed_on: Default::default(),
             }),
         }
     }
@@ -146,18 +147,21 @@ impl Context<'_> {
                 node.returned_bytes
                     .set(node.returned_bytes.get() + buffer.capacity());
                 buffer.transfer(Owner::Output {
-                    node: node.kind,
+                    node: node.run.kind(),
                     output: node.outputs[slot].name,
                 });
+            } else {
+                node.passed_on.set(true);
             }
         }
     }
 
     /// Learn what this node run took, after it has returned its outputs.
     /// Only a run that finished is learned: one that failed part way would
-    /// teach too little.
+    /// teach too little. Nor is one that passed an input on as an output:
+    /// a later run of its kind that writes that output would need more.
     pub(crate) fn learn(&self) -> Option<super::RunBytes> {
-        let node = self.node.as_ref()?;
+        let node = self.node.as_ref().filter(|node| !node.passed_on.get())?;
         Some(node.run.learn(
             node.declared_bytes,
             node.input_pixels,
@@ -454,12 +458,20 @@ impl Context<'_> {
         ))
     }
 
+    /// Whether a node may rewrite `input` in place: it is the input's only
+    /// owner. The storage then becomes this node's, like its own.
+    pub(crate) fn rewrites(&self, input: &ReadGuard) -> bool {
+        let exclusive = input.exclusive();
+        if exclusive {
+            input.transfer(self.owner);
+        }
+        exclusive
+    }
+
     /// Storage a node may rewrite: the input itself when the node is its only
     /// owner, otherwise a copy, so retained and still-needed images stay unchanged.
     pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<ReadGuard> {
-        if input.exclusive() {
-            // The node rewrites it, so it becomes this node's like its own storage.
-            input.transfer(self.owner);
+        if self.rewrites(&input) {
             return Ok(input);
         }
         let mut copy = self.output_storage(label, input.size())?;

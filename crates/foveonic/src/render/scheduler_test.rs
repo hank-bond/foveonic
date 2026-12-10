@@ -313,10 +313,10 @@ fn width_cap_limits_jobs_running_together() {
     assert_eq!(scheduler.widest(), 1);
 }
 
-/// What two edits of photos 1 and 2 need when nothing else is held, once
-/// a render of another photo has taught the engine what its nodes take, as
-/// the tests' earlier renders do.
-fn needed_by_two_edits() -> u64 {
+/// A scheduler whose engine has learned what its nodes take from a render
+/// of another photo that it no longer holds, so its estimates do not change
+/// as the test renders.
+fn learned_scheduler() -> Scheduler<TestJob> {
     let mut scheduler = scheduler();
     let (engine, working) = scheduler.engine_and_working();
     working
@@ -325,6 +325,13 @@ fn needed_by_two_edits() -> u64 {
     scheduler.submit(job("earlier", 3, false));
     while scheduler.tick(&mut RecordingHost::default()) {}
     scheduler.working.remove_photo(3).unwrap();
+    scheduler
+}
+
+/// What two edits of photos 1 and 2 need when nothing else is held, on a
+/// [`learned_scheduler`].
+fn needed_by_two_edits() -> u64 {
+    let mut scheduler = learned_scheduler();
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut RecordingHost::default()));
@@ -339,7 +346,7 @@ fn needed_by_two_edits() -> u64 {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_releases_working_photos_nothing_needs_to_render_together() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     // Three photos that were rendered earlier and are no longer needed hold
     // their stages, as full-size copies do after zooming back out.
@@ -385,7 +392,7 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_keeps_cache_that_could_not_make_room() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     let leftover = PhotoKey {
         photo: 3,
@@ -420,7 +427,7 @@ fn admission_keeps_cache_that_could_not_make_room() {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_job_that_waited_for_memory_counts_once_when_admitted() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
     scheduler.submit(job("first", 1, false));
@@ -450,7 +457,7 @@ fn a_job_that_waited_for_memory_counts_once_when_admitted() {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
     for _ in 0..4 {

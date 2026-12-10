@@ -1266,3 +1266,83 @@ fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
     )));
     assert!(photo.checkpoints().entries.is_empty());
 }
+
+/// Once a photo has rendered, rendering it again is planned from what each
+/// node kind took, so each kind's largest run fits its largest plan.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Native,
+    };
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = Scale::new(2).unwrap();
+    settings.reconstruction = Some(Default::default());
+    // Each render starts without spare buffers, so the second gets no
+    // larger reused buffer than the first did.
+    let render = || {
+        engine.release_reuse_storage();
+        let mut working = WorkingSet::new();
+        working
+            .insert_native(
+                1,
+                crate::interactive::NativePhoto::new(source.clone()),
+                &engine,
+                Purpose::Edit,
+            )
+            .unwrap();
+        let mut profile = profile();
+        let RenderExecutionStart::Ready(mut execution) = engine
+            .begin_render_execution(
+                &mut working,
+                key,
+                &settings,
+                &["final"],
+                &|| false,
+                &mut profile,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("retained native session")
+        };
+        let costs = execution.recipe.reservation.as_ref().unwrap().costs.clone();
+        let kinds: Vec<_> = execution
+            .recipe
+            .prepared
+            .built
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.operation.kind())
+            .collect();
+        let window = engine.gpu_memory_window();
+        while step_job(&engine, &mut working, &mut execution) {}
+        let report = window.report();
+        image(
+            execution
+                .finish(&engine, &mut working, Ok(()), &mut profile)
+                .unwrap(),
+        );
+        (costs, kinds, report)
+    };
+    render();
+    let (costs, kinds, report) = render();
+    let mut planned = HashMap::<&str, u64>::new();
+    for (cost, kind) in costs.iter().zip(&kinds) {
+        if cost.input_extent.is_some() {
+            let bytes = cost.allocation.output_bytes + cost.allocation.temporary_bytes;
+            let most = planned.entry(kind).or_default();
+            *most = (*most).max(bytes);
+        }
+    }
+    let short: Vec<_> = planned
+        .into_iter()
+        .map(|(kind, planned)| (kind, planned, report.node(kind).map_or(0, |n| n.peak_bytes)))
+        .filter(|(_, planned, took)| planned < took)
+        .collect();
+    assert!(short.is_empty(), "planned below taken: {short:?}");
+}

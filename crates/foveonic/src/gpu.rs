@@ -589,8 +589,8 @@ impl Gpu {
         })
     }
 
-    /// The most GPU memory a node kind took per pixel of its input, once
-    /// one of its runs on this device has finished.
+    /// The most GPU memory a node kind took for its size, once one of its
+    /// runs on this device has finished.
     pub(crate) fn learned(&self, kind: &str) -> Option<attribution::NodeMemory> {
         self.attribution.learned(kind)
     }
