@@ -22,7 +22,7 @@ Advancing ready operations across several photographs may reduce multi-edit late
 - The processing working set protects one active entry. Several in-flight sessions need explicit protection until submitted operations retire, within their existing resource ownership.
 - Recipes and cache hits differ. Advance independent ready work without aligning graph ordinals or imposing an all-photo stage barrier. Preserve per-photo source identity, cache outcomes, errors and settlement.
 
-Sources: [executor](../../crates/foveonic/src/render/execute.rs), [GPU facade](../../crates/foveonic/src/gpu.rs), [interactive sessions](../../crates/foveonic/src/interactive.rs), [processing working set](../../crates/foveonic/src/render/working_set.rs) and the [overhead investigation](../coordination-overhead-profile.md).
+Sources: [executor](../../crates/foveonic/src/render/execute.rs), [GPU facade](../../crates/foveonic/src/gpu.rs), [interactive sessions](../../crates/foveonic/src/interactive.rs), [processing working set](../../crates/foveonic/src/render/working_set.rs) and the [overhead investigation](./coordination-overhead-profile.md).
 
 ## Initial cursor design
 

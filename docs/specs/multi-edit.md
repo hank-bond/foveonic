@@ -48,7 +48,7 @@ The immediate workflow is culling a selected set of up to eight similar photogra
 
 Prepare processing data when the display or an export asks for it, never ahead of demand. Use the existing dependency identities and working-set owners. The complete selected pipeline must follow the [small-preview scale contract](./small-previews.md). Measure necessary native work separately from working-grid work and fixed scheduling cost, and avoid repeating native work when retained dependencies remain valid.
 
-The [latency plan](../../plans/multi-edit-latency.md) tracks the application-wide investigation and proposed implementation sequence.
+The [latency plan](../../plans/archived/multi-edit-latency.md) records the application-wide investigation. Render scheduling continues in the [render scheduler plan](../../plans/render-scheduler.md).
 
 ## Resource direction
 

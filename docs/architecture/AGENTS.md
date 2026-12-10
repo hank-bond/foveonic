@@ -4,7 +4,7 @@ summary: "Architecture guidance connects shared concepts, design principles and 
 
 # Architecture
 
-Start with [principles](./principles.md) and [concepts](./concepts.md). The [implemented architecture map](../interactive-rendering-architecture.md) remains the single description of current ownership and control flow. [Open questions](./open-questions.md) distinguishes proposals from settled concepts. The [render runtime plan](../../plans/render-runtime.md) owns the current review unit and continuation instructions.
+Start with [principles](./principles.md) and [concepts](./concepts.md). The [implemented architecture map](../interactive-rendering-architecture.md) remains the single description of current ownership and control flow. [Open questions](./open-questions.md) distinguishes proposals from settled concepts. The [render runtime plan](../../plans/archived/render-runtime.md) records the earlier review units; the [render scheduler plan](../../plans/render-scheduler.md) owns current work.
 
 This is a small starting structure inspired by [UIX's architecture documentation](https://github.com/hank-bond/uix/tree/main/docs/architecture). Add conventions and narrower concept documents when implementation needs them. Keep existing repository contribution rules and indexes. Do not copy UIX's application vocabulary or create empty document categories.
 

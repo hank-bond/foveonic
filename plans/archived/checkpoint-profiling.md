@@ -5,7 +5,7 @@ status: archived
 
 # Checkpoint profiling
 
-This slice continued the [cache workflow investigation](../cache-workflow-measurements.md). The owner requested per-stage latency and memory evidence to improve checkpoint selection within the existing 1 GiB per-session bound. This slice changes diagnostics and maintained measurement tools. Cache policy and application defaults remain unchanged.
+This slice continued the [cache workflow investigation](./cache-workflow-measurements.md). The owner requested per-stage latency and memory evidence to improve checkpoint selection within the existing 1 GiB per-session bound. This slice changes diagnostics and maintained measurement tools. Cache policy and application defaults remain unchanged.
 
 ## Measurement contract
 
@@ -32,7 +32,7 @@ An ancestry sum describes measured contributing GPU work, not marginal latency s
 
 Measurements used an Apple M1 Pro and the [declared checkpoint recipes](../../scripts/profiling/test_inputs.json), with three independent Off trials per active control and separate Wall/GPU attribution. Early inactive-control probes are excluded. The portable driver and input preparation procedure reproduce the maintained workloads.
 
-The maintained fixture set separates active color and monochrome controls. Color cases use reconstruction controls. The monochrome case uses its mix, noise, banding and texture controls. Natural cases cover HDR and local contrast. The Reference-tone speaker cases omit those inactive controls. A nonzero dispatch count alone does not prove an edit was active, because a changed request can still rerun only final tone/output work. Early probes with inactive controls are excluded from edit-performance conclusions. A Quattro-only highlight amount also passed session execution but failed direct-render validation. Maintained Merrill probes now use highlight threshold and validate authored controls before attaching request geometry. The [runtime docket](../render-runtime.md#architecture-specific-options-follow-up) records that production validation inconsistency separately.
+The maintained fixture set separates active color and monochrome controls. Color cases use reconstruction controls. The monochrome case uses its mix, noise, banding and texture controls. Natural cases cover HDR and local contrast. The Reference-tone speaker cases omit those inactive controls. A nonzero dispatch count alone does not prove an edit was active, because a changed request can still rerun only final tone/output work. Early probes with inactive controls are excluded from edit-performance conclusions. A Quattro-only highlight amount also passed session execution but failed direct-render validation. Maintained Merrill probes now use highlight threshold and validate authored controls before attaching request geometry. The [runtime docket](./render-runtime.md#architecture-specific-options-follow-up) records that production validation inconsistency separately.
 
 ### Native memory decomposition
 

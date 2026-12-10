@@ -4,7 +4,7 @@ summary: "The processor crate decodes X3F sensor layouts and shares a GPU graph 
 
 # Processor crate
 
-Read [`src/AGENTS.md`](./src/AGENTS.md) before implementation. Follow the selected [`first-conversion.md`](../../plans/first-conversion.md) plan.
+Read [`src/AGENTS.md`](./src/AGENTS.md) before implementation.
 
 <!-- INDEX:START -->
 

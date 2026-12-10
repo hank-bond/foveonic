@@ -175,4 +175,4 @@ Two CPU regressions cover the final view recheck's independent photo-update perm
 
 ### Source-loading ownership coverage
 
-The `source-loading` case now holds one native load while another photo's visible Exposure control stays enabled and its new Thumb frame reaches settled/admitted delivery. It runs with original access and decoded disk hits. The intentional pause is behavioral evidence, distinct from natural latency. The regular cache catalog includes this case. Related regression evidence and remaining loading boundaries live in the [runtime plan](./render-runtime.md#source-loading-checks-and-lessons).
+The `source-loading` case now holds one native load while another photo's visible Exposure control stays enabled and its new Thumb frame reaches settled/admitted delivery. It runs with original access and decoded disk hits. The intentional pause is behavioral evidence, distinct from natural latency. The regular cache catalog includes this case. Related regression evidence and remaining loading boundaries live in the [runtime plan](./archived/render-runtime.md#source-loading-checks-and-lessons).

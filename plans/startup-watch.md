@@ -23,7 +23,7 @@ Milliseconds from `launch.started` to the app's `startup.first_present` and `sta
 | MacBook Pro, M1 Pro, Metal | 23 | 132–175 | 160–228 |
 | gaming-box-win, RTX 3090, DX12 | 23 | 307–331 | 1494–1548; DXC compiles every launch |
 
-The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch and more than twice that host's estimate.
+The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./archived/shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch and more than twice that host's estimate.
 
 ## Findings
 

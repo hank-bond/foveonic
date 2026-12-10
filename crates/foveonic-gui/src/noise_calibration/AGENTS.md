@@ -4,7 +4,7 @@ summary: "Calibration separates capture storage and availability, background job
 
 # Noise calibration
 
-Follow [sensor calibration requirements](../../../../docs/specs/sensor-defect-calibration.md) and [the implementation plan](../../../../plans/archived/merrill-noise-training.md). Keep job transitions in the controller. Capture discovery, metadata loading, availability checks, saves and training run off the editor thread through the existing cache priority gate. Use the shared capture reader and photographic formatters. The pending list and readout metadata do not own copies of the original X3Fs. A failed retrain must preserve the usable User artifact.
+Follow [sensor calibration requirements](../../../../docs/specs/sensor-defect-calibration.md). [The implementation plan](../../../../plans/archived/merrill-noise-training.md) records how it was built. Keep job transitions in the controller. Capture discovery, metadata loading, availability checks, saves and training run off the editor thread through the existing cache priority gate. Use the shared capture reader and photographic formatters. The pending list and readout metadata do not own copies of the original X3Fs. A failed retrain must preserve the usable User artifact.
 
 <!-- INDEX:START -->
 

@@ -7,7 +7,7 @@ status: archived
 
 Item numbers refer to the [general raw editor](../general-raw-editor.md#work) plan, which tracks the items left here.
 
-Mapped 2026-11-26. This continues the [photo facts direction](../view-planning.md#photo-facts-and-processing-profile-owner-direction), which deferred the move until a second format.
+Mapped 2026-11-26. This continues the [photo facts direction](./view-planning.md#photo-facts-and-processing-profile-owner-direction), which deferred the move until a second format.
 
 What disagrees today:
 

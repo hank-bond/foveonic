@@ -7,7 +7,7 @@ status: archived
 
 The owner approved optimization after the noise cleanup checkpoint, with latency prioritized over memory usage. The pass preserved reviewed algorithms, controls, correction strengths, immutable sensor evidence and GPU ownership. The owner clarified that small latency gains do not justify changed photographic output, so this slice requires exact output. Training workflow work remained separate. The owner closed the pass after reviewing its measured gains and output checks.
 
-This pass used [profiling](../../docs/specs/profiling.md), [interactive rendering](../../docs/specs/interactive-rendering.md), [render resources](../../docs/specs/render-resources.md), [Merrill multiscale noise](../../docs/specs/merrill-multiscale-noise.md) and [Merrill banding](../../docs/specs/merrill-banding.md). Fresh completed processing and cached edits are distinct measurements. Timestamp runs diagnose stages and are separate from wall-time acceptance runs. Preserve the existing deferred mismatch investigation boundaries in [the editing handoff](../editing-optimization-handoff.md).
+This pass used [profiling](../../docs/specs/profiling.md), [interactive rendering](../../docs/specs/interactive-rendering.md), [render resources](../../docs/specs/render-resources.md), [Merrill multiscale noise](../../docs/specs/merrill-multiscale-noise.md) and [Merrill banding](../../docs/specs/merrill-banding.md). Fresh completed processing and cached edits are distinct measurements. Timestamp runs diagnose stages and are separate from wall-time acceptance runs. Preserve the existing deferred mismatch investigation boundaries in [the editing handoff](./editing-optimization-handoff.md).
 
 ## Work
 

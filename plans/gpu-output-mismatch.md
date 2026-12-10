@@ -41,7 +41,7 @@ No tolerance, cache policy, scratch policy, processing fence, or retry behavior 
 
 ## Recurrence during TIFF color and Auto sharpening checks
 
-The full serial core suite for [TIFF color and Auto sharpening](./tiff-color-and-auto-sharpen.md) passed 71 ignored tests and failed the existing six-original cache-equality regression. Blue sign passed. Leaves failed at Detail step 2 (0.8), with explicit manual sharpening 0.75 and the default camera TIFF destination. The comparison reported 29,432,493 differing float components, maximum absolute difference 0.004963994, first component 12,011,991 with 0.09225379 versus 0.09225992.
+The full serial core suite for [TIFF color and Auto sharpening](./archived/tiff-color-and-auto-sharpen.md) passed 71 ignored tests and failed the existing six-original cache-equality regression. Blue sign passed. Leaves failed at Detail step 2 (0.8), with explicit manual sharpening 0.75 and the default camera TIFF destination. The comparison reported 29,432,493 differing float components, maximum absolute difference 0.004963994, first component 12,011,991 with 0.09225379 versus 0.09225992.
 
 The three new feature-specific GPU checks passed, including exact Auto/manual and cached/fresh comparisons, TIFF conversion/profile/preview boundaries, and zero-strength signed/headroom identity. All eight GUI ignored checks passed independently afterward. The failed core comparison was not retried or weakened. The first divergent intermediate was not captured. No cause or relationship to the new features is established.
 
@@ -66,7 +66,7 @@ A later four-scene color-restraint sweep recorded two fresh/cached Output outlie
 - 0170, Global restraint 1: maximum RGB difference `0.0019752979` at (130, 3059). The corresponding highlight-layer maximum is `0.0107421875` calibrated codes.
 - 0095, Global restraint 0.25: maximum RGB difference `0.0405142903` at (1687, 1794). The corresponding highlight-layer maximum is `0.021484375` calibrated codes.
 
-All eight retained layer/Output pairs remained byte-identical. Repeated/restored-zero samples and the other fresh/cached records showed only small numerical variation. The separate two-method restraint cache test passed, but does not invalidate these broader measurement outliers. No retry, fallback, relaxed assertion or cache-policy change was applied. A discontinuous downstream operation is a hypothesis, not an identified cause. Whether these localized differences share the earlier large-area mismatch is unknown. The [restraint plan](./color-field-restraint.md) keeps this acceptance limitation explicit.
+All eight retained layer/Output pairs remained byte-identical. Repeated/restored-zero samples and the other fresh/cached records showed only small numerical variation. The separate two-method restraint cache test passed, but does not invalidate these broader measurement outliers. No retry, fallback, relaxed assertion or cache-policy change was applied. A discontinuous downstream operation is a hypothesis, not an identified cause. Whether these localized differences share the earlier large-area mismatch is unknown. The [restraint plan](./archived/color-field-restraint.md) keeps this acceptance limitation explicit.
 
 ## Strict failure during unified highlight integration
 
@@ -78,7 +78,7 @@ The failing test binary, source archive, input-sidecar bytes, checksums and log 
 
 The first full main-based color-field validation ran all 87 core GPU tests without exclusions. It passed 83 and failed the color-field Output comparison, two existing exact-cache regressions, and exact recipe replay. The separate GUI GPU suite passed all eight tests.
 
-The Color Field Local/selectivity-0.25 failure was captured in one diagnostic using the original two requested outputs. Exactly one pixel exceeded the Output bound. Replaying the captured recovered layers through the unchanged downstream GPU graph reproduced both actual final outputs byte-for-byte. A `0.00390625`-code blue difference straddles a strict speckle-detection boundary, causing a discrete repair difference and a final maximum of `0.0011783242`. The [production plan](./color-field-production.md) records the actual values and scope. This establishes the first amplification for this case only, not a cause for the separate large-area exact-cache failures.
+The Color Field Local/selectivity-0.25 failure was captured in one diagnostic using the original two requested outputs. Exactly one pixel exceeded the Output bound. Replaying the captured recovered layers through the unchanged downstream GPU graph reproduced both actual final outputs byte-for-byte. A `0.00390625`-code blue difference straddles a strict speckle-detection boundary, causing a discrete repair difference and a final maximum of `0.0011783242`. The [production plan](./archived/color-field-production.md) records the actual values and scope. This establishes the first amplification for this case only, not a cause for the separate large-area exact-cache failures.
 
 Unordered recovery compaction permits different CG reduction orders. Deterministic GPU ordering is a proposed numerical-reproducibility change, not an implemented fix. Neither the detector nor any acceptance assertion was changed. Temporary diagnostic hooks were removed after capture and replay.
 

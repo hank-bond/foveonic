@@ -5,13 +5,13 @@ kind: reference
 
 # Color and tone research
 
-This document compares color and tone methods from public source studies, numerical inspection and the current Foveonic pipeline. It records mechanisms, evidence and limitations independently of which features we choose to build. Candidate workflow and implementation decisions belong in the [perceptual editing exploration](../plans/perceptual-editing.md).
+This document compares color and tone methods from public source studies, numerical inspection and the current Foveonic pipeline. It records mechanisms, evidence and limitations independently of which features we choose to build. The [perceptual editing exploration](../plans/archived/perceptual-editing.md) recorded candidate workflow and implementation decisions.
 
 ## Research scope and evidence
 
 Research reviewed darktable documentation, its `release-5.6.0` source, selected development modules, documented photographic controls and the current Foveonic implementation. Owner-authorized numerical inspection supplements public descriptions where processing equations are unavailable. Similar interfaces and outcomes do not establish numerical equivalence.
 
-The development Saturation Curve and Spektrafilm references must be treated separately from the inspected 5.6.0 source snapshot. Recheck their status before implementation. Mathematical descriptions below summarize the cited methods. Proposed Foveonic work is tracked separately in the [exploration plan](../plans/perceptual-editing.md).
+The development Saturation Curve and Spektrafilm references must be treated separately from the inspected 5.6.0 source snapshot. Recheck their status before implementation. Mathematical descriptions below summarize the cited methods.
 
 ### Local numerical inspection
 

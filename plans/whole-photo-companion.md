@@ -41,7 +41,7 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 
 - **The declaration.** An operation input states a whole-photo demand on the same upstream output as its main input, with a target fraction and a minimum. The graph already distinguishes a regional demand from a whole one in [graph regions](../crates/foveonic/src/graph/regions.rs). It lacks the size.
 - **Pooling.** The existing [pooling node](../crates/foveonic/src/nodes/sensor/pool.rs) provides the RGB area mean.
-- **The fit as its own result.** The scene fit is a separate operation from the application in the [Adaptive Tone node](../crates/foveonic/src/nodes/finish/adaptive_tone.rs). The fit reads only whole-photo samples, so panning a patch reuses it. An earlier diagnostic measured pans at 114 → 99 ms in Speed and 119 → 65 ms in Quality with identical output, recorded in the [graph-node performance plan](./graph-node-performance.md).
+- **The fit as its own result.** The scene fit is a separate operation from the application in the [Adaptive Tone node](../crates/foveonic/src/nodes/finish/adaptive_tone.rs). The fit reads only whole-photo samples, so panning a patch reuses it. An earlier diagnostic measured pans at 114 → 99 ms in Speed and 119 → 65 ms in Quality with identical output, recorded in the [graph-node performance plan](./archived/graph-node-performance.md).
 - **Later consumers.** The companion passes through each node as the patch does, so a consumer after Adaptive Tone sees the whole photo with Adaptive Tone applied.
 
 ## Open questions

@@ -5,7 +5,7 @@ kind: how-to
 
 # Evaluate color-field highlights
 
-The [Color field requirements](./specs/color-field.md) and [plan](../plans/color-field.md) distinguish faithful reconstruction from deliberate algorithm variants. Keep private photographs, rendered assets, manifests and reports in ignored local directories.
+The [Color field requirements](./specs/color-field.md) and [plan](../plans/archived/color-field.md) distinguish faithful reconstruction from deliberate algorithm variants. Keep private photographs, rendered assets, manifests and reports in ignored local directories.
 
 ## Render matched comparisons
 
@@ -66,6 +66,6 @@ Its output directory must be new. It reads sidecars without writing them. Matche
 
 ## Solver validation and remaining review
 
-A passing oracle run does not establish repeated-render robustness. The retained photographic sweep recorded three color-convergence failures on supplemental 0399. Removing forced restarts alone passed oracle checks but still failed repeated rendering. Compensated color iterates and the fused ratio product then passed all eight GPU tests, the 16-frame oracle, and a predetermined 63-render 0399 check covering Global, Local, and 16px-grid reconstruction. Residual and `2e-4` image-error bounds remain unchanged. Keep the earlier failed trials visible and do not relabel their images or timings as corrected-binary results. The [plan](../plans/color-field.md) tracks validation and remaining review, including the separate strict stock-cache mismatch.
+A passing oracle run does not establish repeated-render robustness. The retained photographic sweep recorded three color-convergence failures on supplemental 0399. Removing forced restarts alone passed oracle checks but still failed repeated rendering. Compensated color iterates and the fused ratio product then passed all eight GPU tests, the 16-frame oracle, and a predetermined 63-render 0399 check covering Global, Local, and 16px-grid reconstruction. Residual and `2e-4` image-error bounds remain unchanged. Keep the earlier failed trials visible and do not relabel their images or timings as corrected-binary results. The [plan](../plans/archived/color-field.md) records validation and remaining review. The separate strict stock-cache mismatch is tracked in [GPU output mismatch](../plans/gpu-output-mismatch.md).
 
 The pinned CPU implementation supplies the core recovery equations. The independent boundary adapter adds the accepted [separate evidence/application masks](./specs/color-field.md#boundary-recovery) without changing imported modules. Foveonic retains its calibration, repairs, row correction, tone and export processing. End-to-end photographs need owner review even after identical-input equations pass.

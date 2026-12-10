@@ -9,7 +9,7 @@ status: archived
 
 The owner approved an autonomous optimization pass through meaningful low-complexity ideas, followed by review. The public names are **Classic**, **Color Field: Local**, and **Color Field: Global**. Internal algorithm codes and em dashes are not method names. Classic remains default. Do not commit, install, close the running app, change owner edits or delete retained evidence.
 
-Follow the [color-field requirements](../../docs/specs/color-field.md) and [implementation plan](../color-field.md). Keep equations, full-sensor geometry, 64 Local sweeps, stopping bounds, iteration limits and the `2e-4` identical-evidence error bound unchanged. Keep compensated color iterates and genuine true-residual validation. No fallback or CPU recovery.
+Follow the [color-field requirements](../../docs/specs/color-field.md) and [implementation plan](./color-field.md). Keep equations, full-sensor geometry, 64 Local sweeps, stopping bounds, iteration limits and the `2e-4` identical-evidence error bound unchanged. Keep compensated color iterates and genuine true-residual validation. No fallback or CPU recovery.
 
 ## Method
 
