@@ -1301,12 +1301,14 @@ dependencies = [
 name = "foveonic-gui"
 version = "0.11.1"
 dependencies = [
+ "ashpd",
  "bytemuck",
  "console_error_panic_hook",
  "crossbeam-channel",
  "eframe",
  "egui-wgpu",
  "foveonic",
+ "futures-util",
  "half",
  "image",
  "js-sys",

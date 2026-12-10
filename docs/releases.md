@@ -73,6 +73,7 @@ The [release workflow](../.github/workflows/release.yml) runs checks on an Apple
 - `Foveonic-v0.3.0-windows-x64.zip`, containing the unsigned app and its DirectX compiler DLLs and license notices.
 - `Foveonic-v0.3.0-linux-x64.tar.gz`, containing the app, its desktop entry, AppStream metadata, icon and license in an install-prefix layout.
 - `Foveonic-0.3.0-x86_64.AppImage`, the same files as one executable, built with a pinned `appimagetool` and runtime. It also carries the X11 keyboard libraries that not every desktop installs. Its name follows the AppImage catalog's `App-1.0-x86_64.AppImage` form. 0.10.0's was `Foveonic-v0.10.0-linux-x64.AppImage`.
+- `Foveonic-0.3.0-x86_64.AppImage.zsync`, the update file AppImageUpdate reads. Each AppImage names the latest release's update file, so it updates to the latest published release. AppImages before 0.11.1 carry no update information.
 - `SHA256SUMS`, containing the four application package hashes. Verify each package using its corresponding checksum.
 
 Signing or signature-verification failures stop uploads, without an unsigned fallback. After signing, CI submits the app to Apple's notary service, waits up to 30 minutes, staples the ticket and requires Gatekeeper acceptance. A rejected or timed-out submission stops the upload.

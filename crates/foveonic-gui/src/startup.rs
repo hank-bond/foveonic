@@ -673,6 +673,8 @@ impl Startup {
         );
         crate::migrations::clean_up();
         widgets::install_style(&cc.egui_ctx);
+        crate::host::appearance::follow_system(&cc.egui_ctx);
+        preferences.value.appearance.configure(&cc.egui_ctx);
         if crate::smoke::screenshot_active() {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
         } else if std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_some()

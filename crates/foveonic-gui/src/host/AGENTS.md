@@ -12,6 +12,7 @@ The rest of the interface calls `host` for its entry point, dialogs and storage 
 
 ### Source files
 
+- **[appearance.rs](./appearance.rs)** Shows the interface light where the system reports no light or dark setting, and on Linux reads that setting from the desktop portal.
 - **[browser.rs](./browser.rs)** Starts the interface in a browser page, and receives the files and folders the page chose.
 - **[mod.rs](./mod.rs)** Starts the interface in a native window or a browser page, and owns the dialogs and storage location that differ between them.
 - **[monitor.rs](./monitor.rs)** Opens the window in borderless fullscreen on the monitor a launch names, before it first shows, and reports the monitor it is on.

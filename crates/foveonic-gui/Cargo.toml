@@ -47,6 +47,9 @@ x11rb = "0.13"
 # already depends on both.
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Reads the desktop's light or dark setting; rfd's file dialogs already bring both.
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

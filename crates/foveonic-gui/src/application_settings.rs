@@ -67,6 +67,8 @@ pub fn show(
                 .on_hover_text("Applies to the viewport, navigator and browser previews. Saved edits and TIFF/DNG output are unchanged.");
             display_profile(ui, preferences, display);
             ui.separator();
+            appearance(ui, &mut preferences.appearance);
+            ui.separator();
             help_popovers(ui, &mut preferences.help_popovers);
             ui.separator();
             ui.heading("Memory");
@@ -186,6 +188,19 @@ pub fn show(
         ctx.request_repaint_after(STATUS_REFRESH);
     }
     chosen
+}
+
+fn appearance(ui: &mut egui::Ui, appearance: &mut crate::preferences::Appearance) {
+    ui.heading("Appearance");
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        for option in crate::preferences::Appearance::ALL {
+            ui.selectable_value(appearance, option, option.label());
+        }
+    });
+    ui.weak(
+        "System follows your computer's light or dark setting, and is light where it has none.",
+    );
 }
 
 fn help_popovers(ui: &mut egui::Ui, popovers: &mut crate::help::Popovers) {

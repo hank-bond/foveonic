@@ -251,6 +251,9 @@ impl App {
         if previous.help_popovers != now.help_popovers {
             help::configure(ctx, now.help_popovers);
         }
+        if previous.appearance != now.appearance {
+            now.appearance.configure(ctx);
+        }
         if previous.disk_cache != now.disk_cache {
             self.worker.cache.configure(now.disk_cache.clone());
         }

@@ -7,12 +7,18 @@ kind: reference
 
 ## 0.11.1
 
+### New functionality
+
+- Settings has an Appearance group that chooses a light or dark interface: System, the default, follows your computer's setting, and Light or Dark overrides it. The area around the photograph keeps its own black or white background.
+- Linux: The AppImage carries update information, so AppImageUpdate and similar tools can update it to the latest release.
+
 ### Bug fixes
 
 - Presets and family defaults from Foveonic 0.9 and earlier, which 0.10 and 0.11 no longer read, can be brought over again, along with every setting saved by 0.10 and 0.11. When earlier settings are found and none from this version, the app asks once whether to bring them over or start fresh. Settings lists them under Earlier versions, with Bring over and Remove, until you remove them. Bringing them over adds only what your current settings lack and leaves the earlier files as they were.
 
 ### Behavior changes
 
+- Where the system has no light or dark setting the interface is now light, not dark. Linux desktops now set it: until now every Linux desktop showed the dark interface.
 - Settings are saved in `settings.v1.json`, whose name carries its format version. Earlier versions do not read it, and the settings they saved stay as they were.
 
 ## 0.11.0

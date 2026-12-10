@@ -17,6 +17,35 @@ pub const DESKTOP_ID: &str = "app.foveonic.Foveonic";
 /// replace the user's presets with defaults.
 const UNREADABLE_FILE: &str = "settings.unreadable.json";
 
+/// Whether the interface is light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    /// Follows the system's light or dark setting.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+impl Appearance {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+    pub fn configure(self, ctx: &eframe::egui::Context) {
+        use eframe::egui::ThemePreference;
+        ctx.set_theme(match self {
+            Self::System => ThemePreference::System,
+            Self::Light => ThemePreference::Light,
+            Self::Dark => ThemePreference::Dark,
+        });
+    }
+}
+
 /// Application display limits. The window always remains host color managed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -161,6 +190,7 @@ pub struct Preferences {
     pub multi_edit_limit: usize,
     pub noise_profile: crate::noise_calibration::Slot,
     pub display_gamut: crate::preferences::DisplayGamut,
+    pub appearance: Appearance,
     pub help_popovers: crate::help::Popovers,
     /// An ICC file the window converts to while the host does not convert it.
     pub display_profile: Option<std::path::PathBuf>,
@@ -198,6 +228,7 @@ impl Default for Preferences {
             multi_edit_limit: DEFAULT_MULTI_EDIT_LIMIT,
             noise_profile: Default::default(),
             display_gamut: Default::default(),
+            appearance: Default::default(),
             help_popovers: Default::default(),
             display_profile: None,
             dismissed_notices: BTreeSet::new(),
@@ -686,6 +717,42 @@ mod tests {
             store.save(&prefs);
             assert_eq!(store.load().display_gamut, gamut);
         }
+    }
+    #[test]
+    fn appearance_defaults_to_the_system_and_survives_restart() {
+        let mut store = Storage::holding(r#"{"scope":"Histogram"}"#);
+        assert_eq!(store.load().appearance, Appearance::System);
+        for appearance in Appearance::ALL {
+            let prefs = Preferences {
+                appearance,
+                ..Default::default()
+            };
+            store.save(&prefs);
+            assert_eq!(store.load().appearance, appearance);
+        }
+    }
+    #[test]
+    fn a_system_that_reports_no_appearance_gets_light_and_a_choice_overrides_the_system() {
+        let ctx = eframe::egui::Context::default();
+        crate::host::appearance::follow_system(&ctx);
+        Appearance::System.configure(&ctx);
+        assert_eq!(ctx.theme(), eframe::egui::Theme::Light);
+        Appearance::Dark.configure(&ctx);
+        assert_eq!(ctx.theme(), eframe::egui::Theme::Dark);
+        // The host reports the system's theme with each frame's input.
+        let input = eframe::egui::RawInput {
+            system_theme: Some(eframe::egui::Theme::Dark),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |_| {}).textures_delta.clear();
+        Appearance::Light.configure(&ctx);
+        assert_eq!(ctx.theme(), eframe::egui::Theme::Light);
+        Appearance::System.configure(&ctx);
+        assert_eq!(
+            ctx.theme(),
+            eframe::egui::Theme::Dark,
+            "System follows the system"
+        );
     }
     #[test]
     fn help_popovers_default_to_hover_and_survive_restart() {
