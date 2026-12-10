@@ -993,15 +993,14 @@ impl Traversal {
                 .collect();
             // Sized as the plan sizes them, so what the run teaches scales
             // the plan's own figures.
-            let planned_bytes = node
-                .outputs
-                .iter()
-                .enumerate()
-                .filter(|(_, id)| required[**id])
-                .try_fold(0_u64, |total, (slot, _)| {
-                    total.checked_add(planned_output(graph, node, slot, inherited)?.1)
-                })
-                .ok_or("output size overflow")?;
+            let mut planned_bytes = 0_u64;
+            for (slot, id) in node.outputs.iter().enumerate() {
+                if required[*id] {
+                    planned_bytes = planned_output(graph, node, slot, inherited)
+                        .and_then(|(_, bytes)| planned_bytes.checked_add(bytes))
+                        .ok_or("output size overflow")?;
+                }
+            }
             let node_gpu =
                 engine
                     .gpu

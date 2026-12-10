@@ -314,8 +314,9 @@ fn width_cap_limits_jobs_running_together() {
 }
 
 /// A scheduler whose engine has learned what its nodes take from a render
-/// of another photo that it no longer holds, so its estimates do not change
-/// as the test renders.
+/// of another photo that it no longer holds, so its estimates start from
+/// learned figures rather than seeds. A reused spare buffer can still raise
+/// them a little as the test renders.
 fn learned_scheduler() -> Scheduler<TestJob> {
     let mut scheduler = scheduler();
     let (engine, working) = scheduler.engine_and_working();

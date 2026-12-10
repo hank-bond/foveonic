@@ -376,7 +376,7 @@ fn a_run_that_rewrites_its_only_input_is_learned_as_writing_its_output() {
     }];
     let input = gpu.test_context().storage("input", MIB).unwrap();
     let node = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);
-    assert!(node.rewrites(&input));
+    assert!(node.take_for_rewrite(&input));
     node.returned(0, &input);
     assert_eq!(
         node.learn(),

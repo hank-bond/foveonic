@@ -86,7 +86,7 @@ pub(crate) fn rgb(
     let groups = [width.div_ceil(8), height.div_ceil(8)];
     let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let output = if gpu.rewrites(&input) {
+    let output = if gpu.take_for_rewrite(&input) {
         gpu.dispatch(
             Kernel::ResidualFinishInPlace,
             &mut [

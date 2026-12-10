@@ -458,9 +458,9 @@ impl Context<'_> {
         ))
     }
 
-    /// Whether a node may rewrite `input` in place: it is the input's only
-    /// owner. The storage then becomes this node's, like its own.
-    pub(crate) fn rewrites(&self, input: &ReadGuard) -> bool {
+    /// Takes `input` as this node's own storage when the node is its only
+    /// owner, so the node may rewrite it in place. Returns whether it did.
+    pub(crate) fn take_for_rewrite(&self, input: &ReadGuard) -> bool {
         let exclusive = input.exclusive();
         if exclusive {
             input.transfer(self.owner);
@@ -471,7 +471,7 @@ impl Context<'_> {
     /// Storage a node may rewrite: the input itself when the node is its only
     /// owner, otherwise a copy, so retained and still-needed images stay unchanged.
     pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<ReadGuard> {
-        if self.rewrites(&input) {
+        if self.take_for_rewrite(&input) {
             return Ok(input);
         }
         let mut copy = self.output_storage(label, input.size())?;
