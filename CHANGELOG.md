@@ -5,6 +5,16 @@ kind: reference
 
 # Changelog
 
+## 0.11.1
+
+### Bug fixes
+
+- Presets and family defaults from Foveonic 0.9 and earlier, which 0.10 and 0.11 no longer read, can be brought over again, along with every setting saved by 0.10 and 0.11. When earlier settings are found and none from this version, the app asks once whether to bring them over or start fresh. Settings lists them under Earlier versions, with Bring over and Remove, until you remove them. Bringing them over adds only what your current settings lack and leaves the earlier files as they were.
+
+### Behavior changes
+
+- Settings are saved in `settings.v1.json`, whose name carries its format version. Earlier versions do not read it, and the settings they saved stay as they were.
+
 ## 0.11.0
 
 ### New functionality
