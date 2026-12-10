@@ -64,7 +64,7 @@ pub const QUICK_LOOK_EXTENSIONS: [QuickLookExtension; 2] = [
         identifier: "preview",
         display_name: "Foveonic Preview",
         data_based: true,
-        // Also lets the preview read the application's settings file.
+        // Also lets the preview read the application's storage folder, which holds its settings.
         entitlements: "Preview.entitlements",
     },
     QuickLookExtension {
@@ -407,6 +407,42 @@ pub fn sign_ad_hoc(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Require each extension in the ad-hoc signed `bundle` to carry exactly the
+/// entitlements its source file names, so packaging cannot drop or change the
+/// sandbox exception the preview reads its settings through. A release re-signs
+/// with the Developer ID; the release's Finder preview check covers that build.
+pub fn check_extension_entitlements(root: &Path, bundle: &Path) -> Result<()> {
+    let sources = root.join("crates/foveonic-quicklook/macos");
+    for kind in &QUICK_LOOK_EXTENSIONS {
+        let extension = bundle.join("Contents/PlugIns").join(kind.bundle());
+        let output = Command::new("codesign")
+            .args(["--display", "--entitlements", ":-"])
+            .arg(&extension)
+            .output()
+            .context("Cannot run codesign")?;
+        ensure!(
+            output.status.success(),
+            "Cannot read the entitlements of {}",
+            extension.display()
+        );
+        entitlements_match(kind, &output.stdout, &sources.join(kind.entitlements))?;
+    }
+    Ok(())
+}
+
+fn entitlements_match(kind: &QuickLookExtension, signed: &[u8], source: &Path) -> Result<()> {
+    let signed = Value::from_reader_xml(signed)
+        .with_context(|| format!("{} has no readable entitlements", kind.display_name))?;
+    let expected = Value::from_file(source)?;
+    ensure!(
+        signed == expected,
+        "{} is signed with {signed:?}, not the entitlements in {}",
+        kind.display_name,
+        source.display()
+    );
+    Ok(())
+}
+
 pub fn launch_arguments(arguments: &[OsString], cwd: &Path, home: Option<&Path>) -> Vec<OsString> {
     let mut result = arguments.to_vec();
     let mut skip_value = false;
@@ -580,6 +616,24 @@ mod tests {
             assert_eq!(types[0].as_string(), Some(X3F_TYPE));
             assert_eq!(attributes.contains_key("QLIsDataBasedPreview"), data_based);
         }
+    }
+
+    #[test]
+    fn signed_extensions_must_carry_exactly_their_source_entitlements() {
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../foveonic-quicklook/macos");
+        let [preview, thumbnail] = &QUICK_LOOK_EXTENSIONS;
+        let source = sources.join(preview.entitlements);
+        // codesign prints the signed entitlements as one compact line.
+        let signed = fs::read_to_string(&source)
+            .unwrap()
+            .replace(['\n', '\t'], "");
+        entitlements_match(preview, signed.as_bytes(), &source).unwrap();
+
+        let narrowed = signed.replace("foveonic/</string>", "foveonic/settings.v1.json</string>");
+        assert!(entitlements_match(preview, narrowed.as_bytes(), &source).is_err());
+        let thumbnail_source = sources.join(thumbnail.entitlements);
+        assert!(entitlements_match(thumbnail, signed.as_bytes(), &thumbnail_source).is_err());
+        assert!(entitlements_match(preview, b"", &source).is_err());
     }
 
     #[test]

@@ -101,7 +101,9 @@ pub struct State {
     completed: BTreeSet<Condition>,
     progress: Option<TrainingProgress>,
     error: Option<String>,
-    changed: bool,
+    /// Training replaced the user calibration. Choosing another slot is a
+    /// settings change, which the app reacts to on its own.
+    trained_new: bool,
 }
 impl State {
     pub fn new(
@@ -159,7 +161,7 @@ impl State {
             completed: BTreeSet::new(),
             progress: None,
             error,
-            changed: false,
+            trained_new: false,
         };
         let missing = state.dataset.missing_metadata();
         state.read_metadata(missing);
@@ -172,8 +174,8 @@ impl State {
             None
         }
     }
-    pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
+    pub fn take_trained_new(&mut self) -> bool {
+        std::mem::take(&mut self.trained_new)
     }
     fn is_importing(&self) -> bool {
         matches!(self.job, Some(Job::Import(_)))
@@ -397,7 +399,7 @@ impl State {
                             self.user = Some(profile);
                             self.trained = true;
                             *slot = Slot::User;
-                            self.changed = true;
+                            self.trained_new = true;
                         }
                         Err(e) => {
                             self.error = Some(e);

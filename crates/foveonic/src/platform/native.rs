@@ -283,4 +283,12 @@ pub mod storage {
         temporary.persist(path)?;
         Ok(())
     }
+
+    /// Remove the record. A record that is already gone is not an error.
+    pub fn remove(path: &Path) -> io::Result<()> {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
 }

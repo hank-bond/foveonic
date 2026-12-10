@@ -866,4 +866,7 @@ pub mod storage {
     pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         page::store(&path.to_string_lossy(), bytes)
     }
+    pub fn remove(path: &Path) -> io::Result<()> {
+        page::forget(&path.to_string_lossy())
+    }
 }

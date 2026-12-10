@@ -26,8 +26,6 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 const NAMESPACE: &str = "foveonic-disk-cache-v1";
-// Earlier versions kept their cache, decoded samples included, under this name.
-const OLD_NAMESPACE: &str = "foveonic-decoded-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
 const DEFAULT_PREFETCH_BEHIND: usize = 3;
 const DEFAULT_PREFETCH_AHEAD: usize = 7;

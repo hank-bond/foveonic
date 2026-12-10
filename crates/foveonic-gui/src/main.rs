@@ -37,6 +37,7 @@ mod loupe_tool;
 mod loupe_view;
 mod memory;
 mod metadata;
+mod migrations;
 mod mixer;
 mod multi_edit_controls;
 mod multi_edit_runtime;
@@ -146,6 +147,7 @@ struct App {
     memory_key: Vec<u64>,
     memory_reply_epoch: u64,
     preferences: preferences::AppSettings,
+    earlier: migrations::Offer,
     support_photo: Option<(Option<PathBuf>, RequestId)>,
     support_context_due: Option<web_time::Instant>,
     support_log_open: bool,
@@ -271,6 +273,10 @@ impl App {
                 now.processing_destination.as_deref(),
             );
         }
+        if previous.noise_profile != now.noise_profile {
+            self.configure_noise_calibration();
+        }
+        let now = &self.preferences.value;
         let tuning_changed = previous.adaptive_tone_tuning != now.adaptive_tone_tuning;
         if defaults_changed || tuning_changed {
             self.browser.invalidate_previews();
@@ -279,6 +285,18 @@ impl App {
         self.support_context_due = Some(web_time::Instant::now() + SUPPORT_CONTEXT_DELAY);
         ctx.request_repaint_after(SUPPORT_CONTEXT_DELAY);
         tuning_changed
+    }
+    /// Use the selected noise calibration for photographs from now on.
+    fn configure_noise_calibration(&mut self) {
+        let selected = self
+            .noise_calibration
+            .selected(self.preferences.value.noise_profile);
+        self.worker
+            .cache
+            .configure_noise_calibration(selected.as_ref().map(|p| p.signature().to_owned()));
+        self.import.set_noise_calibration(selected);
+        self.browser.invalidate_previews();
+        self.previews.invalidate();
     }
     fn sync_browser_selection(&mut self) {
         let key = (self.browser.selection_generation(), self.selected.clone());
@@ -305,6 +323,7 @@ impl App {
             context,
             render_state: rs,
             mut preferences,
+            earlier,
             display,
             path,
             queue_order,
@@ -431,6 +450,7 @@ impl App {
             memory_key: Vec::new(),
             memory_reply_epoch: 0,
             preferences,
+            earlier,
             support_photo: None,
             support_context_due: None,
             support_log_open: false,
@@ -1828,16 +1848,8 @@ impl eframe::App for App {
             .poll(&mut self.preferences.value.noise_profile);
         self.noise_calibration
             .show(ctx, &mut self.preferences.value.noise_profile);
-        if self.noise_calibration.take_changed() {
-            let selected = self
-                .noise_calibration
-                .selected(self.preferences.value.noise_profile);
-            self.worker
-                .cache
-                .configure_noise_calibration(selected.as_ref().map(|p| p.signature().to_owned()));
-            self.import.set_noise_calibration(selected);
-            self.browser.invalidate_previews();
-            self.previews.invalidate();
+        if self.noise_calibration.take_trained_new() {
+            self.configure_noise_calibration();
         }
         let tile_selected = self.apply_tile_selection();
         self.smoke_tick(ctx, frame);
@@ -1847,16 +1859,24 @@ impl eframe::App for App {
         let toolbar_changed = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
-        let capture_action = application_settings::show(
+        let chosen = application_settings::show(
             ui,
             &mut self.settings_open,
             &mut self.preferences.value,
+            &self.earlier,
             &self.worker.cache,
             &self.display_status,
             self.worker.memory_status(),
             &mut self.diagnostics,
         );
-        if let Some(action) = capture_action {
+        if let Some(choice) = self.earlier.dialog(ctx).or(chosen.earlier) {
+            self.earlier
+                .apply(choice, &mut self.preferences, frame.storage_mut());
+            // The context owns the direct-color controls' state and copies it
+            // into the settings each frame, so settings a choice changed reach it here.
+            editor::direct_color::configure(ctx, self.preferences.value.direct_color);
+        }
+        if let Some(action) = chosen.capture {
             let result = match action {
                 diagnostics::Action::Start(mode) => {
                     let state = self.diagnostic_state();

@@ -21,19 +21,28 @@ const NO_PROFILE_ASSIGNED: &str =
 const WINDOWS_ASSIGN_PROFILE: &str = "Assign one in Windows Settings > System > Display > Color profile, or in Color Management on older Windows.";
 const WINDOW_CENTER_OFFSET: egui::Vec2 = egui::vec2(190., 240.);
 
+/// What the person chose in Settings this frame.
+#[derive(Default)]
+pub struct Chosen {
+    pub capture: Option<crate::diagnostics::Action>,
+    pub earlier: Option<crate::migrations::Choice>,
+}
+
 /// Centers the window on the part of `ui` that panels have not taken.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &egui::Ui,
     open: &mut bool,
     preferences: &mut preferences::Preferences,
+    earlier: &crate::migrations::Offer,
     cache: &Cache,
     display: &crate::display::Status,
     memory: crate::rendering::worker::MemoryStatus,
     diagnostics: &mut crate::diagnostics::Controller,
-) -> Option<crate::diagnostics::Action> {
+) -> Chosen {
     let ctx = ui.ctx();
     let available = ui.available_rect_before_wrap();
-    let mut capture_action = None;
+    let mut chosen = Chosen::default();
     egui::Window::new("Settings")
         .open(open)
         .resizable(false)
@@ -166,16 +175,17 @@ pub fn show(
                 ui.separator();
                 finder_previews(ui, &mut preferences.shared);
             }
+            chosen.earlier = earlier.settings_group(ui);
             ui.separator();
             ui.collapsing("Diagnostics", |ui| {
-                capture_action = diagnostics.controls(ui);
+                chosen.capture = diagnostics.controls(ui);
             });
             });
         });
     if *open {
         ctx.request_repaint_after(STATUS_REFRESH);
     }
-    capture_action
+    chosen
 }
 
 fn help_popovers(ui: &mut egui::Ui, popovers: &mut crate::help::Popovers) {

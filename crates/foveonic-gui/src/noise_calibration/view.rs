@@ -215,7 +215,6 @@ impl State {
         }
         self.availability
             .refresh(&self.dataset.captures, &self.cache, ctx);
-        let previous = *slot;
         let mut frame = egui::Frame::popup(&ctx.global_style());
         frame.inner_margin *= MODAL_PADDING_SCALE;
         let response = egui::Modal::new(egui::Id::unique("noise calibration"))
@@ -258,9 +257,6 @@ impl State {
                 })
                 .inner
             });
-        if previous != *slot {
-            self.changed = true;
-        }
         if response.inner || response.should_close() {
             self.open = false;
         }

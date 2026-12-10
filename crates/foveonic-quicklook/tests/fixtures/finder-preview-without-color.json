@@ -1,0 +1,15 @@
+{
+  "editor": {
+    "presets": [
+      {
+        "name": "Release check without color",
+        "family": "Merrill",
+        "scope": "All",
+        "settings": { "saturation": 0.0 }
+      }
+    ]
+  },
+  "finder_preview": {
+    "recipes": { "Merrill": { "Preset": "Release check without color" } }
+  }
+}

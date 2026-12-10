@@ -208,6 +208,7 @@ fn build_app(root: &Path, build: &Build) -> Result<std::path::PathBuf> {
         &app.version,
     )?;
     bundle::sign_ad_hoc(&bundle)?;
+    bundle::check_extension_entitlements(root, &bundle)?;
     Ok(bundle)
 }
 

@@ -18,18 +18,21 @@ use std::{
 mod tests;
 
 /// The application's identity in storage folder names. The preview
-/// extension's sandbox exception names the settings file of this identity.
+/// extension's sandbox exception names the storage folder of this identity,
+/// so a review bundle with its own `FOVEONIC_APP_ID` previews with camera defaults.
 pub const DEFAULT_APP_ID: &str = "foveonic";
 /// Separate review bundles can retain their own settings.
 pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
     Some(id) => id,
     None => DEFAULT_APP_ID,
 };
-pub const FILE: &str = "settings.json";
+/// The name carries the format version. The app reads only this file, and
+/// brings settings from earlier versions' files over when the person asks.
+pub const FILE: &str = "settings.v1.json";
 /// Bounds an accidental or damaged file without limiting saved presets.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// The macOS folder that holds application storage, below the user's home.
-/// The preview extension's sandbox exception names the settings file under it.
+/// The preview extension's sandbox exception names the storage folder under it.
 pub const MACOS_STORAGE: &str = "Library/Application Support";
 
 /// The settings file of the application `id` on macOS. `home` must be the

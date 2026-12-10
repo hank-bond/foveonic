@@ -54,6 +54,27 @@ fn channel_spread(image: &EncodedImage) -> f64 {
     spread.sum::<f64>() / pixels.len() as f64
 }
 
+/// The packaged Finder preview check writes this file as the application's
+/// settings. It must keep choosing a preset without color as the settings format changes.
+#[test]
+fn the_release_check_settings_choose_a_merrill_preset_without_color() {
+    use foveonic::render::EditScope;
+    use foveonic::shared_settings::{PreviewRecipe, SharedSettings};
+    use foveonic::source::ProcessingFamily;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/finder-preview-without-color.json");
+    let shared = SharedSettings::load(&path);
+    let PreviewRecipe::Preset(name) = shared.preview_choice(ProcessingFamily::Merrill) else {
+        panic!("the file does not read as settings, or chooses no preset that exists");
+    };
+    let (_, preset) = shared
+        .editor
+        .choices(ProcessingFamily::Merrill, EditScope::All)
+        .find(|(_, preset)| preset.name == name)
+        .unwrap();
+    assert_eq!(preset.settings.saturation, 0.);
+}
+
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
 fn previews_follow_the_applications_size_and_recipe_choices() {

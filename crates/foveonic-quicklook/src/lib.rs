@@ -58,7 +58,8 @@ fn real_home() -> Option<PathBuf> {
 }
 
 /// The application's settings, or the defaults when they cannot be read.
-/// The preview extension's sandbox exception names this one file.
+/// The preview extension's sandbox exception lets it read the application's
+/// storage folder, so a new settings version needs no new exception.
 fn application_settings() -> SharedSettings {
     real_home()
         .map(|home| {
@@ -358,10 +359,11 @@ mod tests {
 
     #[cfg(macos)]
     #[test]
-    fn the_preview_extension_may_read_exactly_the_settings_file() {
+    fn the_preview_extension_may_read_only_the_folder_that_holds_the_settings_file() {
         let entitlements = include_str!("../macos/Preview.entitlements");
         let file = shared_settings::macos_file(Path::new("/"), shared_settings::DEFAULT_APP_ID);
-        assert!(entitlements.contains(&format!("<string>{}</string>", file.display())));
+        let folder = file.parent().unwrap();
+        assert!(entitlements.contains(&format!("<string>{}/</string>", folder.display())));
         assert_eq!(entitlements.matches("<string>").count(), 1);
         // The thumbnail extension reads only the photograph.
         assert!(!include_str!("../macos/QuickLook.entitlements").contains("temporary-exception"));

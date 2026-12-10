@@ -9,7 +9,7 @@ use std::path::Path;
 mod tests;
 
 /// Files reach native storage or the page's storage through `platform`.
-pub use crate::platform::storage::{read, replace};
+pub use crate::platform::storage::{read, remove, replace};
 
 /// The file's value, or `None` when there is no file.
 pub fn load<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>> {
