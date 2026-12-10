@@ -1,5 +1,6 @@
 //! Starts the interface in a native window or a browser page, and owns the dialogs and storage location that differ between them.
 
+pub mod appearance;
 #[cfg(browser)]
 mod browser;
 #[cfg(browser)]

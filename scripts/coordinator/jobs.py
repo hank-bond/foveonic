@@ -210,10 +210,16 @@ def acceptance_jobs(catalog):
     return jobs
 
 
+def startup_environment(host):
+    """Native GUI launches fail when not ready within the host's startup limit, which the app reads
+    from FOVEONIC_STARTUP_LIMIT_SECONDS; the acceptance and comparison runners pass it through."""
+    return {'FOVEONIC_STARTUP_LIMIT_SECONDS': str(host.startup_limit_seconds)}
+
+
 def gui_environment(host):
     """Acceptance commands open their windows on the host's display, which the app reads from
-    FOVEONIC_DISPLAY; the acceptance runner passes it through."""
-    return {'FOVEONIC_DISPLAY': host.display} if host.display else {}
+    FOVEONIC_DISPLAY, and keep the host's startup limit."""
+    return {**startup_environment(host), **({'FOVEONIC_DISPLAY': host.display} if host.display else {})}
 
 
 def compare_job(base, options, memory=False):
@@ -224,7 +230,8 @@ def compare_job(base, options, memory=False):
     """
     def steps(host):
         return [Step('base-build', host_tool(host, 'base-build', base, *APP_BUILD)),
-                Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)))]
+                Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)),
+                     startup_environment(host))]
     platforms = frozenset({'macos'}) if memory else DRIVER_PLATFORMS['scenario']
     return Job(COMPARE, platforms, COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
                evidence=(f'{COMPARISON}/comparison.json', f'{COMPARISON}/summary.txt'))

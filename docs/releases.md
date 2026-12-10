@@ -73,7 +73,8 @@ The [release workflow](../.github/workflows/release.yml) runs checks on an Apple
 - `Foveonic-v0.3.0-windows-x64.zip`, containing the unsigned app and its DirectX compiler DLLs and license notices.
 - `Foveonic-v0.3.0-linux-x64.tar.gz`, containing the app, its desktop entry, AppStream metadata, icon and license in an install-prefix layout.
 - `Foveonic-0.3.0-x86_64.AppImage`, the same files as one executable, built with a pinned `appimagetool` and runtime. It also carries the X11 keyboard libraries that not every desktop installs. Its name follows the AppImage catalog's `App-1.0-x86_64.AppImage` form. 0.10.0's was `Foveonic-v0.10.0-linux-x64.AppImage`.
-- `SHA256SUMS`, containing the four application package hashes. Verify each package using its corresponding checksum.
+- `Foveonic-0.3.0-x86_64.AppImage.zsync`, the update file AppImageUpdate reads. Each AppImage names the latest release's update file, so it updates to the latest published release. AppImages before 0.11.1 carry no update information.
+- `SHA256SUMS`, containing the hashes of the four application packages and the AppImage's update file. Verify each package using its corresponding checksum.
 
 Signing or signature-verification failures stop uploads, without an unsigned fallback. After signing, CI submits the app to Apple's notary service, waits up to 30 minutes, staples the ticket and requires Gatekeeper acceptance. A rejected or timed-out submission stops the upload.
 
@@ -147,7 +148,15 @@ Do not publish with missing comparisons or unexplained regressions without an ex
 
 Run all maintained correctness checks in the [test inventory](testing-coverage.md), including native GUI acceptance on available supported platforms. List unavailable inputs and unperformed checks for owner review. The hosted workflow's workspace tests include GUI unit tests, while its packaged `--help` checks only load the executable. The 0.8.1 Windows main-thread stack overflow escaped those checks because `--help` returns before graphics and the application handoff. Native smoke on an interactive Windows desktop reproduces the failure in the original archive and passes after heap-owning the prepared application.
 
-Before publishing, download the exact draft packages, extract the archives, verify `SHA256SUMS`, and run the [packaged GUI verifier](../scripts/verify_gui_release.py) on macOS, an interactive Windows desktop and a Linux desktop:
+Run those checks in parallel across the test hosts, as one [coordinator](testing-coverage.md#test-coordinator) run of the release revision, so each platform runs only what needs it:
+
+- Name each [shardable job](testing-coverage.md#sharded-jobs) alone (`--job slider-matrix`), so its shards are shared between every eligible host.
+- Name each other job once for every platform it supports, on one free host of that platform (`--job smoke-workspace@media-box`). Named alone, a job runs on every eligible host, so two hosts of one platform would repeat it.
+- Leave out the `-change-gate` jobs, which repeat part of a job already named.
+
+`run --list` prints each job's platforms, and `run --plan-only` shows where each job will go before anything runs. A host another run is using refuses the run, so name a free host of the same platform instead.
+
+Before publishing, download the exact draft packages, extract the archives, verify `SHA256SUMS`, and run the [packaged GUI verifier](../scripts/verify_gui_release.py) on macOS, an interactive Windows desktop and a Linux desktop. Start the three platforms' checks at the same time, one on each host. On a Mac, run the Finder preview check below after its packaged check, not beside it: it needs the app closed and the screen to itself. On a slower host, pass that host's [startup limit](testing-coverage.md#host-registry) from its registry entry, such as `--startup-limit 30`, so the first launch of the new package can finish preparing its graphics programs:
 
 ```sh
 python3 scripts/verify_gui_release.py --binary path/to/Foveonic.app/Contents/MacOS/foveonic-gui --directory .local/release-smoke-macos

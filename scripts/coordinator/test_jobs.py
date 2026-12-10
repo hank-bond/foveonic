@@ -22,11 +22,12 @@ def host(name, platform, **capabilities):
     return {'name': name, 'rex_address': f'ssh://user@{name}', 'platform': platform,
             'gpu': 'test GPU', 'capabilities': {'gpu': False, 'display': False, 'interactive_desktop': False,
                                                 'trusted_timing': False, **capabilities},
-            'command_prefix': [], 'files': {}, 'setup': [], 'teardown': [], 'trace_processor': '', 'gui_prefix': [], 'display': ''}
+            'command_prefix': [], 'files': {}, 'setup': [], 'teardown': [], 'trace_processor': '', 'gui_prefix': [], 'display': '',
+            'startup_limit_seconds': 15}
 
 
 def registry(*rows):
-    return parse_registry({'schema_version': 3, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': list(rows)})
+    return parse_registry({'schema_version': 4, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': list(rows)})
 
 
 DESKTOP = {'gpu': True, 'display': True, 'interactive_desktop': True}
@@ -170,12 +171,15 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(argv[4:], ('acceptance', 'slider-matrix', 'slider-matrix-change-gate', '--change-gate',
                                     '--trace-processor', 'tools/tp'))
         self.assertNotIn('--change-gate', JOBS['slider-matrix'].steps(mac)[0].argv)
-        # A host's display reaches the app it starts; without one the app chooses.
-        self.assertEqual(JOBS['slider-matrix'].steps(mac)[0].environment, {})
-        linux = registry({**host('linux', 'linux', **DESKTOP), 'display': 'HDMI-A-5'}).host('linux')
-        self.assertEqual(JOBS['smoke-display'].steps(linux)[0].environment, {'FOVEONIC_DISPLAY': 'HDMI-A-5'})
-        # Comparisons keep the default workspace, the geometry of the base build and the baselines.
-        self.assertEqual(compare_job('b' * 40, []).steps(linux)[1].environment, {})
+        # A host's display and startup limit reach the app it starts; without a display the app chooses.
+        self.assertEqual(JOBS['slider-matrix'].steps(mac)[0].environment, {'FOVEONIC_STARTUP_LIMIT_SECONDS': '15'})
+        linux = registry({**host('linux', 'linux', **DESKTOP), 'display': 'HDMI-A-5',
+                          'startup_limit_seconds': 30}).host('linux')
+        self.assertEqual(JOBS['smoke-display'].steps(linux)[0].environment,
+                         {'FOVEONIC_STARTUP_LIMIT_SECONDS': '30', 'FOVEONIC_DISPLAY': 'HDMI-A-5'})
+        # Comparisons keep the default workspace, the geometry of the base build and the baselines,
+        # but not the default startup limit of a slower host.
+        self.assertEqual(compare_job('b' * 40, []).steps(linux)[1].environment, {'FOVEONIC_STARTUP_LIMIT_SECONDS': '30'})
         self.assertEqual(JOBS['slider-matrix-change-gate'].evidence,
                          ('acceptance/slider-matrix-change-gate/acceptance.json',))
 
@@ -226,6 +230,8 @@ class RegistryTests(unittest.TestCase):
         for change, message in (({'platfrom': 'macos'}, 'needs exactly'), ({'platform': 'beos'}, 'platform'),
                                 ({'capabilities': {'gpu': True}}, 'capabilities'),
                                 ({'setup': [[]]}, 'setup'), ({'gui_prefix': ['']}, 'gui_prefix'), ({'display': 1}, 'display'),
+                                ({'startup_limit_seconds': 0}, 'startup_limit_seconds'),
+                                ({'startup_limit_seconds': '15'}, 'startup_limit_seconds'),
                                 ({'teardown': ['x']}, 'teardown'), ({'command_prefix': 'run'}, 'command_prefix'),
                                 ({'files': {'run.sh': 'no/such/file'}}, 'no file'),
                                 ({'files': {'../run.sh': __file__}}, 'simple file names')):
@@ -237,7 +243,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_host_files_resolve_against_the_registry_folder(self):
         row = {**host('mac', 'macos'), 'files': {'run.sh': Path(__file__).name}}
-        mac = parse_registry({'schema_version': 3, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': [row]},
+        mac = parse_registry({'schema_version': 4, 'rex_cli': 'rex', 'example_photographs': '.', 'hosts': [row]},
                              Path(__file__).parent).host('mac')
         self.assertEqual(mac.files, (('run.sh', Path(__file__).resolve()),))
 

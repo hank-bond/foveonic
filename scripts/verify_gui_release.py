@@ -74,7 +74,7 @@ def captures(directory):
     return list(TARGETS)
 
 
-def verify(binary, source, directory, timeout, launcher=None):
+def verify(binary, source, directory, timeout, launcher=None, startup_limit=None):
     binary = Path(binary).resolve(strict=True)
     source = Path(source).resolve(strict=True)
     directory = Path(directory).resolve()
@@ -94,6 +94,8 @@ def verify(binary, source, directory, timeout, launcher=None):
     env = {name: value for name, value in os.environ.items()
            if not name.startswith('FOVEONIC_') and name != 'RUST_MIN_STACK'}
     env.update(FOVEONIC_GUI_SMOKE_DIR=str(evidence), FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES='0')
+    if startup_limit:
+        env['FOVEONIC_STARTUP_LIMIT_SECONDS'] = str(startup_limit)
     report = {'outcome': 'failed', 'scenario': 'smoke-workspace',
               'platform': platform.platform(), 'architecture': platform.machine(),
               'binary_sha256': digest(binary), 'launcher': launcher, 'source_sha256': digest(staged),
@@ -128,11 +130,15 @@ def main():
     parser.add_argument('--timeout', type=int, default=180)
     # The report hashes the package, not the launcher, so it matches SHA256SUMS.
     parser.add_argument('--launcher', help='command that runs the package, such as appimage-run')
+    parser.add_argument('--startup-limit', type=int, metavar='SECONDS',
+                        help="seconds the app may take to become ready on a slower host (default: the app's own)")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
+    if args.startup_limit is not None and args.startup_limit <= 0:
+        parser.error('--startup-limit must be positive')
     try:
-        report = verify(args.binary, args.source, args.directory, args.timeout, args.launcher)
+        report = verify(args.binary, args.source, args.directory, args.timeout, args.launcher, args.startup_limit)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         return 1

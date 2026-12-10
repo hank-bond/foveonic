@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 
 PLATFORMS = ('macos', 'windows', 'linux')
-# Version 3 added each host's display and dropped the virtual_display capability.
-REGISTRY_SCHEMA = 3
+# Version 3 added each host's display and dropped the virtual_display capability; version 4
+# added each host's startup limit.
+REGISTRY_SCHEMA = 4
 CAPABILITIES = ('gpu', 'display', 'interactive_desktop', 'trusted_timing')
 
 
@@ -36,6 +37,9 @@ class Host:
     # The monitor, by the system's name for it, that acceptance commands open their windows on,
     # such as a test monitor beside one a person watches, or empty for the app's own choice.
     display: str
+    # Seconds a native GUI test launch may take to become ready before it fails, longer on a
+    # slower host.
+    startup_limit_seconds: int
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,12 @@ def _text(row, key, empty=False):
     value = row.get(key)
     if not isinstance(value, str) or not (empty or value.strip()):
         raise ValueError(f"host {row.get('name')!r}: {key} must be {'a' if empty else 'a nonempty'} string")
+    return value
+
+
+def _seconds(name, key, value):
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f'host {name!r}: {key} must be a positive whole number')
     return value
 
 
@@ -116,7 +126,8 @@ def parse_registry(document, folder=Path('.')):
             teardown=tuple(_arguments(name, 'teardown', argv, nonempty=True) for argv in row['teardown']),
             trace_processor=_text(row, 'trace_processor', empty=True),
             gui_prefix=_arguments(name, 'gui_prefix', row['gui_prefix']),
-            display=_text(row, 'display', empty=True)))
+            display=_text(row, 'display', empty=True),
+            startup_limit_seconds=_seconds(name, 'startup_limit_seconds', row['startup_limit_seconds'])))
     return Registry(rex_cli=document['rex_cli'], example_photographs=photographs.resolve(), hosts=tuple(hosts))
 
 

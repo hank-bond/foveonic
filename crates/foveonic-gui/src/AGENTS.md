@@ -40,7 +40,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 
 - **[actions.rs](./actions.rs)** Applies workspace commands through browser selection and the existing per-photo editing session.
 - **[activity.rs](./activity.rs)** Presents retained launch logs and copy controls while keeping one acknowledged toolbar status.
-- **[application_settings.rs](./application_settings.rs)** Configures display, help popovers, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
+- **[application_settings.rs](./application_settings.rs)** Configures display, appearance, help popovers, editing targets, retained memory, background disk reuse and Finder previews independently of photographic edits.
 - **[automation.rs](./automation.rs)** Observes real controls for opt-in scripted application checks.
 - **[batch.rs](./batch.rs)** Runs frozen processing batches, source scans and destination probes off-thread while yielding to interactive rendering; import-history matching never waits for rendering.
 - **[channels.rs](./channels.rs)** Crossbeam channels whose blocking calls park the task in a browser, where every thread is a cooperative task.
@@ -82,7 +82,7 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[sections.rs](./sections.rs)** Draws shared disclosure triangles and tool-section headers, accepting section drops only inside the tools pane.
 - **[shortcuts.rs](./shortcuts.rs)** Defines workspace actions and routes their keys before widgets, preserving text and modal input.
 - **[sidecars.rs](./sidecars.rs)** Keeps each photo's latest edits saved without making rendering wait for disk access.
-- **[startup.rs](./startup.rs)** Presents a responsive loading window while one worker prepares the photographic application, and fails a launch that is not ready in time.
+- **[startup.rs](./startup.rs)** Presents a responsive loading window while one worker prepares the photographic application, and fails a test launch that is not ready in time.
 - **[support.rs](./support.rs)** Starts support reporting before graphics, forwards dependency warnings into the same history and saves it once at exit.
 - **[timing.rs](./timing.rs)** Connects GUI tasks, native drawing and existing measurements to the shared Perfetto capture.
 - **[toolbar.rs](./toolbar.rs)** Shares padded processing rows and a responsive right-aligned image-tool region.

@@ -114,7 +114,7 @@ pub fn boot_id() -> Option<Vec<u8>> {
     None
 }
 
-/// Wait for a GPU future on the calling thread.
+/// Wait for a future, such as GPU or desktop-service work, on the calling thread.
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
     pollster::block_on(future)
 }

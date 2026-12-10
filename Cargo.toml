@@ -10,7 +10,7 @@ tiff = { path = "vendor/tiff" }
 wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [workspace.package]
-version = "0.11.0"
+version = "0.11.1"
 
 [profile.release.package.foveonic]
 debug = 1

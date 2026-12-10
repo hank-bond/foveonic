@@ -149,7 +149,7 @@ The job's evidence is `comparison.json` and that summary. A comparison that fail
 
 ### Host registry
 
-The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 3, `rex_cli` (the Rex command on the coordinating machine), `example_photographs` (the coordinating machine's verified example originals, relative to the registry) and a `hosts` list. Each host sets every one of these fields:
+The host registry is a JSON file that stays outside the repository, because it names private machines. It holds `schema_version` 4, `rex_cli` (the Rex command on the coordinating machine), `example_photographs` (the coordinating machine's verified example originals, relative to the registry) and a `hosts` list. Each host sets every one of these fields:
 
 - `name`: the name used in `JOB@HOST` and in results.
 - `rex_address`: the Rex server address, such as `http://host.example.ts.net:7297` for its tailnet listener, or `ssh://user@host`.
@@ -163,6 +163,7 @@ The host registry is a JSON file that stays outside the repository, because it n
 - `trace_processor`: a Perfetto Trace Processor relative to the home directory, for acceptance jobs that record captures, or empty.
 - `gui_prefix`: arguments placed before every acceptance command, such as `caffeinate -u -d` to keep a Mac display awake or `kde-inhibit --power --screenSaver` on a Plasma desktop, or an empty list. On Windows a screen saver holds the input desktop, so no window has the foreground and Windows refuses display changes such as switching Advanced Color; a prefix there can end one that has no password and keep the display awake. `kde-inhibit` exits 0 whatever its command returns, so an acceptance job also needs its `acceptance.json` to show `jobs_passed`.
 - `display`: the monitor that native GUI jobs open their windows on, by the system's name for it (`HDMI-A-5`, `\\.\DISPLAY10`, or on Windows the name Display settings shows, such as `VDD by MTT`), or empty to let the app choose. The coordinator passes it to acceptance commands as `FOVEONIC_DISPLAY`, which [opens the app there](specs/gui-workspace.md) and fails a launch that cannot. Name a test monitor where a person watches the host's own display. Comparisons do not get it: they keep the 1440x1000 workspace on the app's own choice of monitor, the geometry of the base build, the previous release and the recorded latency baselines. On Windows the display smoke switches the Advanced Color modes of a monitor the launch names.
+- `startup_limit_seconds`: how many seconds a native GUI test launch may take to become ready before it [fails](specs/gui-workspace.md), a positive whole number. The coordinator passes it to acceptance and comparison commands as `FOVEONIC_STARTUP_LIMIT_SECONDS`. Use the app's default of 15 on most hosts and more on a slower one, such as 30 on a host with integrated graphics, whose first launch of a new build compiles its graphics programs slowly.
 
 Setup and teardown commands are host plumbing, so they run without `command_prefix`. A broken development environment then cannot stop teardown from putting the host back. A command that needs the development environment names it itself.
 

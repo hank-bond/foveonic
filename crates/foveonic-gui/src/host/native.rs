@@ -122,7 +122,11 @@ fn run() -> eframe::Result {
     }
     super::monitor::request(display);
     let startup_observations = startup::Observations::new(startup_began);
-    let _watch = startup::watch(startup_observations.clone());
+    // Only test runs fail a slow startup: a person's slow first launch, such
+    // as shader compiling on integrated graphics, must be allowed to finish.
+    let _watch = std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
+        .is_some()
+        .then(|| startup::watch(startup_observations.clone()));
     foveonic::support::update_context(
         "startup_request",
         serde_json::json!({"source":path.as_deref().map(|path|path.to_string_lossy())}),

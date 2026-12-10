@@ -124,8 +124,12 @@ jobs:
       # project's excludelist, such as glibc, libX11, libxcb, Wayland and the
       # graphics drivers, stay the system's. The binary's RPATH, unlike a
       # RUNPATH, also serves the bundled libraries' own dependencies. AppStream
-      # is validated by the desktop_files job on a current AppStream.
+      # is validated by the desktop_files job on a current AppStream. The
+      # AppImage gets its published name here, because the update file beside
+      # it records that name, and its update information points AppImageUpdate
+      # at the latest release's update file.
       - name: Build AppImage
+        id: appimage
         env:
           APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -138,7 +142,12 @@ jobs:
           id=app.foveonic.Foveonic
           tools="$RUNNER_TEMP/appimage-tools"
           appdir="$RUNNER_TEMP/Foveonic.AppDir"
-          image="$RUNNER_TEMP/Foveonic-x86_64.AppImage"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "foveonic-gui") | .version')
+          # The AppImage catalog expects App-1.0-x86_64.AppImage.
+          test -n "$version"
+          name="Foveonic-$version-x86_64.AppImage"
+          image="$RUNNER_TEMP/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
           mkdir -p "$tools" "$appdir/usr/lib"
           curl -fsSL -o "$tools/appimagetool" "$APPIMAGETOOL_URL"
           curl -fsSL -o "$tools/runtime" "$RUNTIME_URL"
@@ -153,20 +162,28 @@ jobs:
           patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/foveonic-gui"
           ln -s usr/bin/foveonic-gui "$appdir/AppRun"
           cp "$appdir/usr/share/applications/$id.desktop" "$appdir/usr/share/icons/hicolor/512x512/apps/$id.png" "$appdir/"
-          ARCH=x86_64 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" "$appdir" "$image"
+          # appimagetool writes the update file into the working folder.
+          update="gh-releases-zsync|hank-bond|foveonic|latest|Foveonic-*-x86_64.AppImage.zsync"
+          cd "$RUNNER_TEMP"
+          ARCH=x86_64 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" -u "$update" "$appdir" "$image"
+          test -s "$image.zsync"
+          # The runtime reads its update information without mounting, but with
+          # extraction forced it would start the app instead.
+          test "$(env -u APPIMAGE_EXTRACT_AND_RUN "$image" --appimage-updateinformation)" = "$update"
           "$image" --help
 
       # The AppImage catalog starts each AppImage offline under Xvfb and
       # requires a window; this repeats that on a bare Ubuntu 22.04.
       - name: Start AppImage as the AppImage catalog does
-        run: crates/foveonic-gui/assets/linux/check-appimage-starts.sh "$RUNNER_TEMP/Foveonic-x86_64.AppImage"
+        run: crates/foveonic-gui/assets/linux/check-appimage-starts.sh "$RUNNER_TEMP/${{ steps.appimage.outputs.name }}"
 
       - uses: actions/upload-artifact@v4
         with:
           name: Foveonic-linux-x64-${{ steps.build_cache.outputs.revision }}
           path: |
             ${{ runner.temp }}/Foveonic-linux-x64.tar.gz
-            ${{ runner.temp }}/Foveonic-x86_64.AppImage
+            ${{ runner.temp }}/${{ steps.appimage.outputs.name }}
+            ${{ runner.temp }}/${{ steps.appimage.outputs.name }}.zsync
           if-no-files-found: error
       - name: Retain matching Linux symbols for developers
         uses: actions/upload-artifact@v4
