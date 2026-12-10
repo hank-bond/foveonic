@@ -1126,36 +1126,47 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.parameters.working_scale = scale;
             settings.parameters.preview_region = region;
-            let mut estimates = Vec::new();
-            for mode in [Mode::Off, Mode::Wall] {
-                let mut working = WorkingSet::new();
-                working
-                    .insert_native(
-                        1,
-                        crate::interactive::NativePhoto::new(source.clone()),
-                        &engine,
-                        Purpose::Edit,
-                    )
-                    .unwrap();
-                let mut profile = Profile::new(mode);
-                let RenderExecutionStart::Ready(mut execution) = engine
-                    .begin_render_execution(
-                        &mut working,
-                        key,
-                        &settings,
-                        &["final"],
-                        &|| false,
-                        &mut profile,
-                        None,
-                    )
-                    .unwrap()
-                else {
-                    panic!("{name}: retained native session")
-                };
-                let estimate = execution
-                    .recipe
-                    .future_bytes()
-                    .unwrap_or_else(|| panic!("{name} {scale:?} {region:?}: no estimate"));
+            // Both begin before either runs, so they plan from the same
+            // learned memory and only profiling differs.
+            let started: Vec<_> = [Mode::Off, Mode::Wall]
+                .into_iter()
+                .map(|mode| {
+                    let mut working = WorkingSet::new();
+                    working
+                        .insert_native(
+                            1,
+                            crate::interactive::NativePhoto::new(source.clone()),
+                            &engine,
+                            Purpose::Edit,
+                        )
+                        .unwrap();
+                    let mut profile = Profile::new(mode);
+                    let RenderExecutionStart::Ready(execution) = engine
+                        .begin_render_execution(
+                            &mut working,
+                            key,
+                            &settings,
+                            &["final"],
+                            &|| false,
+                            &mut profile,
+                            None,
+                        )
+                        .unwrap()
+                    else {
+                        panic!("{name}: retained native session")
+                    };
+                    let estimate = execution
+                        .recipe
+                        .future_bytes()
+                        .unwrap_or_else(|| panic!("{name} {scale:?} {region:?}: no estimate"));
+                    (working, profile, execution, estimate)
+                })
+                .collect();
+            assert_eq!(
+                started[0].3, started[1].3,
+                "{name}: profiling changed the estimate"
+            );
+            for (mut working, mut profile, mut execution, estimate) in started {
                 while step(&engine, &mut working, &mut execution, &|| false).unwrap() {}
                 // Wall profiling records live buffer bytes at node boundaries.
                 let nodes = &execution.recipe.profile.nodes;
@@ -1177,12 +1188,7 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
                         .finish(&engine, &mut working, Ok(()), &mut profile)
                         .unwrap(),
                 );
-                estimates.push(estimate);
             }
-            assert_eq!(
-                estimates[0], estimates[1],
-                "{name}: profiling changed the estimate"
-            );
         }
     }
 }

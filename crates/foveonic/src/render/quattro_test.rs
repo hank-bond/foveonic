@@ -232,7 +232,9 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
                 None,
             )
             .unwrap();
-        let costs = traversal.allocation_plan(graph, input.context()).unwrap();
+        let costs = traversal
+            .allocation_plan(&engine.gpu, graph, input.context())
+            .unwrap();
         planned.push(
             costs[graph.outputs[plan.roots[0]].producer]
                 .allocation

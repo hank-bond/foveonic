@@ -22,8 +22,8 @@ def owner(category, node, peak, at_peak, output=None):
     return {'category': category, 'node': node, 'output': output, 'peak_bytes': peak, 'at_peak_bytes': at_peak}
 
 
-def node(index, kind, output, temporary, megapixels, audited=False):
-    return {'node': index, 'kind': kind, 'audited': audited, 'output_bytes': output,
+def node(index, kind, output, temporary, megapixels, basis='generic'):
+    return {'node': index, 'kind': kind, 'basis': basis, 'output_bytes': output,
             'temporary_bytes': temporary, 'released_bytes': 0, 'megapixels': megapixels}
 
 
@@ -41,7 +41,7 @@ class ScenarioMemoryTests(unittest.TestCase):
         # Two instances of one kind: the larger estimate stands for the kind.
         estimate = {'peak_bytes': 40 * MIB, 'delivery_bytes': MIB, 'megapixels': 2.,
                     'nodes': [node(0, 'blur', 4 * MIB, 12 * MIB, 2.), node(3, 'blur', 2 * MIB, 6 * MIB, 1.),
-                              node(1, 'tone', 8 * MIB, 0, 2., audited=True)]}
+                              node(1, 'tone', 8 * MIB, 0, 2., basis='learned')]}
         owners = [owner('node', 'blur', 10 * MIB, 6 * MIB), owner('output', 'blur', 4 * MIB, 4 * MIB, 'a'),
                   owner('output', 'blur', 2 * MIB, 2 * MIB, 'b'), owner('node', 'tone', 8 * MIB, 0),
                   owner('spare', None, 30 * MIB, 20 * MIB)]
@@ -52,7 +52,7 @@ class ScenarioMemoryTests(unittest.TestCase):
                          (16 * MIB, 10 * MIB, 6 * MIB))
         self.assertEqual((blur['estimated_bytes_per_megapixel'], blur['node_peak_bytes_per_megapixel']),
                          (8 * MIB, 5 * MIB))
-        self.assertTrue(report['steps'][0]['nodes']['tone']['audited'])
+        self.assertEqual(report['steps'][0]['nodes']['tone']['basis'], 'learned')
         self.assertNotIn(None, report['steps'][0]['nodes'])
         graphs = report['steps'][0]['graphs']
         self.assertEqual((graphs['largest_added_bytes'], graphs['largest_estimated_bytes']), (30 * MIB, 40 * MIB))
@@ -64,7 +64,7 @@ class ScenarioMemoryTests(unittest.TestCase):
                     'nodes': [node(0, 'blur', bytes_, 0, megapixels)]}
         lines = [line(1, [owner('node', 'blur', 3 * MIB, 0)], peak=3 * MIB, estimate=estimate(1., 4 * MIB)),
                  line(2, [owner('node', 'blur', 5 * MIB, 0)], peak=5 * MIB, estimate=estimate(2., 8 * MIB)),
-                 # Two runs at once: their device-wide owners mix, so neither compares.
+                 # Two runs at once: either window can see the other's run, so neither compares.
                  line(3, [owner('node', 'blur', 30 * MIB, 0)], peak=MIB, estimate=estimate(4., 16 * MIB), ran=(30, 40)),
                  line(4, [owner('node', 'blur', 30 * MIB, 0)], peak=MIB, ran=(35, 45))]
         analysis = {'steps': [], 'resource_events': [], 'counter_peaks': {}}

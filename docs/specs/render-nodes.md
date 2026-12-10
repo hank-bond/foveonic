@@ -69,8 +69,9 @@ Facts about each node are spread across many matches over several files, one cen
 - The executor **must** create each output's buffer from the node's declaration, and the node asks its context for it by name. Everything else a node allocates is its scratch.
 - Nodes **must not** reach the GPU device or the low-level creation functions directly, so an unattributed allocation does not compile.
 - Released bytes **must** stay counted against their owner until the GPU work that used them retires.
-- The engine **must** learn each node's memory while the app runs and keep the largest seen. Learning is keyed by node. The [memory ledger](../../plans/one-memory-ledger.md) admits work against what is learned.
-- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts become starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact.
+- The engine **must** learn each node's memory while the app runs and keep the largest seen. Learning is keyed by node kind. For each kind it keeps, separately, the most one run returned as outputs per byte of the outputs the plan sizes from their declarations, and the most it held beyond them as scratch per pixel of its input, both read from the allocator's attribution. Only a run that finished is learned. Each node run **must** be an owner of its own, so runs of one kind in other jobs or on other threads, and their scratch still in flight, do not add to it. Learned memory is kept for the session only. The [memory ledger](../../plans/one-memory-ledger.md) admits work against what is learned.
+- A node's estimate **must** be what its kind took, with no margin, once the kind has run on the device: its outputs scaled linearly by their declared sizes and its scratch by its input pixels. A node takes the same memory at the same size.
+- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts are starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact. What is learned replaces the starting estimate, whichever it was.
 
 ### Splitting and merging
 

@@ -107,6 +107,7 @@ mod scheduling;
 pub(crate) use scheduling::Tick;
 mod storage;
 pub use attribution::{MemoryReport, MemoryWindow, Owner, OwnerBytes};
+pub(crate) use attribution::{NodeMemory, RunBytes};
 pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::DeviceMemory;
 
@@ -586,6 +587,12 @@ impl Gpu {
             texture,
             _charge: charge,
         })
+    }
+
+    /// The most GPU memory a node kind took per pixel of its input, once
+    /// one of its runs on this device has finished.
+    pub(crate) fn learned(&self, kind: &str) -> Option<attribution::NodeMemory> {
+        self.attribution.learned(kind)
     }
 
     /// Open a window over which the device's GPU memory is reported by owner.

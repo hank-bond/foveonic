@@ -313,9 +313,18 @@ fn width_cap_limits_jobs_running_together() {
     assert_eq!(scheduler.widest(), 1);
 }
 
-/// What two edits of photos 1 and 2 need when nothing else is held.
+/// What two edits of photos 1 and 2 need when nothing else is held, once
+/// a render of another photo has taught the engine what its nodes take, as
+/// the tests' earlier renders do.
 fn needed_by_two_edits() -> u64 {
     let mut scheduler = scheduler();
+    let (engine, working) = scheduler.engine_and_working();
+    working
+        .insert_native(3, NativePhoto::new(fixture()), engine, Purpose::View)
+        .unwrap();
+    scheduler.submit(job("earlier", 3, false));
+    while scheduler.tick(&mut RecordingHost::default()) {}
+    scheduler.working.remove_photo(3).unwrap();
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut RecordingHost::default()));

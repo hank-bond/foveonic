@@ -14,10 +14,10 @@ HELD_COUNTERS = ('memory.retained_bytes', 'memory.cpu_bytes', 'memory.gpu_bytes'
 LIMITS = [
     'Graph and node peaks are what the engine created through its owner-tagged allocator. Driver, pipeline '
     'and GUI texture memory is outside them.',
-    "A node's actual peak is its kind's scratch plus outputs not yet returned. Instances of one kind in one "
-    'graph run in turn, so the largest instance sets it. Its estimate is the largest instance estimate.',
-    'Owners are device-wide, so node comparisons use only graphs that ran alone. Each kind is reported from the '
-    'graph with its largest estimate, both sides from that graph.',
+    "A node's actual peak is its kind's largest run in the window: its scratch and its outputs until it returned "
+    'them. Its estimate is the largest instance estimate.',
+    'Windows are device-wide, so a run in another graph can set the peak. Node comparisons use only graphs that '
+    'ran alone. Each kind is reported from the graph with its largest estimate, both sides from that graph.',
     "A graph's added bytes are its window's peak less what was held when the window opened. Work running "
     'beside it, other graphs included, adds to them.',
     'Admission adds the delivered view to the estimate. The view is created after the graph, outside its window, '
@@ -47,14 +47,14 @@ def read_log(path):
 def graph_record(line):
     """One graph run: what it added beside its estimate, and each node kind's estimate and owners."""
     report, estimate = line['report'], line.get('estimate')
-    nodes = defaultdict(lambda: {'estimated_bytes': None, 'audited': None, 'megapixels': None,
+    nodes = defaultdict(lambda: {'estimated_bytes': None, 'basis': None, 'megapixels': None,
                                  'node_peak_bytes': 0, 'node_at_peak_bytes': 0,
                                  'output_peak_bytes': 0, 'output_at_peak_bytes': 0})
     for node in (estimate or {}).get('nodes', []):
         row = nodes[node['kind']]
         bytes_ = node['output_bytes'] + node['temporary_bytes']
         if row['estimated_bytes'] is None or bytes_ > row['estimated_bytes']:
-            row.update(estimated_bytes=bytes_, audited=node['audited'], megapixels=node['megapixels'])
+            row.update(estimated_bytes=bytes_, basis=node['basis'], megapixels=node['megapixels'])
     for owner in report['owners']:
         if owner['category'] in ('node', 'output'):
             row = nodes[owner['node']]
@@ -92,7 +92,7 @@ def node_summary(graphs):
 
 
 def mark_overlaps(graphs):
-    """Mark graphs whose runs overlapped another's: device-wide owners then mix their bytes."""
+    """Mark graphs whose runs overlapped another's: device-wide windows then mix their bytes."""
     for graph in graphs:
         graph['overlapped'] = any(other is not graph and other['started_ms'] < graph['ended_ms']
                                   and graph['started_ms'] < other['ended_ms'] for other in graphs)
