@@ -123,6 +123,20 @@ fn first_present_is_retained_once_even_without_recording() {
 }
 
 #[test]
+fn a_host_may_set_its_own_startup_limit() {
+    use std::ffi::OsStr;
+    assert_eq!(ready_limit(None), READY_LIMIT);
+    assert_eq!(ready_limit(Some(OsStr::new("30"))), Duration::from_secs(30));
+    for unusable in ["", "0", "-5", "1.5", "slow"] {
+        assert_eq!(
+            ready_limit(Some(OsStr::new(unusable))),
+            READY_LIMIT,
+            "{unusable:?}"
+        );
+    }
+}
+
+#[test]
 fn startup_that_never_presents_expires_with_what_it_saw() {
     let observations = Observations::new(Instant::now());
     observations.paint(egui_wgpu::PaintTiming {

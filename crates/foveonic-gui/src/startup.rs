@@ -26,10 +26,23 @@ pub const WINDOW_SIZE: egui::Vec2 = egui::vec2(560., 200.);
 /// Warm launches on the test hosts reached the workspace within 1.7 s. A test
 /// launch still not ready after this is usually waiting for something that is
 /// not coming, such as frames from a compositor that has stopped asking for
-/// them, so it fails rather than waits. A cold first launch on windows-box's
-/// integrated graphics can take longer and is rerun.
+/// them, so it fails rather than waits. A slower host sets its own limit.
 #[cfg(not(browser))]
-const READY_LIMIT: Duration = Duration::from_secs(10);
+const READY_LIMIT: Duration = Duration::from_secs(15);
+/// A test host's own limit in whole seconds, which the coordinator sets from
+/// the host's registry entry.
+#[cfg(not(browser))]
+const LIMIT_VARIABLE: &str = "FOVEONIC_STARTUP_LIMIT_SECONDS";
+
+/// The limit `value` of [`LIMIT_VARIABLE`] names, or [`READY_LIMIT`] when it
+/// names none.
+#[cfg(not(browser))]
+fn ready_limit(value: Option<&std::ffi::OsStr>) -> Duration {
+    value
+        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or(READY_LIMIT, Duration::from_secs)
+}
 
 // Eframe 0.32 writes this opaque value before App::save. Preserve it while the
 // loading window is visible so its temporary geometry cannot replace the workspace.
@@ -530,12 +543,13 @@ impl Observations {
     }
 }
 
-/// Fails a test launch that is not ready within [`READY_LIMIT`] of process entry.
+/// Fails a test launch that is not ready within its [`ready_limit`] of process entry.
 /// Nothing else ends a startup whose window never draws, and the waiting UI
 /// thread cannot check. The watch ends when the returned guard drops.
 #[cfg(not(browser))]
 pub(crate) fn watch(observations: Arc<Observations>) -> Watch {
-    watch_with(observations, READY_LIMIT, |seen| {
+    let limit = ready_limit(std::env::var_os(LIMIT_VARIABLE).as_deref());
+    watch_with(observations, limit, |seen| {
         crate::support::fail_and_exit(|| {
             foveonic::support::event(
                 foveonic::support::Level::Error,

@@ -46,7 +46,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[sectional-rendering](./sectional-rendering.md)** Reduce native sectional rendering work through explicit input support and measured Whole comparisons.
 - **[self-contained-nodes](./self-contained-nodes.md)** Move each render node into one self-contained module that implements the render node contract, after surveying how today's 115 operations differ from it.
 - **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
-- **[startup-watch](./startup-watch.md)** Fail a test launch whose workspace is not ready in 10 s, so a startup that waits forever for frames reports what it saw instead of hanging.
+- **[startup-watch](./startup-watch.md)** Fail a test launch whose workspace is not ready within its host's limit, so a startup that waits forever for frames reports what it saw instead of hanging.
 - **[upstream-wgpu-issues](./upstream-wgpu-issues.md)** A wgpu defect for the owner to file upstream: Metal command-buffer aborts counted as completed.
 - **[web-build](./web-build.md)** Make the browser build a supported build and test target with one platform owner, cooperative scheduling and a scripted check against native exports.
 - **[whole-photo-companion](./whole-photo-companion.md)** Let a node declare that it needs the whole photo at a fraction of its input size, and have the engine supply it once per render, starting with Adaptive Tone on Merrill.
