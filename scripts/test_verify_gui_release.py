@@ -69,9 +69,10 @@ class ReleaseSmokeTests(unittest.TestCase):
                     patch.object(smoke.platform, 'platform', return_value='test-platform'), \
                     patch.object(smoke.json, 'loads', return_value={'sample_hashes': {source.name: 'verified'}}), \
                     patch.object(smoke.subprocess, 'Popen', return_value=process) as launch, \
-                    patch.dict(smoke.os.environ, {'FOVEONIC_GUI_SMOKE_MULTI': '1', 'RUST_MIN_STACK': '8388608'}):
+                    patch.dict(smoke.os.environ, {'FOVEONIC_GUI_SMOKE_MULTI': '1', 'RUST_MIN_STACK': '8388608',
+                                                 'FOVEONIC_STARTUP_LIMIT_SECONDS': '99'}):
                 with self.assertRaises(expected):
-                    smoke.verify(binary, source, output, 1, launcher)
+                    smoke.verify(binary, source, output, 1, launcher, startup_limit=30)
             report = json.loads((output / 'result.json').read_text())
             self.assertEqual(report['outcome'], 'failed')
             self.assertIn('failure', report)
@@ -79,6 +80,8 @@ class ReleaseSmokeTests(unittest.TestCase):
             env = launch.call_args.kwargs['env']
             self.assertNotIn('FOVEONIC_GUI_SMOKE_MULTI', env)
             self.assertNotIn('RUST_MIN_STACK', env)
+            # Only the limit asked for reaches the app, not an inherited one.
+            self.assertEqual(env['FOVEONIC_STARTUP_LIMIT_SECONDS'], '30')
             self.assertEqual(report['launcher'], launcher)
             return launch, digest, root
 
