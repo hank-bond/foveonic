@@ -219,7 +219,7 @@ def command(job, args, out):
             require('dehaze_source')
             sources = [Path(args.dehaze_source).resolve(strict=True)]
         if not binary.is_file():
-            raise ValueError('missing %s build: %s' % (job['binary'], binary))
+            raise ValueError('missing app build: %s' % binary)
         if len(set(sources)) != len(sources) or any(not s.is_file() for s in sources):
             raise ValueError('sources must be distinct files')
         out.mkdir()

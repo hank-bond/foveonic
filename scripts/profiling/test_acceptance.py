@@ -1,6 +1,7 @@
 """Check acceptance selection and incomplete evidence handling without launching the app."""
 
 import json
+import re
 import copy
 import sys
 from pathlib import Path
@@ -258,6 +259,18 @@ class AcceptanceTests(unittest.TestCase):
                          Path('release/foveonic-gui-key-drive.exe'))
         self.assertEqual(acceptance.smoke_binary({'id': 'smoke-browser'}, Path('release/foveonic-gui')),
                          Path('release/foveonic-gui'))
+
+    def test_a_smoke_job_without_an_app_file_names_the_missing_build(self):
+        class Args:
+            foreground = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); args = Args(); args.binary = root
+            args.source = [root/f'{index}.x3f' for index in range(3)]
+            for source in args.source: source.write_bytes(b'fixture')
+            for job_id, app in (('smoke-browser', root), ('smoke-keys', root.with_name(root.name + '-key-drive'))):
+                job = next(j for j in self.catalog['jobs'] if j['id'] == job_id)
+                with self.assertRaisesRegex(ValueError, 'missing app build: ' + re.escape(str(app))):
+                    acceptance.command(job, args, root/'out')
 
     def test_the_x11_smoke_hides_the_wayland_session_and_runs_on_linux_only(self):
         class Args:
