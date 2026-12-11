@@ -153,6 +153,39 @@ pub(super) fn tone_allocation(
     )
 }
 
+/// A node's input extent: its first read input with an image extent, or
+/// the graph's root input. The plan and the run both size a node by it, so
+/// what a run teaches scales the plan's estimate.
+fn input_extent(
+    reads: &[usize],
+    extent: impl Fn(usize) -> Option<[u32; 2]>,
+    context: Input<'_>,
+) -> [u32; 2] {
+    reads
+        .iter()
+        .find_map(|id| extent(*id))
+        .unwrap_or_else(|| context.extent())
+}
+
+/// The byte length the plan gives a node's output in `slot`, from its image
+/// description or the widest layout without one, and the extent it passes
+/// on. Like a run's values, only a described output passes one on.
+fn planned_output(
+    graph: &Graph,
+    node: &crate::graph::Node,
+    slot: usize,
+    input_extent: [u32; 2],
+) -> Option<(Option<[u32; 2]>, u64)> {
+    let extent = node.operation.output_extent(slot, input_extent);
+    match graph.outputs[node.outputs[slot]]
+        .data
+        .image_description(extent)
+    {
+        Some(description) => Some((Some(description.extent), description.byte_len())),
+        None => Some((None, super::allocation::undescribed_bytes(extent)?)),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Input<'a> {
     Source(&'a Source),
@@ -349,6 +382,30 @@ pub(super) struct Traversal {
     /// GPU memory by owner while the graph runs, when a profile or the
     /// memory log asks for it.
     memory: Option<(crate::gpu_memory::MemoryWindow, Vec<&'static str>)>,
+    /// What only the memory log keeps, when it is on.
+    log: Option<MemoryLogEntry>,
+}
+
+/// When a graph run started, admission's estimate for it and what each of
+/// its node runs took.
+struct MemoryLogEntry {
+    started_unix_ms: u128,
+    estimate: Option<super::allocation::GraphEstimate>,
+    runs: Vec<LoggedRun>,
+}
+
+#[derive(serde::Serialize)]
+struct LoggedRun {
+    node: usize,
+    kind: &'static str,
+    #[serde(flatten)]
+    bytes: crate::gpu::RunBytes,
+}
+
+fn unix_ms() -> u128 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
 }
 
 /// Appends one JSON line per graph with its GPU memory by owner.
@@ -365,18 +422,21 @@ fn gpu_memory_log() -> Option<&'static std::path::Path> {
 #[allow(clippy::disallowed_methods)]
 fn log_gpu_memory(
     path: &std::path::Path,
+    graph_id: Option<u64>,
     targets: &[&'static str],
     report: &crate::gpu_memory::MemoryReport,
+    entry: &MemoryLogEntry,
 ) -> Result<()> {
     use std::io::Write;
     static LOG: crate::platform::sync::Mutex<()> = crate::platform::sync::Mutex::new(());
-    let unix_ms = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
     let mut line = serde_json::to_vec(&serde_json::json!({
-        "unix_ms": unix_ms,
+        "started_unix_ms": entry.started_unix_ms,
+        "unix_ms": unix_ms(),
+        "graph_id": graph_id,
         "targets": targets,
         "report": report,
+        "estimate": entry.estimate,
+        "runs": entry.runs,
     }))?;
     line.push(b'\n');
     let _log = LOG
@@ -518,6 +578,11 @@ impl Engine {
             pending_observation: None,
             shared_ranges,
             memory,
+            log: gpu_memory_log().map(|_| MemoryLogEntry {
+                started_unix_ms: unix_ms(),
+                estimate: None,
+                runs: Vec::new(),
+            }),
         })
     }
 }
@@ -531,11 +596,23 @@ impl Traversal {
         self.next_node
     }
 
-    /// Estimated GPU allocations for every remaining node, audited where a contract
-    /// exists and generic otherwise, with the bytes each node releases once it has
-    /// read its inputs for the last time. Profiling and diagnostics do not change it.
+    /// Keep admission's estimate to log beside what the run allocates.
+    pub(super) fn log_estimate(
+        &mut self,
+        estimate: impl FnOnce() -> Option<super::allocation::GraphEstimate>,
+    ) {
+        if let Some(log) = &mut self.log {
+            log.estimate = estimate();
+        }
+    }
+
+    /// Estimated GPU allocations for every remaining node, from what its kind
+    /// took on this device once it has run and from its seed before, with the
+    /// bytes each node releases once it has read its inputs for the last time.
+    /// Profiling and diagnostics do not change it.
     pub(super) fn allocation_plan(
         &self,
+        gpu: &crate::gpu::Gpu,
         graph: &Graph,
         context: Input<'_>,
     ) -> Option<Vec<super::allocation::NodeCost>> {
@@ -560,29 +637,23 @@ impl Traversal {
             if !outputs.iter().any(|required| *required) {
                 continue;
             }
-            let input_extent = self.reads[index]
-                .iter()
-                .find_map(|id| extents[*id])
-                .unwrap_or_else(|| context.extent());
+            let input_extent = input_extent(&self.reads[index], |id| extents[id], context);
             let mut output_bytes = 0_u64;
-            for (output, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
+            for (slot, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
                 if *required {
-                    let extent = node.operation.output_extent(output, input_extent);
-                    let description = graph.outputs[id].data.image_description(extent);
-                    extents[id] =
-                        Some(description.map_or(extent, |description| description.extent));
-                    sizes[id] = description.map_or_else(
-                        || super::allocation::undescribed_bytes(extent),
-                        |description| Some(description.byte_len()),
-                    )?;
-                    output_bytes = output_bytes.checked_add(sizes[id])?;
+                    let (extent, bytes) = planned_output(graph, node, slot, input_extent)?;
+                    extents[id] = extent;
+                    sizes[id] = bytes;
+                    output_bytes = output_bytes.checked_add(bytes)?;
                 }
             }
-            let allocation =
-                match super::allocation::estimate(&node.operation, &outputs, Some(input_extent)) {
-                    Some(audited) => audited,
-                    None => super::allocation::generic(output_bytes)?,
-                };
+            let (allocation, basis) = super::allocation::node_allocation(
+                gpu.learned(node.operation.kind()),
+                &node.operation,
+                &outputs,
+                input_extent,
+                output_bytes,
+            )?;
             let mut released_bytes = 0_u64;
             for &id in &self.reads[index] {
                 consumers[id] -= 1;
@@ -593,6 +664,8 @@ impl Traversal {
             costs[index] = super::allocation::NodeCost {
                 allocation,
                 released_bytes,
+                basis,
+                input_extent: Some(input_extent),
             };
         }
         Some(costs)
@@ -613,6 +686,14 @@ impl Traversal {
             .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
         if let Some(ranges) = &self.shared_ranges {
             retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
+        }
+        if let Some(log) = &self.log {
+            retained.add_bytes(log.runs.capacity() * size_of::<LoggedRun>());
+            if let Some(estimate) = &log.estimate {
+                retained.add_bytes(
+                    estimate.nodes.capacity() * size_of::<super::allocation::NodeEstimate>(),
+                );
+            }
         }
         self.trace.account(retained)
     }
@@ -650,6 +731,7 @@ impl Traversal {
             pending_observation,
             shared_ranges,
             memory: _,
+            log,
         } = self;
         let graph_id = *graph_id;
         while *next_node < graph.nodes.len() {
@@ -762,15 +844,16 @@ impl Traversal {
                     )
                 })
             };
-            let inherited = reads[node_index]
-                .iter()
-                .find_map(|id| {
-                    values[*id]
+            let inherited = input_extent(
+                &reads[node_index],
+                |id| {
+                    values[id]
                         .as_ref()
                         .and_then(|value| value.description)
                         .map(|d| d.extent)
-                })
-                .unwrap_or_else(|| context.extent());
+                },
+                context,
+            );
             let inherited_scale = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
@@ -908,7 +991,20 @@ impl Traversal {
                     .map(|description| description.byte_len()),
                 })
                 .collect();
-            let node_gpu = engine.gpu.node_context(node.operation.kind(), &declared);
+            // Sized as the plan sizes them, so what the run teaches scales
+            // the plan's own figures.
+            let mut planned_bytes = 0_u64;
+            for (slot, id) in node.outputs.iter().enumerate() {
+                if required[*id] {
+                    planned_bytes = planned_output(graph, node, slot, inherited)
+                        .and_then(|(_, bytes)| planned_bytes.checked_add(bytes))
+                        .ok_or("output size overflow")?;
+                }
+            }
+            let node_gpu =
+                engine
+                    .gpu
+                    .node_context(node.operation.kind(), &declared, planned_bytes, inherited);
             let gpu = &node_gpu;
             let mut dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
                 gpu.dispatch(kernel, buffers, groups, trace)
@@ -984,21 +1080,13 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::OrderedBlueRepair(prepared) => {
+                Operation::DirectionalBlueRepair(prepared) => {
                     if inherited != prepared.extent() {
                         return Err("ordered blue repair extent does not match its input".into());
                     }
-                    let prior = if prepared.stage()
-                        == crate::nodes::sensor::ordered_blue_repair::Stage::General
-                    {
-                        Some(&input(1).buffer)
-                    } else {
-                        None
-                    };
-                    let output = crate::nodes::sensor::ordered_blue_repair::apply(
+                    let output = crate::nodes::sensor::ordered_blue_repair::directional(
                         gpu,
                         &input(0).buffer,
-                        prior,
                         prepared,
                         profile,
                     )?;
@@ -1014,6 +1102,30 @@ impl Traversal {
                         }
                     }
                     required[index].then_some(output.blue)
+                }
+                Operation::DarkOffsetBlueRepair(prepared) => {
+                    if inherited != prepared.extent() {
+                        return Err("ordered blue repair extent does not match its input".into());
+                    }
+                    Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
+                        gpu,
+                        &input(0).buffer,
+                        prepared,
+                        profile,
+                    )?)
+                }
+                Operation::GeneralBlueRepair(prepared) => {
+                    if inherited != prepared.extent() {
+                        return Err("ordered blue repair extent does not match its input".into());
+                    }
+                    let mask = last_read_or_share(values, consumers, node.inputs[1]);
+                    let blue = &values[node.inputs[0]]
+                        .as_ref()
+                        .expect("validated input is live")
+                        .buffer;
+                    Some(crate::nodes::sensor::ordered_blue_repair::general(
+                        gpu, blue, mask, prepared, profile,
+                    )?)
                 }
                 Operation::BlueDespeckle(prepared) => {
                     if inherited != prepared.extent() {
@@ -1225,7 +1337,7 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::Fppd(prepared) => {
+                Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
                     if inherited != prepared.extent() {
                         return Err("phase-detection extent mismatch".into());
                     }
@@ -2591,9 +2703,19 @@ impl Traversal {
                     value.view = Some(view);
                 }
                 if let Some(value) = values[id].as_ref() {
-                    node_gpu.returned(slot, &value.buffer);
+                    if !cached[id] {
+                        node_gpu.returned(slot, &value.buffer);
+                    }
                     execution.store(&graph.outputs[id].cache_name(), value);
                 }
+            }
+            let learned = node_gpu.learn();
+            if let (Some(bytes), Some(log)) = (learned, log.as_mut()) {
+                log.runs.push(LoggedRun {
+                    node: node_index,
+                    kind: node.operation.kind(),
+                    bytes,
+                });
             }
             if let Some((observation, _, _)) = &mut diagnostic {
                 observation.publication_ms =
@@ -2683,6 +2805,7 @@ impl Traversal {
             shared_ranges,
             targets,
             memory,
+            log,
             ..
         } = self;
         let gpu = &engine.gpu;
@@ -2690,9 +2813,9 @@ impl Traversal {
         gpu.finish_trace(&trace, profile)?;
         if let Some((window, names)) = memory {
             let report = window.report();
-            if let Some(path) = gpu_memory_log() {
+            if let (Some(path), Some(entry)) = (gpu_memory_log(), &log) {
                 // The log is measurement only, so a failed write must not fail the render.
-                if let Err(error) = log_gpu_memory(path, &names, &report) {
+                if let Err(error) = log_gpu_memory(path, graph_id, &names, &report, entry) {
                     eprintln!("Could not append to {GPU_MEMORY_LOG}: {error}");
                 }
             }
@@ -2780,26 +2903,29 @@ mod observation_tests {
     use std::sync::Arc;
 
     fn resumable_fixture(engine: &Engine) -> (RenderedImage, Graph, usize) {
-        let extent = [2, 2];
+        fixture_at(engine, [2, 2])
+    }
+
+    fn fixture_at(engine: &Engine, extent: [u32; 2]) -> (RenderedImage, Graph, usize) {
         let image = RenderedImage {
             buffer: engine
                 .gpu
                 .test_context()
                 .upload(
                     "resumable signed codes",
-                    &[100_f32, -200., 13000.].repeat(4),
+                    &[100_f32, -200., 13000.].repeat((extent[0] * extent[1]) as usize),
                 )
                 .unwrap(),
             description: Description::new(extent, Space::NormalizedCodeRgb),
             view: View {
                 sampling: None,
-                crop: [0, 0, 2, 2],
+                crop: [0, 0, extent[0], extent[1]],
                 rotation: 0,
                 extent,
             },
             metadata: Arc::new(Metadata::synthetic(
                 crate::source::ProcessingFamily::Merrill,
-                [2, 2],
+                extent,
                 Default::default(),
             )),
             settings: Settings::new("Sunlight", "Standard"),
@@ -2835,6 +2961,65 @@ mod observation_tests {
             )
             .unwrap();
         (image, graph, target)
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_node_is_planned_from_its_seed_until_it_runs_and_then_from_what_it_took() {
+        use super::super::allocation::Basis;
+        // A fresh device, so nothing has been learned.
+        let engine = Engine::new().unwrap();
+        let plan = |(image, graph, gain): &(RenderedImage, Graph, usize)| {
+            let traversal = engine
+                .start_graph(
+                    Input::Rendered(image),
+                    graph,
+                    &[*gain],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                    None,
+                )
+                .unwrap();
+            traversal
+                .allocation_plan(&engine.gpu, graph, Input::Rendered(image))
+                .unwrap()[*gain]
+        };
+        // Wide enough that the scratch is not mostly rounding.
+        let small = fixture_at(&engine, [64, 32]);
+        let large = fixture_at(&engine, [128, 64]);
+        let seed = plan(&small);
+        assert_eq!(seed.basis, Basis::Generic);
+        let output_bytes = small.0.description.byte_len();
+        assert_eq!(
+            seed.allocation,
+            super::super::allocation::generic(output_bytes).unwrap()
+        );
+
+        let window = engine.gpu_memory_window();
+        let values = engine
+            .run_graph(
+                Input::Rendered(&small.0),
+                &small.1,
+                &[small.2],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        // The run's peak: its output and the scratch beside it.
+        let measured = window.report().node("CodeGain").unwrap().peak_bytes;
+        drop(values);
+        let learned = plan(&small);
+        assert_eq!(learned.basis, Basis::Learned);
+        assert_eq!(learned.allocation.output_bytes, output_bytes);
+        let scratch = measured - output_bytes;
+        assert_eq!(learned.allocation.temporary_bytes, scratch);
+        // Four times the pixels: four times the output and the scratch.
+        let scaled = plan(&large);
+        assert_eq!(scaled.basis, Basis::Learned);
+        assert_eq!(
+            scaled.allocation,
+            super::super::allocation::GpuAllocation::new(4 * output_bytes, 4 * scratch).unwrap()
+        );
     }
 
     #[test]

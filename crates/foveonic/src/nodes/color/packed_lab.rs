@@ -72,13 +72,7 @@ pub(crate) fn apply(
         return Err("packed Lab conversion extent mismatch".into());
     }
     let uniform = gpu.uniform(prepared)?;
-    let mut output = if source.exclusive() {
-        source
-    } else {
-        let mut copy = gpu.storage("packed Lab conversion", source.size())?;
-        gpu.copy(&source, copy.write(), source.size());
-        copy
-    };
+    let mut output = gpu.own_or_copy(source, "packed Lab conversion")?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::PackedLab,

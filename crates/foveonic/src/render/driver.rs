@@ -298,7 +298,7 @@ impl RecipeExecution {
                 })?;
             Ok((prepared, plan, traversal))
         });
-        let (prepared, plan, traversal) = match started {
+        let (prepared, plan, mut traversal) = match started {
             Ok(started) => started,
             Err(error) => {
                 // Recipe preparation may submit helper work. Retire it before the
@@ -307,7 +307,16 @@ impl RecipeExecution {
                 return Err(error);
             }
         };
-        let reservation = estimate(&prepared, &traversal, source.context());
+        let reservation = estimate(&engine.gpu, &prepared, &traversal, source.context());
+        if let Some(reservation) = &reservation {
+            traversal.log_estimate(|| {
+                super::allocation::GraphEstimate::new(
+                    &prepared.built.graph,
+                    &reservation.costs,
+                    reservation.delivery_bytes,
+                )
+            });
+        }
         Ok(Self {
             owner: engine.owner.clone(),
             prepared,
@@ -515,11 +524,12 @@ impl RecipeExecution {
 }
 
 fn estimate(
+    gpu: &crate::gpu::Gpu,
     prepared: &PreparedRecipe,
     traversal: &Traversal,
     context: Input<'_>,
 ) -> Option<Reservation> {
-    let costs = traversal.allocation_plan(&prepared.built.graph, context)?;
+    let costs = traversal.allocation_plan(gpu, &prepared.built.graph, context)?;
     // The caller creates one unresized view. Its texture and uniform are a
     // future charge, separate from the graph's retained photographic buffer.
     let extent = prepared.built.params.output[..2].try_into().ok()?;
@@ -713,6 +723,15 @@ impl RenderExecution {
 
     pub(super) fn future_bytes(&self) -> Option<u64> {
         self.recipe.future_bytes()
+    }
+
+    pub(super) fn key(&self) -> PhotoKey {
+        self.key
+    }
+
+    /// The graph's identity while tracing or profiling, which its GPU memory log line carries.
+    pub(super) fn graph_id(&self) -> Option<u64> {
+        self.recipe.traversal.graph_id()
     }
 
     pub(super) fn delivery_bytes(&self) -> Option<u64> {

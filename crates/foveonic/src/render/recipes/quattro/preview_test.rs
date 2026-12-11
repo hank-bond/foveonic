@@ -678,7 +678,9 @@ fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention()
                 initial_profile.nodes.iter().all(|n| !n.executed
                     || !matches!(
                         n.operation,
-                        "OrderedBlueRepair"
+                        "DirectionalBlueRepair"
+                            | "DarkOffsetBlueRepair"
+                            | "GeneralBlueRepair"
                             | "BluePattern"
                             | "BlueDespeckle"
                             | "LumaClusters"

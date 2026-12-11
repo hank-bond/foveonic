@@ -794,9 +794,9 @@ fn counted_memory_matches_the_process_footprint() {
     }
 }
 
-fn device(unified: bool, budget_bytes: u64) -> crate::gpu::GpuMemoryNow {
+fn device(pool: MemoryPool, budget_bytes: u64) -> crate::gpu::GpuMemoryNow {
     crate::gpu::GpuMemoryNow {
-        unified,
+        pool,
         limit_bytes: budget_bytes,
         used_bytes: 0,
         in_flight_bytes: 0,
@@ -810,7 +810,7 @@ fn device(unified: bool, budget_bytes: u64) -> crate::gpu::GpuMemoryNow {
 #[test]
 fn the_preference_sets_one_target_on_unified_memory_and_two_beside_a_discrete_gpu() {
     const GIB: u64 = 1 << 30;
-    let unified = device(true, 20 * GIB);
+    let unified = device(MemoryPool::Shared, 20 * GIB);
     assert_eq!(
         MemoryTarget::for_device(None, Some(unified)),
         MemoryTarget::Combined(DEFAULT_COMBINED_TARGET_BYTES)
@@ -824,7 +824,7 @@ fn the_preference_sets_one_target_on_unified_memory_and_two_beside_a_discrete_gp
         MemoryTarget::Combined(GIB)
     );
     for budget in [4 * GIB, 20 * GIB] {
-        let discrete = device(false, budget);
+        let discrete = device(MemoryPool::Separate, budget);
         assert_eq!(
             MemoryTarget::for_device(None, Some(discrete)),
             MemoryTarget::Split {
@@ -851,15 +851,15 @@ fn the_preference_sets_one_target_on_unified_memory_and_two_beside_a_discrete_gp
 fn automatic_stands_for_the_devices_default_preference() {
     const GIB: u64 = 1 << 30;
     assert_eq!(
-        MemoryTarget::automatic_preference(Some(device(true, 20 * GIB))),
+        MemoryTarget::automatic_preference(Some(device(MemoryPool::Shared, 20 * GIB))),
         DEFAULT_COMBINED_TARGET_BYTES
     );
     assert_eq!(
-        MemoryTarget::automatic_preference(Some(device(true, GIB))),
+        MemoryTarget::automatic_preference(Some(device(MemoryPool::Shared, GIB))),
         GIB
     );
     assert_eq!(
-        MemoryTarget::automatic_preference(Some(device(false, 20 * GIB))),
+        MemoryTarget::automatic_preference(Some(device(MemoryPool::Separate, 20 * GIB))),
         DEFAULT_CPU_TARGET_BYTES
     );
     assert_eq!(
@@ -919,7 +919,7 @@ fn automatic_in_a_browser_is_the_heap_less_its_margin_and_the_fixed_gpu_limit() 
     // memory: the build's fixed limit, with the CPU total kept apart (see
     // `device_memory`'s browser test).
     let gpu = crate::gpu::GpuMemoryNow {
-        unified: false,
+        pool: MemoryPool::Separate,
         limit_bytes: browser.gpu_memory_bytes.unwrap(),
         used_bytes: 0,
         in_flight_bytes: 0,

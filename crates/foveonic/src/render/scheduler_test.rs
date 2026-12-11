@@ -313,9 +313,26 @@ fn width_cap_limits_jobs_running_together() {
     assert_eq!(scheduler.widest(), 1);
 }
 
-/// What two edits of photos 1 and 2 need when nothing else is held.
-fn needed_by_two_edits() -> u64 {
+/// A scheduler whose engine has learned what its nodes take from a render
+/// of another photo that it no longer holds, so its estimates start from
+/// learned figures rather than seeds. A reused spare buffer can still raise
+/// them a little as the test renders.
+fn learned_scheduler() -> Scheduler<TestJob> {
     let mut scheduler = scheduler();
+    let (engine, working) = scheduler.engine_and_working();
+    working
+        .insert_native(3, NativePhoto::new(fixture()), engine, Purpose::View)
+        .unwrap();
+    scheduler.submit(job("earlier", 3, false));
+    while scheduler.tick(&mut RecordingHost::default()) {}
+    scheduler.working.remove_photo(3).unwrap();
+    scheduler
+}
+
+/// What two edits of photos 1 and 2 need when nothing else is held, on a
+/// [`learned_scheduler`].
+fn needed_by_two_edits() -> u64 {
+    let mut scheduler = learned_scheduler();
     scheduler.submit(job("first", 1, false));
     scheduler.submit(job("second", 2, false));
     assert!(scheduler.tick(&mut RecordingHost::default()));
@@ -330,7 +347,7 @@ fn needed_by_two_edits() -> u64 {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_releases_working_photos_nothing_needs_to_render_together() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     // Three photos that were rendered earlier and are no longer needed hold
     // their stages, as full-size copies do after zooming back out.
@@ -376,7 +393,7 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_keeps_cache_that_could_not_make_room() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     let leftover = PhotoKey {
         photo: 3,
@@ -401,7 +418,34 @@ fn admission_keeps_cache_that_could_not_make_room() {
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["first"]);
     assert!(scheduler.working.contains(leftover));
+    assert_eq!(scheduler.released_for_admission(), 0);
     while scheduler.tick(&mut host) {}
+}
+
+/// A job put back for lack of memory counts as one wait when it is admitted,
+/// however often it was tried meanwhile.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_that_waited_for_memory_counts_once_when_admitted() {
+    let needed = needed_by_two_edits();
+    let mut scheduler = learned_scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.set_memory_preference(Some(needed / 2));
+    scheduler.submit(job("first", 1, false));
+    scheduler.submit(job("second", 2, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(admitted(&scheduler), ["first"]);
+    assert_eq!(scheduler.memory_waits(), 0);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.rendered, ["first", "second"]);
+    assert_eq!(scheduler.memory_waits(), 1);
+    // The target kept it waiting, not the roomy GPU limit.
+    assert!(!scheduler.shortfalls.is_empty());
+    for shortfall in &scheduler.shortfalls {
+        assert!(shortfall.target.gpu_bytes > 0, "{shortfall:?}");
+        assert_eq!(shortfall.over_gpu_limit_bytes, 0);
+        assert!(shortfall.future_bytes.is_some());
+    }
 }
 
 /// During a drag over photos that take turns, a job that does not fit beside
@@ -414,7 +458,7 @@ fn admission_keeps_cache_that_could_not_make_room() {
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
     let needed = needed_by_two_edits();
-    let mut scheduler = scheduler();
+    let mut scheduler = learned_scheduler();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
     for _ in 0..4 {
@@ -596,12 +640,25 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
         while scheduler.tick(&mut host) {}
         assert!(scheduler.is_idle());
         assert_eq!(host.starts, [("short", true), ("short", true)]);
+        // A second shortage fails the job instead of retrying it, and each
+        // shortage is reported once.
+        assert_eq!(scheduler.out_of_memory_retries(), 1);
+        assert_eq!(scheduler.out_of_memory_shortages(), u64::from(shortages));
         if rendered {
             assert_eq!(host.rendered, ["short"]);
         } else {
             let failed = host.failed.unwrap();
             assert_eq!(failed.len(), 1);
-            assert!(failed[0].1.contains("not enough GPU memory"), "{failed:?}");
+            // The error names what asked, for how much, and how full the device was.
+            let message = &failed[0].1;
+            assert!(message.contains("not enough GPU memory"), "{message}");
+            // The photo's first allocation is its sensor codes.
+            assert!(
+                message.contains("Packed sensor codes (Source): "),
+                "{message}"
+            );
+            assert!(message.contains("MiB requested with"), "{message}");
+            assert!(message.contains("MiB budget"), "{message}");
         }
     }
 }
@@ -913,10 +970,13 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
         // Admission wants room below what is held; the target has room or not.
         scheduler.set_memory_preference(Some(if room { total } else { limit }));
         let target = scheduler.bounds(false).target;
+        let resources = scheduler.resources(&MemoryReservation::default());
         scheduler.release_down_to(
             &MemoryReservation::default(),
+            resources,
             MemoryTarget::Combined(limit),
             target,
+            SpareRelease::Admission,
         );
         assert_eq!(other_optional_bytes(&scheduler.working, 2), 0);
         let kept: u64 = [1, 2]
@@ -1001,6 +1061,12 @@ fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
         1,
         "the patch did not fit free memory"
     );
+    // Its result lacked room under the target; the GPU limit is roomy.
+    let [shortfall] = scheduler.shortfalls.as_slice() else {
+        panic!("one wait: {:?}", scheduler.shortfalls)
+    };
+    assert!(shortfall.target.gpu_bytes > 0, "{shortfall:?}");
+    assert_eq!(shortfall.over_gpu_limit_bytes, 0);
     assert!(host.starts.iter().any(|(target, _)| *target == "whole"));
 }
 
@@ -1062,7 +1128,7 @@ fn report_gpu(
     let memory = crate::gpu::DeviceMemory {
         budget_bytes: Some(budget_bytes),
         usage_bytes: usage,
-        unified: true,
+        pool: crate::gpu::MemoryPool::Shared,
         ..Default::default()
     };
     let gpu = &scheduler.engine().gpu;
@@ -1081,7 +1147,7 @@ fn exhaust_gpu_budget(scheduler: &Scheduler<TestJob>) {
         .gpu
         .report_memory(crate::gpu::DeviceMemory {
             budget_bytes: Some(1),
-            unified: true,
+            pool: crate::gpu::MemoryPool::Shared,
             ..Default::default()
         });
 }
@@ -1141,6 +1207,9 @@ fn the_gpu_limit_follows_the_budget_between_admissions() {
     scheduler.submit(job("second", 2, false));
     scheduler.tick(&mut host);
     assert_eq!(admitted(&scheduler), ["first"], "the second waited");
+    let shortfall = scheduler.shortfalls.last().expect("the wait is recorded");
+    assert!(shortfall.over_gpu_limit_bytes > 0, "{shortfall:?}");
+    assert_eq!(shortfall.gpu.map(|gpu| gpu.limit_bytes), Some(0));
     leave_gpu_room(&scheduler, ROOMY);
     while scheduler.tick(&mut host) {}
     assert_eq!(host.rendered, ["first", "second"]);
@@ -1190,6 +1259,7 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
         photo_bytes(&scheduler.working, leftover.photo) < before,
         "the leftover made room"
     );
+    assert!(scheduler.released_for_admission() > 0);
     assert_eq!(scheduler.over_limit_alone(), 0);
     while scheduler.tick(&mut host) {}
 }
@@ -1212,6 +1282,39 @@ fn a_job_too_large_for_the_limit_runs_alone() {
     assert_eq!(host.rendered, ["first", "second"]);
     assert_eq!(scheduler.widest(), 1);
     assert_eq!(scheduler.over_limit_alone(), 2);
+}
+
+/// A walk of everything held costs milliseconds with full-resolution photos.
+/// A lone job over the GPU limit checks the limit against the device's usage,
+/// which needs no walk, and releases from one walk. Nothing here is
+/// releasable, so trimming takes no step that would walk again.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits() {
+    use crate::render::memory::WALKS;
+    let walks_to_admit = |over_the_limit: bool| {
+        let mut scheduler = scheduler();
+        protect(&mut scheduler, &[1]);
+        // A discrete device, so only GPU memory is released.
+        let gpu = &scheduler.engine().gpu;
+        gpu.report_memory(crate::gpu::DeviceMemory {
+            budget_bytes: Some(if over_the_limit { 1 } else { ROOMY }),
+            ..Default::default()
+        });
+        scheduler.submit(job("first", 1, false));
+        let walks = WALKS.with(|walks| walks.get());
+        assert!(scheduler.tick(&mut RecordingHost::default()));
+        assert_eq!(scheduler.over_limit_alone(), u64::from(over_the_limit));
+        assert_eq!(scheduler.released_for_admission(), 0);
+        WALKS.with(|walks| walks.get()) - walks
+    };
+    let fits = walks_to_admit(false);
+    let over = walks_to_admit(true);
+    assert_eq!(
+        over,
+        fits + 1,
+        "{over} walks over the limit, {fits} when it fits"
+    );
 }
 
 /// Memory the engine does not hold, such as other programs' or the GUI's,
@@ -1264,7 +1367,16 @@ fn a_shortfall_releases_only_from_its_side() {
             gpu_bytes,
         };
         let (engine, working) = scheduler.engine_and_working();
-        engine.release_memory(working, target, target, &MemoryReservation::default())
+        let reservation = MemoryReservation::default();
+        let resources = engine.memory_resources(working, &reservation);
+        engine.release_memory(
+            working,
+            target,
+            target,
+            &reservation,
+            resources,
+            SpareRelease::Target,
+        )
     };
     let trim = release(&mut scheduler, 0, u64::MAX);
     assert!(trim.over_target_bytes > 0, "system memory stays short");
@@ -1273,37 +1385,102 @@ fn a_shortfall_releases_only_from_its_side() {
     assert_eq!(other_optional_bytes(&scheduler.working, 1), 0);
 }
 
-/// A job too large for the GPU limit even with every cache released runs
-/// over it anyway, so releasing cache for it would only cost the cache's
-/// next use. A photo rendered earlier stays.
-#[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
-fn a_job_too_large_to_ever_fit_leaves_cache_in_place() {
-    let mut scheduler = scheduler();
-    let mut host = RecordingHost::default();
-    let leftover = PhotoKey {
-        photo: 3,
-        resolution: Resolution::Native,
-    };
+/// Render a photo the test jobs do not use, so it is cache nothing needs,
+/// and protect the photos they do use. Returns the bytes it holds.
+fn render_leftover(scheduler: &mut Scheduler<TestJob>) -> u64 {
     let (engine, working) = scheduler.engine_and_working();
     working
-        .insert_native(
-            leftover.photo,
-            NativePhoto::new(fixture()),
-            engine,
-            Purpose::View,
-        )
+        .insert_native(LEFTOVER, NativePhoto::new(fixture()), engine, Purpose::View)
         .unwrap();
-    scheduler.submit(job("leftover", leftover.photo, false));
-    while scheduler.tick(&mut host) {}
-    protect(&mut scheduler, &[1, 2]);
-    let before = photo_bytes(&scheduler.working, leftover.photo);
+    scheduler.submit(job("leftover", LEFTOVER, false));
+    while scheduler.tick(&mut RecordingHost::default()) {}
+    protect(scheduler, &[1, 2]);
+    photo_bytes(&scheduler.working, LEFTOVER)
+}
+
+const LEFTOVER: u64 = 3;
+
+/// Free the device's spare and let its work retire.
+fn drop_spare(scheduler: &Scheduler<TestJob>) {
+    let engine = scheduler.engine();
+    engine.gpu.trim_kept_for_reuse(0, SpareRelease::Unused);
+    engine.wait_for_submitted_work().unwrap();
+}
+
+/// What a test job's edit of photo 1 adds to the engine's GPU memory at its
+/// peak after `render_leftover`, measured on a scheduler of its own.
+fn added_by_an_edit() -> u64 {
+    let mut scheduler = scheduler();
+    render_leftover(&mut scheduler);
+    drop_spare(&scheduler);
+    let window = scheduler.engine().gpu.memory_window();
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut RecordingHost::default()) {}
+    let report = window.report();
+    report.peak_bytes - report.opened_bytes
+}
+
+/// A lone job whose estimate does not fit the GPU limit releases what it
+/// can before it starts, here a photo rendered earlier that nothing needs,
+/// though the estimate says releasing cannot make the room. The device then
+/// has the room the job really needs, which its estimate cannot tell, so it
+/// never runs out of memory. The leftover's spare fits the edit, so this
+/// does not show that freeing spare is needed.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
+    let added = added_by_an_edit();
+    let mut scheduler = scheduler();
+    let before = render_leftover(&mut scheduler);
+    let gpu = &scheduler.engine().gpu;
+    assert!(gpu.kept_for_reuse_bytes() > 0);
+    // The device has room for the edit only once the leftover is gone.
+    assert!(before / 2 < added, "the edit fits beside half the leftover");
+    gpu.limit_capacity(Some(gpu.counted_bytes() + added - before / 2));
     exhaust_gpu_budget(&scheduler);
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
     scheduler.submit(job("edit", 1, false));
     while scheduler.tick(&mut host) {}
-    assert_eq!(host.rendered, ["leftover", "edit"]);
+    assert_eq!(host.failed.take().unwrap(), []);
+    assert_eq!(host.rendered, ["edit"]);
+    assert!(photo_bytes(&scheduler.working, LEFTOVER) < before);
+    assert_eq!(scheduler.out_of_memory_retries(), 0);
+    // Nothing more could go, so it ran over the limit.
     assert_eq!(scheduler.over_limit_alone(), 1);
-    assert_eq!(photo_bytes(&scheduler.working, leftover.photo), before);
+}
+
+/// A device refuses an allocation when it is full, whatever admission
+/// estimated: here the GPU limit is roomy, so admission releases nothing.
+/// The retry must find the room the shortage released, though memory
+/// released is in use until submitted work retires, and the failed
+/// attempt's storage returns as spare after the failure.
+#[test]
+#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+fn a_job_out_of_gpu_memory_retries_with_released_memory_freed() {
+    // Spare a fresh buffer replaces is freed before it and counted until its
+    // work retires, so the peak varies by about a buffer with when that work
+    // retires. The largest of a few runs is what the retry may need.
+    let added = (0..3).map(|_| added_by_an_edit()).max().unwrap();
+    let mut scheduler = scheduler();
+    let before = render_leftover(&mut scheduler);
+    drop_spare(&scheduler);
+    let gpu = &scheduler.engine().gpu;
+    // The device is short of the edit's peak by the leftover, more than the
+    // peak varies, and the retry releases the leftover.
+    gpu.limit_capacity(Some(gpu.counted_bytes() + added - before));
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
+    scheduler.submit(job("edit", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert_eq!(scheduler.out_of_memory_retries(), 1, "the device was full");
+    assert_eq!(host.failed.take().unwrap(), []);
+    assert_eq!(host.rendered, ["edit"]);
+    assert_eq!(photo_bytes(&scheduler.working, LEFTOVER), 0);
 }
 
 /// Spare storage is GPU memory the next render allocates out of, so it does

@@ -1,7 +1,8 @@
 //! What one owner's work may do on the GPU. Every resource created through
-//! a context is charged to its owner. The executor gives each node it runs
-//! a context of its own, so node code never names an owner; code outside the
-//! nodes takes one with its fixed owner.
+//! a context is charged to its owner. The executor gives each node run a
+//! context of its own, so node code never names an owner and the device
+//! learns what each node kind takes without the node's help. Code outside
+//! the nodes takes a context with its fixed owner.
 
 use super::{
     attribution::Owner, Binding, Gpu, GpuTrace, Kernel, ReadGuard, WriteGuard, PACKED_SENSOR_LABEL,
@@ -25,11 +26,24 @@ enum Held<'a> {
     Owned(Box<Gpu>),
 }
 
+/// One node run: its owner, declared outputs in order, and sizes.
+struct NodeRun<'a> {
+    run: super::attribution::Run,
+    outputs: &'a [DeclaredOutput],
+    /// What the plan sizes the outputs it requires at.
+    declared_bytes: u64,
+    input_pixels: u64,
+    /// Bytes of this run's own storage it returned as outputs.
+    returned_bytes: std::cell::Cell<u64>,
+    /// Whether it returned storage that was not its own.
+    passed_on: std::cell::Cell<bool>,
+}
+
 pub(crate) struct Context<'a> {
     gpu: Held<'a>,
     owner: Owner,
-    /// The node's kind and declared outputs, in order. `None` outside nodes.
-    node: Option<(&'static str, &'a [DeclaredOutput])>,
+    /// `None` outside nodes.
+    node: Option<NodeRun<'a>>,
 }
 
 impl Gpu {
@@ -42,16 +56,28 @@ impl Gpu {
         }
     }
 
-    /// The context for running one node of `kind` with these outputs.
+    /// The context for one run of a node of `kind` with these outputs,
+    /// whose required ones the plan sizes at `declared_bytes`, reading an
+    /// input of `input_extent`.
     pub(crate) fn node_context<'a>(
         &'a self,
         kind: &'static str,
         outputs: &'a [DeclaredOutput],
+        declared_bytes: u64,
+        input_extent: [u32; 2],
     ) -> Context<'a> {
+        let run = self.attribution.begin_run(kind);
         Context {
             gpu: Held::Borrowed(self),
-            owner: Owner::Node(kind),
-            node: Some((kind, outputs)),
+            owner: run.owner(),
+            node: Some(NodeRun {
+                run,
+                outputs,
+                declared_bytes,
+                input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
+                returned_bytes: Default::default(),
+                passed_on: Default::default(),
+            }),
         }
     }
 
@@ -103,34 +129,44 @@ impl Context<'_> {
         self.gpu().device.limits()
     }
 
-    /// The output in `slot` at its declared size, charged to that output.
-    /// Its contents are undefined: the node writes all of it before any read.
+    /// The output in `slot` at its declared size. It is the run's until
+    /// the node returns it. Its contents are undefined: the node writes all
+    /// of it before any read.
     pub(crate) fn output(&self, slot: usize) -> Result<ReadGuard> {
-        let (node, outputs) = self.node.expect("only nodes declare outputs");
-        let output = outputs[slot];
+        let node = self.node.as_ref().expect("only nodes declare outputs");
+        let output = node.outputs[slot];
         let bytes = output.bytes.ok_or("the output declares no byte length")?;
-        self.allocate_storage(
-            Owner::Output {
-                node,
-                output: output.name,
-            },
-            output.name,
-            bytes,
-            false,
-        )
+        self.allocate_storage(self.owner, output.name, bytes, false)
     }
 
-    /// The node returned `buffer` as its output in `slot`. Storage this node
-    /// created moves to that output; an input it passed on keeps its owner.
+    /// The node returned `buffer` as its output in `slot`. Storage this run
+    /// holds moves to that output; an input it passed on keeps its owner.
     pub(crate) fn returned(&self, slot: usize, buffer: &ReadGuard) {
-        if let Some((node, outputs)) = self.node {
+        if let Some(node) = &self.node {
             if buffer.owner() == self.owner {
+                node.returned_bytes
+                    .set(node.returned_bytes.get() + buffer.capacity());
                 buffer.transfer(Owner::Output {
-                    node,
-                    output: outputs[slot].name,
+                    node: node.run.kind(),
+                    output: node.outputs[slot].name,
                 });
+            } else {
+                node.passed_on.set(true);
             }
         }
+    }
+
+    /// Learn what this node run took, after it has returned its outputs.
+    /// Only a run that finished is learned: one that failed part way would
+    /// teach too little. Nor is one that passed an input on as an output:
+    /// a later run of its kind that writes that output would need more.
+    pub(crate) fn learn(&self) -> Option<super::RunBytes> {
+        let node = self.node.as_ref().filter(|node| !node.passed_on.get())?;
+        Some(node.run.learn(
+            node.declared_bytes,
+            node.input_pixels,
+            node.returned_bytes.get(),
+        ))
     }
 
     pub(crate) fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
@@ -156,19 +192,23 @@ impl Context<'_> {
         // Copies need the copy alignment. `create_buffer_init` would map the
         // buffer, and panics when GPU memory is full.
         let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        let (buffer, charge) = gpu.allocate(self.owner, label, size, |device| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                // The same usage as `storage`, so a later request can recycle it.
-                usage: STORAGE_USAGE,
-                mapped_at_creation: false,
-            })
+        // Staging can run out of memory too, after the buffer counts as held.
+        let (buffer, charge) = gpu.recycler.hold_new(size, || -> Result<_> {
+            let (buffer, charge) = gpu.allocate(self.owner, label, size, |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    // The same usage as `storage`, so a later request can recycle it.
+                    usage: STORAGE_USAGE,
+                    mapped_at_creation: false,
+                })
+            })?;
+            if let Some(mut staged) = gpu.stage(label, &buffer)? {
+                staged.slice(..contents.len()).copy_from_slice(contents);
+                staged.slice(contents.len()..).fill(0);
+            }
+            Ok((buffer, charge))
         })?;
-        if let Some(mut staged) = gpu.stage(label, &buffer)? {
-            staged.slice(..contents.len()).copy_from_slice(contents);
-            staged.slice(contents.len()..).fill(0);
-        }
         Ok(ReadGuard::recyclable(
             buffer,
             size,
@@ -404,12 +444,14 @@ impl Context<'_> {
                 }
                 (buffer, charge)
             }
-            None => gpu.allocate(owner, label, size, |device| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size,
-                    usage: STORAGE_USAGE,
-                    mapped_at_creation: false,
+            None => gpu.recycler.hold_new(size, || {
+                gpu.allocate(owner, label, size, |device| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size,
+                        usage: STORAGE_USAGE,
+                        mapped_at_creation: false,
+                    })
                 })
             })?,
         };
@@ -422,12 +464,20 @@ impl Context<'_> {
         ))
     }
 
+    /// Takes `input` as this node's own storage when the node is its only
+    /// owner, so the node may rewrite it in place. Returns whether it did.
+    pub(crate) fn take_for_rewrite(&self, input: &ReadGuard) -> bool {
+        let exclusive = input.exclusive();
+        if exclusive {
+            input.transfer(self.owner);
+        }
+        exclusive
+    }
+
     /// Storage a node may rewrite: the input itself when the node is its only
     /// owner, otherwise a copy, so retained and still-needed images stay unchanged.
     pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<ReadGuard> {
-        if input.exclusive() {
-            // The node rewrites it, so it becomes this node's like its own storage.
-            input.transfer(self.owner);
+        if self.take_for_rewrite(&input) {
             return Ok(input);
         }
         let mut copy = self.output_storage(label, input.size())?;

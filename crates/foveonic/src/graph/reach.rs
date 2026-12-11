@@ -173,11 +173,8 @@ impl Operation {
             | Self::AdvancedColor { .. } => main(vec![whole(Pointwise); 2]),
             Self::TransferLinearGain { .. } => main(vec![whole(Pointwise); 3]),
             Self::FixedPointColor(_) => sided(vec![whole(Pointwise)], vec![vec![(0, Pointwise)]]),
-            Self::Fppd(p) => main(vec![whole(if p.mono() {
-                halo(crate::nodes::sensor::fppd::MONO_SUPPORT)
-            } else {
-                Pointwise
-            })]),
+            Self::FppdMono(_) => main(vec![whole(halo(crate::nodes::sensor::fppd::MONO_SUPPORT))]),
+            Self::FppdColor(_) => main(vec![whole(Pointwise)]),
             // The black-level table reaches every sample.
             Self::Calibrate(_) => main(vec![whole(Pointwise), whole(Global)]),
             Self::ShieldNoise(_) => main(vec![whole(Pointwise), whole(Global), whole(Global)]),
@@ -454,14 +451,9 @@ impl Operation {
                     },
                 )
             }
-            Self::OrderedBlueRepair(p) => {
-                use crate::nodes::sensor::ordered_blue_repair::Stage;
-                match p.stage() {
-                    Stage::General => main(global(2)),
-                    Stage::Directional => sided(global(1), vec![global_side(0..1)]),
-                    Stage::DarkOffsets => main(global(1)),
-                }
-            }
+            Self::GeneralBlueRepair(_) => main(global(2)),
+            Self::DirectionalBlueRepair(_) => sided(global(1), vec![global_side(0..1)]),
+            Self::DarkOffsetBlueRepair(_) => main(global(1)),
             Self::SparseRepair(_) => sided(global(2), vec![global_side(0..2); 2]),
             Self::PhaseExtraction(_) => sided(global(1), vec![global_side(0..1)]),
             Self::Black(_) => sided(global(1), vec![global_side(0..1)]),

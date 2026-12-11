@@ -1,6 +1,7 @@
 //! Inventories shared processing owners and trims retained memory back to one caller-set target.
 
 use super::{working_set::Trimmed, Engine, PhotoKey, WorkingSet};
+use crate::gpu::{MemoryPool, SpareRelease};
 use crate::recipe::RetainedBytes;
 use std::sync::Arc;
 
@@ -111,9 +112,8 @@ pub struct MemoryResources {
     pub total_bytes: u64,
 }
 
-/// The unified-memory target when the owner sets none: what the memory
-/// cache preference has defaulted to.
-pub const DEFAULT_COMBINED_TARGET_BYTES: u64 = 2 << 30;
+/// The unified-memory target when the owner sets none.
+pub const DEFAULT_COMBINED_TARGET_BYTES: u64 = 4 << 30;
 /// The system-memory target beside a discrete GPU when the owner sets none.
 pub const DEFAULT_CPU_TARGET_BYTES: u64 = 4 << 30;
 
@@ -175,7 +175,7 @@ impl MemoryTarget {
         let ceiling = capabilities.cpu_memory_bytes;
         let automatic_cpu = ceiling.unwrap_or(DEFAULT_CPU_TARGET_BYTES);
         match gpu {
-            Some(gpu) if !gpu.unified => Self::Split {
+            Some(gpu) if gpu.pool == MemoryPool::Separate => Self::Split {
                 cpu_bytes: preference
                     .unwrap_or(automatic_cpu)
                     .min(ceiling.unwrap_or(u64::MAX)),
@@ -276,7 +276,7 @@ impl MemoryTarget {
 /// beside a discrete GPU by a preference below it.
 pub fn gpu_limit(preference: Option<u64>, gpu: crate::gpu::GpuMemoryNow) -> u64 {
     match preference {
-        Some(bytes) if !gpu.unified => bytes.min(gpu.limit_bytes),
+        Some(bytes) if gpu.pool == MemoryPool::Separate => bytes.min(gpu.limit_bytes),
         _ => gpu.limit_bytes,
     }
 }
@@ -376,29 +376,40 @@ impl Engine {
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
         let target = target.into();
-        self.release_memory(working, target, target, reservation)
+        let resources = self.memory_resources(working, reservation);
+        self.release_memory(
+            working,
+            target,
+            target,
+            reservation,
+            resources,
+            SpareRelease::Target,
+        )
     }
 
     /// Trim as `trim_memory` does, down to `limit`, which admission sets
     /// below the target to make room for running photos together. An
     /// eviction-protected photo's finishing input goes only to meet the
     /// target: its next finishing edit restarts there, which is worth more
-    /// than running wider.
-    pub fn release_memory(
+    /// than running wider. `resources` is the caller's walk of `working` and
+    /// `reservation` now. `reason` names why for the spare this frees.
+    pub(crate) fn release_memory(
         &self,
         working: &mut WorkingSet,
         limit: MemoryTarget,
         target: MemoryTarget,
         reservation: &MemoryReservation,
+        mut resources: MemoryResources,
+        reason: SpareRelease,
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
-        let mut resources = self.memory_resources(working, reservation);
         // Spare and cached uploads are resident too. They only make later work
         // cheaper, so whatever of them does not fit the target beside what is
         // retained goes before anything retained. Admission does not count
         // them, because the next render allocates out of them, so releasing
         // for admission, below the target, leaves them.
-        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
+        self.gpu
+            .trim_kept_for_reuse(target.gpu_room(&resources), reason);
         self.trim_while(
             working,
             reservation,
@@ -444,13 +455,7 @@ impl Engine {
                             "cache.processing.evicted",
                             |fields| {
                                 fields.u64("session", key.photo);
-                                fields.str(
-                                    "kind",
-                                    match key.resolution {
-                                        super::Resolution::Native => "native",
-                                        super::Resolution::Reduced => "reduced",
-                                    },
-                                );
+                                fields.str("kind", key.resolution.name());
                                 fields.str("reason", "memory_target");
                             },
                         );
@@ -477,7 +482,8 @@ impl Engine {
             |_, working| working.trim_optional_protected(true),
         );
         // Storage released above returns as spare.
-        self.gpu.trim_kept_for_reuse(target.gpu_room(&resources));
+        self.gpu
+            .trim_kept_for_reuse(target.gpu_room(&resources), reason);
         let over_target_bytes = target.over(&resources, Side::Any);
         use crate::diagnostics::{counter, Category::Memory};
         counter(
@@ -588,8 +594,8 @@ pub(super) fn bounded_trim<S, W>(
 
 #[cfg(test)]
 thread_local! {
-    /// Memory walks on this thread, for tests that bound trimming's cost.
-    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Memory walks on this thread, for tests that bound their cost.
+    pub(super) static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// When set, trimming also walks after every step to record it, without
     /// changing what it decides, so tests can check bounds and the stop point.
     static PER_STEP: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };

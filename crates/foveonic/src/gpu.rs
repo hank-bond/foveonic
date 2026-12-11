@@ -107,17 +107,19 @@ mod scheduling;
 pub(crate) use scheduling::Tick;
 mod storage;
 pub use attribution::{MemoryReport, MemoryWindow, Owner, OwnerBytes};
+pub(crate) use attribution::{NodeMemory, RunBytes};
 pub(crate) use context::{Context, DeclaredOutput};
-pub use device_memory::DeviceMemory;
+pub use device_memory::{DeviceMemory, MemoryPool};
 
 pub use kernels::Kernel;
-pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
+pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
 
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// CPU and GPU memory count as one total, as on Apple silicon natively.
-    pub unified: bool,
+    /// Whether CPU and GPU memory count as one total, from the device's
+    /// memory description.
+    pub pool: MemoryPool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
     /// The part of `used_bytes` the engine released that its submitted
@@ -431,6 +433,10 @@ pub struct Gpu {
     /// Tests report this device memory instead of reading the device.
     #[cfg(test)]
     reported_memory: std::sync::Arc<crate::platform::sync::Mutex<Option<DeviceMemory>>>,
+    /// Tests make an allocation fail, as a full device would, when what the
+    /// engine holds and has in flight would exceed this many bytes.
+    #[cfg(test)]
+    capacity: std::sync::Arc<crate::platform::sync::Mutex<Option<u64>>>,
     /// Tests make the device's next submission, from any executor, also run
     /// a kernel of this many iterations per invocation, long enough for the
     /// driver to abort the command buffer.
@@ -467,20 +473,42 @@ impl std::ops::DerefMut for Staged {
 }
 
 /// GPU memory was full when creating a resource. The scheduler frees cache
-/// and retries the render once before failing it.
+/// and spare storage and retries the render once before failing it. A
+/// failure the user may report names what asked, for how much, and how full
+/// the device was.
 #[derive(Debug)]
 pub struct OutOfGpuMemory {
+    owner: Owner,
     label: String,
     bytes: u64,
+    /// What the device reported this process using, or where it reports no
+    /// usage, what the engine held and had in flight.
+    used_bytes: u64,
+    /// The driver's budget for this process. Drivers have refused
+    /// allocations a few hundred MiB under it.
+    budget_bytes: Option<u64>,
+    /// The device's size, reported where there is no budget.
+    size_bytes: Option<u64>,
 }
 impl std::fmt::Display for OutOfGpuMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+        write!(f, "not enough GPU memory for {}", self.label)?;
+        // Outputs are allocated under their node's run, and the label names the output.
+        let owner = self.owner.node().unwrap_or(self.owner.category());
+        write!(f, " ({owner})")?;
         write!(
             f,
-            "not enough GPU memory for {} ({} MiB)",
-            self.label,
-            self.bytes.div_ceil(1 << 20)
-        )
+            ": {} MiB requested with {} MiB in use",
+            mib(self.bytes),
+            mib(self.used_bytes)
+        )?;
+        match (self.budget_bytes, self.size_bytes) {
+            (Some(budget), _) => write!(f, " of the device's {} MiB budget", mib(budget))?,
+            (None, Some(size)) => write!(f, " of the device's {} MiB", mib(size))?,
+            (None, None) => {}
+        }
+        Ok(())
     }
 }
 impl std::error::Error for OutOfGpuMemory {}
@@ -504,9 +532,14 @@ impl Gpu {
         create: impl FnOnce(&wgpu::Device) -> T,
     ) -> Result<(T, attribution::Charge)> {
         let out_of_memory = || -> Result<(T, attribution::Charge)> {
+            let device = self.device_memory();
             Err(Box::new(OutOfGpuMemory {
+                owner,
                 label: label.into(),
                 bytes,
+                used_bytes: device.usage_bytes.unwrap_or_else(|| self.counted_bytes()),
+                budget_bytes: device.budget_bytes,
+                size_bytes: device.size_bytes,
             }))
         };
         // fetch_update remains available on the workspace minimum Rust version.
@@ -522,6 +555,13 @@ impl Gpu {
             .is_ok()
         {
             return out_of_memory();
+        }
+        #[cfg(test)]
+        {
+            let capacity = *self.capacity.lock().expect("device capacity");
+            if capacity.is_some_and(|capacity| self.counted_bytes() + bytes > capacity) {
+                return out_of_memory();
+            }
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let resource = create(&self.device);
@@ -546,6 +586,12 @@ impl Gpu {
             texture,
             _charge: charge,
         })
+    }
+
+    /// The most GPU memory a node kind took for its size, once one of its
+    /// runs on this device has finished.
+    pub(crate) fn learned(&self, kind: &str) -> Option<attribution::NodeMemory> {
+        self.attribution.learned(kind)
     }
 
     /// Open a window over which the device's GPU memory is reported by owner.
@@ -582,7 +628,7 @@ impl Gpu {
         let (held, in_flight_bytes) = self.attribution.now();
         let used_bytes = device.usage_bytes.unwrap_or(held + in_flight_bytes);
         Some(GpuMemoryNow {
-            unified: device.unified,
+            pool: device.pool,
             limit_bytes,
             used_bytes: used_bytes.saturating_sub(self.kept_for_reuse_bytes()),
             in_flight_bytes,
@@ -595,6 +641,19 @@ impl Gpu {
             return memory;
         }
         device_memory::read(&self.device)
+    }
+
+    /// Make allocations fail once what the engine holds and has in flight
+    /// would exceed `capacity`, on every executor of the device.
+    #[cfg(test)]
+    pub(crate) fn limit_capacity(&self, capacity: Option<u64>) {
+        *self.capacity.lock().expect("device capacity") = capacity;
+    }
+
+    /// What the engine holds and has in flight on the device now.
+    pub(crate) fn counted_bytes(&self) -> u64 {
+        let (held, in_flight) = self.attribution.now();
+        held + in_flight
     }
 
     /// Report `memory` instead of reading the device, on every executor of it.
@@ -672,14 +731,14 @@ impl Gpu {
     /// Free spare and cached uploads, oldest first, until at most `keep`
     /// bytes of them remain. Spare goes before uploads, which are small and
     /// cost a rebuild to replace.
-    pub(crate) fn trim_kept_for_reuse(&self, keep: u64) {
+    pub(crate) fn trim_kept_for_reuse(&self, keep: u64, reason: SpareRelease) {
         self.recycler
-            .trim_to(keep.saturating_sub(self.uploads.bytes()));
+            .trim_to(keep.saturating_sub(self.uploads.bytes()), reason);
         if self.kept_for_reuse_bytes() > keep {
             self.uploads.trim_to(keep);
             // A dropped upload's storage can return as spare.
             self.recycler
-                .trim_to(keep.saturating_sub(self.uploads.bytes()));
+                .trim_to(keep.saturating_sub(self.uploads.bytes()), reason);
         }
     }
 
@@ -802,6 +861,8 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             reported_memory: self.reported_memory.clone(),
+            #[cfg(test)]
+            capacity: self.capacity.clone(),
             #[cfg(test)]
             stalling_submission: self.stalling_submission.clone(),
         }

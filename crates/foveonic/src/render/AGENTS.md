@@ -16,7 +16,7 @@ The [public renderer](../render.rs) owns the engine and display/export entry poi
 
 ### Source files
 
-- **[allocation.rs](./allocation.rs)** Estimates GPU allocations for resolved operations, audited where a contract exists and generic otherwise.
+- **[allocation.rs](./allocation.rs)** Estimates GPU allocations for resolved operations from what each node kind took on this device, seeded before its first run by audited contracts and a generic factor.
 - **[artifacts.rs](./artifacts.rs)** Collects requested graph outputs as owned images or diagnostic tables.
 - **[banding_controls.rs](./banding_controls.rs)** Stores independent native-pixel widths and strengths for Merrill directional band cleanup.
 - **[driver.rs](./driver.rs)** Drives every render through one resumable recipe execution that steps its graph traversal with a tick wait after each step.

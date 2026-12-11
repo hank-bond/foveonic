@@ -364,7 +364,8 @@ impl Engine {
     }
     /// Free all of that storage. For when no photo is open, so nothing would reuse it.
     pub fn release_reuse_storage(&self) {
-        self.gpu.trim_kept_for_reuse(0);
+        self.gpu
+            .trim_kept_for_reuse(0, crate::gpu::SpareRelease::Unused);
     }
     /// Report the GPU memory the engine holds, by owner, from now until the
     /// window is dropped. It covers every executor on the device.

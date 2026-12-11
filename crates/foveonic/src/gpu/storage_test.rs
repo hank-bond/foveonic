@@ -1,13 +1,20 @@
 //! Checks shared readers, exclusive writes, recycling rules and submission-ordered content lifetime.
 
 use super::*;
-use crate::gpu::{Gpu, Kernel};
+use crate::gpu::{Gpu, Kernel, MemoryPool};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MIB: u64 = 1 << 20;
 
 fn reused(gpu: &Gpu) -> u64 {
     gpu.activity().reused_bytes
+}
+
+/// A device whose spare follows the idle rule of `pool`, whatever the host has.
+fn gpu_with_spare_for(pool: MemoryPool) -> Gpu {
+    let mut gpu = Gpu::new().unwrap();
+    gpu.recycler = Arc::new(Recycler::new(pool));
+    gpu
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn spare_survives_across_scopes_and_skips_small_storage() {
     assert_eq!(
         gpu.recycler.spare_bytes(),
         MIB,
-        "warm spare stays bounded by MAX_IDLE_SPARE_BYTES when idle"
+        "warm spare stays bounded when idle"
     );
     gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
@@ -150,8 +157,12 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         4 * MIB,
         6 * MIB,
     ];
-    for seed in [1_u64, 7, 42] {
-        let gpu = Gpu::new().unwrap();
+    for (seed, pool) in [1_u64, 7, 42]
+        .into_iter()
+        .flat_map(|seed| [(seed, MemoryPool::Shared), (seed, MemoryPool::Separate)])
+    {
+        let gpu = gpu_with_spare_for(pool);
+        let idle_limit = idle_limit(pool);
         let mut state = seed;
         let mut random = |bound: usize| {
             // A fixed linear congruential sequence keeps failures reproducible.
@@ -165,11 +176,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         // The model: spare capacities oldest first, live recyclable bytes and their peak.
         let (mut spare, mut live, mut high) = (Vec::<u64>::new(), 0_u64, 0_u64);
         let trim = |spare: &mut Vec<u64>, live: u64, high: u64, active: bool| {
-            let limit = if active {
-                MAX_SPARE_BYTES
-            } else {
-                MAX_IDLE_SPARE_BYTES
-            };
+            let limit = if active { u64::MAX } else { idle_limit };
             spare.retain(|&capacity| capacity <= limit);
             while !spare.is_empty()
                 && (spare.iter().sum::<u64>() > limit
@@ -216,10 +223,10 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                     drop(buffer);
                     if capacity >= MIB {
                         live -= capacity;
-                        let limit = if !jobs.is_empty() {
-                            MAX_SPARE_BYTES
+                        let limit = if jobs.is_empty() {
+                            idle_limit
                         } else {
-                            MAX_IDLE_SPARE_BYTES
+                            u64::MAX
                         };
                         if capacity <= limit {
                             spare.push(capacity);
@@ -251,10 +258,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                 "seed {seed} step {step}: spare"
             );
             if jobs.is_empty() {
-                assert!(
-                    actual <= MAX_IDLE_SPARE_BYTES,
-                    "idle spare exceeded MAX_IDLE_SPARE_BYTES"
-                );
+                assert!(actual <= idle_limit, "idle spare exceeded the idle limit");
             } else {
                 assert!(live + actual <= high.max(live), "spare lifted held storage");
             }
@@ -372,8 +376,9 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let chunk = 64 * MIB;
+    take_freed();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("a", chunk).unwrap();
@@ -385,17 +390,45 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
     }
     assert_eq!(
         gpu.recycler.spare_bytes(),
-        MAX_IDLE_SPARE_BYTES,
-        "dropping the last scope trims spare down to MAX_IDLE_SPARE_BYTES"
+        MAX_IDLE_UNIFIED_SPARE_BYTES,
+        "dropping the last scope trims spare down to the unified idle limit"
     );
+    assert_eq!(take_freed(), [(SpareRelease::Limit, chunk)]);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn spare_outgrows_the_old_cap_and_idles_by_device_kind() {
+    // More than the 512 MiB that once capped active spare.
+    let chunk = 128 * MIB;
+    let chunks = 5;
+    for (pool, idle) in [
+        (
+            MemoryPool::Shared,
+            MAX_IDLE_UNIFIED_SPARE_BYTES / chunk * chunk,
+        ),
+        (MemoryPool::Separate, chunks * chunk),
+    ] {
+        let gpu = gpu_with_spare_for(pool);
+        {
+            let _scope = gpu.reuse_scope();
+            let held: Vec<_> = (0..chunks)
+                .map(|_| gpu.test_context().output_storage("held", chunk).unwrap())
+                .collect();
+            drop(held);
+            assert_eq!(gpu.recycler.spare_bytes(), chunks * chunk, "{pool:?}");
+        }
+        assert_eq!(gpu.recycler.spare_bytes(), idle, "{pool:?}, idle");
+    }
 }
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let small = 48 * MIB;
     let oversized = 224 * MIB;
+    take_freed();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("small a", small).unwrap();
@@ -421,6 +454,14 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
             .unwrap(),
     );
     assert_eq!(gpu.recycler.spare_bytes(), 2 * small);
+    assert_eq!(
+        take_freed(),
+        [
+            (SpareRelease::Oversized, oversized),
+            (SpareRelease::Oversized, oversized)
+        ],
+        "freed as the last scope dropped, then as it was released"
+    );
 }
 
 #[test]
@@ -620,11 +661,13 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     }
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload + MIB);
 
-    gpu.trim_kept_for_reuse(2 * upload);
+    take_freed();
+    gpu.trim_kept_for_reuse(2 * upload, SpareRelease::Target);
     assert_eq!(gpu.recycler.spare_bytes(), 0, "spare goes first");
+    assert_eq!(take_freed(), [(SpareRelease::Target, MIB)]);
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload);
 
-    gpu.trim_kept_for_reuse(upload);
+    gpu.trim_kept_for_reuse(upload, SpareRelease::Target);
     assert_eq!(gpu.kept_for_reuse_bytes(), upload);
     assert_eq!(
         gpu.test_context()
@@ -644,4 +687,42 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
         old_identity,
         "the older upload was freed"
     );
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn a_request_no_spare_fits_releases_spare_before_asking_the_device() {
+    let gpu = Gpu::new().unwrap();
+    let _scope = gpu.reuse_scope();
+    drop(
+        gpu.test_context()
+            .output_storage("spare", 64 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(gpu.recycler.spare_bytes(), 64 * MIB);
+    gpu.wait_for_submitted_work().unwrap();
+    // A full device: the request fits only once the spare is gone.
+    gpu.limit_capacity(Some(gpu.counted_bytes() - 64 * MIB + 96 * MIB));
+    let larger = gpu.test_context().output_storage("larger", 96 * MIB);
+    gpu.limit_capacity(None);
+    assert!(
+        larger.is_ok(),
+        "the device was asked while spare was still held"
+    );
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn an_upload_whose_staging_fails_is_not_left_counted_as_held() {
+    let gpu = Gpu::new().unwrap();
+    let _scope = gpu.reuse_scope();
+    let values = vec![1_u32; (2 * MIB / 4) as usize];
+    let live = gpu.recycler.state().live;
+    // Room for the buffer but not its staging copy.
+    gpu.limit_capacity(Some(gpu.counted_bytes() + 3 * MIB));
+    let failed = gpu.test_context().upload("staging fails", &values);
+    gpu.limit_capacity(None);
+    assert!(failed.is_err());
+    assert_eq!(gpu.recycler.state().live, live);
 }

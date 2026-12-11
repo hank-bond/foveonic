@@ -259,7 +259,7 @@ def compare(args, registry):
             chosen = ' (selected)' if workflow in workflows else ''
             print(f"{workflow['id']}{chosen}: {workflow['scenario']}, {workflow['count']} photos. {workflow['evidence']}")
         return 0
-    job = compare_job(base, options, args.memory)
+    job = compare_job(base, options)
     host = comparison_host(registry, job, args.host)
     print(f"comparing {revision[:8]} with {base[:8]} on {host.name}: {', '.join(w['id'] for w in workflows)}")
     result, directory = execute(args, registry, repository, revision, snapshot,
@@ -339,7 +339,7 @@ def main_parser():
                            help="a latency workflow of the revision's acceptance catalog; repeat for more "
                                 '(default: its build_comparison default; --list shows them)')
     comparing.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
-    comparing.add_argument('--memory', action='store_true', help='also compare peak memory, in trials of its own (macOS)')
+    comparing.add_argument('--memory', action='store_true', help='also compare exact peak memory, in trials of its own')
     comparing.add_argument('--trials', type=int, help="trials per build (default: perf_compare.py's)")
     comparing.add_argument('--fresh-base', action='store_true', help="measure the base again even when the host has its results")
     comparing.add_argument('--list', action='store_true', help="print the revision's workflows and exit")
