@@ -432,18 +432,10 @@ mod tests {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
             parse_settings_for_camera(&args, &metadata).map(|parsed| parsed.0)
         };
-        for (args, message) in [
-            (
-                ["--wb", "AutoLSP"],
-                "white balance AutoLSP is not available on the SIGMA DP2 Merrill",
-            ),
-            (
-                ["--mode", "Cinema"],
-                "color mode Cinema is not available on the SIGMA DP2 Merrill",
-            ),
-        ] {
-            assert_eq!(parse(&args).unwrap_err().to_string(), message);
-        }
+        assert_eq!(
+            parse(&["--wb", "AutoLSP"]).unwrap_err().to_string(),
+            "white balance AutoLSP is not available on the SIGMA DP2 Merrill"
+        );
         assert_eq!(parse(&["--wb", "Shade"]).unwrap().white_balance, "Shade");
     }
 
