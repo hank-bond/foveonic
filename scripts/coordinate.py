@@ -339,7 +339,7 @@ def main_parser():
                            help="a latency workflow of the revision's acceptance catalog; repeat for more "
                                 '(default: its build_comparison default; --list shows them)')
     comparing.add_argument('--full', action='store_true', help='every latency workflow, as before a release')
-    comparing.add_argument('--memory', action='store_true', help='also compare peak memory, in trials of its own (macOS)')
+    comparing.add_argument('--memory', action='store_true', help='also compare exact peak memory, in trials of its own')
     comparing.add_argument('--trials', type=int, help="trials per build (default: perf_compare.py's)")
     comparing.add_argument('--fresh-base', action='store_true', help="measure the base again even when the host has its results")
     comparing.add_argument('--list', action='store_true', help="print the revision's workflows and exit")
