@@ -74,6 +74,28 @@ pub(super) fn read(device: &wgpu::Device) -> DeviceMemory {
     )
 }
 
+/// How `device` counts CPU and GPU memory: the same answer for the device's
+/// lifetime, since it follows from the adapter and the build alone.
+pub(super) fn pool(device: &wgpu::Device) -> MemoryPool {
+    pool_of(
+        device.adapter_info().device_type,
+        &crate::platform::CAPABILITIES,
+    )
+}
+
+/// A build with its own CPU ceiling, such as a browser's module heap, counts
+/// GPU memory apart from it whatever the hardware shares.
+fn pool_of(
+    device_type: wgpu::DeviceType,
+    capabilities: &crate::platform::Capabilities,
+) -> MemoryPool {
+    if device_type != wgpu::DeviceType::DiscreteGpu && capabilities.cpu_memory_bytes.is_none() {
+        MemoryPool::Shared
+    } else {
+        MemoryPool::Separate
+    }
+}
+
 /// Add what the build knows to what the backend reports.
 fn with_build(
     memory: DeviceMemory,
@@ -81,15 +103,7 @@ fn with_build(
     capabilities: &crate::platform::Capabilities,
 ) -> DeviceMemory {
     DeviceMemory {
-        // A build with its own CPU ceiling, such as a browser's module heap,
-        // counts GPU memory apart from it whatever the hardware shares.
-        pool: if device_type != wgpu::DeviceType::DiscreteGpu
-            && capabilities.cpu_memory_bytes.is_none()
-        {
-            MemoryPool::Shared
-        } else {
-            MemoryPool::Separate
-        },
+        pool: pool_of(device_type, capabilities),
         fixed_limit_bytes: capabilities.gpu_memory_bytes,
         ..memory
     }

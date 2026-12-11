@@ -725,7 +725,7 @@ impl Gpu {
             device.clone(),
         ));
         let recycler = std::sync::Arc::new(super::storage::Recycler::new(
-            super::device_memory::read(&device).pool,
+            super::device_memory::pool(&device),
         ));
         Self {
             device,
