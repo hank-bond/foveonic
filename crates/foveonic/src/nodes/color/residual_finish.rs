@@ -136,11 +136,13 @@ pub(crate) fn detail(
 ) -> Result<ReadGuard> {
     params.check_inputs(input, residual)?;
     let [w, h] = params.extent();
-    let mask_matches = if params.half_size_mask() {
-        w % 2 == 0 && h % 2 == 0 && mask.size() * 4 == residual.size()
+    let mask_extent = if params.half_size_mask() {
+        [w / 2, h / 2]
     } else {
-        mask.size() == residual.size()
+        [w, h]
     };
+    let mask_matches = (!params.half_size_mask() || (w % 2 == 0 && h % 2 == 0))
+        && mask.size() == crate::nodes::sensor::byte_mask::bytes(mask_extent);
     if !mask_matches {
         return Err("residual detail mask geometry mismatch".into());
     }

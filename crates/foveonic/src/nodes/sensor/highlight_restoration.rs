@@ -119,6 +119,30 @@ impl Prepared {
     pub(crate) fn has_recovery_mask(&self) -> bool {
         self.params.shape[3] != DIRECTIONAL_ONLY
     }
+    fn extends_channels(&self) -> bool {
+        self.params.shape[3] == CHANNEL_EXTENSION
+    }
+    /// What `apply` allocates: restored RGB and its byte masks, and beside
+    /// them the work planes, uploads and color cells. The generic estimate
+    /// from the small masks would fall below the work planes.
+    pub(crate) fn allocation(&self) -> Option<crate::render::allocation::GpuAllocation> {
+        use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
+        let extent = self.extent();
+        let masks = 1 + u64::from(self.has_recovery_mask());
+        let outputs = image_bytes(extent, 3)?
+            .checked_add(masks.checked_mul(super::byte_mask::bytes(extent))?)?;
+        let mut temporary = image_bytes(extent, 1)?
+            .checked_mul(WORK_FLOATS_PER_PIXEL)?
+            .checked_add(uploaded_bytes::<Params>(1)?)?
+            .checked_add(uploaded_bytes::<[f32; 2]>(self.matrix.len())?)?;
+        if self.has_recovery_mask() {
+            temporary = temporary.checked_add(super::dynamic_range::temporary_bytes(
+                extent,
+                self.extends_channels(),
+            ))?;
+        }
+        GpuAllocation::new(outputs, temporary)
+    }
     /// Numerical RGB and original recovery evidence share one padded grid.
     /// Native detection coverage prevents pooled boundaries from widening.
     pub(crate) fn on_grid(mut self, grid: crate::render::WorkingGrid) -> Result<Self> {
@@ -311,10 +335,14 @@ pub(crate) fn apply(
     // Three RGB work planes and four scalar classifications share one allocation.
     let mut work = gpu.storage(
         "Directional highlight work",
-        cells * WORK_FLOATS_PER_PIXEL * 4,
+        cells * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
     )?;
     let mut rgb = gpu.storage("Restored RGB", cells * 12)?;
-    let mut mask = gpu.storage("Highlight green mask", cells * 4)?;
+    // Byte masks start zeroed (`byte_mask.wgsl`).
+    let mut mask = gpu.storage(
+        "Highlight green mask",
+        super::byte_mask::bytes(prepared.extent()),
+    )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
     let recovery_mask = if prepared.has_recovery_mask() {
         Some(super::dynamic_range::prepare(
@@ -327,7 +355,7 @@ pub(crate) fn apply(
             &mut work,
             &mut mask,
             prepared.extent(),
-            prepared.params.shape[3] == CHANNEL_EXTENSION,
+            prepared.extends_channels(),
             profile,
         )?)
     } else {

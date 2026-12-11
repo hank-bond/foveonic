@@ -89,3 +89,66 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
     let recycled = limit_chroma(&gpu, &input, extent, &mut Profile::default()).unwrap();
     assert_eq!(gpu.readback(&recycled).unwrap(), fresh_bytes);
 }
+
+#[test]
+#[ignore = "requires a GPU"]
+fn neutralization_floors_exactly_the_pixels_its_packed_mask_recovers() {
+    use crate::nodes::sensor::byte_mask;
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    // A width that is not a whole number of words.
+    let extent = [13, 6];
+    let cells = (extent[0] * extent[1]) as usize;
+    let prepared = Prepared::new(
+        Controls {
+            extent,
+            white_balance: [1.; 3],
+            normalization: 1.,
+            neutral_low: 0.5,
+            neutral_high: 0.8,
+            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            input_divisor: 1.,
+            output_gain: 1.,
+            brightness_factor: 1.,
+            brightness_offset: 1.,
+            brightness_gain: 1.,
+            second_exponent: 1.,
+            residual_scale: 1.,
+            hue_strength: [0.; 7],
+        },
+        vec![0.; 901],
+        vec![0.; 3072],
+        vec![1.; 4096],
+    )
+    .unwrap()
+    // At zero strength a recovered pixel's score rises to full neutralization.
+    .with_masked_highlights([14000.; 3], 0.)
+    .unwrap();
+    let samples = [1000_f32, 2000., 3000.].repeat(cells);
+    let input = gpu.upload("Raw color source", &samples).unwrap();
+    let neutralized = |flags: &[u32]| {
+        let mask = gpu
+            .upload("Recovery flags", &byte_mask::pack(flags, extent))
+            .unwrap();
+        let output = apply(
+            &gpu,
+            &input,
+            Some(&mask),
+            &prepared,
+            &mut Profile::default(),
+        )
+        .unwrap();
+        bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output.neutralized).unwrap()).to_vec()
+    };
+    let plain = neutralized(&vec![0; cells]);
+    let flags: Vec<u32> = (0..cells as u32)
+        .map(|i| u32::from(i % 5 == 2) << (i % 3))
+        .collect();
+    let recovered = neutralized(&flags);
+    for i in 0..cells {
+        if flags[i] == 0 {
+            assert_eq!(recovered[i], plain[i], "pixel {i}");
+        } else {
+            assert_ne!(recovered[i], plain[i], "pixel {i}");
+        }
+    }
+}

@@ -47,7 +47,7 @@ fn doubling_weights(coordinate: u32)->vec4<i32> {
 // Clamping before the integer division preserves the reference's truncation.
 fn mask_value(x: u32, y: u32)->u32 {
     if params.shape.w == 0u {
-        return mask[y*params.shape.x+x];
+        return byte_value(mask[byte_word(x, y, params.shape.x)], x);
     }
     let size = params.shape.xy/2u;
     let wx = doubling_weights(x);
@@ -59,7 +59,7 @@ fn mask_value(x: u32, y: u32)->u32 {
         let sy = u32(clamp(top+i32(dy), 0, i32(size.y)-1));
         for (var dx = 0u;dx<4u;dx++) {
             let sx = u32(clamp(left+i32(dx), 0, i32(size.x)-1));
-            sum += i32(mask[sy*size.x+sx])*wx[dx]*wy[dy];
+            sum += i32(byte_value(mask[byte_word(sx, sy, size.x)], sx))*wx[dx]*wy[dy];
         }
     }
     return u32(clamp(sum, 0, 255*16384)/16384);

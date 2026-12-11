@@ -6,6 +6,7 @@ pub(crate) mod areas;
 pub(crate) mod banding;
 pub(crate) mod blue_despeckle;
 pub(crate) mod blue_refresh;
+pub(crate) mod byte_mask;
 pub(crate) mod calibrated_defects;
 pub(crate) mod calibration;
 pub(crate) mod camera_repair;

@@ -1,5 +1,25 @@
 //! Checks pooled signal extents, exact block means and immutable clipping coverage.
 use super::*;
+use crate::nodes::sensor::byte_mask;
+
+/// Masks and flags travel as byte masks, means as float words.
+fn upload(gpu: &Context, values: &[u32], signal: Signal, extent: [u32; 2]) -> ReadGuard {
+    if signal.is_byte_mask() {
+        gpu.upload("Pool source", &byte_mask::pack(values, extent))
+    } else {
+        gpu.upload("Pool source", values)
+    }
+    .unwrap()
+}
+
+fn read(gpu: &Context, buffer: &ReadGuard, signal: Signal, extent: [u32; 2]) -> Vec<u32> {
+    let bytes = gpu.readback(buffer).unwrap();
+    if signal.is_byte_mask() {
+        byte_mask::unpack(&bytes, extent)
+    } else {
+        bytemuck::cast_slice(&bytes).to_vec()
+    }
+}
 
 #[test]
 fn pooling_covers_partial_cells_at_every_power_of_two() {
@@ -78,11 +98,10 @@ fn pooling_preserves_means_coverage_and_source() {
                     }
                 })
                 .collect();
-            let input = gpu.upload("Pool source", &values).unwrap();
+            let input = upload(&gpu, &values, signal, [16, 16]);
             let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-            let bytes = gpu.readback(&output).unwrap();
-            let actual: &[u32] = bytemuck::cast_slice(&bytes);
             let [w, h] = p.output_extent();
+            let actual = read(&gpu, &output, signal, [w, h]);
             for y in 0..h {
                 for x in 0..w {
                     for c in 0..components {
@@ -108,10 +127,7 @@ fn pooling_preserves_means_coverage_and_source() {
                     }
                 }
             }
-            assert_eq!(
-                gpu.readback(&input).unwrap(),
-                bytemuck::cast_slice::<u32, u8>(&values)
-            );
+            assert_eq!(read(&gpu, &input, signal, [16, 16]), values);
         }
     }
 }
@@ -144,11 +160,10 @@ fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
                         }
                     })
                     .collect();
-                let input = gpu.upload("Partial-cell source", &values).unwrap();
+                let input = upload(&gpu, &values, signal, extent);
                 let plain = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
-                let bytes = gpu.readback(&plain).unwrap();
-                let expected: &[u32] = bytemuck::cast_slice(&bytes);
                 let logical = p.logical_extent();
+                let expected = read(&gpu, &plain, signal, logical);
                 for y in 0..logical[1] {
                     for x in 0..logical[0] {
                         for c in 0..components {
@@ -201,8 +216,7 @@ fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
                     let output = logical.map(|v| (v + halo * 2).div_ceil(8) * 8);
                     let padded = p.with_extent(output).unwrap().with_origin([halo; 2]);
                     let result = apply(&gpu, &input, &padded, &mut Profile::default()).unwrap();
-                    let bytes = gpu.readback(&result).unwrap();
-                    let actual: &[u32] = bytemuck::cast_slice(&bytes);
+                    let actual = read(&gpu, &result, signal, output);
                     for y in 0..output[1] {
                         for x in 0..output[0] {
                             for c in 0..components {

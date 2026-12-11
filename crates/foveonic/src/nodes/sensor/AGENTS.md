@@ -18,6 +18,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[blue_mismatch.rs](./blue_mismatch.rs)** Repairs odd-phase blue runs, counting each column's run from zero.
 - **[blue_pattern.rs](./blue_pattern.rs)** Removes directional blue phase patterns through explicit coarse masks and ordered pair corrections.
 - **[blue_refresh.rs](./blue_refresh.rs)** Refreshes RGB blue from four spatial blue phases while preserving red and green.
+- **[byte_mask.rs](./byte_mask.rs)** Sizes byte masks: one value from 0 to 255 per pixel, four pixels to a 32-bit word, each row starting on a new word.
 - **[calibrated_defects.rs](./calibrated_defects.rs)** Repairs serial-matched persistent sensor locations before noise filtering and restores clipped defects afterward.
 - **[calibration.rs](./calibration.rs)** Resolves metadata-derived calibration, white balance, camera color, and image geometry.
 - **[camera_repair.rs](./camera_repair.rs)** Prepares ordered camera pixel repairs and dependency-safe batches of cluster searches.

@@ -13,6 +13,26 @@ pub(super) const CELL_SIDE: u32 = 16;
 const GRID_COMPONENTS: u64 = 4;
 const COEFFICIENT_WORDS: u64 = 8;
 
+/// Color cells: one per 16 × 16 block when channels are extended, else one unused.
+fn cells([width, height]: [u32; 2], extend: bool) -> u64 {
+    if extend {
+        u64::from(width.div_ceil(CELL_SIDE)) * u64::from(height.div_ceil(CELL_SIDE))
+    } else {
+        1
+    }
+}
+
+fn grid_bytes(extent: [u32; 2], extend: bool) -> u64 {
+    cells(extent, extend) * GRID_COMPONENTS * size_of::<f32>() as u64
+}
+
+const COEFFICIENT_BYTES: u64 = COEFFICIENT_WORDS * size_of::<f32>() as u64;
+
+/// The color cells and regression coefficients `prepare` allocates.
+pub(super) fn temporary_bytes(extent: [u32; 2], extend: bool) -> u64 {
+    grid_bytes(extent, extend) + COEFFICIENT_BYTES
+}
+
 /// Populate the shared directional-restoration work planes without reading image data on the host.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
@@ -29,22 +49,11 @@ pub(super) fn prepare(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [width, height] = extent;
-    let cells = if extend {
-        u64::from(width.div_ceil(CELL_SIDE)) * u64::from(height.div_ceil(CELL_SIDE))
-    } else {
-        1
-    };
-    let mut grid = gpu.storage(
-        "Highlight color cells",
-        cells * GRID_COMPONENTS * size_of::<f32>() as u64,
-    )?;
-    let mut coefficients = gpu.storage(
-        "Highlight color regressions",
-        COEFFICIENT_WORDS * size_of::<f32>() as u64,
-    )?;
+    let mut grid = gpu.storage("Highlight color cells", grid_bytes(extent, extend))?;
+    let mut coefficients = gpu.storage("Highlight color regressions", COEFFICIENT_BYTES)?;
     let mut recovery = gpu.storage(
         "Highlight recovery channel flags",
-        u64::from(width) * u64::from(height) * size_of::<u32>() as u64,
+        super::byte_mask::bytes(extent),
     )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
     gpu.dispatch(

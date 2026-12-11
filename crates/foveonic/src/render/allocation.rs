@@ -242,6 +242,8 @@ pub(super) fn estimate(
         (Operation::Tone { curve, .. }, [true]) => {
             super::execute::tone_allocation(input_extent?, curve.len())
         }
+        // It allocates every output whichever are required.
+        (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),
         _ => None,
     }
 }

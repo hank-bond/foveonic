@@ -33,3 +33,93 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
 fn rejects_invalid_scale() {
     assert!(Params::new([8, 8], 0., 16., 0, 1.6, 0.).is_err());
 }
+
+/// The integer cubic doubling residual detail applies to a half-size mask.
+fn doubled(mask: &[u32], half: [u32; 2], x: u32, y: u32) -> u32 {
+    let weights = |c: u32| {
+        if c % 2 == 1 {
+            [-9, 111, 29, -3]
+        } else {
+            [-3, 29, 111, -9]
+        }
+    };
+    let (wx, wy) = (weights(x), weights(y));
+    let (left, top) = (x.div_ceil(2) as i32 - 2, y.div_ceil(2) as i32 - 2);
+    let mut sum = 0_i32;
+    for (dy, wy) in wy.iter().enumerate() {
+        let sy = (top + dy as i32).clamp(0, half[1] as i32 - 1) as u32;
+        for (dx, wx) in wx.iter().enumerate() {
+            let sx = (left + dx as i32).clamp(0, half[0] as i32 - 1) as u32;
+            sum += mask[(sy * half[0] + sx) as usize] as i32 * wx * wy;
+        }
+    }
+    (sum.clamp(0, 255 * 16384) / 16384) as u32
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn detail_is_damped_exactly_where_its_packed_mask_is_set() {
+    use crate::nodes::sensor::byte_mask;
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    // Widths that are not whole words, and an odd half width.
+    for (extent, half_size) in [([17, 13], false), ([22, 14], true)] {
+        let [w, h] = extent;
+        let mask_extent = if half_size { [w / 2, h / 2] } else { extent };
+        let samples: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let v = ((i * 7919) % 4001) as f32 * 4.;
+                [v, v * 0.5 + 300., 6000. - v * 0.25]
+            })
+            .collect();
+        let input = gpu.upload("Detail source", &samples).unwrap();
+        let gains = gpu
+            .upload("Detail gains", &vec![1_f32; (w * h) as usize])
+            .unwrap();
+        let mut params = Params::new(extent, 1., 0., 0, 1.6, 0.7).unwrap();
+        if half_size {
+            params = params.with_half_size_mask();
+        }
+        let detail_with = |values: &[u32]| {
+            let mask = gpu
+                .upload("Detail mask", &byte_mask::pack(values, mask_extent))
+                .unwrap();
+            let output = detail(
+                &gpu,
+                &input,
+                &gains,
+                &mask,
+                &params,
+                &mut Profile::default(),
+            )
+            .unwrap();
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+        };
+        let cells = (mask_extent[0] * mask_extent[1]) as usize;
+        let plain = detail_with(&vec![0; cells]);
+        let mut values = vec![0; cells];
+        values[cells / 2 + 1] = 255;
+        values[mask_extent[0] as usize + 3] = 128;
+        let damped = detail_with(&values);
+        let mut changed = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let set = if half_size {
+                    doubled(&values, mask_extent, x, y) != 0
+                } else {
+                    values[i] != 0
+                };
+                if !set {
+                    assert_eq!(
+                        damped[i].to_bits(),
+                        plain[i].to_bits(),
+                        "{extent:?} {x},{y}"
+                    );
+                } else if damped[i] != plain[i] {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0, "{extent:?}: the mask damps some detail");
+    }
+}

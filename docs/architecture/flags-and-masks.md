@@ -1,5 +1,5 @@
 ---
-summary: "Nodes that mark pixels choose a sorted set, a packed map, a grid-indexed buffer, a value computed where it is read, or a dense map from what they know before dispatch and how they read, and declare its size to the planner."
+summary: "Nodes that mark pixels choose a sorted set, a packed map, a grid-indexed buffer, a value computed where it is read, or a byte mask from what they know before dispatch and how they read, and declare its size to the planner."
 kind: reference
 read_when: "Read before adding or changing a node output or scratch buffer that marks pixels, such as defects, flags or masks."
 ---
@@ -19,7 +19,7 @@ Ask three questions: is the set of marked pixels known on the CPU before dispatc
 | Packed map expanded from a sorted set | the set is known before dispatch and the node writes states, or searches large windows | one read and a shift | Directional and general blue repair; `Fppd` mono |
 | Grid-indexed buffer | the shader detects the set, but only on a fixed lattice | one read for lattice pixels, none elsewhere | `SparseRepair`'s 16 × 4 grid |
 | Computed where read | one consumer reads a derived mask once per pixel | the derivation, inside the consumer | Residual detail doubles the highlight mask as it reads it |
-| Dense map | the shader detects graded values anywhere and several nodes read them | one read | `highlight-restoration.mask` |
+| Byte mask | the shader detects values of at most 255 anywhere and several nodes read them | one read, a shift and a mask | `highlight-restoration.mask` and `recovery-flags` |
 
 Measure the set before choosing: count, share of pixels, run lengths and tile occupancy on real originals. Defect catalogues are isolated points: 0.3–1 % of pixels, runs of at most six, and 62–92 % of 16 × 16 or 32 × 32 tiles occupied. That ruled out tiled maps and run-length rows.
 
@@ -38,6 +38,15 @@ A shader that searches the set binds the uploaded entries and their count. An em
 - Mask each read down to the bits the node uses. A shader that adds up flags must see 0 or 1.
 - Unlike a flat per-pixel index, a lookup past a row's end does not continue at the start of the next row. Keep windows inside rows, and say so in the shader where that is not obvious.
 
+## Byte masks
+
+A byte mask holds one value from 0 to 255 for each pixel, four pixels to a 32-bit word, and every row starts on a new word (`byte_mask.rs`). Shaders address it through `byte_mask.wgsl` (`byte_word`, `byte_shift`, `byte_value`). `DataType::HighlightMask` outputs are byte masks.
+
+- Neighbouring pixels share a word, so a shader that writes one pixel per invocation sets its byte with `atomicOr` into storage that starts zeroed: allocate it with `gpu.storage`, not `output_storage`, and skip zero values. A node with one writer per word could store whole words instead.
+- Readers unpack with `byte_value`. They never read the padding at a row's end.
+- A copied region must start on a word, so its rows copy as whole words (`image_region::Prepared::byte_mask`).
+- A value wider than a byte needs its own layout. Keep a word per pixel only for values that need it.
+
 ## Grid-indexed buffers
 
 When a shader can only flag a regular lattice, index its buffer by lattice cell and return zero off the lattice. Guard every write with the lattice test, including writes from clamped neighbour coordinates, and size the buffer from the same cell counts the shader uses.
@@ -48,7 +57,8 @@ If a mask exists only to be read once per pixel by one node, compute it in that 
 
 ## Plan the memory
 
-- Declare every output's real size. Image outputs get it from their image description. Other layouts are sized in `planned_output` in `render/execute.rs`: `DefectFlags` at `defect_set::map_bytes`. Anything else falls back to 16 bytes a pixel, which overstates small layouts and has hidden wrong extents. Before giving an output its true size, check that the node's first-run estimate still covers its scratch: without an audited contract it reserves three times its planned outputs.
+- Declare every output's real size. Image outputs get it from their image description. Other layouts are sized in `planned_output` in `render/execute.rs`: `DefectFlags` at `defect_set::map_bytes` and `HighlightMask` at `byte_mask::bytes`. Anything else falls back to 16 bytes a pixel, which overstates small layouts and has hidden wrong extents.
+- Before giving an output its true size, check that the node's first-run estimate still covers its scratch. Without an audited contract it reserves three times its planned outputs, which small masks can bring below a node's work buffers. `HighlightRestoration` has an audited contract for that reason (`Prepared::allocation`), and a GPU test checks that its first estimate equals what its first run takes. After the first run the estimate is learned per operation kind from the largest run so far, so the contract matters most for the first run. A learned estimate can still fall short when a later run of the same kind requires fewer outputs than the node allocates, or runs a mode with more scratch, by those outputs or that scratch.
 - An output's declared extent must match what the node writes.
 - Scratch belongs to the node and is learned after its first run. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
 - Before closing the change, compare the planner's first estimate with the attributed run in a `FOVEONIC_GPU_MEMORY_LOG` log ([memory per step](../profiling.md#memory-per-step)).

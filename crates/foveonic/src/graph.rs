@@ -17,7 +17,8 @@ pub enum DataType {
     /// Packed two-bit defect states for later repair operations, not display
     /// samples. Sized by `defect_set::map_bytes`.
     DefectFlags,
-    /// Integer processing flags. Inspection requires explicit floating conversion.
+    /// A byte mask of graded coverage or recovery flags, not display samples.
+    /// Sized by `byte_mask::bytes`. Inspection converts it to floats.
     HighlightMask,
     /// Working-cell clipping peaks, native detector coverage and pointwise correction.
     HighlightEvidence,

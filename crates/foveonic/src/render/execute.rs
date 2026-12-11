@@ -168,24 +168,27 @@ fn input_extent(
 }
 
 /// The byte length the plan gives a node's output in `slot`, from its image
-/// description, a packed defect map's size or the widest layout otherwise, and
-/// the extent it passes on. Like a run's values, only a described output
-/// passes one on.
+/// description, a packed defect map's or byte mask's size or the widest
+/// layout otherwise, and the extent it passes on. Like a run's values, only a
+/// described output passes one on.
 fn planned_output(
     graph: &Graph,
     node: &crate::graph::Node,
     slot: usize,
     input_extent: [u32; 2],
 ) -> Option<(Option<[u32; 2]>, u64)> {
+    use crate::{graph::DataType, nodes::sensor};
     let extent = node.operation.output_extent(slot, input_extent);
     let data = graph.outputs[node.outputs[slot]].data;
-    match data.image_description(extent) {
-        Some(description) => Some((Some(description.extent), description.byte_len())),
-        None if data == crate::graph::DataType::DefectFlags => {
-            Some((None, crate::nodes::sensor::defect_set::map_bytes(extent)))
-        }
-        None => Some((None, super::allocation::undescribed_bytes(extent)?)),
+    if let Some(description) = data.image_description(extent) {
+        return Some((Some(description.extent), description.byte_len()));
     }
+    let bytes = match data {
+        DataType::DefectFlags => sensor::defect_set::map_bytes(extent),
+        DataType::HighlightMask => sensor::byte_mask::bytes(extent),
+        _ => super::allocation::undescribed_bytes(extent)?,
+    };
+    Some((None, bytes))
 }
 
 #[derive(Clone, Copy)]
@@ -2882,32 +2885,12 @@ mod observation_tests {
     }
 
     fn fixture_at(engine: &Engine, extent: [u32; 2]) -> (RenderedImage, Graph, usize) {
-        let image = RenderedImage {
-            buffer: engine
-                .gpu
-                .test_context()
-                .upload(
-                    "resumable signed codes",
-                    &[100_f32, -200., 13000.].repeat((extent[0] * extent[1]) as usize),
-                )
-                .unwrap(),
-            description: Description::new(extent, Space::NormalizedCodeRgb),
-            view: View {
-                sampling: None,
-                crop: [0, 0, extent[0], extent[1]],
-                rotation: 0,
-                extent,
-            },
-            metadata: Arc::new(Metadata::synthetic(
-                crate::source::ProcessingFamily::Merrill,
-                extent,
-                Default::default(),
-            )),
-            settings: Settings::new("Sunlight", "Standard"),
-            owner: engine.owner.clone(),
-            regional: None,
-            dehaze_basis: None,
-        };
+        let image = rendered(
+            engine,
+            extent,
+            Space::NormalizedCodeRgb,
+            &[100_f32, -200., 13000.],
+        );
         let mut graph = Graph::default();
         let input = graph
             .add(
@@ -2936,6 +2919,36 @@ mod observation_tests {
             )
             .unwrap();
         (image, graph, target)
+    }
+
+    /// A root input of `space` that repeats `pixel` over `extent`.
+    fn rendered(engine: &Engine, extent: [u32; 2], space: Space, pixel: &[f32]) -> RenderedImage {
+        RenderedImage {
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload(
+                    "rendered test input",
+                    &pixel.repeat((extent[0] * extent[1]) as usize),
+                )
+                .unwrap(),
+            description: Description::new(extent, space),
+            view: View {
+                sampling: None,
+                crop: [0, 0, extent[0], extent[1]],
+                rotation: 0,
+                extent,
+            },
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                extent,
+                Default::default(),
+            )),
+            settings: Settings::new("Sunlight", "Standard"),
+            owner: engine.owner.clone(),
+            regional: None,
+            dehaze_basis: None,
+        }
     }
 
     #[test]
@@ -2995,6 +3008,105 @@ mod observation_tests {
             scaled.allocation,
             super::super::allocation::GpuAllocation::new(4 * output_bytes, 4 * scratch).unwrap()
         );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn highlight_restorations_first_estimate_is_what_it_takes() {
+        use crate::nodes::sensor::highlight_restoration::Prepared;
+        let extent = [96, 64];
+        // Directional only, channel limits without extension, and extension.
+        let prepared = |mode: Option<bool>| {
+            let prepared = Prepared::new(
+                extent,
+                [1, 1, extent[0] - 1, extent[1] - 1],
+                1.,
+                [1.; 3],
+                [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            )
+            .unwrap();
+            match mode {
+                Some(extend) => prepared
+                    .with_channel_limits([14000.; 3], 13000., extend)
+                    .unwrap(),
+                None => prepared,
+            }
+        };
+        for mode in [None, Some(false), Some(true)] {
+            let recovery = mode.is_some();
+            // A fresh device, so nothing has been learned.
+            let engine = Engine::new().unwrap();
+            let image = rendered(
+                &engine,
+                extent,
+                Space::CorrectedSensorRgb,
+                &[1000., 15000., 3000.],
+            );
+            let mut graph = Graph::default();
+            let input = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let restored = graph
+                .add(
+                    Operation::HighlightRestoration(Arc::new(prepared(mode))),
+                    &[input],
+                )
+                .unwrap();
+            let mut targets = vec![
+                restored,
+                graph
+                    .named_output(restored, "highlight-restoration.mask")
+                    .unwrap(),
+            ];
+            if recovery {
+                targets.push(
+                    graph
+                        .named_output(restored, "highlight-restoration.recovery-flags")
+                        .unwrap(),
+                );
+            }
+            let traversal = engine
+                .start_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                    None,
+                )
+                .unwrap();
+            let seed = traversal
+                .allocation_plan(&engine.gpu, &graph, Input::Rendered(&image))
+                .unwrap()[graph.outputs[restored].producer];
+            drop(traversal);
+            let window = engine.gpu_memory_window();
+            let values = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let measured = window
+                .report()
+                .node("HighlightRestoration")
+                .unwrap()
+                .peak_bytes;
+            drop(values);
+            assert_eq!(seed.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(
+                seed.allocation.output_bytes + seed.allocation.temporary_bytes,
+                measured,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]

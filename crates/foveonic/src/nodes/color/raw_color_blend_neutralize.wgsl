@@ -16,7 +16,8 @@ fn raw_color_neutralize(@builtin(global_invocation_id) id: vec3<u32>) {
         let ratios = vec3(divide(scaled.x, params.knees.x), divide(scaled.y, params.knees.y), divide(scaled.z, params.knees.z));
         score = max(min(ratios.x, ratios.y), min(max(ratios.x, ratios.y), ratios.z));
         let floor_value = fma(fma(-1., params.knees.w, 1.), params.neutral.z, params.neutral.y);
-        if recovery_mask[i / 3u] != 0u && score <= floor_value { score = floor_value; }
+        let recovered = byte_value(recovery_mask[byte_word(id.x, id.y, params.shape.x)], id.x) != 0u;
+        if recovered && score <= floor_value { score = floor_value; }
     }
     let amount = clamp(divide(fma(-1.0, params.neutral.y, score), params.neutral.z), 0.0, 1.0);
     let common_value = fma(mean, amount, 0.0);
