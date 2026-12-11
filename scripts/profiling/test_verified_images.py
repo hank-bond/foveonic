@@ -157,19 +157,35 @@ class VerifiedImagesTests(unittest.TestCase):
                 with self.assertRaises(ValueError):prune(f.root)
                 self.preserved(f)
 
-    def test_directory_receipt_barrier_failure_prevents_every_unlink(self):
-        f = self.case()
-        with patch('verified_images._sync_directory', side_effect=OSError('sync failed')):
-            with self.assertRaises(OSError):prune(f.root)
-        self.assertTrue(all(p.exists() for p in f.samples))
-        receipt = json.loads((f.root/'sample-retention.json').read_text())
-        self.assertEqual((receipt['state'], receipt['removed']), ('verified', []))
-
-    def test_byte_corruption_and_truncation_are_rehashed_before_any_removal(self):
-        for i, data in enumerate((b'wrong bytes!', b'short')):
-            f = self.case(str(i));f.samples[-1].write_bytes(data)
-            with self.assertRaises(ValueError):prune(f.root)
+    def test_truncation_and_mismatched_digests_prevent_removal_without_rehashing(self):
+        f = self.case('trunc')
+        f.samples[-1].write_bytes(b'short')
+        with self.assertRaises(ValueError):
+            prune(f.root)
+        self.preserved(f)
+        for name, mutate in (
+            ('mismatch', lambda c: c['actual'].update(sha256='f' * 64)),
+            ('bad-hex', lambda c: c['actual'].update(sha256='not-a-digest')),
+        ):
+            f = self.case(name)
+            mutate(f.checks[-1])
+            self.save(f)
+            with self.assertRaises(ValueError):
+                prune(f.root)
             self.preserved(f)
+
+    def test_prune_does_not_reopen_raw_samples_or_fsync(self):
+        f = self.case()
+        opened = []
+        real_open = Path.open
+        def track_open(path, *args, **kwargs):
+            opened.append(path)
+            return real_open(path, *args, **kwargs)
+        with patch.object(Path, 'open', track_open), patch('os.fsync') as fsync:
+            receipt = prune(f.root)
+        self.assertEqual(receipt['state'], 'complete')
+        self.assertFalse(any(p.suffix == '.f32' for p in opened))
+        fsync.assert_not_called()
 
     def test_geometry_mismatch_and_missing_fields_preserve_all_samples(self):
         for i, mutate in enumerate((lambda g:g.update(view_rotation=1), lambda g:g.pop('space'))):
@@ -218,20 +234,14 @@ class VerifiedImagesTests(unittest.TestCase):
         self.preserved(f)
 
     def test_receipt_exists_before_first_unlink_and_repeat_is_rejected(self):
-        import verified_images
-        f = self.case();unlink = Path.unlink;sync = verified_images._sync_directory;barriers = []
-        def barrier(path):
-            barriers.append(path)
-            sync(path)
+        f = self.case();unlink = Path.unlink
         def checked(path, *args, **kwargs):
             receipt = json.loads((f.root/'sample-retention.json').read_text())
             self.assertEqual(receipt['state'], 'verified')
             self.assertTrue(receipt['images'])
-            self.assertTrue(barriers)
             return unlink(path, *args, **kwargs)
-        with patch.object(Path, 'unlink', checked), patch('verified_images._sync_directory', side_effect=barrier):
+        with patch.object(Path, 'unlink', checked):
             prune(f.root)
-        self.assertEqual(len(barriers), 2)
         with self.assertRaisesRegex(ValueError, 'already exists'):prune(f.root)
 
     def test_partial_unlink_failure_is_recorded_and_never_resumed(self):

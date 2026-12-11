@@ -10,6 +10,7 @@ import uuid
 
 from correctness_cohort import CohortStopped
 from file_hash import digest
+import image_replay
 import scenarios
 from worker_resources import resolve_worker_memory_mb
 
@@ -114,7 +115,7 @@ def _wait_for_exit(process, on_poll):
     return process.wait()
 
 
-def run_group(requests, directory, fixture, *, cohort=None):
+def run_group(requests, directory, fixture, *, cohort=None, guard_cases=()):
     """Preserve normal case staging/assertions while sharing only the native app process."""
     validated = validate_requests(requests, fixture)
     if cohort is not None:
@@ -167,10 +168,11 @@ def run_group(requests, directory, fixture, *, cohort=None):
             source_identity = identity
             trial['launch'].write_text(json.dumps(manifest, indent=2)+'\n')
             prepared.append((request, trial))
+        args = prepared[0][0]['args']
+        batch_images = getattr(args, 'batch_image_verification', False)
         envelope = {'session': {'id': session_id, 'kind': 'slider-correctness',
                                 'cases': [trial['manifest'] for _, trial in prepared]}}
         envelope_path.write_text(json.dumps(envelope, indent=2)+'\n')
-        args = prepared[0][0]['args']
         env = scenarios.scenario_environment(home, prepared[0][1]['evidence'], envelope_path)
         env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'] = cache_namespace
         if args.background:
@@ -210,6 +212,35 @@ def run_group(requests, directory, fixture, *, cohort=None):
             contention['correctness_cohort'] = cohort.reference()
         save()
         # Fresh renderer checks require the native app and its monitor to have exited.
+        group_images, unreadable_native = {}, {}
+        if batch_images:
+            batch_cases = []
+            for request, trial in prepared:
+                case_id = request['case_id']
+                if case_id in guard_cases:
+                    continue
+                native_path = trial['evidence'] / 'scenario-result.json'
+                try:
+                    native_result = json.loads(native_path.read_text())
+                    if not isinstance(native_result, dict):
+                        raise ValueError('native scenario result must be a JSON object')
+                except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+                    unreadable_native[case_id] = f'unreadable native scenario result: {error}'
+                    continue
+                if native_result.get('passed') is True:
+                    batch_cases.append({
+                        'case_id': case_id,
+                        'native_result': native_result,
+                        'inputs': trial['inputs'],
+                        'directory': trial['directory'],
+                        'control_pointer': getattr(request['args'], 'control_pointer', '/exposure'),
+                        'native_photo_count': trial['manifest']['scenario'].get('native_photo_count', 1),
+                    })
+            if batch_cases:
+                if cohort is not None:
+                    cohort.check_alive()
+                group_images = image_replay.verify_group_batch(
+                    batch_cases, args.compare_images, directory, args.max_memory_mb, **options)
         for index, (request, trial) in enumerate(prepared):
             if cohort is not None:
                 cohort.check_alive()
@@ -221,7 +252,11 @@ def run_group(requests, directory, fixture, *, cohort=None):
             trial['launch'].write_text(json.dumps(trial['manifest'], indent=2)+'\n')
             failure = None
             try:
-                collected = scenarios.collect_trial(args, trial, contention, False, session=session, **options)
+                if request['case_id'] in unreadable_native:
+                    raise ValueError(unreadable_native[request['case_id']])
+                collected = scenarios.collect_trial(
+                    args, trial, contention, False, session=session,
+                    precomputed_images=group_images.get(request['case_id']), **options)
                 report = scenarios.write_trial_report(args, args.directory, [collected], session=session)
                 if not report['passed']:
                     failure = report.get('retention_failure') or collected['test_result'].get('failure') or 'case assertions did not pass'
@@ -234,7 +269,9 @@ def run_group(requests, directory, fixture, *, cohort=None):
             result['cases'].append({'case_id': request['case_id'], 'directory': str(args.directory),
                                     'passed': report['passed'], 'failure': failure})
             save()
-            if cohort is not None and not report['passed']:
+            # When verification is already complete for the group, collect every case so
+            # a real pixel mismatch is never hidden behind an earlier memory-guard stop.
+            if cohort is not None and not report['passed'] and not batch_images:
                 result['cases'].extend({'case_id': other['case_id'], 'directory': str(other['args'].directory),
                                         'passed': False, 'outcome': 'unrun',
                                         'failure': 'previous correctness verification failed'}

@@ -342,6 +342,10 @@ impl Scenario {
             .as_ref()
             .is_some_and(|journey| journey.expects_failure(path))
     }
+    #[cfg(not(browser))]
+    pub(super) fn is_reused_session(&self) -> bool {
+        self.session.is_some()
+    }
     pub(super) fn from_env() -> Option<Self> {
         let path = std::env::var_os("FOVEONIC_GUI_SCENARIO_MANIFEST")?;
         // Explicit scenario configuration is cold application setup, never a widget filesystem probe.
@@ -600,6 +604,13 @@ impl Scenario {
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
     }
+    /// Reused slider sessions advance UI-driven transitions immediately instead
+    /// of waiting for the 20 ms fallback timer.
+    fn request_next_frame(&self, ctx: &egui::Context) {
+        if self.session.is_some() {
+            ctx.request_repaint();
+        }
+    }
     pub(super) fn tick(
         &mut self,
         app: &mut App,
@@ -714,9 +725,14 @@ impl Scenario {
             Phase::Folder => {
                 if app.folder_loader.loading()
                     || app.browser.import_mode != (self.config.folder_mode == FolderMode::Import)
-                    || !app.selection_loaded()
-                    || app.view_busy()
                 {
+                    return;
+                }
+                if !self.awaits_folder_render() {
+                    self.begin_actions(app, ctx, smoke);
+                    return;
+                }
+                if !app.selection_loaded() || app.view_busy() {
                     return;
                 }
                 if self.config.name != Case::Initial && self.config.disk_cache_bytes > 0 {
@@ -739,81 +755,7 @@ impl Scenario {
                 {
                     return;
                 }
-                smoke.multi_paths = self.paths.clone();
-                self.targets = self.paths.clone();
-                self.actions.push_back(Action::Initial);
-                // Traced warm-reuse checks prime the settled demand grid.
-                // Off retains its natural first-edit workload for matched latency.
-                if self.config.mode != Mode::Off
-                    && matches!(
-                        self.config.name,
-                        Case::WarmEdit
-                            | Case::CachedSwitch
-                            | Case::RapidSupersession
-                            | Case::SourceLoading
-                    )
-                {
-                    self.actions.push_back(Action::PrepareGrid);
-                }
-                match self.config.name {
-                    Case::Initial | Case::WarmDisk => {}
-                    Case::WarmEdit => self.actions.extend(
-                        (0..self.config.repeats)
-                            .map(|index| Action::Edit(if index % 2 == 0 { 0.25 } else { -0.25 })),
-                    ),
-                    Case::CachedSwitch => self.actions.extend([
-                        Action::Switch(0),
-                        Action::Switch(1),
-                        Action::Switch(0),
-                        Action::Readd,
-                        Action::Remove,
-                        Action::Readd,
-                    ]),
-                    Case::RapidSupersession => self.actions.push_back(Action::Rapid),
-                    Case::MemoryPressure => {
-                        self.actions.push_back(Action::Pressure);
-                        self.actions
-                            .extend((0..self.config.repeats).map(|_| Action::Edit(0.01)));
-                    }
-                    Case::SliderDrag => self
-                        .actions
-                        .extend((0..self.config.repeats).map(|_| Action::SliderDrag)),
-                    Case::SelectionJourney => self.actions.extend([
-                        Action::PrepareGrid,
-                        Action::SelectionJourney,
-                        Action::Switch(0),
-                        Action::Switch(self.paths.len() - 1),
-                        Action::Restore,
-                    ]),
-                    Case::SelectionPressure => self.actions.extend([
-                        Action::PrepareGrid,
-                        Action::SelectionJourney,
-                        Action::Switch(0),
-                        Action::Evict,
-                        Action::Rebuild,
-                        Action::Restore,
-                    ]),
-                    Case::TransitionJourney => self.actions.push_back(Action::TransitionJourney),
-                    Case::ChoiceJourney => self.actions.push_back(Action::ChoiceJourney),
-                    Case::SourceLoading => self.actions.push_back(Action::SourceLoading),
-                    Case::LifecycleJourney => self.actions.push_back(Action::LifecycleJourney),
-                    Case::BrowserJourney => self.actions.push_back(Action::BrowserJourney),
-                    Case::CollectionJourney => self.actions.push_back(Action::CollectionJourney),
-                    Case::CacheWorkflow => self.actions.push_back(Action::CacheWorkflow),
-                    Case::Smoothness => self.actions.push_back(Action::Smoothness),
-                    Case::BackgroundEdit => self
-                        .actions
-                        .extend([Action::BackgroundEdit, Action::BackgroundWait]),
-                }
-                if self.config.mode == Mode::Off {
-                    self.next(app, ctx, smoke);
-                } else {
-                    app.diagnostics
-                        .start(self.config.mode, self.manifest.clone())
-                        .expect("cannot start scenario capture");
-                    app.diagnostics.set_start_state(app.diagnostic_state());
-                    self.phase = Phase::Starting;
-                }
+                self.begin_actions(app, ctx, smoke);
             }
             Phase::Starting => {
                 if app.diagnostics.active() {
@@ -1068,6 +1010,7 @@ impl Scenario {
                                 });
                         self.drag_layout = Some((control.slider, control.readout, stable));
                         if stable < 2 {
+                            self.request_next_frame(ctx);
                             return;
                         }
                     }
@@ -1086,6 +1029,7 @@ impl Scenario {
                             .elapsed()
                             < SLIDER_REVEAL_TIMEOUT
                     {
+                        self.request_next_frame(ctx);
                         return;
                     }
                     crate::automation::reveal(None);
@@ -1116,6 +1060,7 @@ impl Scenario {
                             self.finish(app, smoke);
                         }
                     }
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if let Some(drag) = self.drag.as_mut() {
@@ -1187,9 +1132,11 @@ impl Scenario {
                 let input_time = ctx.input(|input| input.time);
                 if self.ready_time.is_none() {
                     self.ready_time = Some(input_time);
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if self.ready_time == Some(input_time) {
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if matches!(self.action, Some(Action::SliderDrag)) {
@@ -1438,6 +1385,7 @@ impl Scenario {
                             crate::automation::reveal(None);
                             ctx.data_mut(|data| data.clear());
                             *self = next;
+                            self.request_next_frame(ctx);
                             return;
                         }
                     }
@@ -1695,6 +1643,88 @@ impl Scenario {
             }
         }
     }
+    /// Reused slider sessions without a disk cache clear and select every target
+    /// on the frame the folder listing lands, before any render submits. Waiting
+    /// for the default single-photo render would only compute an image that gets
+    /// dropped. Disk-cached sessions still wait because PrimingDisk prefetches to
+    /// disk after the folder render.
+    fn awaits_folder_render(&self) -> bool {
+        self.session.is_none() || self.config.disk_cache_bytes > 0
+    }
+    fn begin_actions(&mut self, app: &mut App, ctx: &egui::Context, smoke: &mut Smoke) {
+        smoke.multi_paths = self.paths.clone();
+        self.targets = self.paths.clone();
+        self.actions.push_back(Action::Initial);
+        // Traced warm-reuse checks prime the settled demand grid.
+        // Off retains its natural first-edit workload for matched latency.
+        if self.config.mode != Mode::Off
+            && matches!(
+                self.config.name,
+                Case::WarmEdit | Case::CachedSwitch | Case::RapidSupersession | Case::SourceLoading
+            )
+        {
+            self.actions.push_back(Action::PrepareGrid);
+        }
+        match self.config.name {
+            Case::Initial | Case::WarmDisk => {}
+            Case::WarmEdit => self.actions.extend(
+                (0..self.config.repeats)
+                    .map(|index| Action::Edit(if index % 2 == 0 { 0.25 } else { -0.25 })),
+            ),
+            Case::CachedSwitch => self.actions.extend([
+                Action::Switch(0),
+                Action::Switch(1),
+                Action::Switch(0),
+                Action::Readd,
+                Action::Remove,
+                Action::Readd,
+            ]),
+            Case::RapidSupersession => self.actions.push_back(Action::Rapid),
+            Case::MemoryPressure => {
+                self.actions.push_back(Action::Pressure);
+                self.actions
+                    .extend((0..self.config.repeats).map(|_| Action::Edit(0.01)));
+            }
+            Case::SliderDrag => self
+                .actions
+                .extend((0..self.config.repeats).map(|_| Action::SliderDrag)),
+            Case::SelectionJourney => self.actions.extend([
+                Action::PrepareGrid,
+                Action::SelectionJourney,
+                Action::Switch(0),
+                Action::Switch(self.paths.len() - 1),
+                Action::Restore,
+            ]),
+            Case::SelectionPressure => self.actions.extend([
+                Action::PrepareGrid,
+                Action::SelectionJourney,
+                Action::Switch(0),
+                Action::Evict,
+                Action::Rebuild,
+                Action::Restore,
+            ]),
+            Case::TransitionJourney => self.actions.push_back(Action::TransitionJourney),
+            Case::ChoiceJourney => self.actions.push_back(Action::ChoiceJourney),
+            Case::SourceLoading => self.actions.push_back(Action::SourceLoading),
+            Case::LifecycleJourney => self.actions.push_back(Action::LifecycleJourney),
+            Case::BrowserJourney => self.actions.push_back(Action::BrowserJourney),
+            Case::CollectionJourney => self.actions.push_back(Action::CollectionJourney),
+            Case::CacheWorkflow => self.actions.push_back(Action::CacheWorkflow),
+            Case::Smoothness => self.actions.push_back(Action::Smoothness),
+            Case::BackgroundEdit => self
+                .actions
+                .extend([Action::BackgroundEdit, Action::BackgroundWait]),
+        }
+        if self.config.mode == Mode::Off {
+            self.next(app, ctx, smoke);
+        } else {
+            app.diagnostics
+                .start(self.config.mode, self.manifest.clone())
+                .expect("cannot start scenario capture");
+            app.diagnostics.set_start_state(app.diagnostic_state());
+            self.phase = Phase::Starting;
+        }
+    }
     fn next(&mut self, app: &mut App, ctx: &egui::Context, smoke: &mut Smoke) {
         let Some(action) = self.actions.pop_front() else {
             if self.config.exit_with_pending && self.failed.is_none() {
@@ -1706,6 +1736,7 @@ impl Scenario {
                 return;
             }
             self.finish(app, smoke);
+            self.request_next_frame(ctx);
             return;
         };
         self.action = Some(action);
@@ -1822,6 +1853,7 @@ impl Scenario {
                 if self.paths.len() == 1 {
                     app.submit_photos();
                 }
+                self.request_next_frame(ctx);
             }
             Action::Edit(delta) => {
                 self.edit(app, delta);
@@ -1843,6 +1875,7 @@ impl Scenario {
             }
             Action::SliderDrag => {
                 crate::automation::reveal(Some(&self.config.control_pointer));
+                self.request_next_frame(ctx);
             }
             Action::SelectionJourney
             | Action::TransitionJourney
@@ -2542,5 +2575,29 @@ mod automation_tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn reused_sessions_without_disk_cache_skip_the_single_photo_folder_render() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manifest = session_case(root.path(), "one");
+        manifest["scenario"]["disk_cache_bytes"] = 0.into();
+        let standalone = super::Scenario::from_manifest(manifest.clone());
+        assert!(standalone.awaits_folder_render());
+
+        let mut reused = super::Scenario::from_manifest(manifest.clone());
+        reused.session = Some(super::SessionCase {
+            id: "session".into(),
+            case_id: "one".into(),
+            index: 0,
+            count: 2,
+            evidence_directory: root.path().join("one/evidence"),
+        });
+        assert!(!reused.awaits_folder_render());
+
+        manifest["scenario"]["disk_cache_bytes"] = (1024 * 1024).into();
+        let mut cached = super::Scenario::from_manifest(manifest);
+        cached.session = reused.session;
+        assert!(cached.awaits_folder_render());
     }
 }

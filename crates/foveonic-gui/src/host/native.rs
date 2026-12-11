@@ -187,6 +187,15 @@ fn run() -> eframe::Result {
     let workspace_viewport = Arc::new(foveonic::platform::sync::Mutex::new(None));
     let queue_order = display::QueueOrder::default();
     let final_pass = display::FinalPass::default();
+    let smoke = smoke::Smoke::from_env();
+    // Reused slider correctness sessions do not measure display cadence.
+    // Skipping vsync removes idle wait between injected drag and UI-transition
+    // frames while still running every frame's render and surface presentation.
+    let present_mode = if smoke.as_ref().is_some_and(smoke::Smoke::is_reused_session) {
+        wgpu::PresentMode::AutoNoVsync
+    } else {
+        wgpu::PresentMode::AutoVsync
+    };
     let options = eframe::NativeOptions {
         window_builder: Some({
             let workspace = workspace_viewport.clone();
@@ -208,6 +217,10 @@ fn run() -> eframe::Result {
         event_loop_builder,
         wgpu_options: display::configure(
             egui_wgpu::WgpuConfiguration {
+                surface: egui_wgpu::SurfaceConfig {
+                    present_mode,
+                    ..egui_wgpu::WgpuConfiguration::default().surface
+                },
                 wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
                 on_paint_stage: Some({
                     let observations = startup_observations.clone();
@@ -261,6 +274,7 @@ fn run() -> eframe::Result {
                 workspace,
                 queue_order,
                 final_pass,
+                smoke,
             )?))
         }),
     )

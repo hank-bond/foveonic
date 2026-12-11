@@ -377,7 +377,7 @@ def run_trial(args, selected, directory, source_hash):
     return collect_trial(args, prepared, contention, timing_valid)
 
 
-def collect_trial(args, prepared, contention, timing_valid, session=None, *, cohort=None):
+def collect_trial(args, prepared, contention, timing_valid, session=None, *, cohort=None, precomputed_images=None):
     directory, evidence = prepared['directory'], prepared['evidence']
     inputs, manifest, launch = prepared['inputs'], prepared['manifest'], prepared['launch']
     if session is not None:
@@ -456,19 +456,23 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     if fresh_binary and native_result['passed']:
         manifest['fresh_renderer'] = {'path':str(fresh_binary), 'sha256':digest(fresh_binary)}
         test_result['environment']['fresh_binary_sha256'] = manifest['fresh_renderer']['sha256']
-        try:
-            options = {} if cohort is None else {'cohort': cohort}
-            if getattr(args, 'batch_image_verification', False):
-                options['batch'] = True
-                manifest['batch_image_verification'] = True
-            comparisons = compare_scenario_images(native_result, inputs, fresh_binary, directory, getattr(args, 'control_pointer', '/exposure'),
-                                                  manifest['scenario'].get('native_photo_count', 1), getattr(args,'max_memory_mb',None), **options)
-        except CohortStopped:
-            raise
-        except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
-            comparisons = [{'name':'image_samples', 'step':'slider-drag', 'source':None,
-                            'outcome':'failed', 'failure':str(error),
-                            'failure_kind':'memory_guard' if isinstance(error, MemoryGuardExceeded) else 'verification'}]
+        if precomputed_images is not None:
+            manifest['batch_image_verification'] = True
+            comparisons = precomputed_images['assertions']
+        else:
+            try:
+                options = {} if cohort is None else {'cohort': cohort}
+                if getattr(args, 'batch_image_verification', False):
+                    options['batch'] = True
+                    manifest['batch_image_verification'] = True
+                comparisons = compare_scenario_images(native_result, inputs, fresh_binary, directory, getattr(args, 'control_pointer', '/exposure'),
+                                                      manifest['scenario'].get('native_photo_count', 1), getattr(args,'max_memory_mb',None), **options)
+            except CohortStopped:
+                raise
+            except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+                comparisons = [{'name':'image_samples', 'step':'slider-drag', 'source':None,
+                                'outcome':'failed', 'failure':str(error),
+                                'failure_kind':'memory_guard' if isinstance(error, MemoryGuardExceeded) else 'verification'}]
         include_assertions(test_result, comparisons)
     test_result_path = evidence/'test-result.json'
     test_result_path.write_text(json.dumps(test_result, indent=2)+'\n')
@@ -491,7 +495,9 @@ def collect_trial(args, prepared, contention, timing_valid, session=None, *, coh
     if 'fresh_renderer' in manifest:
         result['artifacts']['fresh_renderer'] = manifest['fresh_renderer']
     if manifest.get('batch_image_verification'):
-        files = [directory/'fresh-batch.json', *sorted(directory.glob('fresh-*-terminal.json'))]
+        manifest_file = (precomputed_images.get('batch_manifest') if precomputed_images is not None
+                         else directory/'fresh-batch.json')
+        files = ([manifest_file] if manifest_file is not None else []) + sorted(directory.glob('fresh-*-terminal.json'))
         result['artifacts']['fresh_verification_batch'] = [
             {'path': str(path), 'sha256': digest(path)} for path in files if path.is_file()]
     for path in sorted([*evidence.glob('slider-drag*.json'), evidence/'slider-observation.json', evidence/'slider-failure.png']):

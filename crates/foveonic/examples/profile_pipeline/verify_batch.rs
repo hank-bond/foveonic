@@ -188,18 +188,22 @@ pub fn run(path: &Path) -> Result<()> {
             Ok(engine) => {
                 // A new executor owns empty preparation and statistics, sharing
                 // only device/kernel resources with the batch's seed engine.
-                render(
+                // Releasing reuse storage after each request drains the shared
+                // spare-buffer recycler and LUT upload cache before the next photo.
+                let result = render(
                     &engine.executor(foveonic::priority::Priority::Viewport),
                     request,
                     settings,
-                )
+                );
+                engine.release_reuse_storage();
+                result
             }
             Err(error) => Err(error.to_string().into()),
         };
         match outcome {
             Ok(()) => terminal(&manifest, request, index, "passed", None)?,
             Err(error) => {
-                failure = Some(error.to_string());
+                failure = Some(format!("{}: {error}", request.id));
                 terminal(&manifest, request, index, "failed", failure.as_deref())?;
             }
         }

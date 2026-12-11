@@ -56,7 +56,9 @@ def _worker(job_path):
         report = behavioral.run(Path(job['binary']), [job['fixture']], job['cases'], Path(job['directory']),
                                 disk_cache_bytes=job['disk_cache_bytes'], background=True,
                                 compare_images=Path(job['renderer']), max_memory_mb=job['guard_mb'],
-                                cohort=policy, batch_image_verification=job['batch_image_verification'],prune_verified_images=job['prune_verified_images'])
+                                cohort=policy, batch_image_verification=job['batch_image_verification'],
+                                prune_verified_images=job['prune_verified_images'],
+                                guard_cases=job.get('guard_cases', ()))
         receipt.update(passed=report['passed'], outcome='passed' if report['passed'] else 'failed')
         if not report['passed'] and only_verifier_guards_failed(job):
             receipt['outcome'] = 'guarded'
@@ -114,6 +116,8 @@ def validate_group(job, report, binary_hash, renderer_hash):
             or session.get('pid') not in job['owned_children']):
         raise ValueError('session does not bind to the registered worker and its owned application')
     order = {case['name']: index for index, case in enumerate(job['cases'])}
+    batch = job.get('batch_image_verification', False)
+    guard_cases = set(job.get('guard_cases', ()))
     for row in rows:
         key = case_key(row)
         if not row['passed']:
@@ -159,11 +163,12 @@ def validate_group(job, report, binary_hash, renderer_hash):
                 or json.loads(Path(shared['path']).read_text()) != trial['test_result']):
             raise ValueError('shared assertion evidence changed or belongs to another case')
         launch = json.loads(Path(artifacts['launch']).read_text())
-        batch = job.get('batch_image_verification', False)
         if launch.get('batch_image_verification', False) is not batch:
             raise ValueError('case verification mode differs from its declaration')
         if batch:
-            expected_artifacts = {trial_directory / 'fresh-batch.json',
+            manifest_path = (trial_directory / 'fresh-batch.json' if '--'.join(key) in guard_cases
+                             else session_directory / 'fresh-batch.json')
+            expected_artifacts = {manifest_path,
                                   *(trial_directory / f'fresh-{i:02}-terminal.json' for i in range(len(fixture['sources'])))}
             batch_artifacts = artifacts['fresh_verification_batch']
             if (len(batch_artifacts) != len(expected_artifacts)
@@ -204,7 +209,7 @@ def validate_group(job, report, binary_hash, renderer_hash):
     return rows
 
 
-def run_parallel(binary, renderer, groups, guards, directory, workers, budget_mb, report, disk_cache_bytes, *, batch_image_verification=False, prune_verified_images=False):
+def run_parallel(binary, renderer, groups, guards, directory, workers, budget_mb, report, disk_cache_bytes, *, batch_image_verification=False, prune_verified_images=False, guard_cases=()):
     """Keep ownership, admission and aggregate writes in one coordinator process."""
     import behavioral
     directory = directory.resolve()
@@ -222,6 +227,7 @@ def run_parallel(binary, renderer, groups, guards, directory, workers, budget_mb
                      'binary_sha256': binary_hash, 'renderer_sha256': renderer_hash,
                      'guard_mb': guards[index], 'disk_cache_bytes': disk_cache_bytes,
                      'batch_image_verification': batch_image_verification, 'prune_verified_images': prune_verified_images,
+                     'guard_cases': sorted(guard_cases),
                      'receipt': str(jobs_dir / (identity + '-result.json')),
                      'source_hashes': [digest(p) for p in fixture['sources']]})
     expected = [(f['name'], c['name'], t, c['processing_quality']) for g in groups for f, c, t in g]

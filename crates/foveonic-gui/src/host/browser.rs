@@ -157,6 +157,7 @@ pub fn main() {
                         egui::ViewportBuilder::default(),
                         queue_order,
                         final_pass,
+                        crate::smoke::Smoke::from_env(),
                     )?))
                 }),
             )

@@ -111,6 +111,71 @@ class BehavioralTests(unittest.TestCase):
             stored=json.loads((root/'result'/'merrill-pair--exposure--dark--quality-inputs.json').read_text())
             self.assertEqual([item['settings']['exposure'] for item in stored],[1,-1])
             self.assertFalse(report['coverage']['complete_for_observed_controls'])
+            self.assertEqual(report['coverage'], report_coverage(fixtures, report['results']))
+
+    def test_incremental_coverage_reads_each_drag_evidence_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); binary=root/'app'; binary.write_bytes(b'app')
+            sources=[root/'a.x3f', root/'b.x3f']
+            for path in sources: path.write_bytes(b'raw')
+            fixtures=[{'name':'merrill-pair','family':'merrill','sources':list(map(str,sources))}]
+            cases=[{'name':'exposure','pointer':'/exposure','section':'Tone','recipes':[{'exposure':1},{'exposure':-1}]}]
+            renderer=root/'renderer'; renderer.write_bytes(b'renderer')
+            reads=[]
+            real_read_text=Path.read_text
+            def track_read(path, *args, **kwargs):
+                if path.name=='slider-drag.json': reads.append(path)
+                return real_read_text(path, *args, **kwargs)
+            def fake_run(cmd, log):
+                out=Path(cmd[cmd.index('--directory')+1]); evidence=out/'trial-00/evidence'; evidence.mkdir(parents=True)
+                (evidence/'scenario-result.json').write_text('{"passed":true}')
+                (evidence/'slider-drag.json').write_text(json.dumps({'inventory':[{'pointer':'/exposure','label':'Exposure','enabled':True,'visible':True}]}))
+                return 0
+            with patch('behavioral.run_scenario', side_effect=fake_run), patch.object(Path, 'read_text', track_read), redirect_stdout(io.StringIO()):
+                report=run(binary, fixtures, cases, root/'result', compare_images=renderer, clean_start=True)
+            self.assertEqual(len(reads), len(report['results']))
+            self.assertEqual(report['coverage'], report_coverage(fixtures, report['results']))
+
+    def test_concurrent_clean_start_rerun_preserves_parallel_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); binary=root/'app'; binary.write_bytes(b'app')
+            renderer=root/'renderer'; renderer.write_bytes(b'renderer')
+            sources=[root/'a.x3f', root/'b.x3f']
+            for path in sources: path.write_bytes(b'raw')
+            fixtures=[{'name':'pair','family':'classic','worker_memory_mb':2048,'sources':list(map(str,sources))}]
+            cases=[{'name':'exposure','pointer':'/exposure','section':'Tone','themes':['dark'],
+                    'processing_qualities':['quality','speed'],'recipes':[{'exposure':1},{'exposure':-1}]}]
+            passed_case=root/'passed-case'; failed_case=root/'failed-case'
+            for directory, passed in ((passed_case, True), (failed_case, False)):
+                evidence=directory/'trial-00/evidence'; evidence.mkdir(parents=True)
+                (evidence/'scenario-result.json').write_text(json.dumps({'passed':passed}))
+                (evidence/'slider-drag.json').write_text(json.dumps({'inventory':[
+                    {'pointer':'/exposure','label':'Exposure','enabled':True,'visible':True}]}))
+            passed_row={'fixture':'pair','family':'classic','theme':'dark','case':'exposure',
+                        'pointer':'/exposure','processing_quality':'quality','directory':str(passed_case),'passed':True,'failure':None}
+            failed_row={'fixture':'pair','family':'classic','theme':'dark','case':'exposure',
+                        'pointer':'/exposure','processing_quality':'speed','directory':str(failed_case),'passed':False,'failure':'boom'}
+            group_report=root/'failed-group-report.json'
+            group_report.write_text(json.dumps({'results':[failed_row]}))
+            expected_coverage=report_coverage(fixtures, [passed_row])
+            def fake_parallel(_binary, _renderer, _groups, _guards, _dir, _workers, _budget, report, _cache, **_kw):
+                report.update(passed=False, results=[passed_row], coverage=expected_coverage,
+                              worker_groups=[{'id':'g-fail','outcome':'failed','report':str(group_report)}])
+                return report
+            def fake_rerun(cmd, _log):
+                out=Path(cmd[cmd.index('--directory')+1]); evidence=out/'trial-00/evidence'; evidence.mkdir(parents=True)
+                (evidence/'scenario-result.json').write_text(json.dumps({'passed':True}))
+                return 0
+            with patch('correctness_workers.validate_options', return_value=[2048, 2048]), \
+                 patch('correctness_workers.run_parallel', side_effect=fake_parallel), \
+                 patch('behavioral.run_scenario', side_effect=fake_rerun), \
+                 redirect_stdout(io.StringIO()):
+                report=run(binary, fixtures, cases, root/'result', compare_images=renderer,
+                           workers=2, memory_budget_mb=4096)
+            self.assertEqual(len(report['clean_start_reruns']), 1)
+            self.assertEqual(report['coverage'], expected_coverage)
+            on_disk=json.loads((root/'result'/'behavioral-report.json').read_text())
+            self.assertEqual(on_disk['coverage'], json.loads(json.dumps(expected_coverage)))
 
     def test_interrupt_is_forwarded_and_child_is_reaped(self):
         child = unittest.mock.Mock()
