@@ -3,7 +3,7 @@
 use crate::{help, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::{Rendering, RepairThreshold, Settings},
+    render::{CameraChoice, Rendering, RepairThreshold, Settings},
     source::Metadata,
 };
 use std::ops::RangeInclusive;
@@ -744,13 +744,13 @@ fn camera_choice_widget(
     value: &mut String,
     enabled: bool,
 ) -> bool {
-    let choices = metadata.and_then(|metadata| {
-        let family = foveonic::render::family_of(metadata).ok()?;
-        Some(if key == "WhiteBalanceGains" {
-            foveonic::render::white_balance_options(metadata)
+    let choices = metadata.map(|metadata| {
+        if key == "WhiteBalanceGains" {
+            CameraChoice::WhiteBalance
         } else {
-            family.color_mode_options(metadata)
-        })
+            CameraChoice::ColorMode
+        }
+        .options(&metadata.record)
     });
     let mut changed = false;
     ui.horizontal(|ui| {

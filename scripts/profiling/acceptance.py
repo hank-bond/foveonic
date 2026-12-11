@@ -12,7 +12,7 @@ import uuid
 
 from native import recording_environment, remove_diagnostic_cache
 from file_hash import digest
-from inputs import stage_inputs
+from inputs import MONOCHROME_CAPTURES, stage_inputs
 from watch_workloads import require_quiet
 from process_memory import wait_measured
 
@@ -236,6 +236,8 @@ def command(job, args, out):
         env['FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES'] = str(budget)
         if job.get('flag'):
             env['FOVEONIC_GUI_SMOKE_' + job['flag']] = '1'
+        if job.get('monochrome_capture'):
+            env[MONOCHROME_CAPTURES] = inputs[0]['staged_source']
         # An X11 job hides the Wayland session, so the window opens through Xwayland.
         for name in job.get('unset_environment', ()):
             env.pop(name, None)
@@ -268,6 +270,8 @@ def command(job, args, out):
         if 'step_timeout' in job:
             cmd += ['--step-timeout', str(job['step_timeout'])]
         cmd += ['--folder-mode', job.get('folder_mode', 'import')]
+        if job.get('monochrome_capture'):
+            cmd.append('--monochrome-capture')
         if job['scenario'] in ('selection-journey', 'selection-pressure', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'background-edit', 'choice-journey'):
             require('renderer')
             cmd += ['--compare-images', str(args.renderer.resolve())]

@@ -23,15 +23,16 @@ pub fn camera_settings(
 }
 
 /// The camera's settings for a photograph with `edit` applied over them,
-/// fitted to its family and checked for valid values.
+/// fitted to the photograph and checked for valid values. A choice its
+/// camera does not offer stays As Shot.
 pub fn fitted_settings(
     record: &MetadataSummary,
     edit: impl FnOnce(&mut Settings, ProcessingFamily),
 ) -> crate::source::Result<Settings> {
-    let family = super::family(record.family);
-    let mut settings = camera_settings(record, None)?;
-    edit(&mut settings, family.id());
-    family.normalize(&mut settings);
+    let camera = camera_settings(record, None)?;
+    let mut settings = camera.clone();
+    edit(&mut settings, record.family);
+    super::fit_to_photo(record, &mut settings, &camera);
     settings.validate_values()?;
     Ok(settings)
 }

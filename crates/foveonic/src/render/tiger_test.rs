@@ -17,11 +17,7 @@ fn original_tiger_modes_masks_and_retained_results() {
     let family = crate::render::family_of(&source.metadata).unwrap();
     assert!(family.editing_available(Some(&source.metadata)));
     assert!(recipes::quattro::fast_available(&source.metadata));
-    let modes: Vec<String> = family
-        .color_mode_presets(&source.metadata)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let modes = source.metadata.record.offers.color_modes.clone();
     assert_eq!(modes.len(), 10);
     let source_hash = fingerprint(bytemuck::cast_slice(source.samples().as_ref()));
     let engine = Engine::test_executor();

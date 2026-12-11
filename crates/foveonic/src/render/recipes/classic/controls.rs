@@ -23,6 +23,7 @@ pub(super) fn describe(
         color_mode: calibration.recorded_color_mode(ProcessingFamily::Classic, recorded("CM_DESC")),
         monochrome: Ok(false),
         adjustments: Ok(Default::default()),
+        offers: calibration.offers(ProcessingFamily::Classic),
     }
 }
 
@@ -80,10 +81,6 @@ impl Family for Classic {
     /// Classic color modes also select the monochrome sensor mixture and appearance.
     fn color_mode_active(&self, _settings: &Settings) -> bool {
         true
-    }
-
-    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
-        metadata.color_mode_presets()
     }
 
     /// Classic monochrome skips chromatic highlight reconstruction.

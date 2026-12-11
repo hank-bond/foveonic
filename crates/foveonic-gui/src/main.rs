@@ -642,18 +642,26 @@ impl App {
         paths: &[PathBuf],
         change: &multi_edit_runtime::Change,
     ) -> bool {
-        let changed = self.multi_edit.edit(
+        let edited = self.multi_edit.edit(
             paths,
             change,
-            &|path| self.browser.family(path),
+            &|path| self.browser.summary(path).read(),
             &mut self.sidecars,
         );
-        if changed {
+        self.report_kept(&edited.kept);
+        if edited.render_changed {
             for path in paths {
                 self.previews.invalidate_path(path);
             }
         }
-        changed
+        edited.render_changed
+    }
+    /// Tell the person which choices photos kept because their camera does
+    /// not offer the one applied.
+    pub(crate) fn report_kept(&mut self, kept: &[foveonic::render::KeptChoice]) {
+        if let Some(message) = multi_edit_runtime::kept_message(kept) {
+            self.activity.operation(message);
+        }
     }
     /// Shared controls and shortcuts edit every photo in the editing selection.
     pub(crate) fn edit_editing(&mut self, change: &multi_edit_runtime::Change) -> bool {
@@ -1838,6 +1846,12 @@ impl eframe::App for App {
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
+        let fitted = self.sidecars.take_fitted();
+        for (path, _) in &fitted {
+            self.previews.invalidate_path(path);
+        }
+        let kept: Vec<_> = fitted.into_iter().flat_map(|(_, kept)| kept).collect();
+        self.report_kept(&kept);
         if self
             .smoke
             .as_ref()

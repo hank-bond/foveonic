@@ -597,10 +597,20 @@ impl Settings {
     }
 
     /// Validate the complete request using only this camera's active controls.
-    /// As Shot is valid when the photograph recorded a usable choice.
+    /// As Shot is valid when the photograph recorded a usable choice, and a
+    /// named choice when the camera offers it.
     pub fn validate_for_camera(&self, metadata: &crate::source::Metadata) -> Result<()> {
         let family = super::family_of(metadata)?;
         self.validate_values()?;
+        let record = &metadata.record;
+        if let Some((choice, option)) = super::family::unoffered_choice(record, self) {
+            let camera = record
+                .capture
+                .model
+                .as_ref()
+                .map_or_else(|| "this camera".into(), |model| format!("the {model}"));
+            return Err(format!("{} {option} is not available on {camera}", choice.label()).into());
+        }
         let unavailable = |error| format!("As Shot is unavailable: {error}. Choose a preset.");
         if family.white_balance_active(self) && self.white_balance == AS_SHOT {
             family

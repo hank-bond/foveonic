@@ -1775,7 +1775,7 @@ impl TransitionJourney {
                 app.multi_edit.replace(
                     &paths[1..2],
                     &distinct_b,
-                    &|path| app.browser.family(path),
+                    &|path| app.browser.summary(path).read(),
                     &mut app.sidecars,
                 );
                 for (index, gesture) in [
@@ -2037,7 +2037,7 @@ impl TransitionJourney {
                 app.multi_edit.replace(
                     &paths[1..2],
                     &group.original_b,
-                    &|path| app.browser.family(path),
+                    &|path| app.browser.summary(path).read(),
                     &mut app.sidecars,
                 );
                 app.preferences.value.background_full_image_completion = group.idle_completion;

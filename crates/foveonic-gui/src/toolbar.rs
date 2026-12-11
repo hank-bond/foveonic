@@ -440,7 +440,10 @@ mod tests {
             );
         }
         assert!(!can_export(&settings, None));
-        assert!(can_export(&settings, Some(&metadata)));
+        assert!(
+            !can_export(&settings, Some(&metadata)),
+            "the camera offers no named choice"
+        );
         for (key, value) in [("WB_DESC", "Sunlight"), ("CM_DESC", "Standard")] {
             metadata.record.properties.insert(key.into(), value.into());
         }
@@ -459,7 +462,7 @@ mod tests {
         metadata = described(&metadata);
         let as_shot = Settings::new(foveonic::render::AS_SHOT, foveonic::render::AS_SHOT);
         assert!(can_export(&as_shot, Some(&metadata)));
-        metadata.calibration.lists.remove("WhiteBalanceGains");
+        metadata.record.properties.remove("WB_DESC");
         metadata = described(&metadata);
         assert!(!can_export(&as_shot, Some(&metadata)));
         assert!(can_export(&settings, Some(&metadata)));

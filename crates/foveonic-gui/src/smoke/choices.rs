@@ -147,8 +147,11 @@ impl ChoiceJourney {
                         return Err(format!("fixture settings disagree for {}: require declared white balance, enabled Tone, contrast 0.25 and neutral bias", path.display()));
                     }
                     let frame = Self::frame(app, path).ok_or("missing initial frame")?;
-                    let presets = frame.artifact.metadata.white_balance_presets();
-                    if !presets.contains(&"Sunlight") || !presets.contains(&"Incandescent") {
+                    let presets = &frame.artifact.metadata.record.offers.white_balances;
+                    if !["Sunlight", "Incandescent"]
+                        .iter()
+                        .all(|name| presets.iter().any(|preset| preset == name))
+                    {
                         return Err(format!("fixture {} lacks Sunlight or Incandescent white balance preset: {presets:?}", path.display()));
                     }
                 }

@@ -22,6 +22,7 @@ pub(super) fn describe(
         color_mode: calibration.recorded_color_mode(ProcessingFamily::Merrill, mode),
         monochrome: Ok(mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("Monochrome"))),
         adjustments: Ok(Default::default()),
+        offers: calibration.offers(ProcessingFamily::Merrill),
     }
 }
 
@@ -81,10 +82,6 @@ impl Family for Merrill {
 
     fn color_mode_active(&self, settings: &Settings) -> bool {
         !settings.is_monochrome()
-    }
-
-    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
-        metadata.color_mode_presets()
     }
 
     fn highlights_active(&self, _settings: &Settings) -> bool {

@@ -7,6 +7,9 @@ from pathlib import Path
 
 from file_hash import digest
 
+# The app and the renderer read the originals this lists as shot in the camera's monochrome mode.
+MONOCHROME_CAPTURES = 'FOVEONIC_TEST_MONOCHROME_CAPTURES'
+
 
 def stage_inputs(cases, directory):
     """Hard links isolate sidecars without copying RAW bytes or modifying caller files."""

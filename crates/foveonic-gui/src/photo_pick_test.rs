@@ -31,12 +31,14 @@ impl PickPhotos for Photos {
     }
     fn edit(&mut self, edits: Vec<Edit>) -> bool {
         // These photos have no summary, as before their metadata is read.
-        self.runtime.edit(
-            &self.editing,
-            &Change::Fields(edits),
-            &|_| None,
-            &mut self.sidecars,
-        )
+        self.runtime
+            .edit(
+                &self.editing,
+                &Change::Fields(edits),
+                &|_| None,
+                &mut self.sidecars,
+            )
+            .render_changed
     }
 }
 

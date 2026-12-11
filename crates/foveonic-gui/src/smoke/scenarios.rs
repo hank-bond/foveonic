@@ -2332,12 +2332,14 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
     let paths = app.edit_selection.paths().to_vec();
     let change = crate::multi_edit_runtime::Change::Fields(edits.to_vec());
     assert!(
-        app.multi_edit.edit(
-            &paths,
-            &change,
-            &|path| app.browser.family(path),
-            &mut app.sidecars
-        ),
+        app.multi_edit
+            .edit(
+                &paths,
+                &change,
+                &|path| app.browser.summary(path).read(),
+                &mut app.sidecars
+            )
+            .render_changed,
         "edit changed no photo"
     );
     app.submit_photos();

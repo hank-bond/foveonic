@@ -31,7 +31,6 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) use recipes::quattro::MONOCHROME_MARK as QUATTRO_MONOCHROME_MARK;
 mod reduced;
 mod scale;
@@ -115,10 +114,8 @@ pub fn read_summary(
     crate::input_error::read(path, || {
         let file = crate::platform::files::open(path)?;
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
-        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
         let mut metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
-        #[cfg(any(test, feature = "test-support"))]
         crate::source::mark_monochrome_capture(path, &mut metadata);
         Ok(metadata.record)
     })
@@ -138,7 +135,9 @@ pub use edits::{
     camera_settings, fitted_settings, numeric_settings, Defaults as RecipeDefaults,
     Scope as EditScope, Section as EditSection,
 };
-pub use family::{adjusts_field, family, family_of, option_label, white_balance_options, Family};
+pub use family::{
+    adjusts_field, family, family_of, fit_to_photo, option_label, CameraChoice, Family, KeptChoice,
+};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,

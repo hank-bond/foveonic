@@ -3,7 +3,7 @@
 use super::{menus::Action, Defaults, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
-    multi_edit_runtime::{Change, FamilyIdOf, Runtime},
+    multi_edit_runtime::{Change, Runtime, SummaryOf},
     App,
 };
 use foveonic::{
@@ -61,7 +61,7 @@ impl App {
                 Action::Apply(scope, source) => {
                     // The menu lists presets for the selected photo's camera family.
                     let paths = preset_targets(
-                        &|path| self.browser.family(path),
+                        &|path| self.browser.summary(path).read(),
                         self.edit_selection.paths(),
                         family,
                     );
@@ -112,13 +112,7 @@ impl App {
     fn reset_editing(&mut self, scope: Scope, camera: bool) -> bool {
         let paths = self.edit_selection.paths().to_vec();
         let defaults = (!camera).then_some(&self.preferences.value.shared.editor.defaults);
-        let baselines = match reset_baselines(
-            &self.multi_edit,
-            &|path| self.browser.family(path),
-            defaults,
-            &paths,
-            scope,
-        ) {
+        let baselines = match reset_baselines(&self.multi_edit, defaults, &paths, scope) {
             Ok(baselines) => baselines,
             Err(error) => {
                 self.fail(error.to_string());
@@ -142,24 +136,20 @@ impl App {
 /// Empty unless every photo has been rendered.
 fn reset_baselines(
     photos: &Runtime,
-    family_id_of: FamilyIdOf<'_>,
     defaults: Option<&Defaults>,
     paths: &[PathBuf],
     scope: Scope,
 ) -> foveonic::source::Result<Vec<Settings>> {
     let mut baselines = Vec::with_capacity(paths.len());
     for path in paths {
-        let (Some(metadata), Some(family), Some(settings)) = (
-            photos.metadata(path),
-            family_id_of(path),
-            photos.settings(path),
-        ) else {
+        let (Some(metadata), Some(settings)) = (photos.metadata(path), photos.settings(path))
+        else {
             return Ok(Vec::new());
         };
         let rendering = (scope != Scope::All).then_some(settings.rendering);
         let camera = camera_settings(&metadata.record, rendering)?;
         baselines.push(match defaults {
-            Some(defaults) => defaults.apply(family, &camera),
+            Some(defaults) => defaults.apply(metadata.record.family, &camera),
             None => camera,
         });
     }
@@ -168,13 +158,13 @@ fn reset_baselines(
 
 /// The photos a preset made for `family` applies to.
 fn preset_targets(
-    family_id_of: FamilyIdOf<'_>,
+    summary_of: SummaryOf<'_>,
     paths: &[PathBuf],
     family: ProcessingFamily,
 ) -> Vec<PathBuf> {
     paths
         .iter()
-        .filter(|path| family_id_of(path) == Some(family))
+        .filter(|path| summary_of(path).is_some_and(|record| record.family == family))
         .cloned()
         .collect()
 }

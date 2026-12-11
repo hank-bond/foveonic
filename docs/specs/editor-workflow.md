@@ -33,7 +33,7 @@ Warmth and Tint use the same linear cone-response adjustment in every color pipe
 
 Y toggles every viewport editing target against its own camera-as-shot rendition. Shift+Y compares each target against the user's default recipe for that photograph. Visible non-editing photos stay Current. The comparison must use the same RAW pipeline and image geometry, preserve zoom/pan, and display a Before badge at the upper left of the viewport. Comparison is transient. It must not change authored settings, sidecars, processing submissions, navigator/browser photographic preview recipes or preset contents. Text inputs and open menus retain their keyboard exclusions. Editing returns to the requested edit view.
 
-The camera-as-shot baseline resolves the file's recorded WB, color mode and capture-dependent photographic defaults through the existing camera adapter. It is a RAW rendition rather than the embedded JPEG. User defaults overlay that baseline while respecting camera capabilities. Unsupported controls must be normalized without changing the saved preset or default template.
+The camera-as-shot baseline resolves the file's recorded WB, color mode and capture-dependent photographic defaults through the existing camera adapter. It is a RAW rendition rather than the embedded JPEG. User defaults overlay that baseline while respecting camera capabilities. Unsupported controls must be normalized without changing the saved preset or default template. A white balance or color mode the photo's camera does not offer keeps the photo's current choice, and the person is told which, as the [sidecar requirements](./editing-sidecars.md) describe for every recipe applied from elsewhere.
 
 ## Automatic rows
 

@@ -874,12 +874,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
-    let choices: Vec<_> = original
-        .metadata
-        .white_balance_presets()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let choices = original.metadata.record.offers.white_balances.clone();
     assert!(!choices.is_empty());
     drop(original);
     let engine = Engine::test_executor();

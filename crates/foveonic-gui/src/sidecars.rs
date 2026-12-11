@@ -6,7 +6,10 @@ use foveonic::platform::{
     sync::{mpsc, Condvar, Mutex},
     thread::JoinHandle,
 };
-use foveonic::{render::Settings, sidecar};
+use foveonic::{
+    render::{KeptChoice, RecipeDefaults, Settings},
+    sidecar,
+};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -17,14 +20,25 @@ use std::sync::Arc;
 #[path = "sidecars_test.rs"]
 mod tests;
 
+/// A recipe from another photo for a photo whose settings are not loaded,
+/// with its current settings when the session holds them.
+struct Fit {
+    path: PathBuf,
+    recipe: Settings,
+    current: Option<Settings>,
+    defaults: RecipeDefaults,
+}
+
 #[derive(Default)]
 struct Pending {
     saves: BTreeMap<PathBuf, Settings>,
-    resolve: VecDeque<(u64, PathBuf, foveonic::render::RecipeDefaults)>,
+    fits: VecDeque<Fit>,
+    resolve: VecDeque<(u64, PathBuf, RecipeDefaults)>,
     stop: bool,
 }
 enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
+    Fitted(PathBuf, Settings, Vec<KeptChoice>),
     Resolved(u64, PathBuf, Settings, Option<String>),
 }
 /// Whether a drag may still be changing settings, so their files should
@@ -44,7 +58,7 @@ pub struct Resolved {
 /// also opens with defaults, but saving will not replace it.
 fn restore(
     path: &std::path::Path,
-    defaults: &foveonic::render::RecipeDefaults,
+    defaults: &RecipeDefaults,
     enabled: bool,
     cache: &foveonic::disk_cache::Cache,
 ) -> (Settings, Option<String>) {
@@ -124,16 +138,23 @@ impl Store {
             enum Job {
                 // Boxed so the queue's job stays small beside resolutions.
                 Save(PathBuf, Box<Settings>),
-                Resolve(u64, PathBuf, foveonic::render::RecipeDefaults),
+                Fit(Box<Fit>),
+                Resolve(u64, PathBuf, RecipeDefaults),
             }
             let job = {
                 let (lock, wake) = &*slot;
                 let mut state = lock.lock().unwrap();
-                while state.saves.is_empty() && state.resolve.is_empty() && !state.stop {
+                while state.saves.is_empty()
+                    && state.fits.is_empty()
+                    && state.resolve.is_empty()
+                    && !state.stop
+                {
                     state = wake.wait(state).unwrap();
                 }
                 if let Some((path, settings)) = state.saves.pop_first() {
                     Job::Save(path, Box::new(settings))
+                } else if let Some(fit) = state.fits.pop_front() {
+                    Job::Fit(Box::new(fit))
                 } else if let Some((generation, path, defaults)) = state.resolve.pop_front() {
                     Job::Resolve(generation, path, defaults)
                 } else {
@@ -141,6 +162,23 @@ impl Store {
                 }
             };
             let reply = match job {
+                Job::Fit(fit) => {
+                    let Fit {
+                        path,
+                        mut recipe,
+                        current,
+                        defaults,
+                    } = *fit;
+                    let current =
+                        current.unwrap_or_else(|| restore(&path, &defaults, enabled, &cache).0);
+                    // A photo whose summary cannot be read takes the recipe
+                    // as it is, as when its settings load.
+                    let kept = cache.metadata_summary(&path).map_or_else(
+                        |_| Vec::new(),
+                        |record| foveonic::render::fit_to_photo(&record, &mut recipe, &current),
+                    );
+                    Reply::Fitted(path, recipe, kept)
+                }
                 Job::Resolve(generation, path, defaults) => {
                     let _context = trace::enabled().then(|| {
                         trace::enter(crate::timing::context_for(
@@ -225,7 +263,7 @@ impl Drop for Store {
 }
 
 pub struct Session {
-    defaults: foveonic::render::RecipeDefaults,
+    defaults: RecipeDefaults,
     store: Store,
     enabled: bool,
     unsaved: BTreeMap<PathBuf, Settings>,
@@ -236,6 +274,11 @@ pub struct Session {
     requested: BTreeMap<PathBuf, Settings>,
     resolve_generation: u64,
     resolved: Vec<Resolved>,
+    /// Recipes for each photo that the writer has not fitted yet, the first
+    /// on the writer and the rest waiting to be fitted over its result. The
+    /// photo's settings wait for them all.
+    fitting: BTreeMap<PathBuf, VecDeque<Settings>>,
+    fitted: Vec<(PathBuf, Vec<KeptChoice>)>,
 }
 impl Session {
     pub fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
@@ -250,12 +293,14 @@ impl Session {
             requested: BTreeMap::new(),
             resolve_generation: 0,
             resolved: Vec::new(),
+            fitting: BTreeMap::new(),
+            fitted: Vec::new(),
         }
     }
-    pub fn defaults(&self) -> &foveonic::render::RecipeDefaults {
+    pub fn defaults(&self) -> &RecipeDefaults {
         &self.defaults
     }
-    pub fn set_defaults(&mut self, defaults: &foveonic::render::RecipeDefaults) {
+    pub fn set_defaults(&mut self, defaults: &RecipeDefaults) {
         self.defaults = defaults.clone();
     }
 
@@ -291,12 +336,50 @@ impl Session {
         lock.lock().unwrap().resolve = pending;
         wake.notify_one();
     }
+    /// Record a recipe from another photo for a photo whose settings are not
+    /// loaded, once the writer fits it to the photo's camera and current
+    /// settings. Its settings wait for that.
+    pub fn fit(&mut self, path: PathBuf, recipe: Settings) {
+        let queued = self.fitting.entry(path.clone()).or_default();
+        queued.push_back(recipe);
+        if queued.len() == 1 {
+            self.send_fit(path);
+        }
+    }
+    fn send_fit(&mut self, path: PathBuf) {
+        let recipe = self.fitting[&path].front().unwrap().clone();
+        let fit = Fit {
+            current: self.requested_settings(&path).cloned(),
+            path,
+            recipe,
+            defaults: self.defaults.clone(),
+        };
+        let (lock, wake) = &*self.store.pending;
+        lock.lock().unwrap().fits.push_back(fit);
+        wake.notify_one();
+    }
+    /// Whether the writer is still fitting a recipe to any photo.
+    pub fn fitting(&self) -> bool {
+        !self.fitting.is_empty()
+    }
+    /// The photos given a fitted recipe since the last call, with the
+    /// choices each kept, once every queued recipe is fitted so they are
+    /// reported together.
+    pub fn take_fitted(&mut self) -> Vec<(PathBuf, Vec<KeptChoice>)> {
+        if self.fitting() {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.fitted)
+    }
     /// Resolved settings for the photos `ready` accepts, with any edit recorded
-    /// since a read finished in place of what it read. The rest wait.
+    /// since a read finished in place of what it read. The rest wait, as do
+    /// photos whose recipe the writer is still fitting.
     pub fn take_resolved(&mut self, ready: impl Fn(&std::path::Path) -> bool) -> Vec<Resolved> {
         let (mut taken, waiting) = std::mem::take(&mut self.resolved)
             .into_iter()
-            .partition::<Vec<_>, _>(|reply| ready(&reply.path));
+            .partition::<Vec<_>, _>(|reply| {
+                !self.fitting.contains_key(&reply.path) && ready(&reply.path)
+            });
         self.resolved = waiting;
         for reply in &mut taken {
             if let Some(settings) = self.requested_settings(&reply.path) {
@@ -306,52 +389,65 @@ impl Session {
         taken
     }
 
-    /// Collect finished resolutions and saves. An older resolution is ignored.
+    /// Collect finished resolutions, fits and saves. An older resolution is ignored.
     pub fn receive(&mut self) {
         while let Ok(reply) = self.store.replies.try_recv() {
-            match reply {
-                Reply::Resolved(generation, path, settings, warning)
-                    if generation == self.resolve_generation =>
-                {
-                    if let Some(warning) = warning {
-                        self.errors.insert(path.clone(), warning);
-                    } else if !self.unsaved.contains_key(&path) {
-                        self.errors.remove(&path);
-                    }
-                    trace::event(
-                        trace::Category::Coordinator,
-                        "sidecars.resolve_received",
-                        |fields| {
-                            fields
-                                .u64("generation", generation)
-                                .str("source", &path.to_string_lossy());
-                        },
-                    );
-                    self.resolved.push(Resolved { path, settings });
+            self.handle(reply);
+        }
+    }
+    fn handle(&mut self, reply: Reply) {
+        match reply {
+            Reply::Resolved(generation, path, settings, warning)
+                if generation == self.resolve_generation =>
+            {
+                if let Some(warning) = warning {
+                    self.errors.insert(path.clone(), warning);
+                } else if !self.unsaved.contains_key(&path) {
+                    self.errors.remove(&path);
                 }
-                Reply::Saved(path, settings, result)
-                    if self.unsaved.get(&path) == Some(&settings) =>
-                {
-                    match result {
-                        Ok(()) => {
-                            self.unsaved.remove(&path);
-                            if self.errors.remove(&path).is_some() {
-                                foveonic::support::event(
-                                    foveonic::support::Level::Info,
-                                    "sidecar.recovered",
-                                    "Edits were saved after an earlier failure",
-                                    serde_json::json!({"source":crate::support::path(&path)}),
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            self.errors
-                                .insert(path, format!("Edits are not saved: {error}"));
-                        }
-                    }
-                }
-                _ => {}
+                trace::event(
+                    trace::Category::Coordinator,
+                    "sidecars.resolve_received",
+                    |fields| {
+                        fields
+                            .u64("generation", generation)
+                            .str("source", &path.to_string_lossy());
+                    },
+                );
+                self.resolved.push(Resolved { path, settings });
             }
+            Reply::Fitted(path, settings, kept) => {
+                self.apply(path.clone(), settings);
+                self.fitted.push((path.clone(), kept));
+                let queued = self.fitting.get_mut(&path).unwrap();
+                queued.pop_front();
+                if queued.is_empty() {
+                    self.fitting.remove(&path);
+                } else {
+                    // The next recipe fits over this one's result.
+                    self.send_fit(path);
+                }
+            }
+            Reply::Saved(path, settings, result) if self.unsaved.get(&path) == Some(&settings) => {
+                match result {
+                    Ok(()) => {
+                        self.unsaved.remove(&path);
+                        if self.errors.remove(&path).is_some() {
+                            foveonic::support::event(
+                                foveonic::support::Level::Info,
+                                "sidecar.recovered",
+                                "Edits were saved after an earlier failure",
+                                serde_json::json!({"source":crate::support::path(&path)}),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        self.errors
+                            .insert(path, format!("Edits are not saved: {error}"));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     /// Record a photo's edited settings. `commit` saves them.
@@ -401,6 +497,14 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        // A recipe still being fitted is saved like any other edit, though
+        // fitting may read originals while the app closes.
+        while !self.fitting.is_empty() {
+            let Ok(reply) = self.store.replies.recv() else {
+                break;
+            };
+            self.handle(reply);
+        }
         self.commit(false);
     }
 }

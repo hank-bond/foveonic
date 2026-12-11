@@ -472,12 +472,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
 #[ignore = "requires QUATTRO_X3F and a GPU"]
 fn every_camera_white_balance_renders_and_restores_defaults() {
     let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    let balances: Vec<String> = source
-        .metadata
-        .white_balance_presets()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let balances = source.metadata.record.offers.white_balances.clone();
     assert!(!balances.is_empty());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);

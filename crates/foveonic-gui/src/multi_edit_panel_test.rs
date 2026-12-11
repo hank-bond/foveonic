@@ -41,7 +41,9 @@ fn metadata(compensation: &str) -> Metadata {
             .lists
             .insert(list.into(), PropertyList::new(entries.to_vec()).unwrap());
     }
-    metadata
+    // The record names the camera's choices when the metadata is described.
+    let calibration = std::mem::take(&mut metadata.calibration);
+    metadata.calibrated(calibration)
 }
 
 /// Merrill photos with every switch and checkbox on, differing in unrelated values.
@@ -128,11 +130,7 @@ impl Panel {
                     let paths = runtime.editing_paths.clone();
                     let settings = runtime.settings(&paths[0]).unwrap().clone();
                     let metadata = runtime.metadata(&paths[0]);
-                    let summary = foveonic::source::MetadataSummary::new(
-                        metadata.as_ref().unwrap().record.properties.clone(),
-                        Default::default(),
-                    )
-                    .unwrap();
+                    let summary = metadata.as_ref().unwrap().record.clone();
                     runtime.begin_panel(ctx);
                     egui::CentralPanel::default().show(ui, |ui| {
                         crate::controls::processing(
@@ -156,7 +154,7 @@ impl Panel {
                     runtime.edit(
                         &paths,
                         &Change::Fields(edits),
-                        &|_| Some(summary.family),
+                        &|_| Some(&summary),
                         sidecars,
                     );
                 },
