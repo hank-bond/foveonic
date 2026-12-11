@@ -377,24 +377,33 @@ impl Engine {
         reservation: &MemoryReservation,
     ) -> MemoryTrim {
         let target = target.into();
-        self.release_memory(working, target, target, reservation, SpareRelease::Target)
+        let resources = self.memory_resources(working, reservation);
+        self.release_memory(
+            working,
+            target,
+            target,
+            reservation,
+            resources,
+            SpareRelease::Target,
+        )
     }
 
     /// Trim as `trim_memory` does, down to `limit`, which admission sets
     /// below the target to make room for running photos together. An
     /// eviction-protected photo's finishing input goes only to meet the
     /// target: its next finishing edit restarts there, which is worth more
-    /// than running wider. `reason` names why for the spare this frees.
+    /// than running wider. `resources` is the caller's walk of `working` and
+    /// `reservation` now. `reason` names why for the spare this frees.
     pub(crate) fn release_memory(
         &self,
         working: &mut WorkingSet,
         limit: MemoryTarget,
         target: MemoryTarget,
         reservation: &MemoryReservation,
+        mut resources: MemoryResources,
         reason: SpareRelease,
     ) -> MemoryTrim {
         let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Memory, "memory.trim");
-        let mut resources = self.memory_resources(working, reservation);
         // Spare and cached uploads are resident too. They only make later work
         // cheaper, so whatever of them does not fit the target beside what is
         // retained goes before anything retained. Admission does not count
@@ -586,8 +595,8 @@ pub(super) fn bounded_trim<S, W>(
 
 #[cfg(test)]
 thread_local! {
-    /// Memory walks on this thread, for tests that bound trimming's cost.
-    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Memory walks on this thread, for tests that bound their cost.
+    pub(super) static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// When set, trimming also walks after every step to record it, without
     /// changing what it decides, so tests can check bounds and the stop point.
     static PER_STEP: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
