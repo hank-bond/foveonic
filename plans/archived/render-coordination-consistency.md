@@ -163,7 +163,7 @@ This addresses A3/H3's worker-to-UI preparation dependency. It does not settle r
 
 ## A. Authored state and metadata
 
-Sources: [main](../../crates/foveonic-gui/src/main.rs), [multi-edit runtime](../../crates/foveonic-gui/src/multi_edit_runtime.rs), [sidecars](../../crates/foveonic-gui/src/sidecars.rs), [Before](../../crates/foveonic-gui/src/editor/before.rs), [camera resolution/export](../../crates/foveonic-gui/src/export.rs).
+Sources: [main](../../crates/foveonic-gui/src/main.rs), [multi-edit runtime](../../crates/foveonic-gui/src/multi_edit_runtime.rs), [sidecars](../../crates/foveonic-gui/src/sidecars.rs), [Before](../../crates/foveonic-gui/src/editor/before.rs), [camera resolution/export](../../crates/foveonic/src/export.rs).
 
 | ID | Observed concern | Contract to establish before changing it |
 | --- | --- | --- |

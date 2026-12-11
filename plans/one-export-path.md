@@ -75,9 +75,9 @@ pub fn output_path(source: &Path, directory: &Path, format: Format,
 ```
 
 - Support events, trace scopes and phases are the GUI's. The CLI's `CLI render started` events go.
-- Rename refuses an existing destination before rendering, so an explicit path that exists fails at once rather than after the render. Overwrite replaces it atomically when the new file is complete.
-- `output_path` compares reserved names without regard to case, keeping the CLI's protection on case-insensitive volumes. `importing::available_name` stays: it reserves the original, its sidecar and every output under one stem, which is a different question.
-- `dng::write_file` goes. The `export_dng` example calls `export::write`.
+- Rename refuses an existing destination before rendering. The command line also checks encoder choices once before opening any photo. Overwrite replaces it atomically when the new file is complete.
+- Reserved names are an `importing::Reserved` set that compares without case, keeping the CLI's protection on case-insensitive volumes. `importing::available_name` stays beside `output_path` and shares that set: it reserves the original, its sidecar and every output under one stem, which is a different question.
+- `dng::write_file` and the `export_dng` example go. `foveonic render INPUT OUTPUT.dng --wb NAME --mode NAME` does what the example did.
 - The recipe stays the caller's: the app passes the frozen sidecar or default recipe, the command line passes camera defaults plus flags.
 
 ### Export on the scheduler
@@ -139,10 +139,10 @@ What stays hand-kept, checked by the release review below:
 
 Behavioral tests come first in each slice.
 
-- [ ] A CLI export whose encode fails leaves no file at the destination (slice 1).
-- [ ] A CLI batch with two inputs sharing a stem writes `a.tiff` and `a-1.tiff`; an existing `a.tiff` is kept and the new output takes the next free name; `--conflict overwrite` replaces it (slice 1).
-- [ ] A CLI batch continues after a photo that cannot be read and exits with failure (slice 1).
-- [ ] `render` to `.dng` writes the same bytes as the app's export of the same recipe (slice 1, GPU).
+- [x] A CLI export with invalid encoder choices fails before writing anything, and a batch photo that cannot be read leaves no output (slice 1). Staged publication itself is covered by the `importing` tests of `write_output`.
+- [x] A CLI batch with two inputs sharing a stem keeps an existing `photo.tiff` and writes `photo-1.tiff` and `photo-2.tiff`. `--conflict overwrite` replaces `photo.tiff` and still gives the second photo its own name (slice 1).
+- [x] A CLI batch continues after a photo that cannot be read and exits with failure (slice 1).
+- [x] `render` to `.dng` writes a DNG, refuses an existing destination and replaces it with `--conflict overwrite` (slice 1). The app and the CLI share `export::write`, and the capture export tests now go through it for every format.
 - [ ] Every table control round-trips through its flag into the field at its pointer, and its range ends agree with `validate_values` (slice 3).
 - [ ] Every pointer a GUI panel edits has a table entry, or is on the table's short list of controls the command line does not offer (slice 3).
 - [ ] An export job yields to viewport work and completes, and its working photo is released afterwards (slice 4).
@@ -151,7 +151,7 @@ Behavioral tests come first in each slice.
 
 Each slice ends with focused checks, an independent review and a commit. Line estimates are non-test code.
 
-- [ ] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
+- [x] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
 - [ ] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. Estimate: about 60 deleted, 25 added.
 - [ ] **3. Flags from control descriptions.** The control table, the generic parser and generated help replace the hand-written parser and `USAGE`. Estimate: about 500 deleted, 450 added. This is the slice whose saving is smallest. It buys flags that cannot silently disagree with the engine's checks.
 - [ ] **4. Export on the scheduler.** The DNG base as a schedulable recipe, the CLI's minimal host, then the GUI batch worker submitting export jobs. Estimate: about 200 deleted, 250 added. The CLI half can land before the GUI half.
@@ -172,3 +172,4 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 ## Progress and findings
 
 - 2026-12-11: inventory and design written.
+- 2026-12-11: slice 1 landed. `foveonic::export` holds the writer and `output_path`. The CLI calls it for every format, and the capture export tests go through it too. Review findings fixed: encoder choices are checked once before any photo opens, reserved names became `importing::Reserved` with case-folded keys instead of a linear scan, and the command-line test checks its photograph's hash.

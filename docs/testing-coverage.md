@@ -342,6 +342,12 @@ Run all seven groups serially from the repository root:
 cargo test --offline --release -p foveonic --test capture_export -- --ignored --nocapture --test-threads=1
 ```
 
+The [command-line tests](../crates/foveonic/tests/command_line.rs) run the `foveonic` binary on the hash-checked Merrill example. They check batch naming with `-1` suffixes, that a batch continues past an unreadable photo and exits with failure, that `--conflict overwrite` replaces outputs, and that `render` writes a DNG and refuses an existing destination. They need a working GPU and the example photographs:
+
+```sh
+cargo test --offline --release -p foveonic --test command_line -- --ignored --test-threads=1
+```
+
 A separate CPU-only encoder test checks 33 combinations of destination color space, TIFF compression, JPEG quality, PNG depth and JPEG XL quality/lossless mode. It requires ExifTool, with no originals or GPU:
 
 ```sh

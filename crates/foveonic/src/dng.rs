@@ -40,42 +40,9 @@ pub fn prepare_base(
     engine.render_dng_base(source, settings, profile)
 }
 
-/// Keep the original X3F as the source of an export, rather than a displayed image.
-/// A failed export leaves any existing destination intact. The caller chooses
-/// whether to load a sidecar and supplies the resulting settings.
-pub fn write_file(
-    engine: &Engine,
-    input: &std::path::Path,
-    settings: &Settings,
-    destination: &std::path::Path,
-    profile: &mut Profile,
-) -> Result<()> {
-    let source = profile
-        .measure("DNG original source open", || Source::open(input))
-        .map_err(|error| {
-            crate::support::reported_error(
-                "dng.source",
-                error,
-                crate::support::OperationContext {
-                    component: Some("export".into()),
-                    phase: Some("open-source".into()),
-                    source: Some(input.to_string_lossy().into_owned()),
-                    destination: Some(destination.to_string_lossy().into_owned()),
-                    settings: Some(serde_json::json!({"requested":crate::support::settings_snapshot(settings)})),
-                    ..Default::default()
-                },
-            )
-        })?;
-    crate::importing::write_output(
-        destination,
-        crate::importing::ConflictPolicy::Overwrite,
-        |staged| write_source(engine, &source, settings, staged, profile),
-    )
-}
-
 /// Use the decoded original so export cannot inherit a cached display look.
-/// Writes a new file at `destination`; callers that replace a file stage it
-/// through `importing::write_output`.
+/// Writes a new file at `destination`. `export::write` stages it and publishes
+/// only a complete file.
 pub fn write_source(
     engine: &Engine,
     source: &Source,

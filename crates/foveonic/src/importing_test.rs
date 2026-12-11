@@ -233,7 +233,7 @@ fn name_conflicts_include_rendered_outputs_and_edit_sidecars() {
             destination.path(),
             &["tiff"],
             ConflictPolicy::Rename,
-            &HashSet::new(),
+            &Reserved::default(),
         )
         .unwrap(),
         Path::new("image-2.x3f")
@@ -245,12 +245,14 @@ fn name_conflicts_include_rendered_outputs_and_edit_sidecars() {
             destination.path(),
             &["tiff"],
             ConflictPolicy::Overwrite,
-            &HashSet::new()
+            &Reserved::default()
         )
         .unwrap(),
         Path::new("image.x3f")
     );
-    let reserved = [destination.path().join("image.tiff")].into();
+    let reserved = [destination.path().join("image.tiff")]
+        .into_iter()
+        .collect();
     assert_eq!(
         available_name(
             Path::new("image.x3f"),

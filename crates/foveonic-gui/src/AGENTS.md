@@ -52,7 +52,6 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[display.rs](./display.rs)** Declares the window's presentation: its encoding, whether the host converts it to the monitor profile, and the profile the app converts to otherwise.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
 - **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
-- **[export.rs](./export.rs)** Shares Quality photographic and DNG exports between interactive and batch workers.
 - **[folder_loader.rs](./folder_loader.rs)** Discovers folder snapshots away from the UI and publishes only the newest request.
 - **[framing.rs](./framing.rs)** Shares the rotated editing plane, crop frame, exterior shading and dimensions across framing tools.
 - **[help.rs](./help.rs)** Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language, and gates when that help appears.

@@ -24,7 +24,6 @@ mod display;
 mod display_image;
 mod display_motion;
 mod editor;
-mod export;
 mod folder_loader;
 mod framing;
 mod help;

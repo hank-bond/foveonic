@@ -39,7 +39,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         &photo,
         destination.path(),
         &output,
-        &mut HashSet::new(),
+        &mut importing::Reserved::default(),
         |_| Err("history could not be saved".into()),
     )
     .unwrap_err();
@@ -82,7 +82,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         &photo,
         destination.path(),
         &output,
-        &mut HashSet::new(),
+        &mut importing::Reserved::default(),
         |_| Ok(()),
     )
     .unwrap();
@@ -327,7 +327,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             decisions: Vec::new()
         },
         output: Output {
-            formats: ExportFormat::ALL.to_vec(),
+            formats: Format::ALL.to_vec(),
             tiff_color_space: output_space,
             encoding,
             sections: Default::default(),
@@ -341,10 +341,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let baseline = engine
         .render(session.source(), &output_settings, &mut Profile::default())
         .unwrap();
-    for format in ExportFormat::ALL
-        .into_iter()
-        .filter(|f| *f != ExportFormat::Dng)
-    {
+    for format in Format::ALL.into_iter().filter(|f| *f != Format::Dng) {
         engine
             .write_image(
                 &baseline,
@@ -387,7 +384,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     assert_eq!(progress.completed, 2);
     assert_eq!(progress.imported, vec![path.clone()]);
     assert_eq!(progress.errors.len(), 1, "{:?}", progress.errors);
-    for format in ExportFormat::ALL {
+    for format in Format::ALL {
         let extension = format.extension();
         assert_eq!(
             fs::read(directory.path().join(format!("expected.{extension}"))).unwrap(),
@@ -427,7 +424,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             sections: Default::default(),
             conflict: ConflictPolicy::Rename,
         },
-        &mut HashSet::new(),
+        &mut importing::Reserved::default(),
         |_| Ok(()),
     )
     .unwrap();
@@ -445,7 +442,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             &copied,
             &[],
             ConflictPolicy::Rename,
-            &HashSet::new(),
+            &importing::Reserved::default(),
         )
         .unwrap(),
     );
@@ -465,7 +462,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             sections: Default::default(),
             conflict: ConflictPolicy::Rename,
         },
-        &mut HashSet::new(),
+        &mut importing::Reserved::default(),
         |_| Err("cannot publish history".into()),
     )
     .unwrap_err();
@@ -597,7 +594,7 @@ fn a_finished_export_has_the_render_thread_trim_what_it_left() {
         }],
         operation: Operation::Browse,
         output: Output {
-            formats: vec![ExportFormat::Tiff],
+            formats: vec![Format::Tiff],
             tiff_color_space: None,
             encoding: Default::default(),
             sections: Default::default(),

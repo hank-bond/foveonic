@@ -1,8 +1,9 @@
 //! Runs frozen processing batches, source scans and destination probes off-thread while yielding to interactive rendering; import-history matching never waits for rendering.
 
-use crate::export::{self, Export, ExportFormat};
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::export;
+use foveonic::output::Format;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
@@ -14,7 +15,6 @@ use foveonic::{
     source::Result,
 };
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -73,7 +73,7 @@ pub struct Batch {
     pub output: Output,
 }
 pub struct Output {
-    pub formats: Vec<ExportFormat>,
+    pub formats: Vec<Format>,
     pub encoding: foveonic::output::EncodingOptions,
     pub tiff_color_space: Option<foveonic::render::TiffColorSpace>,
     pub conflict: ConflictPolicy,
@@ -654,11 +654,8 @@ fn run_batch(
                 Some(history)
             }
         };
-        let mut reserved: HashSet<_> = batch
-            .photos
-            .iter()
-            .map(|photo| photo.path.clone())
-            .collect();
+        let mut reserved: importing::Reserved =
+            batch.photos.iter().map(|photo| &photo.path).collect();
         for photo in &batch.photos {
             let purpose = if history.is_some() {
                 "batch_import"
@@ -772,7 +769,7 @@ fn export_photo(
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
-    reserved: &mut HashSet<PathBuf>,
+    reserved: &mut importing::Reserved,
     record: impl Fn(&std::path::Path),
 ) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -794,14 +791,14 @@ fn export_photo(
         for &format in &output.formats {
             phase = "choose-output-path";
             let path =
-                export::next_path(&photo.path, destination, format, output.conflict, reserved)?;
-            reserved.insert(path.clone());
+                export::output_path(&photo.path, destination, format, output.conflict, reserved)?;
+            reserved.insert(&path);
             phase = "write-output";
             write_export(
                 engine,
                 &mut session,
                 photo,
-                &Export {
+                &export::Output {
                     path: path.clone(),
                     format,
                     tiff_color_space: output.tiff_color_space,
@@ -837,7 +834,7 @@ fn import_photo(
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
-    reserved: &mut HashSet<PathBuf>,
+    reserved: &mut importing::Reserved,
     finish: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -874,9 +871,12 @@ fn import_photo(
             .iter()
             .map(|format| destination.join(&name).with_extension(format.extension()))
             .collect();
-        reserved.insert(original.clone());
-        reserved.insert(sidecar.clone());
-        reserved.extend(rendered.iter().cloned());
+        for path in std::iter::once(&original)
+            .chain([&sidecar])
+            .chain(&rendered)
+        {
+            reserved.insert(path);
+        }
 
         phase = "copy-original";
         importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
@@ -913,7 +913,7 @@ fn import_photo(
                     engine,
                     &mut session,
                     photo,
-                    &Export {
+                    &export::Output {
                         path: path.clone(),
                         format,
                         tiff_color_space: output.tiff_color_space,
@@ -1033,7 +1033,7 @@ fn write_export(
     engine: &Engine,
     session: &mut NativePhoto,
     photo: &Photo,
-    output: &Export,
+    output: &export::Output,
 ) -> Result<()> {
     let mut profile = Profile::new(crate::timing::mode());
     let started = crate::timing::enabled().then(Instant::now);

@@ -55,7 +55,7 @@ Details are in the linked plans. Move each item here when its work starts.
   - Processing quality and working scale are render parameters. `for_export` (applied by the CLI, GUI export and `dng::write_source`) and Quick Look's Speed and preview scale stop editing a recipe copy.
   - With a camera part, [cross-scale reuse](./cross-scale-reuse.md) can compare it directly instead of rebuilding the camera stage to see whether it merges into the main graph.
 - [ ] **Test harness.** Item 5. Direct smoke targets move onto the scenario driver. Scenario waits name their condition.
-- [ ] **Scheduler.** [Render scheduler](./render-scheduler.md) step 9 leftovers, step 10 (export and CLI on the scheduler), step 11 and the GUI naming follow-up. Step 10 also gives the GUI and the command line one export path. Today the GUI's `export::write` fills camera choices, applies `for_export`, renders, encodes or writes DNG, logs support events and publishes atomically through `importing::write_output`. The CLI's `convert` and `export-dng` branch repeat most of it with different events and write straight to the destination, so a failure leaves a partial file, and the existing-output check is made in three places. Move `export::write` into core as the one path and delete `convert`. Batch output naming becomes one core function: the GUI adds `-1` suffixes and the CLI rejects collisions, which becomes a conflict policy (owner decision pending).
+- [ ] **Scheduler.** [Render scheduler](./render-scheduler.md) step 9 leftovers, step 10 (export and CLI on the scheduler), step 11 and the GUI naming follow-up. Step 10 also gives the GUI and the command line one export path, planned and tracked in [one export path](./one-export-path.md).
 
 ## Found later
 

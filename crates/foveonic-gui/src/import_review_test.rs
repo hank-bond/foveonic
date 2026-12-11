@@ -195,12 +195,11 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
 fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_policy() {
-    use crate::{
-        export::{self, Export, ExportFormat},
-        preferences::Organizer,
-    };
+    use crate::preferences::Organizer;
     use foveonic::{
+        export::{self, Output},
         importing::{ConflictPolicy, Identity},
+        output::Format,
         profile::Profile,
         render::{NativePhoto, Settings},
     };
@@ -293,15 +292,15 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     sidecars.apply(paths[0].clone(), recipes[0].clone());
     let priority = cache.priority().demand(Priority::Viewport);
     let mut options = processing::Settings {
-        format: ExportFormat::Tiff,
+        format: Format::Tiff,
         ..Default::default()
     };
     review.submit(Default::default(), &browser, &sidecars, &options);
     assert_eq!(review.worker.progress().total, 2);
     assert!(!review.ready(&browser), "a second batch must wait");
-    options.format = ExportFormat::Dng;
+    options.format = Format::Dng;
     options.conflict = ConflictPolicy::Rename;
-    assert_eq!(options.formats(), [ExportFormat::Dng]);
+    assert_eq!(options.formats(), [Format::Dng]);
     assert_eq!(options.conflict, ConflictPolicy::Rename);
     let mut later = recipes[0].clone();
     later.exposure = 2.2;
@@ -315,9 +314,9 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             &mut NativePhoto::new(source.clone()),
             recipe,
             &fixture,
-            &Export {
+            &Output {
                 path: directory.path().join(format!("expected-{index}.tiff")),
-                format: ExportFormat::Tiff,
+                format: Format::Tiff,
                 tiff_color_space: None,
                 encoding: Default::default(),
                 sections: Default::default(),

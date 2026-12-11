@@ -1,24 +1,29 @@
 //! Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
 
 mod options;
+use foveonic::export;
+use foveonic::importing::ConflictPolicy;
+use foveonic::output::Format;
 use foveonic::profile::{self, Mode, Profile};
 #[cfg(test)]
 use foveonic::render::RepairThreshold;
-use foveonic::render::{Engine, Settings};
+use foveonic::render::{Engine, NativePhoto};
 use foveonic::source::{Result, Source};
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: foveonic inspect INPUT.x3f
-       foveonic render INPUT.x3f OUTPUT.{tiff,jpg,png,jxl} [--wb NAME] [--mode NAME] [OPTIONS]
-       foveonic export-dng INPUT.x3f OUTPUT.dng [--wb NAME] [--mode NAME] [OPTIONS]
+       foveonic render INPUT.x3f OUTPUT.{tiff,jpg,png,jxl,dng} [--wb NAME] [--mode NAME] [OPTIONS]
        foveonic batch OUTPUT_DIR INPUT_OR_DIR... [--wb NAME] [--mode NAME] [OPTIONS]
 
-Batch directories are scanned nonrecursively for .x3f files. Outputs use each input's
-stem with the chosen extension (TIFF by default). Existing outputs and duplicate output names are rejected.
+render takes the format from the output's extension and refuses an existing output
+unless --conflict overwrite is given. Batch directories are scanned nonrecursively for
+.x3f files. Outputs use each input's stem with the chosen extension (TIFF by default).
+A name already taken gets a -1, -2 suffix, unless --conflict overwrite replaces it.
+A batch continues past a photo that fails and reports each failure. Outputs are
+published only once complete.
 Each photograph starts from its camera defaults, as in the app. --wb and --mode
 default to As Shot, the choices recorded in the file. Classic monochrome ignores
 --wb. Merrill --mono-* options select monochrome automatically. Classic uses its camera mixture and rejects overrides.
@@ -94,7 +99,8 @@ Options (also available for batch):
   --smooth-crisp FACTOR     Quattro Smooth/Crisp 0..1 (default from file or 0.5)
   --sharpen AMOUNT           auto, off, or manual amount (Quattro -2..2, default from file)
   --highlight-amount VALUE  Quattro highlight recovery 0..1, default from file or 1
-  --format FORMAT           Batch format: tiff (default), jpeg, png or jxl
+  --format FORMAT           Batch format: tiff (default), jpeg, png, jxl or dng
+  --conflict POLICY         rename (default) or overwrite existing outputs
   --jpeg-quality N          1..100, default 95
   --png-depth N             8 or 16, default 16
   --jxl-lossless            Preserve exact RGB16 samples (default)
@@ -107,14 +113,8 @@ Options (also available for batch):
   --profile MODE            off (default), wall, or synchronized gpu diagnostics
   --help                    Show this help";
 
-fn batch_jobs(
-    inputs: &[PathBuf],
-    destination: &Path,
-    format: foveonic::output::Format,
-) -> Result<Vec<(PathBuf, PathBuf)>> {
-    if destination.exists() && !destination.is_dir() {
-        return Err("batch destination is not a directory".into());
-    }
+/// Batch directories are scanned one level deep for originals, in name order.
+fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for input in inputs {
         if input.is_dir() {
@@ -142,54 +142,54 @@ fn batch_jobs(
     if files.is_empty() {
         return Err("batch has no input files".into());
     }
-    let mut outputs = HashSet::new();
-    let mut jobs = Vec::new();
-    for input in files {
-        let mut name = input
-            .file_stem()
-            .ok_or("input has no filename")?
-            .to_os_string();
-        name.push(format!(".{}", format.extension()));
-        let output = destination.join(name);
-        // Case-fold output names conservatively for the owner's case-insensitive macOS filesystem.
-        let key = output.file_name().unwrap().to_string_lossy().to_lowercase();
-        if !outputs.insert(key) {
-            return Err(format!("duplicate batch output: {}", output.display()).into());
-        }
-        if output.exists() {
-            return Err(format!("output already exists: {}", output.display()).into());
-        }
-        jobs.push((input, output));
-    }
-    Ok(jobs)
+    Ok(files)
 }
 
-/// Encoder choices are job preferences, separate from the shared photographic settings parser.
+/// Output choices are job preferences, separate from the shared photographic settings parser.
+#[derive(Clone, Copy)]
+struct ExportOptions {
+    format: Option<Format>,
+    encoding: foveonic::output::EncodingOptions,
+    conflict: ConflictPolicy,
+}
+
+impl ExportOptions {
+    /// Fail on bad encoder choices once, before any photo opens. The export
+    /// path checks them again for every caller.
+    fn validate(&self, format: Format) -> Result<()> {
+        if format == Format::Dng {
+            Ok(())
+        } else {
+            self.encoding.validate(format)
+        }
+    }
+}
+
 fn parse_export_options(
     args: impl Iterator<Item = OsString>,
-) -> Result<(
-    Option<foveonic::output::Format>,
-    foveonic::output::EncodingOptions,
-    Vec<OsString>,
-)> {
-    use foveonic::output::{BitDepth, EncodingOptions, Format, TiffCompression};
-    let mut format = None;
-    let mut options = EncodingOptions::default();
+) -> Result<(ExportOptions, Vec<OsString>)> {
+    use foveonic::output::{BitDepth, TiffCompression};
+    let mut options = ExportOptions {
+        format: None,
+        encoding: Default::default(),
+        conflict: ConflictPolicy::Rename,
+    };
     let mut rest = Vec::new();
     let mut args = args;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or("");
         if flag == "--jxl-lossless" {
-            options.jxl_lossless = true;
+            options.encoding.jxl_lossless = true;
             continue;
         }
         if flag == "--jxl-lossy" {
-            options.jxl_lossless = false;
+            options.encoding.jxl_lossless = false;
             continue;
         }
         if !matches!(
             flag,
             "--format"
+                | "--conflict"
                 | "--jpeg-quality"
                 | "--png-depth"
                 | "--jxl-quality"
@@ -205,26 +205,34 @@ fn parse_export_options(
         let value = value.to_str().ok_or("export option must be text")?;
         match flag {
             "--format" => {
-                format = Some(match value {
+                options.format = Some(match value {
                     "tif" | "tiff" => Format::Tiff,
                     "jpg" | "jpeg" => Format::Jpeg,
                     "png" => Format::Png,
                     "jxl" => Format::Jxl,
-                    _ => return Err("format must be tiff, jpeg, png or jxl".into()),
+                    "dng" => Format::Dng,
+                    _ => return Err("format must be tiff, jpeg, png, jxl or dng".into()),
                 });
             }
-            "--jpeg-quality" => options.jpeg_quality = value.parse()?,
+            "--conflict" => {
+                options.conflict = match value {
+                    "rename" => ConflictPolicy::Rename,
+                    "overwrite" => ConflictPolicy::Overwrite,
+                    _ => return Err("conflict must be rename or overwrite".into()),
+                }
+            }
+            "--jpeg-quality" => options.encoding.jpeg_quality = value.parse()?,
             "--png-depth" => {
-                options.png_depth = match value {
+                options.encoding.png_depth = match value {
                     "8" => BitDepth::Eight,
                     "16" => BitDepth::Sixteen,
                     _ => return Err("PNG depth must be 8 or 16".into()),
                 }
             }
-            "--jxl-quality" => options.jxl_quality = value.parse()?,
-            "--jxl-effort" => options.jxl_effort = value.parse()?,
+            "--jxl-quality" => options.encoding.jxl_quality = value.parse()?,
+            "--jxl-effort" => options.encoding.jxl_effort = value.parse()?,
             "--tiff-compression" => {
-                options.tiff_compression = match value {
+                options.encoding.tiff_compression = match value {
                     "none" => TiffCompression::None,
                     "lzw" => TiffCompression::Lzw,
                     "zip" | "deflate" => TiffCompression::Zip,
@@ -234,114 +242,69 @@ fn parse_export_options(
             _ => unreachable!(),
         }
     }
-    Ok((format, options, rest))
+    Ok((options, rest))
 }
 
-struct Output<'a> {
-    path: &'a Path,
-    format: foveonic::output::Format,
-    encoding: foveonic::output::EncodingOptions,
-}
-
-fn convert(
+/// Open one original, start from its camera defaults plus the options, and
+/// write it through the app's export path.
+fn export_photo(
     engine: &Engine,
-    source: &Source,
     input: &Path,
-    settings: &Settings,
-    output: Output<'_>,
+    control_args: &[OsString],
+    (path, format): (&Path, Format),
+    options: ExportOptions,
     mode: Mode,
-) -> Result<[u32; 2]> {
-    let Output {
-        path: destination,
-        format,
-        encoding,
-    } = output;
-    let requested_settings = settings;
-    let quality_settings = settings.for_export();
-    let settings = &quality_settings;
-    let mut operation = cli_operation(input, Some(destination), "validate-export");
-    operation.settings = Some(
-        serde_json::json!({"requested":foveonic::support::settings_snapshot(requested_settings),"effective":foveonic::support::settings_snapshot(&quality_settings),"format":format,"encoding":encoding}),
-    );
-    foveonic::support::event(
-        foveonic::support::Level::Info,
-        "operation.started",
-        "CLI render started",
-        serde_json::json!({"operation":operation}),
-    );
-    let mut phase = "validate-export";
-    let result: Result<[u32; 2]> = (|| {
-        mode.check_gpu_features(engine.device().features())?;
-        if mode.enabled() {
-            eprintln!(
-                "{}",
-                profile::report(
-                    "source_load",
-                    mode,
-                    serde_json::json!({"source":input,"timings":source.load_timings(),"read_cache_state":"uncontrolled"})
-                )
-            );
-        }
-        let mut profile = Profile::new(mode);
-        let before = engine.gpu_activity();
-        let start = web_time::Instant::now();
-        phase = "render-image";
-        let image = engine.render(source, settings, &mut profile)?;
-        if mode.enabled() {
-            eprintln!(
-                "{}",
-                profile::report(
-                    "processing",
-                    mode,
-                    serde_json::json!({"source":input,"settings":settings,"output":"final","execution":"fresh","render_call_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":engine.gpu_activity().since(before)})
-                )
-            );
-        }
-        let mut profile = Profile::new(mode);
-        let before = engine.gpu_activity();
-        let start = web_time::Instant::now();
-        phase = "encode-image";
-        let size = engine.write_image(&image, destination, format, encoding, &mut profile)?;
-        if mode.enabled() {
-            eprintln!(
-                "{}",
-                profile::report(
-                    "export",
-                    mode,
-                    serde_json::json!({"source":input,"destination":destination,"settings":settings,"completed_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":engine.gpu_activity().since(before)})
-                )
-            );
-        }
-        Ok(size)
-    })();
-    operation.phase = Some(phase.into());
-    match result {
-        Ok(size) => {
-            foveonic::support::event(
-                foveonic::support::Level::Info,
-                "artifact.published",
-                "CLI export saved",
-                serde_json::json!({"operation":operation,"extent":size}),
-            );
-            Ok(size)
-        }
-        Err(error) => Err(foveonic::support::reported_error(
-            "cli.convert",
-            error,
-            operation,
-        )),
+) -> Result<()> {
+    let source = open_source(input)?;
+    if mode.enabled() {
+        eprintln!(
+            "{}",
+            profile::report(
+                "source_load",
+                mode,
+                serde_json::json!({"source":input,"timings":source.load_timings(),"read_cache_state":"uncontrolled"})
+            )
+        );
     }
+    let (settings, _, _) = options::parse_settings_for_camera(control_args, &source.metadata)?;
+    let output = export::Output {
+        path: path.to_owned(),
+        format,
+        encoding: options.encoding,
+        // The TIFF space is an output preference, as in the app.
+        tiff_color_space: settings.parameters.tiff_color_space,
+        conflict: options.conflict,
+        sections: Default::default(),
+    };
+    let mut profile = Profile::new(mode);
+    let before = engine.gpu_activity();
+    let start = web_time::Instant::now();
+    export::write(
+        engine,
+        &mut NativePhoto::new(source),
+        &settings,
+        input,
+        &output,
+        &mut profile,
+        |_| {},
+    )?;
+    if mode.enabled() {
+        eprintln!(
+            "{}",
+            profile::report(
+                "export",
+                mode,
+                serde_json::json!({"source":input,"destination":output.path,"settings":settings,"completed_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":engine.gpu_activity().since(before)})
+            )
+        );
+    }
+    Ok(())
 }
 
-fn cli_operation(
-    input: &Path,
-    destination: Option<&Path>,
-    phase: &str,
-) -> foveonic::support::OperationContext {
+fn cli_operation(input: &Path, phase: &str) -> foveonic::support::OperationContext {
     foveonic::support::OperationContext {
         component: Some("CLI".into()),
         source: Some(input.to_string_lossy().into_owned()),
-        destination: destination.map(|path| path.to_string_lossy().into_owned()),
         phase: Some(phase.into()),
         ..Default::default()
     }
@@ -353,25 +316,9 @@ fn open_source(input: &Path) -> Result<Source> {
         foveonic::support::reported_error(
             "cli.source",
             error,
-            cli_operation(input, None, "open and decode"),
+            cli_operation(input, "open and decode"),
         )
     })
-}
-
-#[derive(Debug)]
-struct InputError {
-    input: PathBuf,
-    source: Box<dyn std::error::Error + Send + Sync>,
-}
-impl std::fmt::Display for InputError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.input.display(), self.source)
-    }
-}
-impl std::error::Error for InputError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.source.as_ref())
-    }
 }
 
 fn configured_engine() -> Result<Engine> {
@@ -381,6 +328,24 @@ fn configured_engine() -> Result<Engine> {
     } else {
         Ok(engine)
     }
+}
+
+/// Start the engine, reporting the session when profiling.
+fn session_engine(profiling: Mode) -> Result<Engine> {
+    let mut setup = Profile::new(profiling);
+    let engine = setup.measure("GPU init", configured_engine)?;
+    if profiling.enabled() {
+        profiling.check_gpu_features(engine.device().features())?;
+        eprintln!(
+            "{}",
+            profile::report(
+                "session",
+                profiling,
+                serde_json::json!({"frontend":"cli","adapter":engine.adapter_name(),"profile":setup,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
+            )
+        );
+    }
+    Ok(engine)
 }
 
 fn run() -> Result<()> {
@@ -402,112 +367,36 @@ fn run() -> Result<()> {
             serde_json::to_writer_pretty(&mut output, source.metadata.as_ref())?;
             writeln!(output)?;
         }
-        Some("render") | Some("export-dng") => {
+        Some("render") => {
             let destination = PathBuf::from(args.next().ok_or(USAGE)?);
-            let (requested_format, encoding, control_args) = parse_export_options(args)?;
-            let format = foveonic::output::Format::from_extension(&destination)?;
-            if requested_format.is_some_and(|requested| requested != format) {
+            let (export_options, control_args) = parse_export_options(args)?;
+            let format = Format::from_extension(&destination)?;
+            if export_options
+                .format
+                .is_some_and(|requested| requested != format)
+            {
                 return Err("format does not match output extension".into());
             }
-            if command == "render" {
-                encoding.validate(format)?;
-            } else if format != foveonic::output::Format::Dng {
-                return Err("export-dng requires a .dng destination".into());
-            }
+            export_options.validate(format)?;
             let (_settings, extra, profiling) = options::parse_args(control_args.iter().cloned())?;
             if !extra.is_empty() {
                 return Err(USAGE.into());
             }
-            if destination.exists() {
-                return Err(format!("output already exists: {}", destination.display()).into());
-            }
-            let source = open_source(Path::new(&path))?;
-            let (settings, _, _) =
-                options::parse_settings_for_camera(&control_args, &source.metadata)?;
             foveonic::support::update_context(
                 "command",
-                serde_json::json!({"command":command.to_string_lossy(),"source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"effective_settings":foveonic::support::settings_snapshot(&settings),"format":format,"encoding":encoding}),
+                serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.encoding,"conflict":export_options.conflict}),
             );
-            let mut setup = Profile::new(profiling);
-            let engine = setup.measure("GPU init", configured_engine)?;
-            if profiling.enabled() {
-                eprintln!(
-                    "{}",
-                    profile::report(
-                        "session",
-                        profiling,
-                        serde_json::json!({"frontend":"cli","adapter":engine.adapter_name(),"profile":setup,"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
-                    )
-                );
-            }
-            if command == "export-dng" {
-                let mut operation =
-                    cli_operation(Path::new(&path), Some(&destination), "write-dng");
-                operation.settings = Some(
-                    serde_json::json!({"requested":foveonic::support::settings_snapshot(&settings),"effective":foveonic::support::settings_snapshot(&settings.for_export())}),
-                );
-                foveonic::support::event(
-                    foveonic::support::Level::Info,
-                    "operation.started",
-                    "CLI DNG export started",
-                    serde_json::json!({"operation":operation}),
-                );
-                let mut profile = Profile::new(profiling);
-                foveonic::importing::write_output(
-                    &destination,
-                    foveonic::importing::ConflictPolicy::Overwrite,
-                    |staged| {
-                        foveonic::dng::write_source(
-                            &engine,
-                            &source,
-                            &settings,
-                            staged,
-                            &mut profile,
-                        )
-                    },
-                )
-                .map_err(|error| {
-                    foveonic::support::reported_error("cli.export_dng", error, operation.clone())
-                })?;
-                foveonic::support::event(
-                    foveonic::support::Level::Info,
-                    "artifact.published",
-                    "CLI DNG export saved",
-                    serde_json::json!({"operation":operation}),
-                );
-                if profiling.enabled() {
-                    eprintln!(
-                        "{}",
-                        profile::report(
-                            "export",
-                            profiling,
-                            serde_json::json!({"source":path,"destination":destination,"settings":settings,"profile":profile})
-                        )
-                    );
-                }
-                eprintln!(
-                    "Exported linear DNG using {}: {}",
-                    engine.adapter_name(),
-                    destination.display()
-                );
-                return Ok(());
-            }
-            let size = convert(
+            let engine = session_engine(profiling)?;
+            export_photo(
                 &engine,
-                &source,
                 Path::new(&path),
-                &settings,
-                Output {
-                    path: &destination,
-                    format,
-                    encoding,
-                },
+                &control_args,
+                (&destination, format),
+                export_options,
                 profiling,
             )?;
             eprintln!(
-                "Rendered {}x{} {} using {}: {}",
-                size[0],
-                size[1],
+                "Saved {} using {}: {}",
                 format.label(),
                 engine.adapter_name(),
                 destination.display()
@@ -515,63 +404,54 @@ fn run() -> Result<()> {
         }
         Some("batch") => {
             let destination = PathBuf::from(path);
-            let (format, encoding, control_args) = parse_export_options(args)?;
-            let format = format.unwrap_or(foveonic::output::Format::Tiff);
-            encoding.validate(format)?;
+            let (export_options, control_args) = parse_export_options(args)?;
+            let format = export_options.format.unwrap_or(Format::Tiff);
+            export_options.validate(format)?;
             let (_settings, inputs, profiling) = options::parse_args(control_args.iter().cloned())?;
             if inputs.is_empty() {
                 return Err(USAGE.into());
             }
-            let jobs = batch_jobs(&inputs, &destination, format)?;
-            let engine = configured_engine()?;
-            if profiling.enabled() {
-                eprintln!(
-                    "{}",
-                    profile::report(
-                        "session",
-                        profiling,
-                        serde_json::json!({"frontend":"cli","adapter":engine.adapter_name(),"gpu_supported":engine.device().features().contains(wgpu::Features::TIMESTAMP_QUERY)})
-                    )
-                );
+            if destination.exists() && !destination.is_dir() {
+                return Err("batch destination is not a directory".into());
             }
+            let inputs = batch_inputs(&inputs)?;
+            let engine = session_engine(profiling)?;
             std::fs::create_dir_all(&destination)?;
-            for (index, (input, output)) in jobs.iter().enumerate() {
-                // Drop each photo before opening the next so batch memory use does not
-                // grow with the number of files.
-                let source = open_source(input).map_err(|error| {
-                    Box::new(InputError {
-                        input: input.clone(),
-                        source: error,
-                    }) as Box<dyn std::error::Error + Send + Sync>
-                })?;
-                let (settings, _, _) =
-                    options::parse_settings_for_camera(&control_args, &source.metadata)?;
-                let size = convert(
-                    &engine,
-                    &source,
+            let mut reserved = foveonic::importing::Reserved::default();
+            let mut failed = 0;
+            for (index, input) in inputs.iter().enumerate() {
+                let count = format!("[{}/{}]", index + 1, inputs.len());
+                let result = export::output_path(
                     input,
-                    &settings,
-                    Output {
-                        path: output,
-                        format,
-                        encoding,
-                    },
-                    profiling,
+                    &destination,
+                    format,
+                    export_options.conflict,
+                    &reserved,
                 )
-                .map_err(|error| {
-                    Box::new(InputError {
-                        input: input.clone(),
-                        source: error,
-                    }) as Box<dyn std::error::Error + Send + Sync>
-                })?;
-                eprintln!(
-                    "[{}/{}] {}x{}: {}",
-                    index + 1,
-                    jobs.len(),
-                    size[0],
-                    size[1],
-                    output.display()
-                );
+                .and_then(|output| {
+                    reserved.insert(&output);
+                    // Each photo is dropped before the next opens, so memory
+                    // does not grow with the number of files.
+                    export_photo(
+                        &engine,
+                        input,
+                        &control_args,
+                        (&output, format),
+                        export_options,
+                        profiling,
+                    )
+                    .map(|()| output)
+                });
+                match result {
+                    Ok(output) => eprintln!("{count} {}", output.display()),
+                    Err(error) => {
+                        failed += 1;
+                        eprintln!("{count} {}: {error}", input.display());
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(format!("{failed} of {} photos failed", inputs.len()).into());
             }
         }
         _ => return Err(USAGE.into()),
@@ -862,57 +742,21 @@ mod tests {
     }
 
     #[test]
-    fn batch_scans_one_level_and_preflights_name_collisions_and_existing_outputs() {
-        let root = std::env::temp_dir().join(format!(
-            "foveonic-batch-{}-{}",
-            std::process::id(),
-            web_time::SystemTime::now()
-                .duration_since(web_time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
-        let input = root.join("input");
-        let out = root.join("out");
+    fn batch_scans_one_level_in_name_order() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input");
         std::fs::create_dir(&input).unwrap();
-        std::fs::create_dir(&out).unwrap();
         std::fs::write(input.join("b.X3F"), b"").unwrap();
         std::fs::write(input.join("a.x3f"), b"").unwrap();
         std::fs::write(input.join("ignore.jpg"), b"").unwrap();
         std::fs::create_dir(input.join("nested")).unwrap();
         std::fs::write(input.join("nested/c.x3f"), b"").unwrap();
-        let jobs = batch_jobs(
-            std::slice::from_ref(&input),
-            &out,
-            foveonic::output::Format::Tiff,
-        )
-        .unwrap();
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].1, out.join("a.tiff"));
-        assert!(!out.join("a.tiff").exists());
-        assert!(batch_jobs(
-            &[input.clone(), input.join("a.x3f")],
-            &out,
-            foveonic::output::Format::Tiff
-        )
-        .is_err());
-        std::fs::write(input.join("A.other"), b"").unwrap();
-        assert!(batch_jobs(
-            &[input.clone(), input.join("A.other")],
-            &out,
-            foveonic::output::Format::Tiff
-        )
-        .is_err());
-        std::fs::write(out.join("a.tiff"), b"keep").unwrap();
-        assert!(batch_jobs(&[input], &out, foveonic::output::Format::Tiff).is_err());
-        assert_eq!(std::fs::read(out.join("a.tiff")).unwrap(), b"keep");
+        assert_eq!(
+            batch_inputs(std::slice::from_ref(&input)).unwrap(),
+            [input.join("a.x3f"), input.join("b.X3F")]
+        );
+        assert!(batch_inputs(&[root.path().join("missing")]).is_err());
+        assert!(batch_inputs(&[input.join("nested").join("none")]).is_err());
     }
 }
 
@@ -963,9 +807,10 @@ fn encoding_flags_leave_photographic_options_and_inputs_intact() {
         "--exposure",
         "-0.5",
     ];
-    let (format, encoding, rest) =
-        parse_export_options(args.into_iter().map(OsString::from)).unwrap();
-    assert_eq!(format, Some(foveonic::output::Format::Jxl));
+    let (options, rest) = parse_export_options(args.into_iter().map(OsString::from)).unwrap();
+    let encoding = options.encoding;
+    assert_eq!(options.format, Some(foveonic::output::Format::Jxl));
+    assert_eq!(options.conflict, ConflictPolicy::Rename);
     assert_eq!(encoding.jxl_quality, 92);
     assert_eq!(encoding.jxl_effort, 9);
     assert!(!encoding.jxl_lossless);
@@ -973,12 +818,21 @@ fn encoding_flags_leave_photographic_options_and_inputs_intact() {
         rest,
         ["--wb", "Sunlight", "photo.x3f", "--exposure", "-0.5"].map(OsString::from)
     );
-    encoding.validate(format.unwrap()).unwrap();
+    encoding.validate(options.format.unwrap()).unwrap();
+    let (options, _) = parse_export_options(
+        ["--format", "dng", "--conflict", "overwrite"]
+            .into_iter()
+            .map(OsString::from),
+    )
+    .unwrap();
+    assert_eq!(options.format, Some(foveonic::output::Format::Dng));
+    assert_eq!(options.conflict, ConflictPolicy::Overwrite);
     for args in [
         vec!["--format", "avif"],
         vec!["--png-depth", "10"],
         vec!["--jpeg-quality"],
         vec!["--tiff-compression", "jpeg"],
+        vec!["--conflict", "keep"],
     ] {
         assert!(parse_export_options(args.into_iter().map(OsString::from)).is_err());
     }
