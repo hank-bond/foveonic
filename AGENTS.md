@@ -24,6 +24,7 @@ read_when: "Read first when entering the repository."
 - Comment only to explain a non-obvious choice: the why, not the what.
 - Name things precisely for what the code actually does.
 - Name configuration values and magic numbers as visible constants or settings instead of inlining them.
+- Work in two passes, tick then tock. Tick: drive the problem or request to a working resolution by whatever means it takes. Tock: with that working result as the functional reference, rework it until it is the best way to reach the same state: simplest, smallest and clearest, without code golf. Check the tock against the tick's behaviour and evidence. Tock passes often find tangible improvements in speed, memory or reliability, so a slice is not finished until its tock is done.
 - Build the smallest useful end-to-end slice first, then add processing stages incrementally.
 - Keep scope grounded in Merrill X3F requirements.
 - Defer advanced logging and production hardening to a dedicated later phase.
