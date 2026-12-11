@@ -35,6 +35,12 @@ fn precise_pair_scale(a: vec2<f32>, b: f32) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b), precise_product(a.y, b));
 }
 
+// A row of three pairs times a vector. Changing the summing order changes
+// rounding, so y, x, z stays as the callers relied on.
+fn precise_pair_dot(x: vec2<f32>, y: vec2<f32>, z: vec2<f32>, v: vec3<f32>) -> vec2<f32> {
+    return precise_pair_add(precise_pair_add(precise_pair_scale(y, v.y), precise_pair_scale(x, v.x)), precise_pair_scale(z, v.z));
+}
+
 fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
 }

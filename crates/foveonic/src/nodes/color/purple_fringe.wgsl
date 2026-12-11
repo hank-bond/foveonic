@@ -30,7 +30,7 @@ fn project(rgb: vec3<f32>) -> vec3<f32> {
     var result: vec3<f32>;
     for (var channel = 0u; channel < 3u; channel++) {
         let row = channel * 3u;
-        result[channel] = rounded(precise_pair_add(precise_pair_add(precise_pair_scale(matrix[row + 1u], value.y), precise_pair_scale(matrix[row], value.x)), precise_pair_scale(matrix[row + 2u], value.z)));
+        result[channel] = rounded(precise_pair_dot(matrix[row], matrix[row + 1u], matrix[row + 2u], value));
     }
     return result;
 }

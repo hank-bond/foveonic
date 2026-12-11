@@ -88,7 +88,7 @@ fn raw_color_response(@builtin(global_invocation_id) id: vec3<u32>) {
     var residual = vec3<f32>(0.0);
     for (var ch = 0u; ch < 3u; ch++) {
         let row = ch * 3u;
-        transformed[ch] = precise_pair_add(precise_pair_add(precise_pair_scale(matrix[row + 1u], color.y), precise_pair_scale(matrix[row], color.x)), precise_pair_scale(matrix[row + 2u], color.z));
+        transformed[ch] = precise_pair_dot(matrix[row], matrix[row + 1u], matrix[row + 2u], color);
         let scaled = precise_pair_scale(transformed[ch], params.response.w);
         let bounded = fma(1.0, scaled.x, scaled.y);
         residual[ch] = fma(-1.0, fma(signed_response(ch, rounded(scaled)), params.response.w, 0.0), bounded);

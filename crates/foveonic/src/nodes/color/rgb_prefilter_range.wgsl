@@ -74,8 +74,7 @@ fn rgb_prefilter_range(
         var mixed = vec3<f32>(0.0);
         for (var ch = 0u; ch < 3u; ch++) {
             let row = 9u + ch * 3u;
-            let initial = precise_pair_add(precise_pair_scale(coefficients[row + 1u], variance.y), precise_pair_scale(coefficients[row], variance.x));
-            let result = precise_pair_add(initial, precise_pair_scale(coefficients[row + 2u], variance.z));
+            let result = precise_pair_dot(coefficients[row], coefficients[row + 1u], coefficients[row + 2u], variance);
             mixed[ch] = fma(1.0, result.x, result.y);
         }
         variance = mixed;

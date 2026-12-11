@@ -52,8 +52,7 @@ fn color(v: vec3<f32>, base: u32)->vec3<f32> {
     var result: vec3<f32>;
     for(var c=0u;c<3u;c++) {
         let row=base+c*3u;
-        let first=precise_pair_add(precise_pair_scale(matrix[row+1u], v.y), precise_pair_scale(matrix[row], v.x));
-        let total=precise_pair_add(first, precise_pair_scale(matrix[row+2u], v.z));
+        let total=precise_pair_dot(matrix[row], matrix[row+1u], matrix[row+2u], v);
         result[c]=fma(1., total.x, total.y);
     }
     return result;

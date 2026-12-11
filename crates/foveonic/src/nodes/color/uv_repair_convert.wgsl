@@ -9,8 +9,7 @@ struct Params { shape: vec4<u32>, controls: vec4<f32>, dark: vec4<f32> }
 fn write_converted(i: u32, color: vec3<f32>) {
     for (var channel = 0u; channel < 3u; channel++) {
         let row = channel * 3u;
-        let first = precise_pair_add(precise_pair_scale(matrix[row + 1u], color.y), precise_pair_scale(matrix[row], color.x));
-        let result = precise_pair_add(first, precise_pair_scale(matrix[row + 2u], color.z));
+        let result = precise_pair_dot(matrix[row], matrix[row + 1u], matrix[row + 2u], color);
         destination[i + channel] = fma(1.0, result.x, result.y);
     }
 }

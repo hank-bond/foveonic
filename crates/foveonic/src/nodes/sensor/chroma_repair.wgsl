@@ -10,7 +10,7 @@ fn store(x:u32,y:u32,v:vec3<f32>){let i=(y*p.shape.x+x)*3u;pixels[i]=v.x;pixels[
 fn tolerances(v:vec3<f32>)->vec3<f32>{var result:vec3<f32>;for(var c=0u;c<3u;c++){let k=c*3u;let square=fma(v[c],v[c],0.);result[c]=sqrt(fma(square,noise[k+2u],fma(abs(v[c]),noise[k+1u],noise[k])));}return result;}
 fn selected_channels(bits:u32)->vec3<bool>{if bits==0u{return vec3(true);}return vec3((bits&4u)!=0u,(bits&2u)!=0u,(bits&1u)!=0u);}
 fn finite(v:vec3<f32>)->bool{return all(v==v)&&all(abs(v)<=vec3(3.402823466e38));}
-fn color(v:vec3<f32>,base:u32)->vec3<f32>{var result:vec3<f32>;for(var c=0u;c<3u;c++){let row=base+c*3u;let first=precise_pair_add(precise_pair_scale(matrix[row+1u],v.y),precise_pair_scale(matrix[row],v.x));let total=precise_pair_add(first,precise_pair_scale(matrix[row+2u],v.z));result[c]=fma(1.,total.x,total.y);}return result;}
+fn color(v:vec3<f32>,base:u32)->vec3<f32>{var result:vec3<f32>;for(var c=0u;c<3u;c++){let row=base+c*3u;let total=precise_pair_dot(matrix[row],matrix[row+1u],matrix[row+2u],v);result[c]=fma(1.,total.x,total.y);}return result;}
 fn neighbors(x:u32,y:u32)->array<vec3<f32>,8>{var n:array<vec3<f32>,8>;for(var i=0u;i<8u;i++){n[i]=load(u32(i32(x)+OFFSETS[i].x),u32(i32(y)+OFFSETS[i].y));}return n;}
 fn combined(original:vec3<f32>,minimum:vec3<f32>,maximum:vec3<f32>,sigma:vec3<f32>,chosen:vec3<bool>)->bool{
     var first=true;var high=0.;var low=0.;var bound=0.;for(var c=0u;c<3u;c++){if chosen[c]{if first{high=original[c]-maximum[c];low=minimum[c]-original[c];bound=sigma[c];first=false;}else{high=(original[c]+high)-maximum[c];low=(minimum[c]+low)-original[c];bound=bound+sigma[c];}}}return high<bound&&low<bound;

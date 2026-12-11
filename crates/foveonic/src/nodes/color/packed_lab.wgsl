@@ -6,9 +6,7 @@ fn transform(v:vec3<f32>)->vec3<f32>{
  var out:vec3<f32>;
  for(var r=0u;r<3u;r++){
   let hi=params.matrix[r*2u];let lo=params.matrix[r*2u+1u];
-  var value=precise_pair_scale(vec2<f32>(hi.y,lo.y),v.y);
-  value=precise_pair_add(value,precise_pair_scale(vec2<f32>(hi.x,lo.x),v.x));
-  value=precise_pair_add(value,precise_pair_scale(vec2<f32>(hi.z,lo.z),v.z));
+  let value=precise_pair_dot(vec2(hi.x,lo.x),vec2(hi.y,lo.y),vec2(hi.z,lo.z),v);
   out[r]=fma(1.,value.x,value.y);
  }
  return out;
