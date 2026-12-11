@@ -1,0 +1,174 @@
+---
+summary: "Track C of the coherence cleanup: one core export path for the app and the command line, one batch output naming rule, command-line flags generated from engine control descriptions, and export on the scheduler."
+---
+
+# One export path
+
+Implements track C of the [coherence cleanup](./coherence-cleanup.md#scope-and-order-owner-2026-12-05), [render scheduler](./render-scheduler.md) step 10 and the "smaller command-line copies" and "command line offers the engine's controls" items. Requirements: [output strategies](../docs/specs/output-strategies.md), [import workflow](../docs/specs/import-workflow.md), [render scheduling](../docs/specs/render-scheduling.md) and [application workflows](../docs/specs/application-workflows.md). Preview and convert from Finder follows later and calls the same core functions.
+
+Owner direction, 2026-12-11: command-line changes may break scripts, since only the team uses the command line. Flags may be renamed and commands removed without a compatibility path. The command line cannot follow the app fully automatically. Derive what can be derived and name what a person still keeps in line. A release-review step checks that remainder.
+
+## Inventory
+
+Paths refer to the code at `bf946c4d`.
+
+### Paths that write a file
+
+| Path | Render | Write | Existing output | Events | Recipe |
+|---|---|---|---|---|---|
+| GUI `export::write` (`foveonic-gui/src/export.rs`), called by the batch worker for Browse and Import | `render_native_photo_with_progress` on a `NativePhoto`, or `dng::write_source` | Staged and published by `importing::write_output` | Chosen free by `export::next_path` under the batch's conflict policy | `operation.started` "Export started", `artifact.published` "Export saved", component `export`, phase per step | Sidecar or the user's default recipe, frozen at submission. Section switches and TIFF space come from processing preferences. |
+| CLI `render` (`foveonic/src/main.rs` `convert`) | `Engine::render`, a fresh render outside any working photo | `Engine::write_image` straight to the destination | Checked in `main`, again in `write_image`, then `create_new` | "CLI render started", "CLI export saved", component `CLI` | Camera defaults plus flags. No sidecar, no default recipe, no sections. TIFF space is a recipe flag. |
+| CLI `export-dng` | `dng::write_source` | `write_output` with Overwrite | Checked in `main` before opening, then overwritten at publication | "CLI DNG export started", "CLI DNG export saved" | As `render` |
+| CLI `batch` | `convert` per photo | Straight to the destination | `batch_jobs` rejects existing outputs and case-folded duplicates before any work | As `render` | As `render`. Stops at the first failure. No DNG: `--format` lists four formats. |
+| `dng::write_file` (core) | `dng::write_source` | `write_output` with Overwrite | None | `dng.source` error only | Caller's settings. Only the `export_dng` example calls it. |
+
+Tests call `dng::write_source` (`tests/capture_export.rs`) and the GUI's `export::write` (`import_review_test.rs`) directly. Quick Look renders previews with `Engine::render` and writes no file.
+
+So there are five ways to write an export, two render paths (a working photo in the GUI, a fresh render in the CLI) and three output naming rules: `export::next_path` (GUI exports), `importing::available_name` (GUI imports, which must keep the original, its sidecar and every output under one stem) and `batch_jobs` (CLI).
+
+The worst differences:
+
+- A failed CLI `render` or `batch` leaves a partial file. Only the GUI and `export-dng` stage the output.
+- The existing-output check is made in `main`, in `batch_jobs`, in `Engine::write_image`, by `create_new` and at publication.
+- The CLI batch stops at the first failure. The GUI continues and lists the failures.
+- The CLI batch cannot write DNG.
+- Export does not run on the scheduler. The GUI batch worker renders on its own thread with an Export-tier executor and the priority gate, and the CLI calls the engine directly. [Import workflow](../docs/specs/import-workflow.md) and [render scheduling](../docs/specs/render-scheduling.md) already require Export jobs in the Scheduler queue.
+- The CLI writes the TIFF color space into the recipe. The GUI keeps it an output preference that overrides the recipe.
+
+### The control contract the flags would derive from
+
+There is no list of controls today. The pieces are:
+
+- `Settings` and its nested controls, addressed by JSON pointer. GUI panels name each field by pointer (`multi_edit_controls::field`), and `Family::owns_field` answers by pointer prefix.
+- Defaults from `camera_settings` and `Family::editing_defaults`. Families answer `exposure_range`, `reference_sharpening_range`, `default_noise_controls_for_metadata` and the `*_active` questions.
+- Value checks in `Settings::validate_values` and each control's `validate`, with ranges written inline. A few ranges are constants (`TextureControls::AMOUNT_RANGE`, `PerceptualGrade::SATURATION_RANGE`, `MerrillSpeckleControls::THRESHOLD_RANGE`).
+- GUI slider ranges and defaults, mostly written inline in each panel.
+- The CLI's own hand-written parser (`options.rs`, about 300 lines) and help text (`USAGE`, about 95 lines). The profiling examples include `options.rs` by path, and the profiling scripts pass its flags.
+
+The CLI drifted from these: `--fine-detail` says 0..2 but 3 is accepted, there is no way to turn noise reduction off, `--processing-quality` has no effect, and several flags (`--highlight-mode color-field-local`, `--adaptive-*-limit`, `--color-sensitivity`) write combinations of fields that no app control writes.
+
+## Design
+
+### Core export
+
+A new core module, `foveonic::export`, owns writing one photo's outputs. The GUI's `export.rs` moves there and the CLI's copies go.
+
+```rust
+pub struct Output {
+    pub path: PathBuf,
+    pub format: Format,
+    pub encoding: EncodingOptions,
+    pub tiff_color_space: Option<TiffColorSpace>,
+    pub sections: ProcessingSections,
+    pub conflict: ConflictPolicy,
+}
+
+/// Fill camera choices, apply `for_export`, render or build the DNG,
+/// encode into a staged file and publish it under `output.conflict`.
+pub fn write(engine, photo: &mut NativePhoto, recipe: &Settings, source: &Path,
+             output: &Output, profile, progress) -> Result<()>;
+
+/// The one batch naming rule: the source's stem, then `-1`, `-2`, … until the
+/// name is free under `conflict` and not reserved by an earlier photo of the batch.
+pub fn output_path(source: &Path, directory: &Path, format: Format,
+                   conflict: ConflictPolicy, reserved: &HashSet<PathBuf>) -> Result<PathBuf>;
+```
+
+- Support events, trace scopes and phases are the GUI's. The CLI's `CLI render started` events go.
+- Rename refuses an existing destination before rendering, so an explicit path that exists fails at once rather than after the render. Overwrite replaces it atomically when the new file is complete.
+- `output_path` compares reserved names without regard to case, keeping the CLI's protection on case-insensitive volumes. `importing::available_name` stays: it reserves the original, its sidecar and every output under one stem, which is a different question.
+- `dng::write_file` goes. The `export_dng` example calls `export::write`.
+- The recipe stays the caller's: the app passes the frozen sidecar or default recipe, the command line passes camera defaults plus flags.
+
+### Export on the scheduler
+
+The export is a scheduler job with purpose Export. The host's `start` opens the original into a working photo and returns a `Render`. Its `finish` hands the final image to `export::write`'s encode-and-publish half. The DNG base becomes a recipe the scheduler can render: `Render` gains a choice between named photographic outputs and the DNG base, and `Engine::begin_render_execution` builds `Recipe::DngBase` instead of calling `render_dng_base` outside any execution. The white-balance statistics a DNG appearance needs stay a direct call in `finish`. They are small and only Quattro and Classic compute them.
+
+- The CLI runs a `Scheduler` with a minimal host and the application's default memory target, as [the scheduler decisions](./render-scheduler.md#decisions) require. One job per photo and output, Export purpose, at width one.
+- The GUI batch worker submits its export jobs to the render thread's scheduler instead of rendering on its own Export-tier executor. Copying originals, sidecars and import history stay on the batch thread, which waits for each photo's export jobs.
+- A working photo created only for an export is released when its jobs finish, as [render scheduling](../docs/specs/render-scheduling.md) already requires.
+
+### Command line from control descriptions
+
+A core table describes each control the command line offers: its flag, its JSON pointer into `Settings`, its kind, and a one-sentence help line. Kinds:
+
+| Kind | Example | Flag forms |
+|---|---|---|
+| Number with a range | `--contrast` on `/tone/contrast`, -2..2 | `--contrast 0.5` |
+| Whole number with a range | `--chroma-noise` on `/reconstruction/chroma`, 0..4 | `--chroma-noise 3` |
+| Switch on a boolean field | `--despeckle` | `--despeckle`, `--no-despeckle` |
+| Choice | `--tone-method` | `--tone-method universal`, values listed from the table |
+| Number or automatic | `--highlight-threshold` on an `Option<f32>` | `--highlight-threshold auto` |
+| Camera choice | `--wb`, `--mode` | a preset name or `as-shot`, checked against the photo's camera when it opens |
+| Number list | `--mono-mix`, `--haze-color` | `--mono-mix 1,1,2` |
+
+- The parser writes each value into the serialized recipe at its pointer and reads the recipe back. The default printed in help is read at the same pointer from the camera defaults of a representative photo per family, so help shows defaults the engine owns.
+- Section switches (`tone_enabled`, `saturation_enabled`, `/reconstruction/noise_enabled` and the rest) become ordinary switches, which fixes the missing way to turn noise reduction off.
+- A test sets every numeric control to its range ends and just beyond them and checks that `Settings::validate_values` accepts and refuses the same values the table does. Drift between the table and the engine's checks fails a test instead of reaching a user.
+- Help is generated: usage, then each control's flag, value forms, range, default and help sentence, grouped by the table's sections. The help sentence later comes from the per-control help files of the [help system](./help-system.md) once those exist.
+- Output options (`--format`, encoding, TIFF space, conflict policy) are a second, smaller table of the same kinds over `Output`.
+- Flags that wrote combinations of fields become one flag per field. `--highlight-mode` takes `classic` or `color-field`, and `--color-field-approach` takes `local` or `global`. The adaptive limits get one flag per profile and amount. `--color-sensitivity` stays a number list on the Color Editor's eight lightness bands.
+
+What stays hand-kept, checked by the release review below:
+
+- Which controls the command line offers. The table lists them by hand. A test fails when a GUI panel names a pointer the table lacks, but a new non-slider control (a list editor, a curve) needs a person to decide its flag.
+- Ranges that differ per family (exposure, Quattro sharpening), which the table records from `Family` and the GUI panels pass inline.
+- The help sentences until the help files land.
+- The GUI panels' own inline ranges. Moving them onto the table is a later slice, not part of this track.
+
+## Behavior users would notice
+
+- `export-dng` is removed. `render INPUT OUTPUT.dng` writes a DNG through the same path as every other format.
+- `batch` can write DNG, continues past a failed photo and exits with failure when any photo failed, listing each.
+- Batch outputs that collide get `-1`, `-2` suffixes, as the app does, instead of stopping the batch. `--conflict overwrite` replaces existing outputs. `render` with an existing destination fails unless `--conflict overwrite` is given.
+- A failed export never leaves a partial file.
+- `--tiff-color-space` is an output option, as in the app. `--processing-quality` is removed. Exports always render at Quality.
+- Every control has both forms where it is a switch. New flags cover the section switches, noise reduction among them. `--reconstruction` becomes `--noise-reduction` / `--no-noise-reduction`.
+- Flag names stay where they already match the engine's meaning, so the profiling cases keep working. Renamed flags are listed in the changelog with **Breaking:**.
+- The success line names the saved file without its pixel size.
+
+## Migration
+
+- GUI: the batch worker calls `foveonic::export`. `export.rs` and its tests move to core.
+- CLI: `main.rs` keeps command dispatch and batch input scanning. `options.rs` becomes the generic parser over the table, which the profiling examples keep including.
+- Docs: README command-line examples, [output strategies](../docs/specs/output-strategies.md) (CLI rules and DNG through `render`), [import workflow](../docs/specs/import-workflow.md) (unchanged requirement, now met), [detail and noise](../docs/specs/detail-and-noise.md) and other specs that list flags, `docs/profiling.md` where flags were renamed, and the changelog.
+- Scripts: `scripts/web_check.py` already uses `render`. Profiling cases use flags that keep their names. Where a slice renames a flag a script passes, the script changes in the same slice.
+- [Releases](../docs/releases.md) gains the command-line review step.
+
+## Tests that prove one path
+
+Behavioral tests come first in each slice.
+
+- [ ] A CLI export whose encode fails leaves no file at the destination (slice 1).
+- [ ] A CLI batch with two inputs sharing a stem writes `a.tiff` and `a-1.tiff`; an existing `a.tiff` is kept and the new output takes the next free name; `--conflict overwrite` replaces it (slice 1).
+- [ ] A CLI batch continues after a photo that cannot be read and exits with failure (slice 1).
+- [ ] `render` to `.dng` writes the same bytes as the app's export of the same recipe (slice 1, GPU).
+- [ ] Every table control round-trips through its flag into the field at its pointer, and its range ends agree with `validate_values` (slice 3).
+- [ ] Every pointer a GUI panel edits has a table entry, or is on the table's short list of controls the command line does not offer (slice 3).
+- [ ] An export job yields to viewport work and completes, and its working photo is released afterwards (slice 4).
+
+## Slices
+
+Each slice ends with focused checks, an independent review and a commit. Line estimates are non-test code.
+
+- [ ] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
+- [ ] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. Estimate: about 60 deleted, 25 added.
+- [ ] **3. Flags from control descriptions.** The control table, the generic parser and generated help replace the hand-written parser and `USAGE`. Estimate: about 500 deleted, 450 added. This is the slice whose saving is smallest. It buys flags that cannot silently disagree with the engine's checks.
+- [ ] **4. Export on the scheduler.** The DNG base as a schedulable recipe, the CLI's minimal host, then the GUI batch worker submitting export jobs. Estimate: about 200 deleted, 250 added. The CLI half can land before the GUI half.
+
+## Decisions taken for the owner to check
+
+The owner asked for judgment calls to be recorded here rather than held for answers (2026-12-11).
+
+- **One command, not two.** `export-dng` goes and `render` takes the format from the extension, because the core path already chooses by format and a second command was the duplicate.
+- **Default conflict policy on the command line is Rename.** The CLI never overwrote before, and Rename keeps that while giving the app's `-1` suffixes. Overwrite is one flag away. The app keeps Overwrite as its default, as the import workflow specifies.
+- **The command line keeps camera defaults as its starting recipe.** It does not read sidecars, the app's default recipe or presets, so it never depends on the app being installed, as the scheduler decisions already say for memory. A `--recipe FILE` option can come later if wanted.
+- **Batch continues past failures**, as the app does, and exits with failure.
+- **Case-insensitive reservation in the one naming rule**, carried over from the CLI, because two sources that differ only by case would otherwise overwrite each other on macOS volumes under Overwrite.
+- **Low-risk slices first, the scheduler last.** Slices 1–3 change no rendering. Slice 4 changes scheduling for every export and needs a build comparison on a timing host.
+- **No step-organised recipe needed.** Pointers into today's `Settings` are enough for the table. When [RAF item 2](./general-raw-editor.md#work) reorganises the recipe, the pointers change in the table and nowhere else.
+- **GUI slider ranges stay inline in this track.** Moving them onto the table touches every panel and per-family range. The release review and the pointer coverage test keep them in line meanwhile.
+
+## Progress and findings
+
+- 2026-12-11: inventory and design written.
