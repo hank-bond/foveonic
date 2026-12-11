@@ -61,7 +61,7 @@ impl App {
                 Action::Apply(scope, source) => {
                     // The menu lists presets for the selected photo's camera family.
                     let paths = preset_targets(
-                        &|path| self.browser.summary(path).read(),
+                        &|path| self.browser.record(path),
                         self.edit_selection.paths(),
                         family,
                     );

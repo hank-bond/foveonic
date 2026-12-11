@@ -2336,7 +2336,7 @@ pub(super) fn apply_edits(app: &mut App, edits: &[Edit]) {
             .edit(
                 &paths,
                 &change,
-                &|path| app.browser.summary(path).read(),
+                &|path| app.browser.record(path),
                 &mut app.sidecars
             )
             .render_changed,

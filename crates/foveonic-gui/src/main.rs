@@ -648,7 +648,7 @@ impl App {
         let edited = self.multi_edit.edit(
             paths,
             change,
-            &|path| self.browser.summary(path).read(),
+            &|path| self.browser.record(path),
             &mut self.sidecars,
         );
         self.report_kept(edited.kept);
@@ -1620,7 +1620,7 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        let summary = path.and_then(|path| self.browser.summary(path).read());
+        let summary = path.and_then(|path| self.browser.record(path));
         information::show(ui, summary, &filename, self.viewport().visible_pixels());
         changed
     }

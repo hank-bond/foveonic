@@ -258,7 +258,7 @@ impl App {
                     self.multi_edit.replace(
                         std::slice::from_ref(path),
                         &settings,
-                        &|path| self.browser.summary(path).read(),
+                        &|path| self.browser.record(path),
                         &mut self.sidecars,
                     );
                     smoke
@@ -592,7 +592,7 @@ impl App {
                         .edit(
                             self.edit_selection.paths(),
                             &crate::multi_edit_runtime::Change::Fields(vec![edit]),
-                            &|path| self.browser.summary(path).read(),
+                            &|path| self.browser.record(path),
                             &mut self.sidecars,
                         )
                         .render_changed
@@ -683,7 +683,7 @@ impl App {
                         .edit(
                             self.edit_selection.paths(),
                             &crate::multi_edit_runtime::Change::Fields(vec![edit]),
-                            &|path| self.browser.summary(path).read(),
+                            &|path| self.browser.record(path),
                             &mut self.sidecars,
                         )
                         .render_changed
@@ -965,7 +965,7 @@ impl App {
                 .edit(
                     self.edit_selection.paths(),
                     &crate::multi_edit_runtime::Change::Fields(vec![edit]),
-                    &|path| self.browser.summary(path).read(),
+                    &|path| self.browser.record(path),
                     &mut self.sidecars,
                 )
                 .render_changed,

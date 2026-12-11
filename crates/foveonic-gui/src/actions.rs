@@ -164,7 +164,7 @@ impl App {
                         let edited = self.multi_edit.replace(
                             &paths,
                             &copied,
-                            &|path| self.browser.summary(path).read(),
+                            &|path| self.browser.record(path),
                             &mut self.sidecars,
                         );
                         changed |= edited.render_changed;
