@@ -130,7 +130,7 @@ impl Host<TestJob> for RecordingHost {
         self.unfinished_at_delivery
             .push(engine.gpu.unfinished_submissions());
         match (outcome, &mut self.failed) {
-            (Outcome::Rendered(artifacts), _) => {
+            (Outcome::Rendered(artifacts, _), _) => {
                 if let Some(delivered) = &mut self.delivered {
                     let shown = artifacts[0].content.shown().expect("a shown image");
                     delivered.push((job.target, engine.readback_image(shown).unwrap()));

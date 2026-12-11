@@ -125,3 +125,36 @@ fn render_writes_dng_and_refuses_an_existing_output_unless_told_to_overwrite() {
     assert!(!result.status.success());
     assert_eq!(names(root.path()), ["photo.dng"]);
 }
+
+#[test]
+#[ignore = "requires a GPU and the example photographs"]
+fn profiling_an_export_reports_its_render_and_encode_stages() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("photo.jpg");
+    let result = foveonic(
+        &[Path::new("render"), &photo(), &output],
+        &["--profile", "wall"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let export = String::from_utf8_lossy(&result.stderr)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|report| report["event"] == "export")
+        .expect("an export report");
+    let stages: Vec<_> = export["data"]["profile"]["host"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|timing| timing["stage"].as_str().unwrap().to_owned())
+        .collect();
+    for stage in ["prepare render recipe", "JPEG"] {
+        assert!(
+            stages.iter().any(|name| name == stage),
+            "{stage}: {stages:?}"
+        );
+    }
+}

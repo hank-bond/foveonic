@@ -71,7 +71,8 @@ pub enum Outputs {
 }
 
 pub enum Outcome {
-    Rendered(Vec<Artifact>),
+    /// The render's outputs, and the profile the render recorded into.
+    Rendered(Vec<Artifact>, Profile),
     Cancelled,
     /// The reduced working photo's sensor data is stale and needs the file again.
     NeedsOriginal,
@@ -1033,7 +1034,7 @@ impl<J: Job> Scheduler<J> {
             return;
         }
         let outcome = match rendered {
-            Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts),
+            Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts, profile),
             Ok(PhotoRender::Superseded) => Outcome::Cancelled,
             Ok(PhotoRender::NeedsOriginal(_)) => Outcome::NeedsOriginal,
             Err(error) => Outcome::Failed(error),

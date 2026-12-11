@@ -309,7 +309,11 @@ impl render::Host<Job> for Host {
                 return Start::Finished;
             }
         }
-        Start::Render(Box::new(job.export.render(key)))
+        // The render records into the caller's profile, which comes back
+        // with its outputs for the encode.
+        let mut render = job.export.render(key);
+        render.profile = std::mem::take(&mut self.profile);
+        Start::Render(Box::new(render))
     }
 
     fn interruption(&self, _: &Job) -> Interruption {
@@ -322,7 +326,10 @@ impl render::Host<Job> for Host {
 
     fn finish(&mut self, engine: &mut Engine, job: Job, outcome: Outcome) {
         self.encoded = Some(match outcome {
-            Outcome::Rendered(artifacts) => job.export.encode(engine, artifacts, &mut self.profile),
+            Outcome::Rendered(artifacts, profile) => {
+                self.profile = profile;
+                job.export.encode(engine, artifacts, &mut self.profile)
+            }
             Outcome::Failed(error) => Err(error),
             Outcome::Cancelled | Outcome::NeedsOriginal => {
                 Err("export render did not complete".into())
@@ -353,7 +360,7 @@ impl Exporter {
         let photo = self.next_photo;
         self.next_photo += 1;
         let mut host = Host {
-            profile: Profile::new(profile.mode),
+            profile: std::mem::take(profile),
             encoded: None,
         };
         let export = Arc::new(export);
@@ -372,7 +379,7 @@ impl Exporter {
             host.encoded
                 .unwrap_or_else(|| Err("export render did not finish".into())),
         );
-        profile.gpu.extend(host.profile.gpu);
+        *profile = host.profile;
         export.publish(encoded, profile)
     }
 }

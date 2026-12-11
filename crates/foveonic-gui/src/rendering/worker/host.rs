@@ -1253,11 +1253,9 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
             Work::Render(render) => render,
             Work::Export(export) => {
                 let result = match outcome {
-                    Outcome::Rendered(artifacts) => export.export.encode(
-                        engine,
-                        artifacts,
-                        &mut Profile::new(crate::timing::mode()),
-                    ),
+                    Outcome::Rendered(artifacts, mut profile) => {
+                        export.export.encode(engine, artifacts, &mut profile)
+                    }
                     // The request stays pending, so the next sync submits it again.
                     Outcome::NeedsOriginal => return,
                     Outcome::Cancelled => Err("export cancelled".into()),
@@ -1271,7 +1269,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         let task = render.task.clone();
         let started = render.started.take().map(|started| *started);
         match outcome {
-            Outcome::Rendered(artifacts) => {
+            Outcome::Rendered(artifacts, _) => {
                 let started = started.expect("a rendered job started");
                 #[cfg(test)]
                 self.record_dispatches(engine, &task, &started);

@@ -200,7 +200,6 @@ The owner asked for judgment calls to be recorded here rather than held for answ
   - Behavioural test: `an_export_after_editing_makes_room_on_a_full_device` edits a photo, caps the device to what the edit keeps plus half an export, then exports a full-size JPEG. Before this slice it failed with the issue's error.
   - Known gaps:
     - The Classic DNG white-balance estimate and the GPU encode step run when the job finishes, outside admission. Both are small beside the render.
-    - The command line's `--profile` and the app's export timing no longer show render stages, because the scheduler keeps the job's profile. The app's `export` timing event covers only publication.
     - The export sets its batch's noise calibration on the render engine and may reuse the view's working photo. As with the view's own renders, nothing invalidates a working photo when the calibration changes.
     - Each format of one photo is its own job, and an export-only working photo is released between them. The app exports one format per photo, so only tests export several.
   - Checks, rebased onto `work/make-room` (`ba597960`): unit tests, native and browser Clippy, formatting, documentation index, the capture export and command-line tests, and the GUI export, batch, import review and trim tests. Two worker tests, `native_photo_return_reuses_source_and_replacement_invalidates_both_grids` and `browsing_and_selection_changes_decode_only_displayed_photos`, fail on this Mac on main too.
