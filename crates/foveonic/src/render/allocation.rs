@@ -5,9 +5,6 @@ use crate::{
     nodes::{color::reconstruction, color::texture, finish::resize},
 };
 
-/// Outputs without an image description, such as masks and evidence tables,
-/// are sized at the widest image layout: RGBA32 float.
-const UNDESCRIBED_BYTES_PER_PIXEL: u64 = 16;
 /// Operations without an audited contract reserve temporaries at three times
 /// their output size. Measured Quattro noise, repair and blending operations
 /// allocate up to about that much. Overestimating only narrows how many jobs
@@ -159,12 +156,6 @@ pub(crate) fn image_bytes(extent: [u32; 2], components: u32) -> Option<u64> {
         .checked_mul(u64::from(extent[1]))?
         .checked_mul(u64::from(components))?
         .checked_mul(size_of::<f32>() as u64)
-}
-
-pub(super) fn undescribed_bytes(extent: [u32; 2]) -> Option<u64> {
-    u64::from(extent[0])
-        .checked_mul(u64::from(extent[1]))?
-        .checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)
 }
 
 /// A node's estimate. Once its kind has run on this device, it is the most

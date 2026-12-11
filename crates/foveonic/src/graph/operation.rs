@@ -1302,7 +1302,7 @@ impl Operation {
             | Self::DirectionalBlueRepair(_)
             | Self::DarkOffsetBlueRepair(_) => (vec![CorrectedSensorBlue], CorrectedSensorBlue),
             Self::GeneralBlueRepair(_) => {
-                (vec![CorrectedSensorBlue, DefectFlags], CorrectedSensorBlue)
+                (vec![CorrectedSensorBlue, DefectMap], CorrectedSensorBlue)
             }
             Self::HighlightRestoration(p) if p.requires_evidence() => (
                 vec![CorrectedSensorRgb, HighlightEvidence, CorrectedSensorRgb],
@@ -1516,7 +1516,7 @@ impl Operation {
                 }
                 outputs
             }
-            Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectFlags)],
+            Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectMap)],
             Self::SparseRepair(_) => vec![("hlp-repair.blue", CorrectedSensorBlue)],
             Self::HlpCalibration(_) => vec![
                 ("hlp.blue", CorrectedSensorBlue),

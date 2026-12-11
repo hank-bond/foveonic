@@ -727,3 +727,16 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
         )
         .is_err());
 }
+
+#[test]
+fn each_data_type_plans_its_own_layout() {
+    let extent = [17, 3];
+    assert_eq!(DataType::SensorRgb.planned_bytes(extent), Some(17 * 3 * 12));
+    assert_eq!(DataType::DefectMap.planned_bytes(extent), Some(2 * 3 * 4));
+    assert_eq!(
+        DataType::HighlightMask.planned_bytes(extent),
+        Some(5 * 3 * 4)
+    );
+    assert_eq!(DataType::Histogram.planned_bytes(extent), Some(17 * 3 * 16));
+    assert_eq!(DataType::Histogram.planned_bytes([u32::MAX; 2]), None);
+}

@@ -167,9 +167,8 @@ fn input_extent(
         .unwrap_or_else(|| context.extent())
 }
 
-/// The byte length the plan gives a node's output in `slot`, from its image
-/// description, a packed defect map's or byte mask's size or the widest
-/// layout otherwise, and the extent it passes on. Like a run's values, only a
+/// The byte length the plan gives a node's output in `slot`, as its data type
+/// sizes it, and the extent it passes on. Like a run's values, only a
 /// described output passes one on.
 fn planned_output(
     graph: &Graph,
@@ -177,18 +176,12 @@ fn planned_output(
     slot: usize,
     input_extent: [u32; 2],
 ) -> Option<(Option<[u32; 2]>, u64)> {
-    use crate::{graph::DataType, nodes::sensor};
     let extent = node.operation.output_extent(slot, input_extent);
     let data = graph.outputs[node.outputs[slot]].data;
-    if let Some(description) = data.image_description(extent) {
-        return Some((Some(description.extent), description.byte_len()));
-    }
-    let bytes = match data {
-        DataType::DefectFlags => sensor::defect_set::map_bytes(extent),
-        DataType::HighlightMask => sensor::byte_mask::bytes(extent),
-        _ => super::allocation::undescribed_bytes(extent)?,
-    };
-    Some((None, bytes))
+    let described = data
+        .image_description(extent)
+        .map(|description| description.extent);
+    Some((described, data.planned_bytes(extent)?))
 }
 
 #[derive(Clone, Copy)]

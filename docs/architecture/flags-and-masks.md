@@ -57,7 +57,7 @@ If a mask exists only to be read once per pixel by one node, compute it in that 
 
 ## Plan the memory
 
-- Declare every output's real size. Image outputs get it from their image description. Other layouts are sized in `planned_output` in `render/execute.rs`: `DefectFlags` at `defect_set::map_bytes` and `HighlightMask` at `byte_mask::bytes`. Anything else falls back to 16 bytes a pixel, which overstates small layouts and has hidden wrong extents.
+- Declare every output's real size. Image outputs get it from their image description. Other layouts are sized by their data type (`DataType::planned_bytes`): `DefectMap` at `defect_set::map_bytes` and `HighlightMask` at `byte_mask::bytes`. Anything else falls back to 16 bytes a pixel, which overstates small layouts and has hidden wrong extents.
 - Before giving an output its true size, check that the node's first-run estimate still covers its scratch. Without an audited contract it reserves three times its planned outputs, which small masks can bring below a node's work buffers. `HighlightRestoration` has an audited contract for that reason (`Prepared::allocation`), and a GPU test checks that its first estimate equals what its first run takes. After the first run the estimate is learned per operation kind from the largest run so far, so the contract matters most for the first run. A learned estimate can still fall short when a later run of the same kind requires fewer outputs than the node allocates, or runs a mode with more scratch, by those outputs or that scratch.
 - An output's declared extent must match what the node writes.
 - Scratch belongs to the node and is learned after its first run. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
