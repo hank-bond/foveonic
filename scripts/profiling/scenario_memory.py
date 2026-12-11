@@ -65,7 +65,7 @@ def graph_record(line):
             'added_bytes': report['peak_bytes'] - report['opened_bytes'],
             'estimated_bytes': estimate['peak_bytes'] if estimate else None,
             'megapixels': estimate['megapixels'] if estimate else None,
-            'device_usage_bytes': report['device'].get('usage_bytes'), 'unified': report['device']['pool'] == 'Shared',
+            'device_usage_bytes': report['device'].get('usage_bytes'), 'unified': report['pool'] == 'Shared',
             'nodes': dict(nodes)}
 
 

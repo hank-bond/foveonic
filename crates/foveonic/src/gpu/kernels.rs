@@ -724,10 +724,10 @@ impl Gpu {
             ledger.clone(),
             device.clone(),
         ));
-        let recycler = std::sync::Arc::new(super::storage::Recycler::new(
-            super::device_memory::pool(&device),
-        ));
+        let pool = super::device_memory::pool(&device);
         Self {
+            recycler: std::sync::Arc::new(super::storage::Recycler::new(pool)),
+            pool,
             device,
             queue,
             pipelines: (0..sources.len()).map(|_| Default::default()).collect(),
@@ -743,7 +743,6 @@ impl Gpu {
                 crate::priority::Priority::Viewport,
             )),
             diagnostics: Default::default(),
-            recycler,
             uploads: Default::default(),
             attribution,
             gate,

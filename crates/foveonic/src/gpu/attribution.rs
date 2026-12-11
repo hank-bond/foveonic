@@ -1,7 +1,7 @@
 //! Charges every GPU resource the engine creates to the owner that asked for
 //! it. Bytes an owner lets go stay counted to it until the GPU work that used
 //! them retires. Each node run is an owner of its own, so the books also keep
-//! the most each node kind took: outputs per declared byte, scratch per
+//! the most each node kind took: outputs per planned byte, scratch per
 //! pixel of its input.
 
 use crate::platform::sync::{Mutex, MutexGuard};
@@ -123,6 +123,8 @@ pub struct MemoryReport {
     /// what the window's work added, with any other work running beside it.
     pub opened_bytes: u64,
     pub device: super::DeviceMemory,
+    /// Whether CPU and GPU memory count as one total on the device.
+    pub pool: super::MemoryPool,
     /// The device's usage less the engine's held and in-flight bytes: what
     /// the engine cannot see, such as the GUI's textures, wgpu's own
     /// resources and driver padding. `None` without a usage figure.
@@ -184,7 +186,7 @@ impl Rate {
 /// seen for its size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NodeMemory {
-    /// The storage it returned as outputs, per byte of its declared
+    /// The storage it returned as outputs, per byte the plan sizes its
     /// outputs. Above one when a reused spare buffer is larger than asked.
     pub(crate) output: Rate,
     /// What it held beyond its outputs at its peak, per pixel of its input.
@@ -232,9 +234,9 @@ impl Run {
     }
 
     /// Learn from this run, which returned `output_bytes` of its own
-    /// storage as outputs declared at `declared_bytes` from an input of
+    /// storage as outputs the plan sizes at `planned_bytes`, from an input of
     /// `pixels`.
-    pub(crate) fn learn(&self, declared_bytes: u64, pixels: u64, output_bytes: u64) -> RunBytes {
+    pub(crate) fn learn(&self, planned_bytes: u64, pixels: u64, output_bytes: u64) -> RunBytes {
         let mut books = self.attribution.books();
         let peak = books.runs.get(&self.owner()).copied().unwrap_or(0);
         let bytes = RunBytes {
@@ -242,7 +244,7 @@ impl Run {
             scratch_bytes: peak.saturating_sub(output_bytes),
         };
         let run = NodeMemory {
-            output: Rate::new(output_bytes, declared_bytes),
+            output: Rate::new(output_bytes, planned_bytes),
             scratch: Rate::new(bytes.scratch_bytes, pixels),
         };
         books
@@ -568,7 +570,7 @@ impl Attribution {
         }
     }
 
-    pub(super) fn open_window(self: &Arc<Self>) -> MemoryWindow {
+    pub(super) fn open_window(self: &Arc<Self>, pool: super::MemoryPool) -> MemoryWindow {
         let mut books = self.settled();
         books.next_id += 1;
         let id = books.next_id;
@@ -582,6 +584,7 @@ impl Attribution {
         MemoryWindow {
             attribution: self.clone(),
             id,
+            pool,
         }
     }
 
@@ -695,6 +698,7 @@ impl Drop for Charge {
 pub struct MemoryWindow {
     attribution: Arc<Attribution>,
     id: u64,
+    pool: super::MemoryPool,
 }
 
 impl MemoryWindow {
@@ -743,6 +747,7 @@ impl MemoryWindow {
             peak_bytes: peaks.total,
             opened_bytes: peaks.opened,
             device,
+            pool: self.pool,
             untracked_bytes: device.untracked(counted),
         }
     }

@@ -1,10 +1,25 @@
 //! Checks shared readers, exclusive writes, recycling rules and submission-ordered content lifetime.
 
 use super::*;
+use crate::diagnostics::test_events;
 use crate::gpu::{Gpu, Kernel, MemoryPool};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MIB: u64 = 1 << 20;
+
+/// Spare freed while `events` captured, by reason.
+fn freed(events: &test_events::Capture) -> Vec<(String, u64)> {
+    events
+        .named("memory.spare_released")
+        .iter()
+        .map(|event| {
+            (
+                event.str("reason").unwrap().to_owned(),
+                event.u64("bytes").unwrap(),
+            )
+        })
+        .collect()
+}
 
 fn reused(gpu: &Gpu) -> u64 {
     gpu.activity().reused_bytes
@@ -378,7 +393,7 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
     let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let chunk = 64 * MIB;
-    take_freed();
+    let events = test_events::start();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("a", chunk).unwrap();
@@ -393,7 +408,7 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
         MAX_IDLE_UNIFIED_SPARE_BYTES,
         "dropping the last scope trims spare down to the unified idle limit"
     );
-    assert_eq!(take_freed(), [(SpareRelease::Limit, chunk)]);
+    assert_eq!(freed(&events), [("limit".to_owned(), chunk)]);
 }
 
 #[test]
@@ -428,7 +443,7 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let small = 48 * MIB;
     let oversized = 224 * MIB;
-    take_freed();
+    let events = test_events::start();
     {
         let _scope = gpu.reuse_scope();
         let a = gpu.test_context().output_storage("small a", small).unwrap();
@@ -455,10 +470,10 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     );
     assert_eq!(gpu.recycler.spare_bytes(), 2 * small);
     assert_eq!(
-        take_freed(),
+        freed(&events),
         [
-            (SpareRelease::Oversized, oversized),
-            (SpareRelease::Oversized, oversized)
+            ("oversized".to_owned(), oversized),
+            ("oversized".to_owned(), oversized)
         ],
         "freed as the last scope dropped, then as it was released"
     );
@@ -661,10 +676,10 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     }
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload + MIB);
 
-    take_freed();
+    let events = test_events::start();
     gpu.trim_kept_for_reuse(2 * upload, SpareRelease::Target);
     assert_eq!(gpu.recycler.spare_bytes(), 0, "spare goes first");
-    assert_eq!(take_freed(), [(SpareRelease::Target, MIB)]);
+    assert_eq!(freed(&events), [("target".to_owned(), MIB)]);
     assert_eq!(gpu.kept_for_reuse_bytes(), 2 * upload);
 
     gpu.trim_kept_for_reuse(upload, SpareRelease::Target);

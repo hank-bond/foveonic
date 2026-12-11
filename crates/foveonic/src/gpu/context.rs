@@ -31,7 +31,7 @@ struct NodeRun<'a> {
     run: super::attribution::Run,
     outputs: &'a [DeclaredOutput],
     /// What the plan sizes the outputs it requires at.
-    declared_bytes: u64,
+    planned_bytes: u64,
     input_pixels: u64,
     /// Bytes of this run's own storage it returned as outputs.
     returned_bytes: std::cell::Cell<u64>,
@@ -57,13 +57,13 @@ impl Gpu {
     }
 
     /// The context for one run of a node of `kind` with these outputs,
-    /// whose required ones the plan sizes at `declared_bytes`, reading an
+    /// whose required ones the plan sizes at `planned_bytes`, reading an
     /// input of `input_extent`.
     pub(crate) fn node_context<'a>(
         &'a self,
         kind: &'static str,
         outputs: &'a [DeclaredOutput],
-        declared_bytes: u64,
+        planned_bytes: u64,
         input_extent: [u32; 2],
     ) -> Context<'a> {
         let run = self.attribution.begin_run(kind);
@@ -73,7 +73,7 @@ impl Gpu {
             node: Some(NodeRun {
                 run,
                 outputs,
-                declared_bytes,
+                planned_bytes,
                 input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
                 returned_bytes: Default::default(),
                 passed_on: Default::default(),
@@ -163,7 +163,7 @@ impl Context<'_> {
     pub(crate) fn learn(&self) -> Option<super::RunBytes> {
         let node = self.node.as_ref().filter(|node| !node.passed_on.get())?;
         Some(node.run.learn(
-            node.declared_bytes,
+            node.planned_bytes,
             node.input_pixels,
             node.returned_bytes.get(),
         ))

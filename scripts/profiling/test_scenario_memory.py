@@ -15,7 +15,7 @@ def line(graph_id, owners, *, opened=0, peak, estimate=None, unified=True, usage
     return {'graph_id': graph_id, 'targets': ['final'], 'estimate': estimate,
             'started_unix_ms': started, 'unix_ms': ended,
             'report': {'owners': owners, 'opened_bytes': opened, 'peak_bytes': peak,
-                       'device': {'pool': 'Shared' if unified else 'Separate', 'usage_bytes': usage}}}
+                       'pool': 'Shared' if unified else 'Separate', 'device': {'usage_bytes': usage}}}
 
 
 def owner(category, node, peak, at_peak, output=None):

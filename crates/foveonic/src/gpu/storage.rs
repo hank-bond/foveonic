@@ -215,8 +215,6 @@ impl Freed {
         if self.buffers == 0 {
             return;
         }
-        #[cfg(test)]
-        FREED.with(|freed| freed.borrow_mut().push((reason, self.bytes)));
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
             "memory.spare_released",
@@ -228,19 +226,6 @@ impl Freed {
             },
         );
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Spare freed on this thread, by reason, for tests to read.
-    static FREED: std::cell::RefCell<Vec<(SpareRelease, u64)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Take what spare this thread has freed since the last call, by reason.
-#[cfg(test)]
-pub(super) fn take_freed() -> Vec<(SpareRelease, u64)> {
-    FREED.with(|freed| freed.take())
 }
 
 /// Storage released by completed or ongoing renders, kept for later requests. One
@@ -404,21 +389,14 @@ impl Recycler {
     fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
         let mut spare = self.state();
         spare.live -= buffer.size();
-        let limit = spare.spare_limit();
-        if buffer.size() <= limit {
-            // Work already submitted may still use it.
-            charge.hand_over(Owner::Spare);
-            spare.bytes += buffer.size();
-            spare.buffers.push_back(Spare { buffer, charge });
-            let freed = spare.trim();
-            drop(spare);
-            freed.record();
-        } else {
-            drop(spare);
-            let mut oversized = Freed::default();
-            oversized.add(&buffer);
-            oversized.record(SpareRelease::Oversized);
-        }
+        // Work already submitted may still use it. Trimming frees it at once
+        // when it is larger than spare may hold.
+        charge.hand_over(Owner::Spare);
+        spare.bytes += buffer.size();
+        spare.buffers.push_back(Spare { buffer, charge });
+        let freed = spare.trim();
+        drop(spare);
+        freed.record();
     }
 
     pub(super) fn scope(self: &Arc<Self>) -> ReuseScope {

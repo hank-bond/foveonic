@@ -117,8 +117,8 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuar
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// Whether CPU and GPU memory count as one total, from the device's
-    /// memory description.
+    /// Whether CPU and GPU memory count as one total, decided when the
+    /// device was made.
     pub pool: MemoryPool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
@@ -420,6 +420,8 @@ pub struct Gpu {
     /// priority gate states its tier there instead.
     tier: std::sync::Arc<crate::platform::sync::Mutex<crate::priority::Priority>>,
     diagnostics: std::sync::Arc<diagnostics::DeviceDiagnostics>,
+    /// How CPU and GPU memory count on this device, decided when it was made.
+    pool: MemoryPool,
     recycler: std::sync::Arc<storage::Recycler>,
     uploads: std::sync::Arc<storage::UploadCache>,
     /// Every resource the engine holds on the device, by owner.
@@ -430,9 +432,10 @@ pub struct Gpu {
     /// Tests make this many allocations fail as if GPU memory were full.
     #[cfg(test)]
     pub(crate) failing_allocations: std::sync::atomic::AtomicU32,
-    /// Tests report this device memory instead of reading the device.
+    /// Tests report this pool and device memory instead of the device's.
     #[cfg(test)]
-    reported_memory: std::sync::Arc<crate::platform::sync::Mutex<Option<DeviceMemory>>>,
+    reported_memory:
+        std::sync::Arc<crate::platform::sync::Mutex<Option<(MemoryPool, DeviceMemory)>>>,
     /// Tests make an allocation fail, as a full device would, when what the
     /// engine holds and has in flight would exceed this many bytes.
     #[cfg(test)]
@@ -532,7 +535,7 @@ impl Gpu {
         create: impl FnOnce(&wgpu::Device) -> T,
     ) -> Result<(T, attribution::Charge)> {
         let out_of_memory = || -> Result<(T, attribution::Charge)> {
-            let device = self.device_memory();
+            let (_, device) = self.device_memory();
             Err(Box::new(OutOfGpuMemory {
                 owner,
                 label: label.into(),
@@ -596,7 +599,7 @@ impl Gpu {
 
     /// Open a window over which the device's GPU memory is reported by owner.
     pub(crate) fn memory_window(&self) -> MemoryWindow {
-        self.attribution.open_window()
+        self.attribution.open_window(self.pool)
     }
 
     #[cfg(test)]
@@ -623,24 +626,25 @@ impl Gpu {
     /// has in flight stands in. `None` where the device reports neither a
     /// budget nor a size and the build sets no fixed limit.
     pub(crate) fn memory_now(&self) -> Option<GpuMemoryNow> {
-        let device = self.device_memory();
+        let (pool, device) = self.device_memory();
         let limit_bytes = device.limit_bytes()?;
         let (held, in_flight_bytes) = self.attribution.now();
         let used_bytes = device.usage_bytes.unwrap_or(held + in_flight_bytes);
         Some(GpuMemoryNow {
-            pool: device.pool,
+            pool,
             limit_bytes,
             used_bytes: used_bytes.saturating_sub(self.kept_for_reuse_bytes()),
             in_flight_bytes,
         })
     }
 
-    fn device_memory(&self) -> DeviceMemory {
+    /// The device's pool and what it reports about its memory now.
+    fn device_memory(&self) -> (MemoryPool, DeviceMemory) {
         #[cfg(test)]
-        if let Some(memory) = *self.reported_memory.lock().expect("reported memory") {
-            return memory;
+        if let Some(reported) = *self.reported_memory.lock().expect("reported memory") {
+            return reported;
         }
-        device_memory::read(&self.device)
+        (self.pool, device_memory::read(&self.device))
     }
 
     /// Make allocations fail once what the engine holds and has in flight
@@ -656,10 +660,10 @@ impl Gpu {
         held + in_flight
     }
 
-    /// Report `memory` instead of reading the device, on every executor of it.
+    /// Report `pool` and `memory` instead of the device's, on every executor of it.
     #[cfg(test)]
-    pub(crate) fn report_memory(&self, memory: DeviceMemory) {
-        *self.reported_memory.lock().expect("reported memory") = Some(memory);
+    pub(crate) fn report_memory(&self, pool: MemoryPool, memory: DeviceMemory) {
+        *self.reported_memory.lock().expect("reported memory") = Some((pool, memory));
     }
 
     /// Record the device's memory now as trace counters: what the engine
@@ -669,7 +673,7 @@ impl Gpu {
         let (held, in_flight) = self.attribution.now();
         counter(Memory, "gpu_memory.held_bytes", held as f64);
         counter(Memory, "gpu_memory.in_flight_bytes", in_flight as f64);
-        let device = self.device_memory();
+        let (_, device) = self.device_memory();
         if let Some(untracked) = device.untracked(held + in_flight) {
             counter(Memory, "gpu_memory.untracked_bytes", untracked as f64);
         }
@@ -851,6 +855,7 @@ impl Gpu {
             last: Default::default(),
             tier: std::sync::Arc::new(crate::platform::sync::Mutex::new(tier)),
             diagnostics: self.diagnostics.clone(),
+            pool: self.pool,
             recycler: self.recycler.clone(),
             uploads: self.uploads.clone(),
             attribution: self.attribution.clone(),

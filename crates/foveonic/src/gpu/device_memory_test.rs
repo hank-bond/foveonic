@@ -11,7 +11,6 @@ fn the_limit_keeps_a_tenth_of_the_budget_free() {
         size_bytes: Some(6 * GIB),
         budget_bytes: Some(4500 * MIB),
         usage_bytes: Some(GIB),
-        pool: MemoryPool::Separate,
         fixed_limit_bytes: None,
     };
     assert_eq!(memory.limit_bytes(), Some(4500 * MIB - 450 * MIB));
@@ -45,24 +44,13 @@ fn without_a_budget_the_limit_follows_the_device_size() {
 
 #[test]
 fn a_browser_or_discrete_device_counts_two_totals_and_a_browser_gets_the_fixed_limit() {
-    let browser = with_build(
-        DeviceMemory::default(),
-        wgpu::DeviceType::IntegratedGpu,
-        &crate::platform::BROWSER,
-    );
+    use crate::platform::{BROWSER, NATIVE};
+    use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+    let browser = with_build(DeviceMemory::default(), &BROWSER);
     assert_eq!(browser.limit_bytes(), Some(2 * GIB));
-    assert_eq!(browser.pool, MemoryPool::Separate);
-    let native = with_build(
-        DeviceMemory::default(),
-        wgpu::DeviceType::IntegratedGpu,
-        &crate::platform::NATIVE,
-    );
+    assert_eq!(pool_of(IntegratedGpu, &BROWSER), MemoryPool::Separate);
+    let native = with_build(DeviceMemory::default(), &NATIVE);
     assert_eq!(native.limit_bytes(), None);
-    assert_eq!(native.pool, MemoryPool::Shared);
-    let discrete = with_build(
-        DeviceMemory::default(),
-        wgpu::DeviceType::DiscreteGpu,
-        &crate::platform::NATIVE,
-    );
-    assert_eq!(discrete.pool, MemoryPool::Separate);
+    assert_eq!(pool_of(IntegratedGpu, &NATIVE), MemoryPool::Shared);
+    assert_eq!(pool_of(DiscreteGpu, &NATIVE), MemoryPool::Separate);
 }
