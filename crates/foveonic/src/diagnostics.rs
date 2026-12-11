@@ -500,11 +500,6 @@ pub(crate) mod test_events {
                     .collect()
             })
         }
-
-        /// Forget what was captured so far.
-        pub(crate) fn clear(&self) {
-            CAPTURED.set(Some(Vec::new()));
-        }
     }
 
     impl Drop for Capture {

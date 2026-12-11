@@ -1260,7 +1260,6 @@ fn the_gpu_limit_follows_the_budget_between_admissions() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
-    let events = test_events::start();
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
     let leftover = PhotoKey {
@@ -1283,7 +1282,7 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
     // Room for all but half of what the leftover holds.
     let peak = estimated_peak(&mut scheduler, 1);
     leave_gpu_room(&scheduler, peak - before / 2);
-    events.clear();
+    let events = test_events::start();
     scheduler.submit(job("edit", 1, false));
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["edit"]);

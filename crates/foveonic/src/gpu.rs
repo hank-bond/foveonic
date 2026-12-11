@@ -117,8 +117,8 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuar
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// Whether CPU and GPU memory count as one total, from the device's
-    /// memory description.
+    /// Whether CPU and GPU memory count as one total, decided when the
+    /// device was made.
     pub pool: MemoryPool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
