@@ -34,7 +34,6 @@ pub(crate) mod residual_finish;
 
 pub(crate) mod spatial_color_gain;
 
-pub(crate) mod byte_mask_double;
 pub(crate) mod cell_gain;
 
 pub(crate) mod histogram_bilateral;

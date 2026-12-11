@@ -230,9 +230,14 @@ impl Operation {
             Self::SharpSignal { scale, .. } => main(vec![whole(halo(
                 crate::nodes::finish::sharpen::signal_margin(*scale),
             ))]),
-            Self::ResidualDetail(_) => {
+            Self::ResidualDetail(p) => {
                 let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
-                main(vec![detail, detail, whole(Pointwise)])
+                let mask = whole(if p.half_size_mask() {
+                    Global
+                } else {
+                    Pointwise
+                });
+                main(vec![detail, detail, mask])
             }
             Self::BoxContrast(p) => main(vec![whole(halo(p.support()))]),
             Self::WaveletContrast(p) => main(vec![whole(aligned(p.support(), p.alignment()))]),
@@ -470,7 +475,6 @@ impl Operation {
             Self::HighlightEvidence(_)
             | Self::PoolSignal(_)
             | Self::ReduceLayers { .. }
-            | Self::ByteMaskDouble(_)
             | Self::CodeCrop(_)
             | Self::StitchLayers { .. } => main(global(1)),
 

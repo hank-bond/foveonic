@@ -1704,10 +1704,10 @@ mod tests {
         assert_eq!(cache.plan(&graph, &[final_id]).unwrap(), vec![sharpened]);
     }
     #[test]
-    fn guided_reconstruction_keeps_both_planes_and_the_later_mask_branch() {
+    fn guided_reconstruction_keeps_both_planes_and_the_mask_branch() {
         use crate::{
             graph::Operation as O,
-            nodes::color::{blue_guided_reconstruct, byte_mask_double, residual_finish},
+            nodes::color::{blue_guided_reconstruct, residual_finish},
         };
         let mut graph = Graph::default();
         let rgb = graph
@@ -1728,7 +1728,7 @@ mod tests {
             )
             .unwrap();
         graph.outputs[blue].name = "test.blue";
-        let original_mask = graph
+        let mask = graph
             .add(
                 O::RenderedInput {
                     data: DataType::HighlightMask,
@@ -1736,7 +1736,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        graph.outputs[original_mask].name = "test.mask";
+        graph.outputs[mask].name = "test.mask";
         let reconstructed = graph
             .add(
                 O::BlueGuidedReconstruct(Arc::new(
@@ -1748,18 +1748,10 @@ mod tests {
         let residual = graph
             .named_output(reconstructed, "reconstruction.residual")
             .unwrap();
-        let mask = graph
-            .add(
-                O::ByteMaskDouble(byte_mask_double::Params::new([8, 8]).unwrap()),
-                &[original_mask],
-            )
-            .unwrap();
         let params = |scale| residual_finish::Params::new([16, 16], scale, 0., 0, 0., 0.).unwrap();
+        let detail = |scale| O::ResidualDetail(params(scale).with_half_size_mask());
         let root = graph
-            .add(
-                O::ResidualDetail(params(1.)),
-                &[reconstructed, residual, mask],
-            )
+            .add(detail(1.), &[reconstructed, residual, mask])
             .unwrap();
         let finished = graph
             .add(
@@ -1772,18 +1764,18 @@ mod tests {
             .unwrap();
         let rgb_only = graph.required(&[finished]).unwrap();
         assert!(rgb_only[reconstructed] && rgb_only[residual]);
-        assert!(!rgb_only[mask] && !rgb_only[original_mask] && !rgb_only[root]);
+        assert!(!rgb_only[mask] && !rgb_only[root]);
         let inspection = graph.required(&[root]).unwrap();
-        assert!(inspection[mask] && inspection[original_mask] && !inspection[finished]);
+        assert!(inspection[mask] && !inspection[finished]);
         let mut cache = Cache::default();
         let frontier = cache.plan(&graph, &[root]).unwrap();
         assert_eq!(frontier, vec![rgb, blue, mask]);
         let previous = cache.planned.versions["reconstruction.detail"].generation;
-        graph.nodes[graph.outputs[root].producer].operation = O::ResidualDetail(params(1.2));
+        graph.nodes[graph.outputs[root].producer].operation = detail(1.2);
         // A detail edit can use the initial checkpoints before reconstruction.
         assert_eq!(
             cache.plan(&graph, &[root]).unwrap(),
-            vec![reconstructed, residual, mask]
+            vec![mask, reconstructed, residual]
         );
         assert_ne!(
             cache.planned.versions["reconstruction.detail"].generation,

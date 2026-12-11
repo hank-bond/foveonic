@@ -1503,14 +1503,6 @@ impl Traversal {
                         },
                     )?)
                 }
-                Operation::ByteMaskDouble(params) => {
-                    Some(crate::nodes::color::byte_mask_double::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
                 Operation::MaskImage { params, .. } => {
                     if inherited != params.extent() {
                         return Err("mask inspection extent mismatch".into());

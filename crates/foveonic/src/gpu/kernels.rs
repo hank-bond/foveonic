@@ -147,7 +147,6 @@ pub enum Kernel {
     DwtGain,
     DwtInverse,
     DwtCopyback,
-    ByteMaskDouble,
     MaskImage,
     CellGain,
     CodeCrop,
@@ -504,7 +503,6 @@ impl Kernel {
             Self::DwtGain => "adjust contrast wavelet bands",
             Self::DwtInverse => "reconstruct contrast wavelets",
             Self::DwtCopyback => "restore bounded contrast lightness",
-            Self::ByteMaskDouble => "double a byte mask with cubic weights",
             Self::MaskImage => "display integer mask",
             Self::CellGain => "apply per-cell spatial gain",
             Self::CodeCrop => "crop and resample unsigned RGB codes",
@@ -1534,10 +1532,6 @@ fn kernel_sources() -> Vec<KernelSource> {
         (
             include_str!("../nodes/finish/wavelet_contrast.wgsl"),
             "dwt_copyback",
-        ),
-        (
-            include_str!("../nodes/color/byte_mask_double.wgsl"),
-            "byte_mask_double",
         ),
         (
             include_str!("../nodes/finish/mask_image.wgsl"),

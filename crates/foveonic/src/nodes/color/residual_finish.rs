@@ -1,4 +1,4 @@
-//! Applies residual gains and derives signed detail from reconstructed unsigned code RGB.
+//! Applies residual gains and derives signed detail from reconstructed unsigned code RGB, damped by a highlight mask it can double where it reads it.
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -54,6 +54,15 @@ impl Params {
         }
         self.shape[..2].copy_from_slice(&extent);
         Ok(self)
+    }
+    /// Detail reads a mask of half its width and height, doubling it with
+    /// the selected cubic phases where it reads it.
+    pub(crate) fn with_half_size_mask(mut self) -> Self {
+        self.shape[3] = 1;
+        self
+    }
+    pub(crate) fn half_size_mask(&self) -> bool {
+        self.shape[3] != 0
     }
     pub(crate) fn rgb_key(&self) -> Key {
         let [_, _, adaptive_gain, _] = self.controls;
@@ -126,10 +135,15 @@ pub(crate) fn detail(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     params.check_inputs(input, residual)?;
-    if mask.size() != residual.size() {
+    let [w, h] = params.extent();
+    let mask_matches = if params.half_size_mask() {
+        w % 2 == 0 && h % 2 == 0 && mask.size() * 4 == residual.size()
+    } else {
+        mask.size() == residual.size()
+    };
+    if !mask_matches {
         return Err("residual detail mask geometry mismatch".into());
     }
-    let [w, h] = params.extent();
     let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Damped signed residual detail", residual.size())?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

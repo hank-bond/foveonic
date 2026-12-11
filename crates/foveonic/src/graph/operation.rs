@@ -64,7 +64,6 @@ pub enum Operation {
     },
     RawColorBlend(std::sync::Arc<crate::nodes::color::raw_color_blend::Prepared>),
     SectorColor(std::sync::Arc<crate::nodes::color::sector_color::Prepared>),
-    ByteMaskDouble(crate::nodes::color::byte_mask_double::Params),
     MaskImage {
         params: crate::nodes::finish::mask_image::Params,
         output: &'static str,
@@ -476,7 +475,6 @@ impl Operation {
             | Self::SpatialColorGain { .. }
             | Self::RawColorBlend(_)
             | Self::SectorColor(_)
-            | Self::ByteMaskDouble(_)
             | Self::MaskImage { .. }
             | Self::ResidualRgb { .. }
             | Self::ResidualDetail(_)
@@ -672,7 +670,6 @@ impl Operation {
             | Self::SpatialColorGain { .. }
             | Self::RawColorBlend(_)
             | Self::SectorColor(_)
-            | Self::ByteMaskDouble(_)
             | Self::MaskImage { .. }
             | Self::BlueGuidedReconstruct(_)
             | Self::ResidualRgb { .. }
@@ -805,7 +802,6 @@ impl Operation {
             Self::SectorColor(prepared) => prepared.key(),
             Self::Source | Self::SourcePhaseCells | Self::RenderedInput { .. } => Key::default(),
             Self::SharpSignal { scale, .. } => Key::pod(scale),
-            Self::ByteMaskDouble(p) => p.key(),
             Self::MaskImage { params, .. } => params.key(),
             Self::BlueGuidedReconstruct(p) => p.key(),
             Self::ResidualRgb { params, .. } => params.rgb_key(),
@@ -982,7 +978,6 @@ impl Operation {
             Self::SpatialColorGain { .. } => "SpatialColorGain",
             Self::RawColorBlend(_) => "RawColorBlend",
             Self::SectorColor(_) => "SectorColor",
-            Self::ByteMaskDouble(_) => "ByteMaskDouble",
             Self::MaskImage { .. } => "MaskImage",
             Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
             Self::ResidualRgb { .. } => "ResidualRgb",
@@ -1121,7 +1116,6 @@ impl Operation {
             Self::PhaseGain(_) => "apply sensor phase gain maps",
             Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
             Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-            Self::ByteMaskDouble(_) => "double highlight byte mask",
             Self::MaskImage { .. } => "display integer mask",
             Self::BlueGuidedReconstruct(p) => {
                 if p.output_extent() == p.extent() {
@@ -1255,7 +1249,6 @@ impl Operation {
                 },
                 CorrectedSensorRgb,
             ),
-            Self::ByteMaskDouble(_) => (vec![HighlightMask], HighlightMask),
             Self::MaskImage { .. } => (vec![HighlightMask], SensorMask),
             Self::BlueGuidedReconstruct(_) => (
                 vec![
@@ -1614,7 +1607,6 @@ impl Operation {
             Self::PhaseGain(_) => "phase-gain.blue",
             Self::BlueRefresh(_) => "blue-refresh.rgb",
             Self::HlpCalibration(_) => "hlp.rgb",
-            Self::ByteMaskDouble(_) => "reconstruction.mask",
             Self::MaskImage { output, .. } => output,
             Self::BlueGuidedReconstruct(_) => "reconstruction.rgb",
             Self::ResidualRgb { .. } => "residual.rgb",
