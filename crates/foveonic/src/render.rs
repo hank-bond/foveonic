@@ -31,6 +31,8 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use recipes::quattro::MONOCHROME_MARK as QUATTRO_MONOCHROME_MARK;
 mod reduced;
 mod scale;
 mod scheduler;
@@ -113,8 +115,11 @@ pub fn read_summary(
     crate::input_error::read(path, || {
         let file = crate::platform::files::open(path)?;
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
-        let metadata = crate::x3f::capture::read_metadata(&mut file)?;
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
+        let mut metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::source::mark_monochrome_capture(path, &mut metadata);
         Ok(metadata.record)
     })
 }
@@ -1000,3 +1005,7 @@ mod quattro_tests;
 #[cfg(test)]
 #[path = "render/tiger_test.rs"]
 mod tiger_tests;
+
+#[cfg(test)]
+#[path = "render/monochrome_capture_test.rs"]
+mod monochrome_capture_tests;

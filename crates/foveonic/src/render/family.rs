@@ -3,6 +3,9 @@
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
+/// The camera's normal color look, which every family's catalogue names.
+const STANDARD_COLOR_MODE: &str = "Standard";
+
 /// What a camera family offers the editor, how it fits a recipe and how its
 /// files are cached. Each family answers beside its own recipe, so shared code
 /// and the editor ask here and do not branch on the family.
@@ -44,9 +47,19 @@ pub trait Family {
         Ok(metadata.record.choices.white_balance.value()?.clone())
     }
 
-    /// The color mode As Shot resolves to.
+    /// The color mode As Shot resolves to. A capture shot in the camera's
+    /// monochrome mode may record no color look this camera offers, and then
+    /// As Shot names Standard, the camera's normal look, for Color rendering.
     fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        Ok(metadata.record.choices.color_mode.value()?.clone())
+        let choices = &metadata.record.choices;
+        let recorded = choices.color_mode.value();
+        if !choices.monochrome.clone()? {
+            return Ok(recorded?.clone());
+        }
+        Ok(recorded
+            .ok()
+            .filter(|mode| self.color_mode_presets(metadata).contains(&mode.as_str()))
+            .map_or_else(|| STANDARD_COLOR_MODE.into(), Clone::clone))
     }
 
     /// Initialize a new photo before applying saved edits or explicit overrides.

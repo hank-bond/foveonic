@@ -238,6 +238,9 @@ fn saved_color_mode(
         .ok_or_else(|| "saved Quattro color mode is absent from camera calibration".into())
 }
 
+/// The header mark bit a capture shot in the camera's monochrome mode sets.
+pub(crate) const MONOCHROME_MARK: u32 = 2;
+
 /// Header mark interpretation belongs beside the family's saved adjustments.
 fn recorded_monochrome(
     properties: &std::collections::BTreeMap<String, String>,
@@ -248,7 +251,7 @@ fn recorded_monochrome(
         .transpose()
         .map_err(|error| error.to_string())?
         .unwrap_or(0);
-    Ok(marks & 2 != 0)
+    Ok(marks & MONOCHROME_MARK != 0)
 }
 
 /// Initialize a new photo before explicit edits are applied.

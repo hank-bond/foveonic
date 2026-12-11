@@ -473,6 +473,44 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
     assert!(family.default_color_mode(&metadata).is_err());
 }
 
+/// Issue 8: a Quattro shot in the camera's monochrome mode records no color
+/// look the catalogue names, so As Shot under Color must still name one.
+#[test]
+fn quattro_monochrome_capture_as_shot_names_a_usable_color_mode() {
+    let mut metadata = quattro_capture_metadata(&[]);
+    for (key, value) in [("X3F_MARK_BITS", "2"), ("CM_DESC", "Monochrome")] {
+        metadata.record.properties.insert(key.into(), value.into());
+    }
+    metadata.redescribe();
+    let family = crate::render::family_of(&metadata).unwrap();
+    assert_eq!(
+        family.default_rendering(&metadata.record).unwrap(),
+        Rendering::Monochrome
+    );
+    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
+    assert_eq!(settings.color_mode, crate::render::AS_SHOT);
+    settings.rendering = Rendering::Color;
+    assert_eq!(
+        settings.with_camera_choices(&metadata).color_mode,
+        "Standard"
+    );
+    // A saved code the camera's table does not name still resolves to Standard.
+    metadata
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "2".into());
+    metadata.redescribe();
+    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    // A look the camera offers and the capture kept stays As Shot's choice.
+    metadata
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
+    metadata.redescribe();
+    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
+}
+
 #[test]
 fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     let metadata = quattro_capture_metadata(&[

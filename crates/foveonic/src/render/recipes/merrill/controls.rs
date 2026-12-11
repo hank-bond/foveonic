@@ -66,15 +66,6 @@ impl Family for Merrill {
         })
     }
 
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        let choices = &metadata.record.choices;
-        if choices.monochrome.clone()? {
-            Ok("Standard".into())
-        } else {
-            Ok(choices.color_mode.value()?.clone())
-        }
-    }
-
     fn apply_capture_defaults(
         &self,
         settings: &mut Settings,

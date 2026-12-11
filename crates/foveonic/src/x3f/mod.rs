@@ -61,6 +61,8 @@ pub(crate) fn read_owned(path: &Path, read_complete: impl FnOnce()) -> Result<So
         return Err("X3F file changes during decoding".into());
     }
     source.origin = crate::source::SourceOrigin::File(identity);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::source::mark_monochrome_capture(path, std::sync::Arc::make_mut(&mut source.metadata));
     Ok(source)
 }
 

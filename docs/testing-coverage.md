@@ -19,6 +19,17 @@ FOVEONIC_UPDATE_FIXTURES=1 cargo test -p foveonic --lib -- --test-threads=1
 
 Fixture tests sharing a file update it in turn, so keep one test thread. Run the same checks again without the variable to confirm the new fixtures, and commit them with the change that explains them.
 
+### Captures shot in monochrome
+
+No tracked original was shot in a camera's monochrome mode: the owner's Merrill photographs record Standard, and the Quattro examples record a color-mode code with no monochrome header mark. Checks of such captures make them while reading. `foveonic::source::read_as_monochrome_captures`, built only for tests and the `test-support` feature, lists paths whose reads, both the summary and the full decode, write a monochrome capture's marks into the file's properties and then describe it as any file is described: the Monochrome color-mode label for Merrill, and for Quattro also the header mark and a saved color-mode code its table does not name. Each check lists its own disposable copy of a tracked original, so other checks still read the original as recorded. Classic files carry no monochrome mark.
+
+- `render::monochrome_capture_tests` opens Merrill and Quattro monochrome captures, switches them to Color with As Shot and back, saves and reloads each state, pastes and applies family defaults between them and colour-shot photographs, and exports a DNG of each rendering.
+- `rendering::worker::tests::a_monochrome_capture_renders_in_color_with_as_shot_choices` renders a Quattro monochrome capture in the editor's worker in both renderings at Speed and Quality.
+- `rendering::worker::tests::a_failed_current_render_still_brings_the_editing_values` checks that a recipe that cannot render still brings the editor its values, as when a photo reopens with such a saved recipe.
+- `render::family::tests::quattro_monochrome_capture_as_shot_names_a_usable_color_mode` checks the resolution from synthetic metadata.
+
+The Quattro code is an assumption: the code a camera saves in monochrome mode is not known. A tracked Quattro original shot in monochrome mode would pin it, and a Classic original shot in a black-and-white mode, if any Classic camera offers one, would show whether that mode needs handling. Native GUI smoke scenarios do not use these captures yet.
+
 ## Acceptance catalog
 
 The [acceptance catalog](../scripts/profiling/acceptance_cases.json) maps user paths to explicit checks. List a domain with `python3 scripts/profiling/acceptance.py --domain browser --list`, or list the full inventory with `--full --list`. The runner requires an explicit domain, job, `--full` or `--change-gate` and a new output directory. A catalog that repeats a job identifier or a user path fails selection, as does a slider declaration that repeats a fixture or case name. Its JSON report updates after each job with outcomes, evidence locations and counts of covered, partial and missing paths. Overall completion stays false until all selected jobs have returned. A missing selected input, unsupported job, missing completion artifact or failed child makes the run unsuccessful. Job success and coverage completeness are separate report fields. Covered means every mapped job passed the declared checks and the path has no recorded gap. Partial means some evidence exists while a mapped job or behavior remains unchecked. This inventory describes maintained acceptance contracts, not every possible ordering of user input.

@@ -506,9 +506,8 @@ impl Metadata {
         }
     }
 
-    /// Describe this metadata again after a test changed its properties or
-    /// calibration.
-    #[cfg(test)]
+    /// Describe this metadata again after its properties or calibration changed.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn redescribe(&mut self) {
         let calibration = std::mem::take(&mut self.calibration);
         *self = self.clone().calibrated(calibration);
@@ -974,6 +973,62 @@ pub(crate) fn record_decode(path: &Path) {
     if let Some(count) = WATCHED_DECODES.lock().unwrap().get_mut(path) {
         *count += 1;
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+/// Originals a check reads as shot in the camera's monochrome mode. Empty
+/// unless a check asks, so ordinary use reads every file as recorded.
+static MONOCHROME_CAPTURES: std::sync::LazyLock<
+    crate::platform::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(any(test, feature = "test-support"))]
+/// A saved Quattro color-mode code outside the camera's named modes.
+const UNNAMED_QUATTRO_COLOR_MODE_CODE: &str = "0";
+
+#[cfg(any(test, feature = "test-support"))]
+/// Read each of `paths` as if its camera had been set to its monochrome mode,
+/// for checks no tracked original was shot for. Give each check its own copy
+/// of an original, since every read of a listed path in the process is changed.
+pub fn read_as_monochrome_captures(paths: &[PathBuf]) {
+    MONOCHROME_CAPTURES
+        .lock()
+        .unwrap()
+        .extend(paths.iter().cloned());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+/// Write the marks a monochrome capture records into a listed original's
+/// properties, then describe it again as any file is described.
+pub(crate) fn mark_monochrome_capture(path: &Path, metadata: &mut Metadata) {
+    if !MONOCHROME_CAPTURES.lock().unwrap().contains(path) {
+        return;
+    }
+    let properties = &mut metadata.record.properties;
+    // Merrill records the mode as its color-mode label. Quattro also sets a
+    // header mark, and saves a color-mode code its table does not name: issue
+    // 8's capture opened in Monochrome but its As Shot color mode resolved to
+    // no name. The actual code is unknown until a tracked capture records it.
+    properties.insert("CM_DESC".into(), "Monochrome".into());
+    match metadata.record.family {
+        ProcessingFamily::Merrill => {}
+        ProcessingFamily::Quattro => {
+            properties.insert(
+                "X3F_ADJUSTMENT_COLOR_MODE".into(),
+                UNNAMED_QUATTRO_COLOR_MODE_CODE.into(),
+            );
+            let marks = properties
+                .get("X3F_MARK_BITS")
+                .and_then(|marks| marks.parse::<u32>().ok())
+                .unwrap_or(0);
+            properties.insert(
+                "X3F_MARK_BITS".into(),
+                (marks | crate::render::QUATTRO_MONOCHROME_MARK).to_string(),
+            );
+        }
+        ProcessingFamily::Classic => panic!("Classic files carry no monochrome mark"),
+    }
+    metadata.redescribe();
 }
 
 impl Source {
