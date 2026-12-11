@@ -84,6 +84,19 @@ fn with_event_loop<R>(
     })
 }
 
+/// Window events an app queued for its root window, delivered at the start of the
+/// next event loop iteration through the same handler as the platform's events.
+#[cfg(feature = "synthetic-window-events")]
+static QUEUED_WINDOW_EVENTS: std::sync::Mutex<Vec<winit::event::WindowEvent>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Queue a window event for the root window, as if its platform had reported it.
+/// The app must keep the event loop running, for example by requesting a repaint.
+#[cfg(feature = "synthetic-window-events")]
+pub fn queue_window_event(event: winit::event::WindowEvent) {
+    QUEUED_WINDOW_EVENTS.lock().unwrap().push(event);
+}
+
 /// Wraps a [`WinitApp`] to implement [`ApplicationHandler`]. This handles redrawing, exit states, and
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
@@ -401,6 +414,14 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
             log::trace!("Woke up to check next_repaint_time");
+        }
+
+        #[cfg(feature = "synthetic-window-events")]
+        if let Some(window_id) = self.winit_app.window_id_from_viewport_id(egui::ViewportId::ROOT) {
+            let queued = core::mem::take(&mut *QUEUED_WINDOW_EVENTS.lock().unwrap());
+            for event in queued {
+                self.window_event(event_loop, window_id, event);
+            }
         }
 
         self.check_redraw_requests(event_loop);

@@ -54,6 +54,8 @@ rustdoc-args = ["--generate-link-to-definition"]
 
 [features]
 __screenshot = []
+# Foveonic: lets an app queue window events for its root window; see FOVEONIC.md.
+synthetic-window-events = []
 accesskit = ["egui-winit/accesskit"]
 android-game-activity = ["egui-winit/android-game-activity"]
 android-native-activity = ["egui-winit/android-native-activity"]
