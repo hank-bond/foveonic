@@ -112,8 +112,6 @@ pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::{DeviceMemory, MemoryPool};
 
 pub use kernels::Kernel;
-#[cfg(test)]
-pub(crate) use storage::take_freed;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
 
 /// The device's memory now: the engine's GPU limit and what is used.

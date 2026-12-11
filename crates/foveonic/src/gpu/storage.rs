@@ -215,8 +215,6 @@ impl Freed {
         if self.buffers == 0 {
             return;
         }
-        #[cfg(test)]
-        FREED.with(|freed| freed.borrow_mut().push((reason, self.bytes)));
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
             "memory.spare_released",
@@ -228,19 +226,6 @@ impl Freed {
             },
         );
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Spare freed on this thread, by reason, for tests to read.
-    static FREED: std::cell::RefCell<Vec<(SpareRelease, u64)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Take what spare this thread has freed since the last call, by reason.
-#[cfg(test)]
-pub(crate) fn take_freed() -> Vec<(SpareRelease, u64)> {
-    FREED.with(|freed| freed.take())
 }
 
 /// Storage released by completed or ongoing renders, kept for later requests. One

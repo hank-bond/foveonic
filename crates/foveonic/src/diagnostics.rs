@@ -151,35 +151,64 @@ enum Kind {
     Counter,
 }
 
-/// Typed attributes are constructed only inside an enabled recording callback.
-pub struct Fields<'a>(&'a mut perfetto::Event);
+/// Typed attributes are constructed only inside an enabled recording callback,
+/// or in tests while the thread captures events.
+pub struct Fields<'a>(Sink<'a>);
+enum Sink<'a> {
+    Trace(&'a mut perfetto::Event),
+    #[cfg(test)]
+    Capture(&'a mut test_events::Event),
+}
 impl Fields<'_> {
     pub fn u64(&mut self, key: &str, value: u64) -> &mut Self {
-        self.0.u64(key, value);
+        match &mut self.0 {
+            Sink::Trace(event) => event.u64(key, value),
+            #[cfg(test)]
+            Sink::Capture(event) => event.add(key, value),
+        }
         self
     }
     pub fn i64(&mut self, key: &str, value: i64) -> &mut Self {
-        self.0.i64(key, value);
+        match &mut self.0 {
+            Sink::Trace(event) => event.i64(key, value),
+            #[cfg(test)]
+            Sink::Capture(event) => event.add(key, value),
+        }
         self
     }
     pub fn f64(&mut self, key: &str, value: f64) -> &mut Self {
-        self.0.f64(key, value);
+        match &mut self.0 {
+            Sink::Trace(event) => event.f64(key, value),
+            #[cfg(test)]
+            Sink::Capture(event) => event.add(key, value),
+        }
         self
     }
     pub fn bool(&mut self, key: &str, value: bool) -> &mut Self {
-        self.0.bool(key, value);
+        match &mut self.0 {
+            Sink::Trace(event) => event.bool(key, value),
+            #[cfg(test)]
+            Sink::Capture(event) => event.add(key, value),
+        }
         self
     }
     pub fn str(&mut self, key: &str, value: &str) -> &mut Self {
-        if value.contains('\0') {
-            self.0.str(key, &value.replace('\0', "�"));
-        } else {
-            self.0.str(key, value);
+        match &mut self.0 {
+            Sink::Trace(event) if value.contains('\0') => {
+                event.str(key, &value.replace('\0', "�"));
+            }
+            Sink::Trace(event) => event.str(key, value),
+            #[cfg(test)]
+            Sink::Capture(event) => event.add(key, value),
         }
         self
     }
     pub fn flow(&mut self, id: u64, terminating: bool) -> &mut Self {
-        self.0.flow(id, terminating);
+        match &mut self.0 {
+            Sink::Trace(event) => event.flow(id, terminating),
+            #[cfg(test)]
+            Sink::Capture(_) => {}
+        }
         self
     }
     fn context(&mut self) {
@@ -218,13 +247,17 @@ fn emit(
         return false;
     }
     perfetto::emit(category, kind, name, |event| {
-        let mut values = Fields(event);
+        let mut values = Fields(Sink::Trace(event));
         values.context();
         fields(&mut values);
     });
     true
 }
 pub fn event(category: Category, name: &str, fields: impl FnOnce(&mut Fields<'_>)) {
+    #[cfg(test)]
+    let Some(fields) = test_events::capture(name, fields) else {
+        return;
+    };
     emit(category, Kind::Instant, name, None, fields);
 }
 /// Asynchronous observations belong to their originating capture, even if a
@@ -344,9 +377,17 @@ pub fn interval_since(
 }
 
 pub fn counter(category: Category, name: &str, value: f64) {
-    emit(category, Kind::Counter, "", None, |values| {
-        values.0.counter(name, value);
-    });
+    emit(
+        category,
+        Kind::Counter,
+        "",
+        None,
+        |values| match &mut values.0 {
+            Sink::Trace(event) => event.counter(name, value),
+            #[cfg(test)]
+            Sink::Capture(_) => unreachable!("only `event` captures"),
+        },
+    );
 }
 
 /// Device clock values stay associated with their submission. They are never
@@ -388,3 +429,87 @@ pub fn gpu_interval(
 #[cfg(test)]
 #[path = "diagnostics_test.rs"]
 mod tests;
+
+/// Events a test's own thread emits, read by name in place of the trace, which
+/// is one per process and records nothing unless a capture runs.
+#[cfg(test)]
+pub(crate) mod test_events {
+    use super::{Fields, Sink};
+    use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+
+    /// An event's fields, written as text and parsed back as they are read.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Event {
+        fields: Vec<(String, String)>,
+    }
+
+    impl Event {
+        pub(super) fn add(&mut self, key: &str, value: impl std::fmt::Display) {
+            self.fields.push((key.into(), value.to_string()));
+        }
+        pub(crate) fn str(&self, key: &str) -> Option<&str> {
+            self.fields
+                .iter()
+                .find_map(|(name, value)| (name == key).then_some(value.as_str()))
+        }
+        pub(crate) fn u64(&self, key: &str) -> Option<u64> {
+            self.str(key)?.parse().ok()
+        }
+        pub(crate) fn bool(&self, key: &str) -> Option<bool> {
+            self.str(key)?.parse().ok()
+        }
+    }
+
+    thread_local! {
+        static CAPTURED: RefCell<Option<Vec<(String, Event)>>> = const { RefCell::new(None) };
+    }
+
+    /// Capture the events this thread emits until the returned guard drops.
+    pub(crate) fn start() -> Capture {
+        CAPTURED.set(Some(Vec::new()));
+        Capture(PhantomData)
+    }
+
+    /// Keep the event when this thread captures, or hand `fields` back to be traced.
+    pub(super) fn capture<F: FnOnce(&mut Fields<'_>)>(name: &str, fields: F) -> Option<F> {
+        if CAPTURED.with_borrow(Option::is_none) {
+            return Some(fields);
+        }
+        let mut event = Event { fields: Vec::new() };
+        fields(&mut Fields(Sink::Capture(&mut event)));
+        CAPTURED.with_borrow_mut(|captured| {
+            if let Some(captured) = captured {
+                captured.push((name.into(), event));
+            }
+        });
+        None
+    }
+
+    /// A capture belongs to the thread that started it.
+    pub(crate) struct Capture(PhantomData<Rc<()>>);
+
+    impl Capture {
+        /// The events named `name` captured so far, oldest first.
+        pub(crate) fn named(&self, name: &str) -> Vec<Event> {
+            CAPTURED.with_borrow(|captured| {
+                captured
+                    .iter()
+                    .flatten()
+                    .filter(|(event, _)| event == name)
+                    .map(|(_, event)| event.clone())
+                    .collect()
+            })
+        }
+
+        /// Forget what was captured so far.
+        pub(crate) fn clear(&self) {
+            CAPTURED.set(Some(Vec::new()));
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            CAPTURED.set(None);
+        }
+    }
+}

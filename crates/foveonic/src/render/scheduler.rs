@@ -251,25 +251,6 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
-    #[cfg(test)]
-    abandoned: u64,
-    /// First jobs that ran over a limit because nothing could make room.
-    #[cfg(test)]
-    over_limit_alone: u64,
-    /// Jobs admitted after waiting for memory.
-    #[cfg(test)]
-    memory_waits: u64,
-    /// Bytes released from cache to admit jobs.
-    #[cfg(test)]
-    released_for_admission: u64,
-    /// GPU memory shortages seen, and jobs retried after one.
-    #[cfg(test)]
-    out_of_memory_shortages: u64,
-    #[cfg(test)]
-    out_of_memory_retries: u64,
-    /// Why each job that waited for memory did not fit.
-    #[cfg(test)]
-    shortfalls: Vec<Shortfall>,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
     /// target leaves when its job ends.
@@ -287,20 +268,6 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
-            #[cfg(test)]
-            abandoned: 0,
-            #[cfg(test)]
-            over_limit_alone: 0,
-            #[cfg(test)]
-            memory_waits: 0,
-            #[cfg(test)]
-            released_for_admission: 0,
-            #[cfg(test)]
-            out_of_memory_shortages: 0,
-            #[cfg(test)]
-            out_of_memory_retries: 0,
-            #[cfg(test)]
-            shortfalls: Vec::new(),
             retried: Vec::new(),
         }
     }
@@ -369,10 +336,6 @@ impl<J: Job> Scheduler<J> {
         };
         if released.bytes() == 0 {
             return;
-        }
-        #[cfg(test)]
-        {
-            self.released_for_admission += released.bytes();
         }
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
@@ -501,38 +464,6 @@ impl<J: Job> Scheduler<J> {
     /// The most jobs that have stepped together in one tick, for performance tests.
     pub fn widest(&self) -> usize {
         self.widest
-    }
-
-    /// Executions begun and then set aside because they did not fit. Each
-    /// one costs building the job's graph.
-    #[cfg(test)]
-    pub(crate) fn abandoned(&self) -> u64 {
-        self.abandoned
-    }
-
-    #[cfg(test)]
-    pub(crate) fn over_limit_alone(&self) -> u64 {
-        self.over_limit_alone
-    }
-
-    #[cfg(test)]
-    pub(crate) fn memory_waits(&self) -> u64 {
-        self.memory_waits
-    }
-
-    #[cfg(test)]
-    pub(crate) fn released_for_admission(&self) -> u64 {
-        self.released_for_admission
-    }
-
-    #[cfg(test)]
-    pub(crate) fn out_of_memory_retries(&self) -> u64 {
-        self.out_of_memory_retries
-    }
-
-    #[cfg(test)]
-    pub(crate) fn out_of_memory_shortages(&self) -> u64 {
-        self.out_of_memory_shortages
     }
 
     pub fn is_idle(&self) -> bool {
@@ -793,10 +724,6 @@ impl<J: Job> Scheduler<J> {
             return false;
         }
         if let Some(since) = queued.short_of_memory_since {
-            #[cfg(test)]
-            {
-                self.memory_waits += 1;
-            }
             crate::diagnostics::event(
                 crate::diagnostics::Category::Memory,
                 "memory.admitted_after_wait",
@@ -900,10 +827,6 @@ impl<J: Job> Scheduler<J> {
         let (bounds, shortfall) = over(self);
         if shortfall == 0 {
             return;
-        }
-        #[cfg(test)]
-        {
-            self.over_limit_alone += 1;
         }
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
@@ -1124,10 +1047,6 @@ impl<J: Job> Scheduler<J> {
         mut profile: Profile,
         shortfall: Shortfall,
     ) {
-        #[cfg(test)]
-        {
-            self.abandoned += 1;
-        }
         let estimated_bytes = execution.future_bytes();
         let _ = execution.finish(
             &self.engine,
@@ -1174,8 +1093,6 @@ impl<J: Job> Scheduler<J> {
         queued
             .short_of_memory_since
             .get_or_insert_with(web_time::Instant::now);
-        #[cfg(test)]
-        self.shortfalls.push(shortfall);
         crate::diagnostics::event(
             crate::diagnostics::Category::Memory,
             "memory.admission_deferred",
@@ -1238,11 +1155,6 @@ impl<J: Job> Scheduler<J> {
         let out_of_memory = error.is::<crate::gpu::OutOfGpuMemory>();
         let retried = retryable(error) && !self.retried.contains(target);
         if out_of_memory {
-            #[cfg(test)]
-            {
-                self.out_of_memory_shortages += 1;
-                self.out_of_memory_retries += u64::from(retried);
-            }
             crate::diagnostics::event(
                 crate::diagnostics::Category::Memory,
                 "memory.out_of_gpu_memory",
