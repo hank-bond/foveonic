@@ -655,14 +655,17 @@ pub struct KeyEvent {
     pub(crate) platform_specific: platform_impl::KeyEventExtra,
 }
 
-#[cfg(feature = "synthetic-key-events")]
+#[cfg(all(
+    feature = "synthetic-key-events",
+    any(windows_platform, macos_platform, x11_platform, wayland_platform, orbital_platform)
+))]
 impl KeyEvent {
     /// Builds a key event as a platform backend would report it, for driving an
     /// application's key handling in tests.
     ///
     /// The parameters are the fields winit 0.31 makes public on `KeyEvent`.
-    /// `text_with_all_modifiers` and `key_without_modifiers` are kept on
-    /// platforms whose backends report them, and ignored elsewhere.
+    /// Only desktop backends have it, because only their events carry
+    /// `text_with_all_modifiers` and `key_without_modifiers`.
     #[allow(clippy::too_many_arguments)]
     pub fn synthetic(
         physical_key: keyboard::PhysicalKey,
@@ -674,26 +677,8 @@ impl KeyEvent {
         text_with_all_modifiers: Option<SmolStr>,
         key_without_modifiers: keyboard::Key,
     ) -> Self {
-        #[cfg(any(
-            windows_platform,
-            macos_platform,
-            x11_platform,
-            wayland_platform,
-            orbital_platform
-        ))]
         let platform_specific =
             platform_impl::KeyEventExtra { text_with_all_modifiers, key_without_modifiers };
-        #[cfg(not(any(
-            windows_platform,
-            macos_platform,
-            x11_platform,
-            wayland_platform,
-            orbital_platform
-        )))]
-        let platform_specific = {
-            let _ = (text_with_all_modifiers, key_without_modifiers);
-            platform_impl::KeyEventExtra {}
-        };
         KeyEvent { physical_key, logical_key, text, location, state, repeat, platform_specific }
     }
 }
