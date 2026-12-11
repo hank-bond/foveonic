@@ -320,10 +320,8 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             sections: Default::default(),
             conflict: ConflictPolicy::Overwrite,
         };
-        let plan = export::Export::plan(recipe, &source.metadata, &fixture, &output).unwrap();
-        exporter
-            .write(plan, source.clone(), &mut Profile::default())
-            .unwrap();
+        let plan = export::Export::plan(recipe, source.clone(), &fixture, &output).unwrap();
+        exporter.write(plan, &mut Profile::default()).unwrap();
     }
     assert_eq!(review.worker.progress().completed, 0, "foreground must win");
     assert_eq!(

@@ -360,8 +360,6 @@ pub struct Worker {
 /// Export job beside the photo view's work and answers with the encoded output.
 pub struct ExportRequest {
     pub(super) id: u64,
-    pub(super) path: PathBuf,
-    pub(super) source: Arc<foveonic::source::Source>,
     pub(super) export: Arc<foveonic::export::Export>,
     pub(super) calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
     pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -387,12 +385,10 @@ impl ExportRequest {
 #[derive(Clone)]
 pub struct Exports(std::sync::Weak<(Mutex<Pending>, Condvar)>);
 impl Exports {
-    /// Render `export` of the photo at `path`. Setting `cancelled` abandons
-    /// it. The answer is an error if the render thread has gone.
+    /// Render `export`. Setting `cancelled` abandons it. The answer is an
+    /// error if the render thread has gone.
     pub fn render(
         &self,
-        path: &std::path::Path,
-        source: Arc<foveonic::source::Source>,
         export: Arc<foveonic::export::Export>,
         calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -401,8 +397,6 @@ impl Exports {
         let (reply, answer) = foveonic::platform::sync::mpsc::channel();
         let request = Arc::new(ExportRequest {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            path: path.to_owned(),
-            source,
             export,
             calibration,
             cancelled,

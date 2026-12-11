@@ -366,9 +366,9 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         conflict: ConflictPolicy::Rename,
         sections: Default::default(),
     };
-    let plan = export::Export::plan(&frozen, &source.metadata, &path, &dng).unwrap();
+    let plan = export::Export::plan(&frozen, source.clone(), &path, &dng).unwrap();
     export::Exporter::new(engine.executor(Priority::Viewport))
-        .write(plan, source.clone(), &mut Profile::default())
+        .write(plan, &mut Profile::default())
         .unwrap();
     let changed = engine
         .render(&source, &requested, &mut Profile::default())

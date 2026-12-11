@@ -117,9 +117,10 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
         sections: Default::default(),
     };
     let export =
-        foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
+        foveonic::export::Export::plan(&settings, std::sync::Arc::new(source), &local, &output)
+            .unwrap();
     foveonic::export::Exporter::new(engine)
-        .write(export, std::sync::Arc::new(source), &mut Profile::default())
+        .write(export, &mut Profile::default())
         .unwrap();
     let size = OUTPUT_SIZE;
     let tags = inspect(&destination);

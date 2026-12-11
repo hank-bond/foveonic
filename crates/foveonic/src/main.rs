@@ -169,8 +169,8 @@ fn export_photo(
     let mut profile = Profile::new(mode);
     let before = exporter.engine().gpu_activity();
     let start = web_time::Instant::now();
-    let plan = export::Export::plan(&settings, &source.metadata, input, &output)?;
-    exporter.write(plan, std::sync::Arc::new(source), &mut profile)?;
+    let plan = export::Export::plan(&settings, std::sync::Arc::new(source), input, &output)?;
+    exporter.write(plan, &mut profile)?;
     if mode.enabled() {
         eprintln!(
             "{}",

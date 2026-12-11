@@ -63,6 +63,10 @@ pub fn output_path(
 /// An export whose recipe and output were checked, for the scheduler to
 /// render, the rendering engine to encode, and `publish` to write.
 pub struct Export {
+    source: Arc<Source>,
+    /// The photo's path, which names its working photo. An import renders
+    /// its copy under the original's path.
+    photo: PathBuf,
     output: Output,
     /// The recipe as rendered: at Quality, with the output's sections and
     /// TIFF space, and for a DNG with camera choices filled in.
@@ -81,14 +85,16 @@ enum EncodedOutput {
 }
 
 impl Export {
-    /// Check `recipe` against the photo's camera and `output`, and report
-    /// that the export started. A refused export is reported here.
+    /// Check `recipe` against the camera of `source`, the photo at `photo`,
+    /// and `output`, and report that the export started. A refused export is
+    /// reported here.
     pub fn plan(
         recipe: &Settings,
-        metadata: &Metadata,
-        source_path: &Path,
+        source: Arc<Source>,
+        photo: &Path,
         output: &Output,
     ) -> Result<Self> {
+        let metadata = &source.metadata;
         static NEXT_EXPORT: AtomicU64 = AtomicU64::new(1);
         let operation_id = format!("export-{}", NEXT_EXPORT.fetch_add(1, Ordering::Relaxed));
         let requested = support::settings_snapshot(recipe);
@@ -118,7 +124,7 @@ impl Export {
                 }
                 .into(),
             ),
-            source: Some(source_path.to_string_lossy().into_owned()),
+            source: Some(photo.to_string_lossy().into_owned()),
             destination: Some(output.path.to_string_lossy().into_owned()),
             settings: Some(
                 serde_json::json!({"requested":requested,"effective":support::settings_snapshot(&settings),
@@ -137,12 +143,22 @@ impl Export {
         );
         match checked {
             Ok(()) => Ok(Self {
+                photo: photo.to_owned(),
+                source,
                 output: output.clone(),
                 settings,
                 context,
             }),
             Err(error) => Err(support::reported_error("export.write", error, context)),
         }
+    }
+
+    pub fn source(&self) -> &Arc<Source> {
+        &self.source
+    }
+
+    pub fn photo(&self) -> &Path {
+        &self.photo
     }
 
     /// The render of the photo at `key` this export needs.
@@ -163,7 +179,6 @@ impl Export {
     pub fn encode(
         &self,
         engine: &Engine,
-        source: &Source,
         mut artifacts: Vec<Artifact>,
         profile: &mut Profile,
     ) -> Result<Encoded> {
@@ -174,7 +189,7 @@ impl Export {
         Ok(Encoded(match self.output.format {
             Format::Dng => EncodedOutput::Dng(Box::new(crate::dng::encode(
                 engine,
-                source,
+                &self.source,
                 &self.settings,
                 &image,
                 profile,
@@ -252,7 +267,6 @@ pub struct Exporter {
 struct Job {
     photo: u64,
     export: Arc<Export>,
-    source: Arc<Source>,
 }
 
 impl render::Job for Job {
@@ -266,7 +280,6 @@ impl render::Job for Job {
 }
 
 /// Opens each job's photo and encodes what it rendered.
-#[derive(Default)]
 struct Host {
     profile: Profile,
     encoded: Option<Result<Encoded>>,
@@ -290,7 +303,7 @@ impl render::Host<Job> for Host {
             resolution: Resolution::Native,
         };
         if !working.contains(key) {
-            let photo = NativePhoto::new(job.source.clone());
+            let photo = NativePhoto::new(job.export.source.clone());
             if let Err(error) = working.insert_native(job.photo, photo, engine, Purpose::Export) {
                 self.encoded = Some(Err(error));
                 return Start::Finished;
@@ -309,10 +322,7 @@ impl render::Host<Job> for Host {
 
     fn finish(&mut self, engine: &mut Engine, job: Job, outcome: Outcome) {
         self.encoded = Some(match outcome {
-            Outcome::Rendered(artifacts) => {
-                job.export
-                    .encode(engine, &job.source, artifacts, &mut self.profile)
-            }
+            Outcome::Rendered(artifacts) => job.export.encode(engine, artifacts, &mut self.profile),
             Outcome::Failed(error) => Err(error),
             Outcome::Cancelled | Outcome::NeedsOriginal => {
                 Err("export render did not complete".into())
@@ -337,14 +347,9 @@ impl Exporter {
         self.scheduler.engine()
     }
 
-    /// Render, encode and publish `export` of `source`. The photo leaves the
-    /// working set afterwards, as nothing renders it again.
-    pub fn write(
-        &mut self,
-        export: Export,
-        source: Arc<Source>,
-        profile: &mut Profile,
-    ) -> Result<()> {
+    /// Render, encode and publish `export`. The photo leaves the working set
+    /// afterwards, as nothing renders it again.
+    pub fn write(&mut self, export: Export, profile: &mut Profile) -> Result<()> {
         let photo = self.next_photo;
         self.next_photo += 1;
         let mut host = Host {
@@ -355,7 +360,6 @@ impl Exporter {
         self.scheduler.submit(Job {
             photo,
             export: export.clone(),
-            source,
         });
         while self.scheduler.tick(&mut host) {}
         let (_, working) = self.scheduler.engine_and_working();

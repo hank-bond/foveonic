@@ -73,7 +73,7 @@ impl Job for WorkJob {
     fn photo(&self) -> Option<&std::path::Path> {
         match &self.work {
             Work::Render(render) => Some(&render.task.request.path),
-            Work::Export(export) => Some(&export.path),
+            Work::Export(export) => Some(export.export.photo()),
             _ => None,
         }
     }
@@ -389,14 +389,13 @@ impl WorkerHost {
         export: &ExportRequest,
     ) -> foveonic::source::Result<Render> {
         engine.set_noise_calibration(export.calibration.clone());
-        let resident = self
-            .photos
-            .resident(working, &export.path, Resolution::Native);
-        let source = export.source.clone();
+        let path = export.export.photo();
+        let resident = self.photos.resident(working, path, Resolution::Native);
+        let source = export.export.source().clone();
         let mut acquire = |_: &std::path::Path, _: u64| Ok(Some(source.clone()));
         let loaded = self.photos.load_native(
             working,
-            &export.path,
+            path,
             export.id,
             &self.cache,
             engine,
@@ -406,10 +405,10 @@ impl WorkerHost {
         debug_assert!(loaded, "an export brings its own original");
         let key = self
             .photos
-            .key(&export.path, Resolution::Native)
+            .key(path, Resolution::Native)
             .ok_or("the export's working photo is missing")?;
         if !resident {
-            self.export_photos.push((key, export.path.clone()));
+            self.export_photos.push((key, path.to_owned()));
         }
         Ok(export.export.render(key))
     }
@@ -1261,7 +1260,6 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                 let result = match outcome {
                     Outcome::Rendered(artifacts) => export.export.encode(
                         engine,
-                        &export.source,
                         artifacts,
                         &mut Profile::new(crate::timing::mode()),
                     ),
