@@ -81,6 +81,19 @@ pub struct Output {
     pub conflict: ConflictPolicy,
     pub sections: foveonic::render::ProcessingSections,
 }
+impl Output {
+    /// The file this batch writes at `path` in `format`.
+    fn file(&self, path: PathBuf, format: Format) -> export::Output {
+        export::Output {
+            path,
+            format,
+            tiff_color_space: self.tiff_color_space,
+            encoding: self.encoding,
+            sections: self.sections,
+            conflict: self.conflict,
+        }
+    }
+}
 pub enum Operation {
     Browse,
     Import { decisions: Vec<Decision> },
@@ -790,19 +803,7 @@ fn export_photo(
                 export::output_path(&photo.path, destination, format, output.conflict, reserved)?;
             reserved.insert(&path);
             phase = "write-output";
-            write_export(
-                renderer,
-                &source,
-                photo,
-                &export::Output {
-                    path: path.clone(),
-                    format,
-                    tiff_color_space: output.tiff_color_space,
-                    encoding: output.encoding,
-                    sections: output.sections,
-                    conflict: output.conflict,
-                },
-            )?;
+            write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
             published.push(path.clone());
             record(&path);
         }
@@ -904,19 +905,7 @@ fn import_photo(
             source_loaded(&photo.path, &source, Some(&original));
             for (&format, path) in formats.iter().zip(rendered) {
                 phase = "write-output";
-                write_export(
-                    renderer,
-                    &source,
-                    photo,
-                    &export::Output {
-                        path: path.clone(),
-                        format,
-                        tiff_color_space: output.tiff_color_space,
-                        encoding: output.encoding,
-                        sections: output.sections,
-                        conflict: output.conflict,
-                    },
-                )?;
+                write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
                 published.push(path);
             }
         }
