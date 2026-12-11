@@ -48,11 +48,6 @@ fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
 }
 
-// Leaves out the product of the two low parts.
-fn precise_pair_multiply_without_low_product(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), 0.));
-}
-
 // Plain operators, which the backend may fuse.
 fn precise_pair_multiply_plain(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let hi = a.x * b.x;

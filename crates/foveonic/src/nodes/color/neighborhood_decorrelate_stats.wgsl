@@ -25,8 +25,8 @@ fn neighborhood_noise_stats(@builtin(global_invocation_id) id:vec3<u32>) {
         }
         means[ch]=precise_pair_divide(total,9.0);
         stats[base+ch]=fma(1.0,means[ch].x,means[ch].y);
-        let linear=precise_pair_add(precise_pair_multiply_without_low_product(means[ch],model[ch+3u]),model[ch]);
-        let quadratic=precise_pair_multiply_without_low_product(precise_pair_multiply_without_low_product(model[ch+6u],means[ch]),means[ch]);
+        let linear=precise_pair_add(precise_pair_multiply(means[ch],model[ch+3u]),model[ch]);
+        let quadratic=precise_pair_multiply(precise_pair_multiply(model[ch+6u],means[ch]),means[ch]);
         let variance=precise_pair_add(linear,quadratic);
         stats[base+3u+ch]=abs(fma(1.0,variance.x,variance.y));
     }
