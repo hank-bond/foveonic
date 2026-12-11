@@ -713,3 +713,18 @@ fn a_request_no_spare_fits_releases_spare_before_asking_the_device() {
     );
     assert_eq!(gpu.recycler.spare_bytes(), 0);
 }
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn an_upload_whose_staging_fails_is_not_left_counted_as_held() {
+    let gpu = Gpu::new().unwrap();
+    let _scope = gpu.reuse_scope();
+    let values = vec![1_u32; (2 * MIB / 4) as usize];
+    let live = gpu.recycler.state().live;
+    // Room for the buffer but not its staging copy.
+    gpu.limit_capacity(Some(gpu.counted_bytes() + 3 * MIB));
+    let failed = gpu.test_context().upload("staging fails", &values);
+    gpu.limit_capacity(None);
+    assert!(failed.is_err());
+    assert_eq!(gpu.recycler.state().live, live);
+}

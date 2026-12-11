@@ -192,8 +192,9 @@ impl Context<'_> {
         // Copies need the copy alignment. `create_buffer_init` would map the
         // buffer, and panics when GPU memory is full.
         let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        let (buffer, charge) = gpu.recycler.create(size, || {
-            gpu.allocate(self.owner, label, size, |device| {
+        // Staging can run out of memory too, after the buffer counts as held.
+        let (buffer, charge) = gpu.recycler.hold_new(size, || -> Result<_> {
+            let (buffer, charge) = gpu.allocate(self.owner, label, size, |device| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(label),
                     size,
@@ -201,12 +202,13 @@ impl Context<'_> {
                     usage: STORAGE_USAGE,
                     mapped_at_creation: false,
                 })
-            })
+            })?;
+            if let Some(mut staged) = gpu.stage(label, &buffer)? {
+                staged.slice(..contents.len()).copy_from_slice(contents);
+                staged.slice(contents.len()..).fill(0);
+            }
+            Ok((buffer, charge))
         })?;
-        if let Some(mut staged) = gpu.stage(label, &buffer)? {
-            staged.slice(..contents.len()).copy_from_slice(contents);
-            staged.slice(contents.len()..).fill(0);
-        }
         Ok(ReadGuard::recyclable(
             buffer,
             size,
@@ -442,7 +444,7 @@ impl Context<'_> {
                 }
                 (buffer, charge)
             }
-            None => gpu.recycler.create(size, || {
+            None => gpu.recycler.hold_new(size, || {
                 gpu.allocate(owner, label, size, |device| {
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some(label),

@@ -1434,7 +1434,7 @@ fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
     assert!(gpu.kept_for_reuse_bytes() > 0);
     // The device has room for the edit only once the leftover is gone.
     assert!(before / 2 < added, "the edit fits beside half the leftover");
-    gpu.limit_capacity(Some(gpu.counted_bytes() + added - 1));
+    gpu.limit_capacity(Some(gpu.counted_bytes() + added - before / 2));
     exhaust_gpu_budget(&scheduler);
     let mut host = RecordingHost {
         failed: Some(Vec::new()),
@@ -1458,15 +1458,16 @@ fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_job_out_of_gpu_memory_retries_with_released_memory_freed() {
-    let added = added_by_an_edit();
+    // Spare a fresh buffer replaces is freed before it and counted until its
+    // work retires, so the peak varies by about a buffer with when that work
+    // retires. The largest of a few runs is what the retry may need.
+    let added = (0..3).map(|_| added_by_an_edit()).max().unwrap();
     let mut scheduler = scheduler();
     let before = render_leftover(&mut scheduler);
     drop_spare(&scheduler);
     let gpu = &scheduler.engine().gpu;
-    // The device is short of the edit's peak by the leftover, which the
-    // retry releases. Spare a fresh buffer replaces is freed before it and
-    // counted until its work retires, so the peak varies by about a buffer
-    // with when that work retires, less than the leftover here.
+    // The device is short of the edit's peak by the leftover, more than the
+    // peak varies, and the retry releases the leftover.
     gpu.limit_capacity(Some(gpu.counted_bytes() + added - before));
     let mut host = RecordingHost {
         failed: Some(Vec::new()),

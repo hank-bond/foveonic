@@ -376,17 +376,19 @@ impl Recycler {
         Some((taken.buffer, taken.charge))
     }
 
-    /// Create a buffer of `capacity` that `ReadGuard::recyclable` will hold.
-    /// Spare is released first: the capacity counts as held before the
+    /// Allocate a new buffer of `capacity` that `ReadGuard::recyclable` will
+    /// hold. Spare is released first: the capacity counts as held before the
     /// device is asked for it, so spare the running jobs' high-water mark no
-    /// longer leaves room for is freed before the new buffer exists.
-    pub(super) fn create<T, E>(
+    /// longer leaves room for is freed before the new buffer exists. A failed
+    /// allocation leaves the high-water mark raised, as a retry asks for the
+    /// same size.
+    pub(super) fn hold_new<T, E>(
         &self,
         capacity: u64,
-        create: impl FnOnce() -> Result<T, E>,
+        allocate: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
         if !Self::recycles(capacity) {
-            return create();
+            return allocate();
         }
         let freed = {
             let mut spare = self.state();
@@ -395,7 +397,7 @@ impl Recycler {
             spare.trim()
         };
         freed.record();
-        create().inspect_err(|_| self.state().live -= capacity)
+        allocate().inspect_err(|_| self.state().live -= capacity)
     }
 
     fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
@@ -524,7 +526,7 @@ impl ReadGuard {
     }
     /// Storage that returns to `recycler` when its last owner drops it. The
     /// recycler already counts it as held: it came from `Recycler::take` or
-    /// `Recycler::create`.
+    /// `Recycler::hold_new`.
     pub(super) fn recyclable(
         buffer: wgpu::Buffer,
         size: u64,
