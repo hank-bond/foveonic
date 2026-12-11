@@ -223,3 +223,25 @@ Independent review (2026-12-10) found two gaps that removing the cap exposes bes
 - [ ] Batch export leaves spare between its photos until the render thread trims when the export ends.
 
 The first gap is to be measured before any second bound (owner, 2026-12-10): the media-box stress run at the discrete default.
+
+Measured (2026-12-10, release builds through the coordinator, against c36f286c; profiling-only driver changes on temporary commits: memory cache Automatic passed as "no preference", and 4 and 6 GiB):
+
+- **media-box (RTX 3050 6 GB), latency comparison at the discrete default (Automatic), 8 trials:** memory pressure, cache workflow, cached switch, rapid supersession, slider drag and warm edit were all within noise. Cache-workflow zoom 326 → 329 ms, slider drag 157 → 158 ms, rapid supersession 106 → 104 ms.
+- **broken-screen-macbook-pro (M1 Pro 16 GB), the same six workflows at 2 GiB (the unified default) with peak memory, 8 trials:** all within noise. Peak memory moved within its floor: cache workflow 1447 → 1397 MiB, cached switch 1599 → 1623, rapid supersession 1594 → 1616, the others within 6 MiB. At 4 and 6 GiB (6 trials) the four workflows compared were also within noise with the same peaks: these workflows stay under 2 GiB, so the target never binds.
+- **media-box stress, eight native photos in the cache workflow at the discrete default, 5 trials each:**
+
+  | build | trials passed | out of memory (recovered) | spare freed at the shortage | device usage peak against its budget | engine-held peak | process peak | cache-workflow step |
+  |---|---|---|---|---|---|---|---|
+  | base c36f286c | 5/5 | 1 a trial (5) | 94–157 MiB | 4845–4909 of 4917 MiB | 4056 MiB | 1621 MiB | 6098 ms |
+  | this change | 5/5 | 1 a trial (5) | 1664–1728 MiB | 4736–4902 of 4917 MiB | 4091–4114 MiB | 1630 MiB | 6069 ms |
+
+  The GPU limit is 4425 MiB and the target equals it. Both builds ran over the limit, to within 15–180 MiB of the driver's budget, and the device refused one engine allocation a trial, which the retry recovered. No trial failed, and no log of the app, display or GUI recorded running out of memory or a panic. **Finding 1 shows in practice:** with this change the device refused while 1.7 GB of spare was held, against at most 157 MiB with the cap. Releasing spare before a fresh buffer frees only what the running jobs' high-water mark no longer leaves room for, not what the device lacks. Peak usage, latency and the shortages per trial did not change. Medians of trials: process peak and step.
+- **Mac, the unified target (the held amount) at 2, 4 and 6 GiB, the same stress workflow, this change, 5 trials each:**
+
+  | memory cache | cache-workflow step, median | process peak, median | GPU usage peak | jobs that waited for memory | out of memory |
+  |---|---|---|---|---|---|
+  | 2 GiB | 6292 ms | 5278 MiB | 3656 MiB | 60 | 0 |
+  | 4 GiB | 5528 ms | 6207 MiB | 4563 MiB | 8 | 0 |
+  | 6 GiB | 4981 ms | 7073 MiB | 5150 MiB | 0 | 0 |
+
+  Each step up costs about 0.9 GB of process memory and saves 0.6–0.8 s of the 8-photo step. The default is unchanged.
