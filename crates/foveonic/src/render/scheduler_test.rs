@@ -640,8 +640,10 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
         while scheduler.tick(&mut host) {}
         assert!(scheduler.is_idle());
         assert_eq!(host.starts, [("short", true), ("short", true)]);
-        // A second shortage fails the job instead of retrying it.
+        // A second shortage fails the job instead of retrying it, and each
+        // shortage is reported once.
         assert_eq!(scheduler.out_of_memory_retries(), 1);
+        assert_eq!(scheduler.out_of_memory_shortages(), u64::from(shortages));
         if rendered {
             assert_eq!(host.rendered, ["short"]);
         } else {

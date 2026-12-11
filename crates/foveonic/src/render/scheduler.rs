@@ -252,7 +252,9 @@ pub struct Scheduler<J: Job> {
     /// Bytes released from cache to admit jobs.
     #[cfg(test)]
     released_for_admission: u64,
-    /// Jobs retried after GPU memory ran out.
+    /// GPU memory shortages seen, and jobs retried after one.
+    #[cfg(test)]
+    out_of_memory_shortages: u64,
     #[cfg(test)]
     out_of_memory_retries: u64,
     /// Why each job that waited for memory did not fit.
@@ -283,6 +285,8 @@ impl<J: Job> Scheduler<J> {
             memory_waits: 0,
             #[cfg(test)]
             released_for_admission: 0,
+            #[cfg(test)]
+            out_of_memory_shortages: 0,
             #[cfg(test)]
             out_of_memory_retries: 0,
             #[cfg(test)]
@@ -519,6 +523,11 @@ impl<J: Job> Scheduler<J> {
     #[cfg(test)]
     pub(crate) fn out_of_memory_retries(&self) -> u64 {
         self.out_of_memory_retries
+    }
+
+    #[cfg(test)]
+    pub(crate) fn out_of_memory_shortages(&self) -> u64 {
+        self.out_of_memory_shortages
     }
 
     pub fn is_idle(&self) -> bool {
@@ -1086,6 +1095,9 @@ impl<J: Job> Scheduler<J> {
             ..
         } = admitted;
         let key = execution.key();
+        // `step_all` already offered a step's retryable error its one retry,
+        // so the target has had it.
+        let offered = outcome.as_ref().is_err_and(|error| retryable(&**error));
         let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
         // Work that did not run is found when the job retires its work, here,
         // and packaging its results can run out of memory. Its execution has
@@ -1093,6 +1105,7 @@ impl<J: Job> Scheduler<J> {
         if let Some(retry) = rendered
             .as_ref()
             .err()
+            .filter(|_| !offered)
             .and_then(|error| self.retries_once(&**error, job.target()))
         {
             self.retry(retry, key, host, |scheduler| {
@@ -1250,11 +1263,11 @@ impl<J: Job> Scheduler<J> {
         target: &J::Target,
     ) -> Option<Retry> {
         let out_of_memory = error.is::<crate::gpu::OutOfGpuMemory>();
-        let retryable = out_of_memory || crate::gpu::work_failed(error);
-        let retried = retryable && !self.retried.contains(target);
+        let retried = retryable(error) && !self.retried.contains(target);
         if out_of_memory {
             #[cfg(test)]
             {
+                self.out_of_memory_shortages += 1;
                 self.out_of_memory_retries += u64::from(retried);
             }
             crate::diagnostics::event(
@@ -1285,6 +1298,12 @@ impl<J: Job> Scheduler<J> {
             self.retire(self.admitted.len() - 1);
         }
     }
+}
+
+/// Whether an error gets a job its one retry: GPU memory ran out, or its GPU
+/// work did not run, which is transient.
+fn retryable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error)
 }
 
 #[cfg(test)]
