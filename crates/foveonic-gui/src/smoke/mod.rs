@@ -626,6 +626,12 @@ impl Smoke {
             .find(|(tag, _)| *tag == name)
             .map(|(_, image)| image.clone())
     }
+    #[cfg(not(browser))]
+    pub fn is_reused_session(&self) -> bool {
+        self.scenario
+            .as_ref()
+            .is_some_and(scenarios::Scenario::is_reused_session)
+    }
     pub fn from_env() -> Option<Self> {
         std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").map(|directory| Self {
             scenario: scenarios::Scenario::from_env(),

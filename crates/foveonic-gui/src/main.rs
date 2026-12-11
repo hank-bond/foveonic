@@ -330,6 +330,7 @@ impl App {
             display,
             path,
             queue_order,
+            smoke,
         } = input;
         let _context = foveonic::diagnostics::enter(foveonic::diagnostics::Context {
             purpose: "startup",
@@ -367,7 +368,6 @@ impl App {
         } else {
             engine
         };
-        let smoke = smoke::Smoke::from_env();
         if let Some(smoke) = &smoke {
             smoke.configure_cache(&mut preferences.value.disk_cache);
         }

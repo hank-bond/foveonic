@@ -342,6 +342,10 @@ impl Scenario {
             .as_ref()
             .is_some_and(|journey| journey.expects_failure(path))
     }
+    #[cfg(not(browser))]
+    pub(super) fn is_reused_session(&self) -> bool {
+        self.session.is_some()
+    }
     pub(super) fn from_env() -> Option<Self> {
         let path = std::env::var_os("FOVEONIC_GUI_SCENARIO_MANIFEST")?;
         // Explicit scenario configuration is cold application setup, never a widget filesystem probe.
@@ -599,6 +603,13 @@ impl Scenario {
     pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
         settings.enabled = self.config.disk_cache_bytes > 0;
         settings.max_bytes = self.config.disk_cache_bytes;
+    }
+    /// Reused slider sessions advance UI-driven transitions immediately instead
+    /// of waiting for the 20 ms fallback timer.
+    fn request_next_frame(&self, ctx: &egui::Context) {
+        if self.session.is_some() {
+            ctx.request_repaint();
+        }
     }
     pub(super) fn tick(
         &mut self,
@@ -999,6 +1010,7 @@ impl Scenario {
                                 });
                         self.drag_layout = Some((control.slider, control.readout, stable));
                         if stable < 2 {
+                            self.request_next_frame(ctx);
                             return;
                         }
                     }
@@ -1017,6 +1029,7 @@ impl Scenario {
                             .elapsed()
                             < SLIDER_REVEAL_TIMEOUT
                     {
+                        self.request_next_frame(ctx);
                         return;
                     }
                     crate::automation::reveal(None);
@@ -1047,6 +1060,7 @@ impl Scenario {
                             self.finish(app, smoke);
                         }
                     }
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if let Some(drag) = self.drag.as_mut() {
@@ -1118,9 +1132,11 @@ impl Scenario {
                 let input_time = ctx.input(|input| input.time);
                 if self.ready_time.is_none() {
                     self.ready_time = Some(input_time);
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if self.ready_time == Some(input_time) {
+                    self.request_next_frame(ctx);
                     return;
                 }
                 if matches!(self.action, Some(Action::SliderDrag)) {
@@ -1369,6 +1385,7 @@ impl Scenario {
                             crate::automation::reveal(None);
                             ctx.data_mut(|data| data.clear());
                             *self = next;
+                            self.request_next_frame(ctx);
                             return;
                         }
                     }
@@ -1719,6 +1736,7 @@ impl Scenario {
                 return;
             }
             self.finish(app, smoke);
+            self.request_next_frame(ctx);
             return;
         };
         self.action = Some(action);
@@ -1835,6 +1853,7 @@ impl Scenario {
                 if self.paths.len() == 1 {
                     app.submit_photos();
                 }
+                self.request_next_frame(ctx);
             }
             Action::Edit(delta) => {
                 self.edit(app, delta);
@@ -1856,6 +1875,7 @@ impl Scenario {
             }
             Action::SliderDrag => {
                 crate::automation::reveal(Some(&self.config.control_pointer));
+                self.request_next_frame(ctx);
             }
             Action::SelectionJourney
             | Action::TransitionJourney

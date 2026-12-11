@@ -283,6 +283,7 @@ pub(crate) struct Inputs {
     pub display: display::Status,
     pub path: Option<PathBuf>,
     pub queue_order: display::QueueOrder,
+    pub smoke: Option<crate::smoke::Smoke>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -647,6 +648,7 @@ pub(crate) struct Startup {
     observations: Arc<Observations>,
 }
 impl Startup {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         path: Option<PathBuf>,
@@ -655,6 +657,7 @@ impl Startup {
         workspace: egui::ViewportBuilder,
         queue_order: display::QueueOrder,
         final_pass: display::FinalPass,
+        smoke: Option<crate::smoke::Smoke>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         observations.record(
             "startup.entry_to_app_creator",
@@ -707,6 +710,7 @@ impl Startup {
             display: display.status().clone(),
             path,
             queue_order,
+            smoke,
         };
         let observed = observations.clone();
         let preparation = Preparation::new(move |progress| {
