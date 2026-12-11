@@ -150,6 +150,7 @@ impl Prepared {
         if jobs.is_empty() {
             jobs.push([0; 4]);
         }
+        // Sorted by position, since dark offsets search them in the shader.
         let mut marks: Vec<_> = marks.into_iter().map(|(i, v)| [i, v]).collect();
         let mark_count = u32::try_from(marks.len())?;
         if marks.is_empty() {
@@ -210,7 +211,7 @@ pub(crate) fn directional(
     Ok(Directional { blue, mask })
 }
 
-/// Offsets dark records. Their neighbourhood test reads the sorted marks, so
+/// Offsets dark records. Their neighborhood test reads the sorted marks, so
 /// this stage needs no full-size mask.
 pub(crate) fn dark_offsets(
     gpu: &Context,
@@ -232,7 +233,7 @@ pub(crate) fn general(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     if directional_mask.size() != input.size() {
-        return Err("general blue repair requires the directional mask".into());
+        return Err("general blue repair mask does not match its input".into());
     }
     let mut mask = gpu.own_or_copy(directional_mask, "Blue repair mask")?;
     repair(gpu, input, &mut mask, prepared, profile)

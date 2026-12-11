@@ -1118,10 +1118,13 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("ordered blue repair extent does not match its input".into());
                     }
-                    let blue = input(0).buffer.clone();
                     let mask = last_read_or_share(values, consumers, node.inputs[1]);
+                    let blue = &values[node.inputs[0]]
+                        .as_ref()
+                        .expect("validated input is live")
+                        .buffer;
                     Some(crate::nodes::sensor::ordered_blue_repair::general(
-                        gpu, &blue, mask, prepared, profile,
+                        gpu, blue, mask, prepared, profile,
                     )?)
                 }
                 Operation::BlueDespeckle(prepared) => {
