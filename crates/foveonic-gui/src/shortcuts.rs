@@ -194,8 +194,13 @@ impl Availability {
 struct Requests {
     /// Actions chosen from menus since the last capture.
     chosen: Vec<Action>,
-    clipboard_asked: bool,
+    /// Captures still to come that take a paste event as the clipboard's answer.
+    clipboard_frames: u8,
 }
+
+/// eframe handles a frame's clipboard request after painting the next frame,
+/// so its answer arrives in the second frame after the request.
+const CLIPBOARD_ANSWER_FRAMES: u8 = 2;
 
 fn requests_id() -> egui::Id {
     egui::Id::unique("workspace action requests")
@@ -209,6 +214,17 @@ pub fn request(ctx: &egui::Context, action: Action) {
             .push(action);
     });
     ctx.request_repaint();
+}
+
+/// Each binding's key and modifiers, with navigation keys unmodified.
+pub(crate) fn chords() -> impl Iterator<Item = (Key, Modifiers)> {
+    BINDINGS.iter().map(|binding| {
+        let modifiers = match binding.modifiers {
+            ModifierRule::Exact(modifiers) => modifiers,
+            ModifierRule::Navigation => Modifiers::NONE,
+        };
+        (binding.key, modifiers)
+    })
 }
 
 /// The action's key, as menus show it beside the item.
@@ -229,7 +245,7 @@ pub fn capture(
     input: &mut egui::RawInput,
     available: Availability,
 ) -> Vec<Invocation> {
-    // Requests last one frame, so a paste that does not answer one stays with widgets.
+    // Requests lapse when they are not answered in time, so a later paste stays with widgets.
     let requests = ctx
         .data_mut(|data| data.remove_temp::<Requests>(requests_id()))
         .unwrap_or_default();
@@ -246,7 +262,7 @@ pub fn capture(
         return actions;
     }
     let mut ask_clipboard = false;
-    let mut awaiting_clipboard = requests.clipboard_asked;
+    let mut awaiting_clipboard = requests.clipboard_frames > 0;
     for action in requests.chosen {
         if available.allows(action) {
             invoke(&mut actions, &mut ask_clipboard, action, Modifiers::NONE);
@@ -281,16 +297,23 @@ pub fn capture(
         }
         _ => true,
     });
-    if ask_clipboard {
+    let clipboard_frames = if ask_clipboard {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        // The answer is queued after this frame, so make sure another one runs.
+        CLIPBOARD_ANSWER_FRAMES
+    } else if awaiting_clipboard {
+        requests.clipboard_frames - 1
+    } else {
+        0
+    };
+    if clipboard_frames > 0 {
+        // Nothing else may wake the app before the answer arrives.
         ctx.request_repaint();
         ctx.data_mut(|data| {
             data.insert_temp(
                 requests_id(),
                 Requests {
                     chosen: Vec::new(),
-                    clipboard_asked: true,
+                    clipboard_frames,
                 },
             )
         });

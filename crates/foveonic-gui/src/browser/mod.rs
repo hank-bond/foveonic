@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod chrome;
+pub(crate) use chrome::search_id;
 pub(crate) mod folders;
 mod items;
 mod loader;

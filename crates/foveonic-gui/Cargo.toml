@@ -57,6 +57,11 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CGColorSpace"] }
 raw-window-handle = "0.6"
 
+[features]
+# Builds the native key drive, which sends key events through egui-winit in the
+# running app. Published builds leave it off.
+key-drive = ["winit/synthetic-key-events", "eframe/synthetic-window-events"]
+
 [dev-dependencies]
 foveonic = { path = "../foveonic", features = ["test-support"] }
 pollster = "0.4"

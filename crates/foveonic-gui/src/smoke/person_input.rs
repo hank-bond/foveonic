@@ -8,28 +8,41 @@ use eframe::egui;
 /// keyboard would otherwise drive the same egui pointer, focus and modifiers as the
 /// check, and change its result.
 pub(super) fn remove(events: &mut Vec<egui::Event>) {
-    events.retain(|event| {
-        !matches!(
-            event,
-            egui::Event::PointerMoved(_)
-                | egui::Event::MouseMoved(_)
-                | egui::Event::PointerButton { .. }
-                | egui::Event::PointerGone
-                | egui::Event::MouseWheel { .. }
-                | egui::Event::Touch { .. }
-                | egui::Event::Zoom(_)
-                | egui::Event::Rotate(_)
-                | egui::Event::MiddleClickPaste { .. }
-                | egui::Event::ModifiersChanged(_)
-                | egui::Event::Key { .. }
-                | egui::Event::Text(_)
-                | egui::Event::Ime(_)
-                | egui::Event::Copy
-                | egui::Event::Cut
-                | egui::Event::Paste(_)
-                | egui::Event::PasteImage(_)
-        )
-    });
+    events.retain(|event| !pointer(event) && !keyboard(event));
+}
+
+/// Removes only pointer input, for a check whose own key presses arrive as a person's do.
+pub(super) fn remove_pointer(events: &mut Vec<egui::Event>) {
+    events.retain(|event| !pointer(event));
+}
+
+fn pointer(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::PointerMoved(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::PointerGone
+            | egui::Event::MouseWheel { .. }
+            | egui::Event::Touch { .. }
+            | egui::Event::Zoom(_)
+            | egui::Event::Rotate(_)
+            | egui::Event::MiddleClickPaste { .. }
+    )
+}
+
+fn keyboard(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::ModifiersChanged(_)
+            | egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Ime(_)
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+    )
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[damaged.rs](./damaged.rs)** Checks recovery after the running app attempts to load an isolated truncated RAW.
 - **[display_profile.rs](./display_profile.rs)** Applies a wide-gamut profile in the display check, through the Display profile setting, as the host's monitor profile and across the test monitor's Advanced Color modes, and asserts that the window's colors shift only where the host does not convert.
 - **[journey.rs](./journey.rs)** Tracks independent per-photo Exposure expectations for native journeys.
+- **[keys.rs](./keys.rs)** Sends key presses through egui-winit in the running app and checks that each workspace shortcut runs, or leaves a focused text field alone.
 - **[lifecycle.rs](./lifecycle.rs)** Exercises recipe persistence and import review in the running application.
 - **[loupe.rs](./loupe.rs)** Exercises held native-detail gestures, cancellation and the loupe on unedited viewport photos in the real app.
 - **[mod.rs](./mod.rs)** Captures opt-in native workspace checks and the recipe-driven README image using isolated real GPU frames.

@@ -13,6 +13,11 @@ pub(super) const STAR_WIDTH: f32 = STAR_SIDE * 5.;
 const VIEW_ICON_SIDE: f32 = 12.;
 const MIN_SEARCH_WIDTH: f32 = 148.;
 
+/// The search field's ID, which checks use to focus it.
+pub(crate) fn search_id() -> egui::Id {
+    egui::Id::unique("browser search")
+}
+
 impl Browser {
     pub fn header(&mut self, ui: &mut egui::Ui, organizer: &mut Organizer, focus: egui::Id) {
         self.apply_query();
@@ -212,7 +217,7 @@ impl Browser {
                     widgets::control_height(ui),
                 ),
                 egui::TextEdit::singleline(&mut self.filter.text)
-                    .id(egui::Id::unique("browser search"))
+                    .id(search_id())
                     .hint_text("Search")
                     .desired_width(f32::INFINITY),
             )

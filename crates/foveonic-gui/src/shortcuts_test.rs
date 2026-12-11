@@ -1,4 +1,4 @@
-//! Checks shared shortcut bindings, the settings clipboard round trip, menu requests, and workspace availability.
+//! Checks binding conflicts, availability and focus rules, the settings clipboard round trip and menu requests; the key drive covers each binding end to end.
 
 use super::*;
 use crate::DiscardTextures as _;
@@ -39,24 +39,6 @@ fn pointer_and_loupe_shortcuts_leave_h_and_plain_clipboard_with_widgets() {
         egui::Event::Key { key: Key::H, .. }
     ));
 }
-#[test]
-fn before_keys_select_camera_and_defaults_without_consuming_other_y_combinations() {
-    let ctx = egui::Context::default();
-    let mut input = egui::RawInput {
-        events: vec![
-            key(Key::Y, Modifiers::NONE),
-            key(Key::Y, Modifiers::SHIFT),
-            key(Key::Y, Modifiers::ALT),
-        ],
-        ..Default::default()
-    };
-    let actions = capture(&ctx, &mut input, available());
-    assert_eq!(
-        actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-        [Action::BeforeCamera, Action::BeforeDefaults]
-    );
-    assert_eq!(input.events.len(), 1);
-}
 fn key(key: Key, modifiers: Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
@@ -65,25 +47,6 @@ fn key(key: Key, modifiers: Modifiers) -> egui::Event {
         repeat: false,
         modifiers,
     }
-}
-
-#[test]
-fn rotation_invoke_and_cycle_keep_their_modifier_bindings_distinct() {
-    let ctx = egui::Context::default();
-    let mut input = egui::RawInput {
-        events: vec![
-            key(Key::R, Modifiers::NONE),
-            key(Key::R, Modifiers::SHIFT),
-            key(Key::R, Modifiers::ALT),
-        ],
-        ..Default::default()
-    };
-    let actions = capture(&ctx, &mut input, available());
-    assert_eq!(
-        actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-        [Action::Rotate, Action::CycleRotate]
-    );
-    assert_eq!(input.events.len(), 1);
 }
 
 #[test]
@@ -154,51 +117,30 @@ fn requests_paste(ctx: &egui::Context) -> bool {
     root.commands.contains(&egui::ViewportCommand::RequestPaste) && root.repaint_delay.is_zero()
 }
 
-// egui-winit turns only Command+V into a paste event; with Shift held it sends
-// the key, so the clipboard text has to be asked for.
+// eframe answers a clipboard request two frames later.
 #[test]
-fn settings_shortcuts_arrive_as_keys_and_paste_asks_for_the_clipboard() {
-    for command_shift in COMMAND_SHIFT {
-        let ctx = egui::Context::default();
-        let mut input = egui::RawInput {
-            events: vec![key(Key::C, command_shift), key(Key::V, command_shift)],
-            ..Default::default()
-        };
-        let actions = capture(&ctx, &mut input, available());
-        assert_eq!(
-            actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-            [Action::CopySettings]
-        );
-        assert!(input.events.is_empty());
-        assert!(requests_paste(&ctx));
-
-        input.events = vec![egui::Event::Paste("recipe".into())];
-        let actions = capture(&ctx, &mut input, available());
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].action, Action::PasteSettings);
-        assert_eq!(actions[0].text.as_deref(), Some("recipe"));
-        assert!(input.events.is_empty());
-
-        // An answered request leaves later pastes to widgets.
-        input.events = vec![egui::Event::Paste("text".into())];
-        assert!(capture(&ctx, &mut input, available()).is_empty());
-        assert_eq!(input.events.len(), 1);
-    }
-}
-
-#[test]
-fn an_unanswered_clipboard_request_expires_after_one_frame() {
+fn a_clipboard_request_takes_the_answer_two_frames_later_and_then_lapses() {
     let ctx = egui::Context::default();
-    let mut input = egui::RawInput {
+    let press = || egui::RawInput {
         events: vec![key(Key::V, COMMAND_SHIFT[0])],
         ..Default::default()
     };
-    assert!(capture(&ctx, &mut input, available()).is_empty());
-    input.events.clear();
-    assert!(capture(&ctx, &mut input, available()).is_empty());
-    input.events = vec![egui::Event::Paste("text".into())];
-    assert!(capture(&ctx, &mut input, available()).is_empty());
-    assert_eq!(input.events.len(), 1);
+    let paste = || egui::RawInput {
+        events: vec![egui::Event::Paste("recipe".into())],
+        ..Default::default()
+    };
+    assert!(capture(&ctx, &mut press(), available()).is_empty());
+    assert!(capture(&ctx, &mut egui::RawInput::default(), available()).is_empty());
+    let actions = capture(&ctx, &mut paste(), available());
+    assert_eq!(actions[0].text.as_deref(), Some("recipe"));
+
+    assert!(capture(&ctx, &mut press(), available()).is_empty());
+    for _ in 0..2 {
+        assert!(capture(&ctx, &mut egui::RawInput::default(), available()).is_empty());
+    }
+    let mut late = paste();
+    assert!(capture(&ctx, &mut late, available()).is_empty());
+    assert_eq!(late.events.len(), 1);
 }
 
 // Browsers send the key and then their own paste event in the same frame.
@@ -235,6 +177,10 @@ fn menu_requests_run_through_the_shortcut_path_on_the_next_frame() {
     let actions = capture(&ctx, &mut input, available());
     assert_eq!(actions[0].action, Action::PasteSettings);
     assert_eq!(actions[0].text.as_deref(), Some("recipe"));
+    // An answered request leaves later pastes to widgets.
+    input.events = vec![egui::Event::Paste("text".into())];
+    assert!(capture(&ctx, &mut input, available()).is_empty());
+    assert_eq!(input.events.len(), 1);
 
     let mut unavailable = available();
     unavailable.settings = false;
@@ -366,26 +312,4 @@ fn browser_space_picks_independently_of_the_viewport_tool() {
         );
         assert_eq!(crate::photo_tools::selected(&ctx), tool);
     }
-}
-
-#[test]
-fn command_arrows_rotate_the_active_photo_and_plain_arrows_still_navigate() {
-    let ctx = egui::Context::default();
-    let mut input = egui::RawInput {
-        events: vec![
-            key(Key::ArrowLeft, Modifiers::COMMAND),
-            key(Key::ArrowRight, Modifiers::COMMAND),
-            key(Key::ArrowLeft, Modifiers::NONE),
-        ],
-        ..Default::default()
-    };
-    let actions = capture(&ctx, &mut input, available());
-    assert_eq!(
-        actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-        [
-            Action::RotateLeft,
-            Action::RotateRight,
-            Action::Browser(BrowserAction::Arrow(Key::ArrowLeft))
-        ]
-    );
 }

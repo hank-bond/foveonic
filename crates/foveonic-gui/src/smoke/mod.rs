@@ -18,6 +18,7 @@ mod collection;
 mod damaged;
 mod display_profile;
 mod journey;
+mod keys;
 mod lifecycle;
 mod loupe;
 mod monitor_profile;
@@ -544,6 +545,7 @@ pub struct Smoke {
     screenshots: Vec<Screenshot>,
     /// Whether the previous frame's injected events set the held modifiers.
     injected_modifiers: bool,
+    keys: Option<keys::Drive>,
 }
 type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
@@ -564,7 +566,10 @@ impl Smoke {
     }
     /// Adds the running check's scripted input in place of a person's.
     pub fn prepare_input(&mut self, input: &mut egui::RawInput, ctx: &egui::Context) {
-        if self.scenario.is_some() || self.index < self.targets.len() {
+        if self.targets == keys::TARGETS {
+            // The key drive's presses arrive through winit like a person's.
+            person_input::remove_pointer(&mut input.events);
+        } else if self.scenario.is_some() || self.index < self.targets.len() {
             person_input::remove(&mut input.events);
         }
         if self.targets == WHITE_BALANCE_TARGETS
@@ -575,6 +580,7 @@ impl Smoke {
             || self.targets == rotate::TARGETS
             || self.targets == STATUS_TARGETS
             || self.targets == multi_edit::TARGETS
+            || self.targets == keys::TARGETS
             || self.scenario.is_some()
         {
             // Inject focused input without moving the owner's system pointer or focus.
@@ -661,6 +667,8 @@ impl Smoke {
                 COMPARISON_TARGETS
             } else if std::env::var_os("FOVEONIC_GUI_SMOKE_MULTI").is_some() {
                 multi_edit::TARGETS
+            } else if std::env::var_os("FOVEONIC_GUI_SMOKE_KEYS").is_some() {
+                keys::TARGETS
             } else if std::env::var_os("FOVEONIC_GUI_SMOKE_WORKFLOW").is_some() {
                 WORKFLOW_TARGETS
             } else if std::env::var_os("FOVEONIC_GUI_SMOKE_DISPLAY").is_some() {
@@ -735,6 +743,7 @@ impl Smoke {
             delivered_screenshots: Default::default(),
             screenshots: Vec::new(),
             injected_modifiers: false,
+            keys: None,
         })
     }
     pub(super) fn configure_cache(&self, settings: &mut foveonic::disk_cache::Settings) {
@@ -928,6 +937,14 @@ impl App {
             .is_some_and(|smoke| smoke.targets == multi_edit::TARGETS)
         {
             self.smoke_multi_tick(ctx);
+            return;
+        }
+        if self
+            .smoke
+            .as_ref()
+            .is_some_and(|smoke| smoke.targets == keys::TARGETS)
+        {
+            self.smoke_keys_tick(ctx);
             return;
         }
         let mapping = self.displayed_mapping();
