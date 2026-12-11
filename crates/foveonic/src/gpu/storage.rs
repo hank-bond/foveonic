@@ -369,11 +369,25 @@ impl Recycler {
             .min_by_key(|(_, spare)| spare.buffer.size())
             .map(|(index, _)| index)?;
         let taken = spare.buffers.remove(index)?;
-        spare.bytes -= taken.buffer.size();
+        let capacity = taken.buffer.size();
+        spare.bytes -= capacity;
+        spare.live += capacity;
+        spare.high = spare.high.max(spare.live);
         Some((taken.buffer, taken.charge))
     }
 
-    fn hold(&self, capacity: u64) {
+    /// Create a buffer of `capacity` that `ReadGuard::recyclable` will hold.
+    /// Spare is released first: the capacity counts as held before the
+    /// device is asked for it, so spare the running jobs' high-water mark no
+    /// longer leaves room for is freed before the new buffer exists.
+    pub(super) fn create<T, E>(
+        &self,
+        capacity: u64,
+        create: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !Self::recycles(capacity) {
+            return create();
+        }
         let freed = {
             let mut spare = self.state();
             spare.live += capacity;
@@ -381,6 +395,7 @@ impl Recycler {
             spare.trim()
         };
         freed.record();
+        create().inspect_err(|_| self.state().live -= capacity)
     }
 
     fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
@@ -507,7 +522,9 @@ impl ReadGuard {
         let size = buffer.size();
         Self::with_size(buffer, size, None, charge, label)
     }
-    /// Storage that returns to `recycler` when its last owner drops it.
+    /// Storage that returns to `recycler` when its last owner drops it. The
+    /// recycler already counts it as held: it came from `Recycler::take` or
+    /// `Recycler::create`.
     pub(super) fn recyclable(
         buffer: wgpu::Buffer,
         size: u64,
@@ -515,10 +532,7 @@ impl ReadGuard {
         charge: Charge,
         label: &str,
     ) -> Self {
-        let recycler = Recycler::recycles(buffer.size()).then(|| {
-            recycler.hold(buffer.size());
-            recycler.clone()
-        });
+        let recycler = Recycler::recycles(buffer.size()).then(|| recycler.clone());
         Self::with_size(buffer, size, recycler, charge, label)
     }
     fn with_size(

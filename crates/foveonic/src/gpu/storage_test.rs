@@ -690,3 +690,26 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
         "the older upload was freed"
     );
 }
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn a_request_no_spare_fits_releases_spare_before_asking_the_device() {
+    let gpu = Gpu::new().unwrap();
+    let _scope = gpu.reuse_scope();
+    drop(
+        gpu.test_context()
+            .output_storage("spare", 64 * MIB)
+            .unwrap(),
+    );
+    assert_eq!(gpu.recycler.spare_bytes(), 64 * MIB);
+    gpu.wait_for_submitted_work().unwrap();
+    // A full device: the request fits only once the spare is gone.
+    gpu.limit_capacity(Some(gpu.counted_bytes() - 64 * MIB + 96 * MIB));
+    let larger = gpu.test_context().output_storage("larger", 96 * MIB);
+    gpu.limit_capacity(None);
+    assert!(
+        larger.is_ok(),
+        "the device was asked while spare was still held"
+    );
+    assert_eq!(gpu.recycler.spare_bytes(), 0);
+}

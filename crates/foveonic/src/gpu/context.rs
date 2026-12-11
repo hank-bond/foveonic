@@ -192,13 +192,15 @@ impl Context<'_> {
         // Copies need the copy alignment. `create_buffer_init` would map the
         // buffer, and panics when GPU memory is full.
         let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        let (buffer, charge) = gpu.allocate(self.owner, label, size, |device| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                // The same usage as `storage`, so a later request can recycle it.
-                usage: STORAGE_USAGE,
-                mapped_at_creation: false,
+        let (buffer, charge) = gpu.recycler.create(size, || {
+            gpu.allocate(self.owner, label, size, |device| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    // The same usage as `storage`, so a later request can recycle it.
+                    usage: STORAGE_USAGE,
+                    mapped_at_creation: false,
+                })
             })
         })?;
         if let Some(mut staged) = gpu.stage(label, &buffer)? {
@@ -440,12 +442,14 @@ impl Context<'_> {
                 }
                 (buffer, charge)
             }
-            None => gpu.allocate(owner, label, size, |device| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size,
-                    usage: STORAGE_USAGE,
-                    mapped_at_creation: false,
+            None => gpu.recycler.create(size, || {
+                gpu.allocate(owner, label, size, |device| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size,
+                        usage: STORAGE_USAGE,
+                        mapped_at_creation: false,
+                    })
                 })
             })?,
         };
