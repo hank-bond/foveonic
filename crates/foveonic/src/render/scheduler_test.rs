@@ -111,7 +111,7 @@ impl Host<TestJob> for RecordingHost {
         Start::Render(Box::new(Render {
             key: job.key,
             settings: edit(self.exposure),
-            names: vec!["final".into()],
+            outputs: Outputs::Named(vec!["final".into()]),
             profile: Profile::default(),
         }))
     }

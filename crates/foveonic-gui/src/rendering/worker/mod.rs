@@ -319,6 +319,9 @@ pub(super) struct Pending {
     pub(super) clear: bool,
     pub(super) clear_all: bool,
     pub(super) retained: Arc<[Arc<presentation::Snapshot>]>,
+    /// Exports waiting for their render, in submission order. Each stays
+    /// until it is answered, so a clear that drops jobs does not lose one.
+    pub(super) exports: Vec<Arc<ExportRequest>>,
 }
 /// The memory cache preference and the frontend's memory, which the
 /// scheduler's target counts.
@@ -353,9 +356,82 @@ pub struct Worker {
     // which releases a render thread blocked on sending it a result.
     render: RenderThread,
 }
-/// Asks the render thread to trim memory to its target. An export runs on
-/// its own thread and leaves spare storage on the device the render thread
-/// shares, and the render thread is the one that trims.
+/// A photo to render for an export. The render thread schedules it as an
+/// Export job beside the photo view's work and answers with the encoded output.
+pub struct ExportRequest {
+    pub(super) id: u64,
+    pub(super) path: PathBuf,
+    pub(super) source: Arc<foveonic::source::Source>,
+    pub(super) export: Arc<foveonic::export::Export>,
+    pub(super) calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
+    pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
+    reply: Mutex<Option<foveonic::platform::sync::mpsc::Sender<ExportResult>>>,
+}
+pub type ExportResult = foveonic::source::Result<foveonic::export::Encoded>;
+impl ExportRequest {
+    /// What a sync saw of the request, to notice a new or cancelled one.
+    pub(super) fn observed(&self) -> (u64, bool) {
+        (
+            self.id,
+            self.cancelled.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    /// Answer the request. Later answers are dropped.
+    pub(super) fn answer(&self, result: ExportResult) {
+        if let Some(reply) = self.reply.lock().unwrap().take() {
+            let _ = reply.send(result);
+        }
+    }
+}
+/// Submits exports to the render thread from another thread.
+#[derive(Clone)]
+pub struct Exports(std::sync::Weak<(Mutex<Pending>, Condvar)>);
+impl Exports {
+    /// Render `export` of the photo at `path`. Setting `cancelled` abandons
+    /// it. The answer is an error if the render thread has gone.
+    pub fn render(
+        &self,
+        path: &std::path::Path,
+        source: Arc<foveonic::source::Source>,
+        export: Arc<foveonic::export::Export>,
+        calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> foveonic::platform::sync::mpsc::Receiver<ExportResult> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
+        let request = Arc::new(ExportRequest {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            path: path.to_owned(),
+            source,
+            export,
+            calibration,
+            cancelled,
+            reply: Mutex::new(Some(reply)),
+        });
+        match self.0.upgrade() {
+            Some(pending) => {
+                pending.0.lock().unwrap().exports.push(request);
+                pending.1.notify_all();
+            }
+            None => request.answer(Err("the render thread has stopped".into())),
+        }
+        answer
+    }
+    /// A handle with no render thread, whose exports all fail.
+    #[cfg(test)]
+    pub fn disconnected() -> Self {
+        Self(std::sync::Weak::new())
+    }
+    /// Wake the render thread to look at its requests again, as after a cancel.
+    pub fn wake(&self) {
+        if let Some(pending) = self.0.upgrade() {
+            pending.1.notify_all();
+        }
+    }
+}
+/// Asks the render thread to trim memory to its target. Noise training runs
+/// on its own thread and leaves spare storage on the device the render
+/// thread shares, and the render thread is the one that trims.
 #[derive(Clone)]
 pub struct TrimRequest(std::sync::Weak<(Mutex<Pending>, Condvar)>);
 impl TrimRequest {
@@ -480,6 +556,7 @@ impl Worker {
                 clear: false,
                 clear_all: false,
                 retained: Default::default(),
+                exports: Vec::new(),
             }),
             Condvar::new(),
         ));
@@ -646,6 +723,11 @@ impl Worker {
                 thread: Some(thread),
             },
         }
+    }
+
+    /// A handle another thread uses to have the render thread render exports.
+    pub fn exports(&self) -> Exports {
+        Exports(Arc::downgrade(&self.render.pending))
     }
 
     /// A handle another thread uses to have the render thread trim memory.
@@ -1127,34 +1209,110 @@ pub(crate) mod tests {
             comparison: false,
         }
     }
-    /// An export runs on its own thread and executor, and leaves spare
-    /// storage on the device the render thread shares. The render thread is
-    /// idle then, so only the export's request makes it trim.
+    /// Work on another executor, as noise training is, leaves spare storage
+    /// on the device the render thread shares. The render thread is idle
+    /// then, so only that work's request makes it trim.
     #[test]
     #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
-    fn storage_an_export_leaves_is_trimmed_when_it_ends() {
+    fn storage_other_work_leaves_is_trimmed_when_it_asks() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
-        let export = engine.executor(foveonic::priority::Priority::Viewport);
+        let other = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
         // A target nothing fits, so every byte kept for reuse is over it.
         worker.set_memory_preference(Some(1), Default::default());
         worker.submit(whole_image(&path, 1));
         receive(&worker).result.unwrap_rendered();
-        kept_becomes(&export, |bytes| bytes == 0);
+        kept_becomes(&other, |bytes| bytes == 0);
         let source = foveonic::source::Source::open(&path).unwrap();
-        export
+        other
             .render(
                 &source,
                 &foveonic::render::Settings::new("Sunlight", "Standard"),
                 &mut Default::default(),
             )
             .unwrap();
-        assert!(export.reuse_storage_bytes() > 0, "the export left nothing");
+        assert!(other.reuse_storage_bytes() > 0, "the work left nothing");
         worker.trim_request().send();
-        kept_becomes(&export, |bytes| bytes == 0);
-        drop(export);
+        kept_becomes(&other, |bytes| bytes == 0);
+        drop(other);
+    }
+    /// Export `path` as a full-size JPEG through a batch and wait for it.
+    fn export_jpeg(
+        batch: &crate::batch::Worker,
+        path: &std::path::Path,
+        destination: &std::path::Path,
+    ) -> crate::batch::Progress {
+        assert!(batch.submit(crate::batch::Batch {
+            calibration: None,
+            destination: destination.to_owned(),
+            photos: vec![crate::batch::Photo {
+                rating: Default::default(),
+                identity: foveonic::importing::Identity::read(path).unwrap(),
+                path: path.to_owned(),
+                settings: foveonic::render::Settings::new("Sunlight", "Standard"),
+            }],
+            operation: crate::batch::Operation::Browse,
+            output: crate::batch::Output {
+                formats: vec![foveonic::output::Format::Jpeg],
+                tiff_color_space: None,
+                encoding: Default::default(),
+                sections: Default::default(),
+                conflict: foveonic::importing::ConflictPolicy::Rename,
+            },
+        }));
+        while batch.summary().running {
+            foveonic::platform::thread::yield_now();
+        }
+        batch.progress()
+    }
+    /// An export after editing a photo makes room on a device too full for
+    /// it beside what the edit keeps, as the photo view's renders do, rather
+    /// than failing for GPU memory (issue 7). Exporting first thing worked.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn an_export_after_editing_makes_room_on_a_full_device() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let engine = foveonic::render::Engine::new().unwrap();
+        let device = engine.executor(foveonic::priority::Priority::Viewport);
+        let worker = TestWorker::new(engine, eframe::egui::Context::default());
+        let batch = crate::batch::Worker::new(
+            worker.exports(),
+            worker.cache.clone(),
+            eframe::egui::Context::default(),
+        );
+        let first = tempfile::tempdir().unwrap();
+        let window = device.gpu_memory_window();
+        assert_eq!(
+            export_jpeg(&batch, &path, first.path()).errors,
+            Vec::<String>::new()
+        );
+        let report = window.report();
+        let alone = report.peak_bytes - report.opened_bytes;
+        drop(window);
+        worker.submit(whole_image(&path, 1));
+        receive(&worker).result.unwrap_rendered();
+        let mut edited = whole_image(&path, 2);
+        edited.settings.exposure = 0.5;
+        worker.submit(edited);
+        receive(&worker).result.unwrap_rendered();
+        let held = device.counted_gpu_bytes();
+        assert!(
+            held > alone / 2,
+            "the edit keeps {held} bytes beside an export of {alone}"
+        );
+        // The device has room for the export only once what the edit keeps
+        // is partly released.
+        device.limit_gpu_capacity(Some(held + alone / 2));
+        let second = tempfile::tempdir().unwrap();
+        let progress = export_jpeg(&batch, &path, second.path());
+        device.limit_gpu_capacity(None);
+        assert_eq!(progress.errors, Vec::<String>::new());
+        assert_eq!(progress.completed, 1);
+        drop(batch);
+        drop(device);
     }
     /// Ask the render thread for a trim and wait until it has run one. A
     /// failure is a hang, never a missed time limit.

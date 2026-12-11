@@ -50,7 +50,7 @@ pub use reduced::{
 };
 pub use scale::Scale;
 pub(crate) use scale::WorkingGrid;
-pub use scheduler::{Host, Interruption, Job, Outcome, Render, Scheduler, Start};
+pub use scheduler::{Host, Interruption, Job, Outcome, Outputs, Render, Scheduler, Start};
 pub use working_set::{PhotoInUse, PhotoKey, Purpose, Resolution, WorkingSet};
 
 /// Finished photograph samples on the CPU, ready for an encoder or a display.
@@ -373,6 +373,18 @@ impl Engine {
         self.gpu
             .trim_kept_for_reuse(0, crate::gpu::SpareRelease::Unused);
     }
+    /// Make allocations on the device fail, as a full device would, once
+    /// what every executor holds and has in flight would pass `capacity`.
+    /// For dependent crates' tests of memory pressure.
+    #[cfg(feature = "test-support")]
+    pub fn limit_gpu_capacity(&self, capacity: Option<u64>) {
+        self.gpu.limit_capacity(capacity);
+    }
+    /// What every executor of the device holds and has in flight.
+    #[cfg(feature = "test-support")]
+    pub fn counted_gpu_bytes(&self) -> u64 {
+        self.gpu.counted_bytes()
+    }
     /// Report the GPU memory the engine holds, by owner, from now until the
     /// window is dropped. It covers every executor on the device.
     pub fn gpu_memory_window(&self) -> crate::gpu_memory::MemoryWindow {
@@ -671,6 +683,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render_dng_base(
         &self,
         source: &Source,
@@ -745,7 +758,7 @@ impl Engine {
     }
 
     /// Native JXL stores pure-gamma ProPhoto samples instead of the usual transfer.
-    fn encode(
+    pub(crate) fn encode(
         &self,
         image: &RenderedImage,
         native_jxl: bool,

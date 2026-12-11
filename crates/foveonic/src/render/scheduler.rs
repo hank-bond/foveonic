@@ -58,8 +58,16 @@ pub enum Start {
 pub struct Render {
     pub key: PhotoKey,
     pub settings: Settings,
-    pub names: Vec<String>,
+    pub outputs: Outputs,
     pub profile: Profile,
+}
+
+/// What a render produces.
+pub enum Outputs {
+    /// The photographic recipe's outputs of these names.
+    Named(Vec<String>),
+    /// The scene-referred image a DNG stores.
+    DngBase,
 }
 
 pub enum Outcome {
@@ -644,17 +652,24 @@ impl<J: Job> Scheduler<J> {
     /// Returns false when admission should stop for this tick.
     fn begin(&mut self, queued: Queued<J>, mut render: Render, host: &mut impl Host<J>) -> bool {
         let priority = queued.job.purpose().priority();
-        let names: Vec<&str> = render.names.iter().map(String::as_str).collect();
+        let names: Vec<&str> = match &render.outputs {
+            Outputs::Named(names) => names.iter().map(String::as_str).collect(),
+            Outputs::DngBase => Vec::new(),
+        };
+        let recipe = match render.outputs {
+            Outputs::Named(_) => super::recipes::Recipe::Photographic(&names),
+            Outputs::DngBase => super::recipes::Recipe::DngBase,
+        };
         let started = {
             let job = &queued.job;
             let host = &*host;
             let cancel = || host.interruption(job) != Interruption::Continue;
             let progress = |stage| host.progress(job, stage);
-            self.engine.begin_render_execution(
+            self.engine.begin_execution(
                 &mut self.working,
                 render.key,
                 &render.settings,
-                &names,
+                recipe,
                 &cancel,
                 &mut render.profile,
                 Some(&progress),

@@ -72,7 +72,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
   - Sensor data stays until its working photo is evicted.
   - One recency pass: after cached images, obsolete and optional checkpoints and orphan preparation, drop whichever was used longest ago, an edit's restart inputs or a whole working photo that is not visible.
   - Apply the agreed names in code: `set_shown` → `set_visible`, `KeptResults`/`KeptHandle` → `ImageCache`/`CachedImage`, `required_cuts` → sensor data.
-- [ ] **10. Export and CLI on the Scheduler.** Export becomes an ordinary render job at Export priority that writes when it finishes. The CLI runs its renders through a Scheduler with a minimal host. Neither keeps its own execution path.
+- [x] **10. Export and CLI on the Scheduler.** Export becomes an ordinary render job at Export priority that writes when it finishes. The CLI runs its renders through a Scheduler with a minimal host. Neither keeps its own execution path. Landed as [one export path](./one-export-path.md) slice 4.
 
 - [ ] **GUI naming follow-up.** Rename the GUI `Purpose` (what a result is) to `Rendition`, its `Preview` value to `Thumbnail`, and the GUI `Rendition` (Current, Camera, Defaults) to `SettingsSource`, since it only chooses edit settings. `Destination` (main viewport, overview tile or thumbnail, decided when a result arrives) and the core `Purpose` stay.
 

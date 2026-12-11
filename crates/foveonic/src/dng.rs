@@ -28,7 +28,9 @@ use crate::{
 ///
 /// The result is still linear working RGB, not stored DNG camera samples. Its
 /// settings retain the whole requested recipe, including the later appearance.
-pub fn prepare_base(
+/// Exports render it on the scheduler. Tests render it directly.
+#[cfg(test)]
+pub(crate) fn prepare_base(
     engine: &Engine,
     source: &Source,
     settings: &Settings,
@@ -40,74 +42,84 @@ pub fn prepare_base(
     engine.render_dng_base(source, settings, profile)
 }
 
-/// Use the decoded original so export cannot inherit a cached display look.
-/// Writes a new file at `destination`. `export::write` stages it and publishes
-/// only a complete file.
-pub fn write_source(
+/// Write a DNG of `source` without the scheduler, for tests of its contents.
+#[cfg(test)]
+pub(crate) fn write_source(
     engine: &Engine,
     source: &Source,
     settings: &Settings,
     destination: &std::path::Path,
     profile: &mut Profile,
 ) -> Result<()> {
-    let mut phase = "validate-destination";
-    let result = (|| -> Result<()> {
-        if destination
-            .extension()
-            .is_none_or(|x| !x.eq_ignore_ascii_case("dng"))
-        {
-            return Err("DNG destination must end in .dng".into());
-        }
-        phase = "validate-recipe";
-        settings.validate_for_camera(&source.metadata)?;
-        // The DNG profile and appearance need the color mode As Shot stands for.
-        let resolved = settings.with_camera_choices(&source.metadata);
-        let settings = resolved.as_ref();
-        phase = "prepare-appearance";
-        let white_balance =
-            crate::render::estimated_white_balance(engine, source, settings, profile)?;
-        let prepared = profile.measure("DNG presentation preparation", || {
-            crate::render::dng_appearance(&source.metadata, settings, white_balance)
-        })?;
-        phase = "render-dng-base";
-        let base = prepare_base(engine, source, settings, profile)?;
-        let size = base.view().extent;
-        let mut samples_profile = Profile::new(profile.mode);
-        phase = "encode-dng-samples";
-        let (packed, scale) = profile.measure("DNG samples", || {
-            engine.encode_dng_base(&base, &prepared, &mut samples_profile)
-        })?;
-        profile.gpu.extend(samples_profile.gpu);
-        drop(base);
-        phase = "compose-appearance";
-        let presentation =
-            profile.measure("DNG appearance composition", || prepared.finish(scale))?;
-        phase = "package-dng";
+    settings.validate_for_camera(&source.metadata)?;
+    // The order `export::Export::plan` resolves a DNG recipe in.
+    let resolved = settings
+        .for_export()
+        .with_camera_choices(&source.metadata)
+        .into_owned();
+    let base = prepare_base(engine, source, &resolved, profile)?;
+    encode(engine, source, &resolved, &base, profile)?.write(destination, profile)
+}
+
+/// A DNG's samples and appearance, ready to package into a file.
+pub(crate) struct Encoded {
+    packed: Vec<u8>,
+    size: [u32; 2],
+    prepared: appearance::Prepared,
+    presentation: appearance::ProfileData,
+    metadata: std::sync::Arc<crate::source::Metadata>,
+    settings: Settings,
+    scale: f32,
+}
+
+/// Fit the appearance and pack the samples of `base`, a DNG base rendered
+/// from `source` with `settings` by `engine`, which owns it.
+pub(crate) fn encode(
+    engine: &Engine,
+    source: &Source,
+    settings: &Settings,
+    base: &RenderedImage,
+    profile: &mut Profile,
+) -> Result<Encoded> {
+    let white_balance = crate::render::estimated_white_balance(engine, source, settings, profile)?;
+    let prepared = profile.measure("DNG presentation preparation", || {
+        crate::render::dng_appearance(&source.metadata, settings, white_balance)
+    })?;
+    let mut samples_profile = Profile::new(profile.mode);
+    let (packed, scale) = profile.measure("DNG samples", || {
+        engine.encode_dng_base(base, &prepared, &mut samples_profile)
+    })?;
+    profile.gpu.extend(samples_profile.gpu);
+    let presentation = profile.measure("DNG appearance composition", || prepared.finish(scale))?;
+    Ok(Encoded {
+        packed,
+        size: base.view().extent,
+        prepared,
+        presentation,
+        metadata: base.metadata.clone(),
+        settings: settings.clone(),
+        scale,
+    })
+}
+
+impl Encoded {
+    /// Writes a new file at `destination`. `export` stages it and publishes
+    /// only a complete file.
+    pub(crate) fn write(&self, destination: &std::path::Path, profile: &mut Profile) -> Result<()> {
         let mut file = crate::platform::files::create_new(destination)?;
         profile.measure("DNG uncompressed packaging", || {
             writer::write(
                 &mut file,
-                &packed,
-                size,
-                &prepared,
-                &presentation,
-                &source.metadata,
-                (settings, scale),
+                &self.packed,
+                self.size,
+                &self.prepared,
+                &self.presentation,
+                &self.metadata,
+                (&self.settings, self.scale),
             )
         })?;
-        phase = "finish-dng";
-        crate::platform::files::finish(file)?;
-        Ok(())
-    })();
-    result.map_err(|error| {
-        let context = crate::support::OperationContext {
-            component: Some("export".into()), phase: Some(phase.into()),
-            destination: Some(destination.to_string_lossy().into_owned()),
-            settings: Some(serde_json::json!({"requested":crate::support::settings_snapshot(settings),"export_recipe":crate::support::settings_snapshot(&settings.for_export()),
-                "camera":source.metadata.record.properties.get("CAMMODEL"),"extent":[source.metadata.width(),source.metadata.height()]})), ..Default::default()
-        };
-        crate::support::reported_error("dng.write", error, context)
-    })
+        Ok(crate::platform::files::finish(file)?)
+    }
 }
 
 #[cfg(test)]

@@ -52,10 +52,10 @@ Details are in the linked plans. Move each item here when its work starts.
 - [ ] **Split `Settings` into recipe and render parameters.** Item 4. Do this before the sidecar record is defined. Two things from the [Quick Look work](./archived/quick-look-previews.md) land here:
   - White balance and color mode become a typed choice, As Shot or a named preset, in the recipe. The render parameters hold the concrete name that render resolved, so the compiler guarantees recipes never see As Shot. In 0.9.2 the engine already owns As Shot's place in the option lists and its resolution, with an empty string as the stored form, so this changes the type, not who decides.
   - A user asked for a color mode of None that applies no camera color mode and no color DQ (2026-11-25). It is not a small change. A mode supplies a matrix, a contrast and the tone row, and an empty name already means the recorded mode, so None needs a reserved name in each family. Merrill and Classic have an unselected mode for technical and DNG output, whose tone row is the camera's first. Quattro has none and resolves modes through its own tables. Classic modes also choose the monochrome mixture. What None renders in each family is a photographic decision to agree first.
-  - Processing quality and working scale are render parameters. `for_export` (applied by the CLI, GUI export and `dng::write_source`) and Quick Look's Speed and preview scale stop editing a recipe copy.
+  - Processing quality and working scale are render parameters. `for_export` (applied by `export::Export::plan`) and Quick Look's Speed and preview scale stop editing a recipe copy.
   - With a camera part, [cross-scale reuse](./cross-scale-reuse.md) can compare it directly instead of rebuilding the camera stage to see whether it merges into the main graph.
 - [ ] **Test harness.** Item 5. Direct smoke targets move onto the scenario driver. Scenario waits name their condition.
-- [ ] **Scheduler.** [Render scheduler](./render-scheduler.md) step 9 leftovers, step 10 (export and CLI on the scheduler), step 11 and the GUI naming follow-up. Step 10 also gives the GUI and the command line one export path, planned and tracked in [one export path](./one-export-path.md).
+- [ ] **Scheduler.** [Render scheduler](./render-scheduler.md) step 9 leftovers, step 11 and the GUI naming follow-up. Step 10 landed with [one export path](./one-export-path.md) slice 4.
 
 ## Found later
 

@@ -4,6 +4,7 @@ use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::export;
 use foveonic::output::Format;
+use foveonic::platform::sync::mpsc::RecvTimeoutError;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
@@ -11,8 +12,9 @@ use foveonic::{
     disk_cache::Cache,
     importing::{self, ConflictPolicy, Disposition, History, Identity, Record},
     profile::Profile,
-    render::{Engine, NativePhoto, Settings},
+    render::Settings,
     source::Result,
+    source::Source,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -131,14 +133,12 @@ pub struct Worker {
     thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Worker {
-    /// An export leaves spare storage on the device the render thread
-    /// shares. `trim` asks that thread, which trims memory, to do so when an
-    /// export ends. Tests that run no render thread pass none.
+    /// Exports render on the render thread through `exports`, as Export
+    /// jobs beside the photo view's work.
     pub fn new(
-        engine: Engine,
+        exports: crate::rendering::worker::Exports,
         cache: Arc<Cache>,
         context: egui::Context,
-        trim: Option<crate::rendering::worker::TrimRequest>,
     ) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = Arc::new(Mutex::new(Progress::default()));
@@ -156,7 +156,6 @@ impl Worker {
         );
         let directory = Arc::new(Mutex::new(None));
         let checked_directory = directory.clone();
-        let mut engine = engine;
         let builder = foveonic::platform::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
@@ -271,10 +270,9 @@ impl Worker {
                     }
                 }
                 if let Some(batch) = batch {
-                    engine.set_noise_calibration(batch.calibration.clone());
                     let _demand = cache.priority().demand(Priority::Export);
                     cache.priority().run(Priority::Export, || {
-                        run_batch(&engine, batch, &status, &context, || {
+                        run_batch(&exports, batch, &status, &context, || {
                             let (stop, scan) = {
                                 let mut state = slot.0.lock().unwrap();
                                 (state.stop, state.scan.take())
@@ -294,11 +292,6 @@ impl Worker {
                             stop
                         })
                     });
-                    engine.clear_preparation();
-                    engine.set_noise_calibration(None);
-                    if let Some(trim) = &trim {
-                        trim.send();
-                    }
                     status.lock().unwrap().running = false;
                 }
                 context.request_repaint();
@@ -386,9 +379,8 @@ impl Drop for Worker {
         }
         self.lookups.0.lock().unwrap().stop = true;
         self.lookups.1.notify_one();
-        // The thread's engine can hold the last handles to shared pipelines,
-        // so it can drop GPU objects after `main` returns and the driver
-        // unloads. Wait for it; an export stops before its next photo.
+        // Wait for the thread, so no export answer arrives after the app
+        // has gone. A running export is cancelled.
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -622,7 +614,7 @@ fn apply_decisions(history: &mut History, destination: &std::path::Path, decisio
 }
 
 fn run_batch(
-    engine: &Engine,
+    exports: &crate::rendering::worker::Exports,
     batch: Batch,
     progress: &Mutex<Progress>,
     context: &egui::Context,
@@ -656,6 +648,11 @@ fn run_batch(
         };
         let mut reserved: importing::Reserved =
             batch.photos.iter().map(|photo| &photo.path).collect();
+        let renderer = Renderer {
+            exports,
+            calibration: batch.calibration.clone(),
+            stop: &stop,
+        };
         for photo in &batch.photos {
             let purpose = if history.is_some() {
                 "batch_import"
@@ -679,7 +676,7 @@ fn run_batch(
             }
             let result = if let Some(history) = &mut history {
                 import_photo(
-                    engine,
+                    &renderer,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -719,7 +716,7 @@ fn run_batch(
                 })
             } else {
                 export_photo(
-                    engine,
+                    &renderer,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -765,7 +762,7 @@ fn run_batch(
 }
 
 fn export_photo(
-    engine: &Engine,
+    renderer: &Renderer,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
@@ -787,7 +784,6 @@ fn export_photo(
         // compete with the requested output.
         let source = Arc::new(foveonic::source::Source::open(&photo.path)?);
         source_loaded(&photo.path, &source, None);
-        let mut session = NativePhoto::new(source);
         for &format in &output.formats {
             phase = "choose-output-path";
             let path =
@@ -795,8 +791,8 @@ fn export_photo(
             reserved.insert(&path);
             phase = "write-output";
             write_export(
-                engine,
-                &mut session,
+                renderer,
+                &source,
                 photo,
                 &export::Output {
                     path: path.clone(),
@@ -830,7 +826,7 @@ fn export_photo(
 // Import copies are unavailable in the browser build.
 #[allow(clippy::disallowed_methods)]
 fn import_photo(
-    engine: &Engine,
+    renderer: &Renderer,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
@@ -906,12 +902,11 @@ fn import_photo(
             phase = "open-imported-source";
             let source = Arc::new(foveonic::source::Source::open(&original)?);
             source_loaded(&photo.path, &source, Some(&original));
-            let mut session = NativePhoto::new(source);
             for (&format, path) in formats.iter().zip(rendered) {
                 phase = "write-output";
                 write_export(
-                    engine,
-                    &mut session,
+                    renderer,
+                    &source,
                     photo,
                     &export::Output {
                         path: path.clone(),
@@ -1029,23 +1024,65 @@ fn source_loaded(
     }
 }
 
+/// What a batch renders its exports with.
+struct Renderer<'a> {
+    exports: &'a crate::rendering::worker::Exports,
+    calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
+    /// Whether the batch is stopping, checked while a render waits.
+    stop: &'a dyn Fn() -> bool,
+}
+
+/// How often a waiting export checks whether the batch stopped.
+const STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Renderer<'_> {
+    /// Have the render thread render and encode `export`, cancelling it if
+    /// the batch stops.
+    fn render(
+        &self,
+        path: &std::path::Path,
+        source: &Arc<Source>,
+        export: &Arc<export::Export>,
+    ) -> Result<export::Encoded> {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answer = self.exports.render(
+            path,
+            source.clone(),
+            export.clone(),
+            self.calibration.clone(),
+            cancelled.clone(),
+        );
+        loop {
+            match answer.recv_timeout(STOP_CHECK) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) => {
+                    if !cancelled.load(Ordering::Relaxed) && (self.stop)() {
+                        cancelled.store(true, Ordering::Relaxed);
+                        self.exports.wake();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the render thread has stopped".into())
+                }
+            }
+        }
+    }
+}
+
 fn write_export(
-    engine: &Engine,
-    session: &mut NativePhoto,
+    renderer: &Renderer,
+    source: &Arc<Source>,
     photo: &Photo,
     output: &export::Output,
 ) -> Result<()> {
     let mut profile = Profile::new(crate::timing::mode());
     let started = crate::timing::enabled().then(Instant::now);
-    let result = export::write(
-        engine,
-        session,
-        &photo.settings,
-        &photo.path,
-        output,
-        &mut profile,
-        |_| {},
-    );
+    let result = export::Export::plan(&photo.settings, &source.metadata, &photo.path, output)
+        .map(Arc::new)
+        .and_then(|export| {
+            let encoded = renderer.render(&photo.path, source, &export);
+            export.publish(encoded, &mut profile)
+        });
     if let Some(started) = started {
         crate::timing::emit("export", || {
             serde_json::json!({

@@ -5,9 +5,9 @@ use foveonic::export;
 use foveonic::importing::ConflictPolicy;
 use foveonic::output::Format;
 use foveonic::profile::{self, Mode, Profile};
+use foveonic::render::Engine;
 #[cfg(test)]
 use foveonic::render::RepairThreshold;
-use foveonic::render::{Engine, NativePhoto};
 use foveonic::source::{Result, Source};
 use std::ffi::OsString;
 use std::io::Write;
@@ -167,7 +167,7 @@ fn parse_export_options(
 /// Open one original, start from its camera defaults plus the options, and
 /// write it through the app's export path.
 fn export_photo(
-    engine: &Engine,
+    exporter: &mut export::Exporter,
     input: &Path,
     control_args: &[OsString],
     (path, format): (&Path, Format),
@@ -196,24 +196,17 @@ fn export_photo(
         sections: Default::default(),
     };
     let mut profile = Profile::new(mode);
-    let before = engine.gpu_activity();
+    let before = exporter.engine().gpu_activity();
     let start = web_time::Instant::now();
-    export::write(
-        engine,
-        &mut NativePhoto::new(source),
-        &settings,
-        input,
-        &output,
-        &mut profile,
-        |_| {},
-    )?;
+    let plan = export::Export::plan(&settings, &source.metadata, input, &output)?;
+    exporter.write(plan, std::sync::Arc::new(source), &mut profile)?;
     if mode.enabled() {
         eprintln!(
             "{}",
             profile::report(
                 "export",
                 mode,
-                serde_json::json!({"source":input,"destination":output.path,"settings":settings,"completed_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":engine.gpu_activity().since(before)})
+                serde_json::json!({"source":input,"destination":output.path,"settings":settings,"completed_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":exporter.engine().gpu_activity().since(before)})
             )
         );
     }
@@ -296,9 +289,9 @@ fn run() -> Result<()> {
                 "command",
                 serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.encoding,"conflict":export_options.conflict}),
             );
-            let engine = session_engine(profiling)?;
+            let mut exporter = export::Exporter::new(session_engine(profiling)?);
             export_photo(
-                &engine,
+                &mut exporter,
                 Path::new(&path),
                 &control_args,
                 (&destination, format),
@@ -308,7 +301,7 @@ fn run() -> Result<()> {
             eprintln!(
                 "Saved {} using {}: {}",
                 format.label(),
-                engine.adapter_name(),
+                exporter.engine().adapter_name(),
                 destination.display()
             );
         }
@@ -325,7 +318,7 @@ fn run() -> Result<()> {
                 return Err("batch destination is not a directory".into());
             }
             let inputs = batch_inputs(&inputs)?;
-            let engine = session_engine(profiling)?;
+            let mut exporter = export::Exporter::new(session_engine(profiling)?);
             std::fs::create_dir_all(&destination)?;
             let mut reserved = foveonic::importing::Reserved::default();
             let mut failed = 0;
@@ -340,10 +333,10 @@ fn run() -> Result<()> {
                 )
                 .and_then(|output| {
                     reserved.insert(&output);
-                    // Each photo is dropped before the next opens, so memory
-                    // does not grow with the number of files.
+                    // Each photo leaves the working set when written, so
+                    // memory does not grow with the number of files.
                     export_photo(
-                        &engine,
+                        &mut exporter,
                         input,
                         &control_args,
                         (&output, format),

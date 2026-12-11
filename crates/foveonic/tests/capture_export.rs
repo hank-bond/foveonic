@@ -5,7 +5,7 @@ use foveonic::{
     output::{EncodingOptions, Format},
     profile::Profile,
     render::read_summary,
-    render::{Engine, NativePhoto, Settings},
+    render::{Engine, Settings},
     source::Source,
 };
 use serde_json::{json, Value};
@@ -105,26 +105,22 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
         .path()
         .join(format!("edited.{}", format.extension()));
     // Every format goes through the one export path the app and command line use.
-    foveonic::export::write(
-        &engine,
-        &mut NativePhoto::new(source),
-        &settings,
-        &local,
-        &foveonic::export::Output {
-            path: destination.clone(),
-            format,
-            encoding: EncodingOptions {
-                jxl_effort: 1,
-                ..Default::default()
-            },
-            tiff_color_space: None,
-            conflict: ConflictPolicy::Rename,
-            sections: Default::default(),
+    let output = foveonic::export::Output {
+        path: destination.clone(),
+        format,
+        encoding: EncodingOptions {
+            jxl_effort: 1,
+            ..Default::default()
         },
-        &mut Profile::default(),
-        |_| {},
-    )
-    .unwrap();
+        tiff_color_space: None,
+        conflict: ConflictPolicy::Rename,
+        sections: Default::default(),
+    };
+    let export =
+        foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
+    foveonic::export::Exporter::new(engine)
+        .write(export, std::sync::Arc::new(source), &mut Profile::default())
+        .unwrap();
     let size = OUTPUT_SIZE;
     let tags = inspect(&destination);
     for (key, expected) in expected.as_object().unwrap() {

@@ -5,8 +5,17 @@ use foveonic::priority::Priority;
 use std::time::Duration;
 use web_time::Instant;
 
+/// A renderer for copy-only imports, whose exports fail.
+fn copy_only(exports: &crate::rendering::worker::Exports) -> Renderer<'_> {
+    Renderer {
+        exports,
+        calibration: None,
+        stop: &|| false,
+    }
+}
+
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
 fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -25,8 +34,9 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         path: path.clone(),
         settings: settings.clone(),
     };
-    let engine = Engine::new().unwrap();
-    let before = serde_json::to_value(engine.gpu_activity()).unwrap();
+    // Copy-only imports never render: any export through this handle fails.
+    let exports = crate::rendering::worker::Exports::disconnected();
+    let renderer = copy_only(&exports);
     let mut output = Output {
         formats: vec![],
         tiff_color_space: None,
@@ -35,7 +45,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         conflict: ConflictPolicy::Overwrite,
     };
     let error = import_photo(
-        &engine,
+        &renderer,
         &photo,
         destination.path(),
         &output,
@@ -78,7 +88,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     photo.settings.exposure = 1.25;
     output.conflict = ConflictPolicy::Rename;
     let renamed = import_photo(
-        &engine,
+        &renderer,
         &photo,
         destination.path(),
         &output,
@@ -96,11 +106,6 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     assert_eq!(
         foveonic::sidecar::load(&original).unwrap().settings(),
         Some(settings)
-    );
-    assert_eq!(
-        serde_json::to_value(engine.gpu_activity()).unwrap(),
-        before,
-        "copy-only import must not render"
     );
     assert_eq!(
         fs::read(foveonic::sidecar::path(&path)).ok(),
@@ -278,14 +283,13 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let destination = directory.path().join("rendered");
     let copied = directory.path().join("copied");
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
-    let engine = Engine::new().unwrap();
-    let cache = Arc::new(Cache::new());
-    let worker = Worker::new(
-        engine.executor(foveonic::priority::Priority::Viewport),
-        cache.clone(),
+    let engine = foveonic::render::Engine::new().unwrap();
+    let render = crate::rendering::worker::Worker::new(
+        engine.executor(Priority::Viewport),
         egui::Context::default(),
-        None,
     );
+    let cache = render.cache.clone();
+    let worker = Worker::new(render.exports(), cache.clone(), egui::Context::default());
     let active = cache.priority().demand(Priority::Viewport);
     let mut requested = Settings::new("Sunlight", "Standard");
     requested.exposure = 0.35;
@@ -337,9 +341,8 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     requested.exposure = 1.35;
     // Complete actual foreground work while the submitted batch waits behind it.
     let source = Arc::new(foveonic::source::Source::open(&path).unwrap());
-    let session = NativePhoto::new(source);
     let baseline = engine
-        .render(session.source(), &output_settings, &mut Profile::default())
+        .render(&source, &output_settings, &mut Profile::default())
         .unwrap();
     for format in Format::ALL.into_iter().filter(|f| *f != Format::Dng) {
         engine
@@ -355,16 +358,20 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
             .unwrap();
     }
     drop(baseline);
-    foveonic::dng::write_source(
-        &engine,
-        session.source(),
-        &output_settings,
-        &directory.path().join("expected.dng"),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let dng = export::Output {
+        path: directory.path().join("expected.dng"),
+        format: Format::Dng,
+        encoding,
+        tiff_color_space: output_space,
+        conflict: ConflictPolicy::Rename,
+        sections: Default::default(),
+    };
+    let plan = export::Export::plan(&frozen, &source.metadata, &path, &dng).unwrap();
+    export::Exporter::new(engine.executor(Priority::Viewport))
+        .write(plan, source.clone(), &mut Profile::default())
+        .unwrap();
     let changed = engine
-        .render(session.source(), &requested, &mut Profile::default())
+        .render(&source, &requested, &mut Profile::default())
         .unwrap();
     engine
         .device()
@@ -373,7 +380,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     drop(changed);
     assert_eq!(worker.progress().completed, 0);
     assert!(worker.progress().running);
-    drop(session);
+    drop(source);
     drop(active);
     let deadline = Instant::now() + Duration::from_secs(90);
     while worker.progress().running {
@@ -407,9 +414,9 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     );
     assert_eq!(Identity::read(&original).unwrap(), identity);
     fs::create_dir(&copied).unwrap();
-    let before = engine.gpu_activity();
+    let exports = crate::rendering::worker::Exports::disconnected();
     let relative = import_photo(
-        &engine,
+        &copy_only(&exports),
         &Photo {
             rating: Default::default(),
             path: path.clone(),
@@ -429,11 +436,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     )
     .unwrap();
     assert_eq!(relative, PathBuf::from(path.file_name().unwrap()));
-    assert_eq!(
-        serde_json::to_value(engine.gpu_activity()).unwrap(),
-        serde_json::to_value(before).unwrap(),
-        "copy-only import must not render"
-    );
     // A history failure leaves complete files available and reports this photo for retry.
     let failed_original = copied.join(
         importing::available_name(
@@ -447,7 +449,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         .unwrap(),
     );
     let error = import_photo(
-        &engine,
+        &copy_only(&exports),
         &Photo {
             rating: Default::default(),
             path: path.clone(),
@@ -542,33 +544,28 @@ fn progress_summary_tracks_status_without_history() {
     );
 }
 
-/// The thread's engine can hold the last handles to shared pipelines.
-/// Released after `main` returns, they drop while the driver unloads.
+/// Dropping the worker waits for its thread, so nothing it holds outlives it.
 #[test]
-#[ignore = "requires a GPU"]
-fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
+fn dropping_the_worker_waits_for_its_thread_to_end() {
     let cache = Arc::new(Cache::new());
     let worker = Worker::new(
-        Engine::new().unwrap(),
+        crate::rendering::worker::Exports::disconnected(),
         cache.clone(),
         egui::Context::default(),
-        None,
     );
     drop(worker);
-    // The thread's engine and cache leave together when it ends.
     assert_eq!(Arc::strong_count(&cache), 1);
 }
 
-/// An export renders on its own thread and leaves spare storage on the
-/// device the render thread shares. When it ends it asks that thread, which
-/// is idle and owns trimming, to trim. A failure is a hang.
+/// An export renders on the render thread, which trims what it left when
+/// the job finishes. A failure is a hang.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
-fn a_finished_export_has_the_render_thread_trim_what_it_left() {
+fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
     let destination = tempfile::tempdir().unwrap();
-    let engine = Engine::new().unwrap();
+    let engine = foveonic::render::Engine::new().unwrap();
     let render = crate::rendering::worker::Worker::new(
         engine.executor(foveonic::priority::Priority::Viewport),
         egui::Context::default(),
@@ -576,10 +573,9 @@ fn a_finished_export_has_the_render_thread_trim_what_it_left() {
     // A target nothing fits, so every byte kept for reuse is over it.
     render.set_memory_preference(Some(1), Default::default());
     let worker = Worker::new(
-        engine.executor(foveonic::priority::Priority::Viewport),
-        Arc::new(Cache::new()),
+        render.exports(),
+        render.cache.clone(),
         egui::Context::default(),
-        Some(render.trim_request()),
     );
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([600, 400]);
