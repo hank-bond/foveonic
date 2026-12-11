@@ -184,22 +184,18 @@ fn export_photo(
     Ok(())
 }
 
-fn cli_operation(input: &Path, phase: &str) -> foveonic::support::OperationContext {
-    foveonic::support::OperationContext {
-        component: Some("CLI".into()),
-        source: Some(input.to_string_lossy().into_owned()),
-        phase: Some(phase.into()),
-        ..Default::default()
-    }
-}
-
 fn open_source(input: &Path) -> Result<Source> {
     let _context = tracing::info_span!("cli_source",source=%input.display()).entered();
     Source::open(input).map_err(|error| {
         foveonic::support::reported_error(
             "cli.source",
             error,
-            cli_operation(input, "open and decode"),
+            foveonic::support::OperationContext {
+                component: Some("CLI".into()),
+                source: Some(input.to_string_lossy().into_owned()),
+                phase: Some("open and decode".into()),
+                ..Default::default()
+            },
         )
     })
 }
