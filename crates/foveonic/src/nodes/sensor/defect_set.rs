@@ -84,7 +84,7 @@ impl DefectSet {
         if count == 0 {
             return Ok(map);
         }
-        let entries = gpu.upload("Defect set", &self.entries)?;
+        let entries = self.upload(gpu)?;
         let groups = count.div_ceil(64);
         let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         let uniform = gpu.uniform(&[self.extent[0], count, groups_x * 64, 0])?;
