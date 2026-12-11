@@ -307,7 +307,7 @@ impl RecipeExecution {
                 return Err(error);
             }
         };
-        let reservation = estimate(&prepared, &traversal, source.context());
+        let reservation = estimate(&engine.gpu, &prepared, &traversal, source.context());
         if let Some(reservation) = &reservation {
             traversal.log_estimate(|| {
                 super::allocation::GraphEstimate::new(
@@ -524,11 +524,12 @@ impl RecipeExecution {
 }
 
 fn estimate(
+    gpu: &crate::gpu::Gpu,
     prepared: &PreparedRecipe,
     traversal: &Traversal,
     context: Input<'_>,
 ) -> Option<Reservation> {
-    let costs = traversal.allocation_plan(&prepared.built.graph, context)?;
+    let costs = traversal.allocation_plan(gpu, &prepared.built.graph, context)?;
     // The caller creates one unresized view. Its texture and uniform are a
     // future charge, separate from the graph's retained photographic buffer.
     let extent = prepared.built.params.output[..2].try_into().ok()?;

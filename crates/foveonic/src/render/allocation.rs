@@ -1,4 +1,4 @@
-//! Estimates GPU allocations for resolved operations, audited where a contract exists and generic otherwise.
+//! Estimates GPU allocations for resolved operations from what each node kind took on this device, seeded before its first run by audited contracts and a generic factor.
 
 use crate::{
     graph::Operation,
@@ -32,13 +32,25 @@ impl GpuAllocation {
     }
 }
 
+/// Where a node's estimate came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Basis {
+    /// What the node's kind took at most on this device.
+    Learned,
+    /// The seed for a kind not yet run, from an audited contract.
+    Audited,
+    /// The seed for a kind not yet run without an audited contract.
+    #[default]
+    Generic,
+}
+
 /// One node's estimated allocations and the input bytes it releases after its last read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NodeCost {
     pub allocation: GpuAllocation,
     pub released_bytes: u64,
-    /// Whether an audited contract gave the allocation, not the generic factor.
-    pub audited: bool,
+    pub basis: Basis,
     /// The input extent the allocation was estimated from. `None` for a node
     /// that does not run.
     pub input_extent: Option<[u32; 2]>,
@@ -63,7 +75,7 @@ pub(crate) struct NodeEstimate {
     pub node: usize,
     /// The operation kind, which names the node's GPU memory owner.
     pub kind: &'static str,
-    pub audited: bool,
+    pub basis: Basis,
     pub output_bytes: u64,
     pub temporary_bytes: u64,
     pub released_bytes: u64,
@@ -88,7 +100,7 @@ impl GraphEstimate {
             .map(|(node, cost, input_extent)| NodeEstimate {
                 node,
                 kind: graph.nodes[node].operation.kind(),
-                audited: cost.audited,
+                basis: cost.basis,
                 output_bytes: cost.allocation.output_bytes,
                 temporary_bytes: cost.allocation.temporary_bytes,
                 released_bytes: cost.released_bytes,
@@ -153,6 +165,34 @@ pub(super) fn undescribed_bytes(extent: [u32; 2]) -> Option<u64> {
     u64::from(extent[0])
         .checked_mul(u64::from(extent[1]))?
         .checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)
+}
+
+/// A node's estimate. Once its kind has run on this device, it is the most
+/// that kind took, with no margin, since a node takes the same memory at the
+/// same size: its outputs per byte of the outputs the plan sizes, which here
+/// total `output_bytes`, and its scratch per pixel of its input. Before
+/// that the seed stands in: the audited contract where one exists and the
+/// generic factor otherwise. The learned figure replaces the seed whichever
+/// it was, so there is one rule.
+pub(super) fn node_allocation(
+    learned: Option<crate::gpu::NodeMemory>,
+    operation: &Operation,
+    required_outputs: &[bool],
+    input_extent: [u32; 2],
+    output_bytes: u64,
+) -> Option<(GpuAllocation, Basis)> {
+    if let Some(learned) = learned {
+        let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
+        let allocation = GpuAllocation::new(
+            learned.output.at(output_bytes)?,
+            learned.scratch.at(pixels)?,
+        )?;
+        return Some((allocation, Basis::Learned));
+    }
+    match estimate(operation, required_outputs, Some(input_extent)) {
+        Some(audited) => Some((audited, Basis::Audited)),
+        None => Some((generic(output_bytes)?, Basis::Generic)),
+    }
 }
 
 /// The fallback for operations without an audited contract.

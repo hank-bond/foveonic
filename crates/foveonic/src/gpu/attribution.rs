@@ -1,6 +1,8 @@
 //! Charges every GPU resource the engine creates to the owner that asked for
 //! it. Bytes an owner lets go stay counted to it until the GPU work that used
-//! them retires.
+//! them retires. Each node run is an owner of its own, so the books also keep
+//! the most each node kind took: outputs per declared byte, scratch per
+//! pixel of its input.
 
 use crate::platform::sync::{Mutex, MutexGuard};
 use std::collections::BTreeMap;
@@ -14,9 +16,10 @@ mod tests;
 /// Who holds a GPU resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {
-    /// What a node of this kind holds while it runs: its scratch, and its
-    /// outputs until it returns them.
-    Node(&'static str),
+    /// What one run of a node of this kind holds: its scratch, and its
+    /// outputs until it returns them. Each run is its own owner, so runs of
+    /// one kind in other jobs or on other threads do not mix their bytes.
+    Node { kind: &'static str, run: u64 },
     /// A node's declared output, by node kind and output name.
     Output {
         node: &'static str,
@@ -52,7 +55,7 @@ impl Owner {
     /// The owner's kind, without the node and output names.
     pub fn category(self) -> &'static str {
         match self {
-            Self::Node(_) => "node",
+            Self::Node { .. } => "node",
             Self::Output { .. } => "output",
             Self::Spare => "spare",
             Self::UploadCache => "upload-cache",
@@ -72,7 +75,7 @@ impl Owner {
 
     pub fn node(self) -> Option<&'static str> {
         match self {
-            Self::Node(node) | Self::Output { node, .. } => Some(node),
+            Self::Node { kind: node, .. } | Self::Output { node, .. } => Some(node),
             _ => None,
         }
     }
@@ -97,9 +100,11 @@ pub struct OwnerBytes {
     pub held_bytes: u64,
     /// Let go, but still in use by its unfinished GPU work.
     pub in_flight_bytes: u64,
-    /// The most this owner held and had in flight at once since the window opened.
+    /// The most this owner held and had in flight at once since the window
+    /// opened. For a node kind, the most one of its runs held.
     pub peak_bytes: u64,
     /// What it held and had in flight when all owners together had the most.
+    /// For a node kind, summed over its runs, so it can exceed `peak_bytes`.
     pub at_peak_bytes: u64,
 }
 
@@ -125,12 +130,132 @@ pub struct MemoryReport {
 }
 
 impl MemoryReport {
+    /// For a node run's owner this finds its kind's entry; prefer [`Self::node`].
     pub fn owner(&self, owner: Owner) -> Option<&OwnerBytes> {
         self.owners.iter().find(|entry| {
             entry.category == owner.category()
                 && entry.node == owner.node()
                 && entry.output == owner.output()
         })
+    }
+
+    /// Every run of node kind `kind` together.
+    pub fn node(&self, kind: &str) -> Option<&OwnerBytes> {
+        self.owners
+            .iter()
+            .find(|entry| entry.category == "node" && entry.node == Some(kind))
+    }
+}
+
+/// Bytes over a measure of size, such as input pixels, from the run that
+/// took the most for its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rate {
+    bytes: u64,
+    per: u64,
+}
+
+impl Rate {
+    /// A run that took `bytes` at size `per`. A size of zero counts as one.
+    fn new(bytes: u64, per: u64) -> Self {
+        Self {
+            bytes,
+            per: per.max(1),
+        }
+    }
+
+    /// Whether this takes more for its size than `other`.
+    fn exceeds(self, other: Self) -> bool {
+        u128::from(self.bytes) * u128::from(other.per)
+            > u128::from(other.bytes) * u128::from(self.per)
+    }
+
+    /// The bytes at size `per`, rounded up, so a run of the same size gets
+    /// exactly what it took.
+    pub(crate) fn at(self, per: u64) -> Option<u64> {
+        (u128::from(self.bytes) * u128::from(per))
+            .div_ceil(u128::from(self.per))
+            .try_into()
+            .ok()
+    }
+}
+
+/// The most GPU memory one run of a node kind took, each part the largest
+/// seen for its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NodeMemory {
+    /// The storage it returned as outputs, per byte of its declared
+    /// outputs. Above one when a reused spare buffer is larger than asked.
+    pub(crate) output: Rate,
+    /// What it held beyond its outputs at its peak, per pixel of its input.
+    pub(crate) scratch: Rate,
+}
+
+impl NodeMemory {
+    fn raise(&mut self, run: Self) {
+        for (learned, seen) in [
+            (&mut self.output, run.output),
+            (&mut self.scratch, run.scratch),
+        ] {
+            if seen.exceeds(*learned) {
+                *learned = seen;
+            }
+        }
+    }
+}
+
+/// What one node run took: the storage it returned as outputs, and what
+/// it held beyond them at its peak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct RunBytes {
+    pub(crate) output_bytes: u64,
+    pub(crate) scratch_bytes: u64,
+}
+
+/// One node run's owner. Its peak is kept while the handle lives.
+pub(crate) struct Run {
+    attribution: Arc<Attribution>,
+    owner: Owner,
+}
+
+impl Run {
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        let Owner::Node { kind, .. } = self.owner else {
+            unreachable!("a run's owner is a node")
+        };
+        kind
+    }
+
+    /// Learn from this run, which returned `output_bytes` of its own
+    /// storage as outputs declared at `declared_bytes` from an input of
+    /// `pixels`.
+    pub(crate) fn learn(&self, declared_bytes: u64, pixels: u64, output_bytes: u64) -> RunBytes {
+        let mut books = self.attribution.books();
+        let peak = books.runs.get(&self.owner).copied().unwrap_or(0);
+        let bytes = RunBytes {
+            output_bytes,
+            scratch_bytes: peak.saturating_sub(output_bytes),
+        };
+        let run = NodeMemory {
+            output: Rate::new(output_bytes, declared_bytes),
+            scratch: Rate::new(bytes.scratch_bytes, pixels),
+        };
+        books
+            .learned
+            .entry(self.kind())
+            .and_modify(|learned| learned.raise(run))
+            .or_insert(run);
+        bytes
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.attribution.books().runs.remove(&self.owner);
     }
 }
 
@@ -179,6 +304,10 @@ struct Books {
     staged_count: u64,
     /// Open windows by id.
     windows: Vec<(u64, Peaks)>,
+    /// The peak of each node run that has not ended.
+    runs: HashMap<Owner, u64>,
+    /// What each node kind took, from runs that returned their outputs.
+    learned: HashMap<&'static str, NodeMemory>,
     /// Bytes ever created and ever freed.
     #[cfg(test)]
     created: u64,
@@ -201,6 +330,9 @@ fn subtract(map: &mut HashMap<Owner, u64>, owner: Owner, bytes: u64) {
 impl Books {
     fn raised(&mut self, owner: Owner) {
         let counted = self.counted.get(&owner).copied().unwrap_or(0);
+        if let Some(peak) = self.runs.get_mut(&owner) {
+            *peak = (*peak).max(counted);
+        }
         for (_, peaks) in &mut self.windows {
             let peak = peaks.by_owner.entry(owner).or_default();
             *peak = (*peak).max(counted);
@@ -396,6 +528,26 @@ impl Attribution {
         }
     }
 
+    /// A new owner for one run of a node of `kind`.
+    pub(super) fn begin_run(self: &Arc<Self>, kind: &'static str) -> Run {
+        let mut books = self.books();
+        books.next_id += 1;
+        let owner = Owner::Node {
+            kind,
+            run: books.next_id,
+        };
+        books.runs.insert(owner, 0);
+        Run {
+            attribution: self.clone(),
+            owner,
+        }
+    }
+
+    /// What node kind `kind` took, once one of its runs has been learned.
+    pub(crate) fn learned(&self, kind: &str) -> Option<NodeMemory> {
+        self.books().learned.get(kind).copied()
+    }
+
     /// How many staged copies have been queued, for [`Self::carried`].
     pub(super) fn staged_count(&self) -> u64 {
         self.books().staged_count
@@ -556,23 +708,29 @@ impl MemoryWindow {
             .find(|(id, _)| *id == self.id)
             .expect("an open window")
             .1;
-        let mut owners: Vec<OwnerBytes> = peaks
-            .by_owner
-            .iter()
-            .map(|(&owner, &peak)| {
-                let counted = books.counted.get(&owner).copied().unwrap_or(0);
-                let in_flight = books.in_flight.get(&owner).copied().unwrap_or(0);
-                OwnerBytes {
+        // Runs of one node kind report together.
+        let mut merged = HashMap::new();
+        for (&owner, &peak) in &peaks.by_owner {
+            let counted = books.counted.get(&owner).copied().unwrap_or(0);
+            let in_flight = books.in_flight.get(&owner).copied().unwrap_or(0);
+            let at_peak = peaks.at_total.get(&owner).copied().unwrap_or(0);
+            let entry = merged
+                .entry((owner.category(), owner.node(), owner.output()))
+                .or_insert(OwnerBytes {
                     category: owner.category(),
                     node: owner.node(),
                     output: owner.output(),
-                    held_bytes: counted - in_flight,
-                    in_flight_bytes: in_flight,
-                    peak_bytes: peak,
-                    at_peak_bytes: peaks.at_total.get(&owner).copied().unwrap_or(0),
-                }
-            })
-            .collect();
+                    held_bytes: 0,
+                    in_flight_bytes: 0,
+                    peak_bytes: 0,
+                    at_peak_bytes: 0,
+                });
+            entry.held_bytes += counted - in_flight;
+            entry.in_flight_bytes += in_flight;
+            entry.peak_bytes = entry.peak_bytes.max(peak);
+            entry.at_peak_bytes += at_peak;
+        }
+        let mut owners: Vec<OwnerBytes> = merged.into_values().collect();
         owners.sort_by(|a, b| {
             b.peak_bytes
                 .cmp(&a.peak_bytes)
