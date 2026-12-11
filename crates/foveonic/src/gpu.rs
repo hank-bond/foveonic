@@ -494,11 +494,9 @@ impl std::fmt::Display for OutOfGpuMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mib = |bytes: u64| bytes.div_ceil(1 << 20);
         write!(f, "not enough GPU memory for {}", self.label)?;
-        match (self.owner.node(), self.owner.output()) {
-            (Some(node), Some(output)) => write!(f, " ({node} output {output})")?,
-            (Some(node), None) => write!(f, " ({node})")?,
-            _ => write!(f, " ({})", self.owner.category())?,
-        }
+        // Outputs are allocated under their node's run, and the label names the output.
+        let owner = self.owner.node().unwrap_or(self.owner.category());
+        write!(f, " ({owner})")?;
         write!(
             f,
             ": {} MiB requested with {} MiB in use",

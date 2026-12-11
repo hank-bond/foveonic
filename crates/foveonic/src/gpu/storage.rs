@@ -176,7 +176,8 @@ pub(crate) enum SpareRelease {
     Limit,
     /// Retained memory left it no room under the target.
     Target,
-    /// The same rule as `Target`, while cache was released to admit a job.
+    /// Released to admit a job: what did not fit the target beside released
+    /// cache, or every spare buffer before a lone job over the GPU limit.
     Admission,
     /// Everything releasable went after the GPU ran out of memory.
     OutOfMemory,
