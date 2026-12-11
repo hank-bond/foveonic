@@ -290,23 +290,15 @@ fn shadow_neutralization_follows_merrill_noise_scope() {
 /// leaves that choice As Shot, so the photo still renders.
 #[test]
 fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
-    let list = |names: [&str; 2]| {
-        crate::source::PropertyList::new(names.map(|name| (name.into(), name.into())).to_vec())
-            .unwrap()
-    };
     let metadata = Metadata::synthetic(
         ProcessingFamily::Merrill,
         [1, 1],
         [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
     )
-    .calibrated(crate::source::Calibration {
-        lists: [
-            ("WhiteBalanceGains".into(), list(["Sunlight", "Shade"])),
-            ("ColorModeCompensations".into(), list(["Standard", "Vivid"])),
-        ]
-        .into(),
-        ..Default::default()
-    });
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ));
     let mut recipe = Settings::new("AutoLSP", "Vivid");
     recipe.exposure = 0.5;
     let mut defaults = Defaults::default();

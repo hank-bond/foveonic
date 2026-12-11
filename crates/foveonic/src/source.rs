@@ -592,6 +592,29 @@ impl Metadata {
 }
 
 impl Calibration {
+    /// Made-up calibration of a camera offering these white balances and
+    /// color modes, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offering(white_balances: &[&str], color_modes: &[&str]) -> Self {
+        let list = |names: &[&str]| {
+            PropertyList::new(
+                names
+                    .iter()
+                    .map(|&name| (name.into(), name.into()))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        Self {
+            lists: [
+                ("WhiteBalanceGains".into(), list(white_balances)),
+                ("ColorModeCompensations".into(), list(color_modes)),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
     /// The camera's illuminants and modes, each in camera order. Classic
     /// monochrome is a separate rendering choice, and early Classic profiles
     /// have one fixed Standard mode.

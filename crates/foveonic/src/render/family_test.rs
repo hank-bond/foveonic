@@ -397,10 +397,6 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
 
 /// A camera with Sunlight and Shade, and Standard and Vivid.
 fn offering_camera(family: crate::source::ProcessingFamily, model: &str) -> Metadata {
-    use crate::source::PropertyList;
-    let list = |names: [&str; 2]| {
-        PropertyList::new(names.map(|name| (name.into(), name.into())).to_vec()).unwrap()
-    };
     Metadata::synthetic(
         family,
         [1, 1],
@@ -411,14 +407,10 @@ fn offering_camera(family: crate::source::ProcessingFamily, model: &str) -> Meta
         ]
         .into(),
     )
-    .calibrated(crate::source::Calibration {
-        lists: [
-            ("WhiteBalanceGains".into(), list(["Sunlight", "Shade"])),
-            ("ColorModeCompensations".into(), list(["Standard", "Vivid"])),
-        ]
-        .into(),
-        ..Default::default()
-    })
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ))
 }
 
 /// Settings from another photo keep each of the photo's own choices its

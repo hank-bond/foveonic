@@ -879,28 +879,15 @@ mod tests {
     /// The summary of a Merrill offering the white balances and the color
     /// mode the test photos use.
     fn merrill() -> MetadataSummary {
-        let list = |names: &[&str]| {
-            foveonic::source::PropertyList::new(
-                names
-                    .iter()
-                    .map(|&name| (name.into(), name.into()))
-                    .collect(),
-            )
-            .unwrap()
-        };
         Metadata::synthetic(
             ProcessingFamily::Merrill,
             [1, 1],
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         )
-        .calibrated(foveonic::source::Calibration {
-            lists: [
-                ("WhiteBalanceGains".into(), list(&["Sunlight", "Shade"])),
-                ("ColorModeCompensations".into(), list(&["Standard"])),
-            ]
-            .into(),
-            ..Default::default()
-        })
+        .calibrated(foveonic::source::Calibration::offering(
+            &["Sunlight", "Shade"],
+            &["Standard"],
+        ))
         .record
     }
     /// The photos the writer fitted a recipe for, once it has.
