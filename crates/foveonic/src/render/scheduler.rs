@@ -8,8 +8,12 @@ use super::{
     RenderExecution, RenderExecutionStart, RenderProgress, Settings, WorkingSet,
 };
 use crate::{
-    gpu::GpuMemoryNow, inspection::Artifact, interactive::Superseded, priority::Priority,
-    profile::Profile, source::Result,
+    gpu::{GpuMemoryNow, SpareRelease},
+    inspection::Artifact,
+    interactive::Superseded,
+    priority::Priority,
+    profile::Profile,
+    source::Result,
 };
 
 /// Work the scheduler orders. The host defines what a job means.
@@ -145,11 +149,11 @@ impl Bounds {
     }
 
     /// What must be released to meet the target and the GPU limit.
-    fn shortfall(self, needed: Needed) -> SideBytes {
-        let target = self.target.shortfall(&needed.at_peak());
+    fn to_release(self, needed: Needed) -> SideBytes {
+        let missing = self.missing(needed);
         SideBytes {
-            gpu_bytes: target.gpu_bytes.max(self.over_gpu_limit(needed)),
-            ..target
+            gpu_bytes: missing.target.gpu_bytes.max(missing.over_gpu_limit_bytes),
+            ..missing.target
         }
     }
 
@@ -167,6 +171,39 @@ impl Bounds {
             }
         };
         target_reached && self.over_gpu_limit(needed) <= releasable.gpu_bytes
+    }
+
+    /// What the target and the GPU limit lack with every job at its peak.
+    fn missing(self, needed: Needed) -> Shortfall {
+        Shortfall {
+            target: self.target.shortfall(&needed.at_peak()),
+            over_gpu_limit_bytes: self.over_gpu_limit(needed),
+            future_bytes: Some(needed.future_bytes),
+            gpu: self.gpu,
+        }
+    }
+}
+
+/// Why jobs do not fit together, which a job that waits for memory records.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shortfall {
+    /// What the target lacks on each side: with every job at its peak, or
+    /// for a first speculative job, beside its delivered result alone.
+    target: SideBytes,
+    /// How far the device would go past the GPU limit.
+    over_gpu_limit_bytes: u64,
+    /// The estimated remaining peaks of every job counted. `None` when one
+    /// of them has no estimate, which alone keeps it from fitting beside others.
+    future_bytes: Option<u64>,
+    /// The device's memory and the GPU limit, when admission read them.
+    gpu: Option<GpuMemoryNow>,
+}
+
+impl Shortfall {
+    /// Neither the target nor the GPU limit lacks anything. A job without
+    /// an estimate may still not fit beside others.
+    fn lacks_nothing(&self) -> bool {
+        self.target == SideBytes::default() && self.over_gpu_limit_bytes == 0
     }
 }
 
@@ -198,6 +235,18 @@ pub struct Scheduler<J: Job> {
     /// First jobs that ran over a limit because nothing could make room.
     #[cfg(test)]
     over_limit_alone: u64,
+    /// Jobs admitted after waiting for memory.
+    #[cfg(test)]
+    memory_waits: u64,
+    /// Bytes released from cache to admit jobs.
+    #[cfg(test)]
+    released_for_admission: u64,
+    /// Jobs retried after GPU memory ran out.
+    #[cfg(test)]
+    out_of_memory_retries: u64,
+    /// Why each job that waited for memory did not fit.
+    #[cfg(test)]
+    shortfalls: Vec<Shortfall>,
     /// Targets retried once after GPU memory ran out or their GPU work did
     /// not run. They run alone, and another such failure fails them. A
     /// target leaves when its job ends.
@@ -219,6 +268,14 @@ impl<J: Job> Scheduler<J> {
             abandoned: 0,
             #[cfg(test)]
             over_limit_alone: 0,
+            #[cfg(test)]
+            memory_waits: 0,
+            #[cfg(test)]
+            released_for_admission: 0,
+            #[cfg(test)]
+            out_of_memory_retries: 0,
+            #[cfg(test)]
+            shortfalls: Vec::new(),
             retried: Vec::new(),
         }
     }
@@ -242,7 +299,7 @@ impl<J: Job> Scheduler<J> {
     /// memory plus the cached images that remain, and the trim.
     pub fn trim(&mut self, retained: &MemoryReservation) -> (MemoryReservation, MemoryTrim) {
         let target = self.bounds(false).target;
-        self.release_down_to(retained, target, target)
+        self.release_down_to(retained, target, target, SpareRelease::Target)
     }
 
     /// The target and, when `admitting`, the GPU limit, from one reading.
@@ -267,8 +324,37 @@ impl<J: Job> Scheduler<J> {
         target: MemoryTarget,
         shortfall: SideBytes,
     ) {
-        let limit = target.lowered(&self.resources(retained), shortfall);
-        self.release_down_to(retained, limit, target);
+        let before = self.resources(retained);
+        let limit = target.lowered(&before, shortfall);
+        let (_, trim) = self.release_down_to(retained, limit, target, SpareRelease::Admission);
+        let released = SideBytes {
+            cpu_bytes: before.cpu_bytes.saturating_sub(trim.resources.cpu_bytes),
+            gpu_bytes: before.gpu_bytes.saturating_sub(trim.resources.gpu_bytes),
+        };
+        if released.bytes() == 0 {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.released_for_admission += released.bytes();
+        }
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.released_for_admission",
+            |fields| {
+                let evicted: Vec<String> = trim
+                    .evicted_photos
+                    .iter()
+                    .map(|key| format!("{}:{}", key.photo, key.resolution.name()))
+                    .collect();
+                fields
+                    .u64("shortfall_cpu_bytes", shortfall.cpu_bytes)
+                    .u64("shortfall_gpu_bytes", shortfall.gpu_bytes)
+                    .u64("released_cpu_bytes", released.cpu_bytes)
+                    .u64("released_gpu_bytes", released.gpu_bytes)
+                    .str("evicted_photos", &evicted.join(","));
+            },
+        );
     }
 
     /// Host memory, cached images and the working set.
@@ -300,7 +386,7 @@ impl<J: Job> Scheduler<J> {
             .bounds(false)
             .target
             .lowered(&self.resources(retained), shortfall);
-        self.release_down_to(retained, limit, limit);
+        self.release_down_to(retained, limit, limit, SpareRelease::OutOfMemory);
     }
 
     fn release_down_to(
@@ -308,6 +394,7 @@ impl<J: Job> Scheduler<J> {
         retained: &MemoryReservation,
         limit: MemoryTarget,
         target: MemoryTarget,
+        reason: SpareRelease,
     ) -> (MemoryReservation, MemoryTrim) {
         let walk = |scheduler: &Self| {
             let held = scheduler.with_cached_images(retained.clone());
@@ -328,7 +415,7 @@ impl<J: Job> Scheduler<J> {
         // Dropped image storage returns as spare, which the trim counts.
         let trim = self
             .engine
-            .release_memory(&mut self.working, limit, target, &held);
+            .release_memory(&mut self.working, limit, target, &held, reason);
         (held, trim)
     }
 
@@ -378,6 +465,21 @@ impl<J: Job> Scheduler<J> {
     #[cfg(test)]
     pub(crate) fn over_limit_alone(&self) -> u64 {
         self.over_limit_alone
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory_waits(&self) -> u64 {
+        self.memory_waits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn released_for_admission(&self) -> u64 {
+        self.released_for_admission
+    }
+
+    #[cfg(test)]
+    pub(crate) fn out_of_memory_retries(&self) -> u64 {
+        self.out_of_memory_retries
     }
 
     pub fn is_idle(&self) -> bool {
@@ -608,17 +710,43 @@ impl<J: Job> Scheduler<J> {
             // it, only against the GPU limit.
             let bounds = self.bounds(true);
             let held = self.with_cached_images(retained);
-            self.result_fits(&held, &execution, bounds.target)
-                && self
-                    .needed(&held, Some(&execution))
-                    .is_none_or(|needed| bounds.over_gpu_limit(needed) == 0)
+            let needed = self.needed(&held, Some(&execution));
+            let shortfall = Shortfall {
+                target: self.result_shortfall(&held, &execution, bounds.target),
+                over_gpu_limit_bytes: needed.map_or(0, |needed| bounds.over_gpu_limit(needed)),
+                future_bytes: needed.map(|needed| needed.future_bytes),
+                gpu: bounds.gpu,
+            };
+            // A job without an estimate runs alone.
+            if shortfall.lacks_nothing() {
+                Ok(())
+            } else {
+                Err(shortfall)
+            }
         } else {
             self.make_room_alone(&retained, &execution);
-            true
+            Ok(())
         };
-        if !fits {
-            self.abandon(execution, queued, render.profile);
+        if let Err(shortfall) = fits {
+            self.abandon(execution, queued, render.profile, shortfall);
             return false;
+        }
+        if let Some(since) = queued.short_of_memory_since {
+            #[cfg(test)]
+            {
+                self.memory_waits += 1;
+            }
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Memory,
+                "memory.admitted_after_wait",
+                |fields| {
+                    fields.f64("waited_ms", since.elapsed().as_secs_f64() * 1000.);
+                    // The graph's memory log line gives its estimate and what it then added.
+                    if let Some(graph) = execution.graph_id() {
+                        fields.u64("graph_id", graph);
+                    }
+                },
+            );
         }
         execution.edit_use = self.working.record_use(render.key, queued.job.purpose());
         self.admitted.push(Admitted {
@@ -642,22 +770,22 @@ impl<J: Job> Scheduler<J> {
         retained: &MemoryReservation,
         candidate: Option<&RenderExecution>,
         bounds: Bounds,
-    ) -> bool {
+    ) -> std::result::Result<(), Shortfall> {
         let held = self.with_cached_images(retained.clone());
         if priority != Priority::Viewport {
             return self.fits(&held, candidate, bounds);
         }
         let Some(needed) = self.needed(&held, candidate) else {
-            return false;
+            return Err(Shortfall::default());
         };
-        let shortfall = bounds.shortfall(needed);
+        let shortfall = bounds.to_release(needed);
         if shortfall == SideBytes::default() {
-            return true;
+            return Ok(());
         }
         // Cache that could not make the room stays: releasing it would cost
         // its next use and the group would take turns all the same.
         if !bounds.within_reach(needed, self.releasable_bytes()) {
-            return false;
+            return Err(bounds.missing(needed));
         }
         self.release_shortfall(retained, bounds.target, shortfall);
         // Released memory shows in the device's usage once it is freed.
@@ -670,15 +798,21 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Whether every admitted execution, and the candidate, fit `bounds`
-    /// alongside retained memory without evicting anything.
+    /// alongside retained memory without evicting anything, and if not, why.
     fn fits(
         &self,
         retained: &MemoryReservation,
         candidate: Option<&RenderExecution>,
         bounds: Bounds,
-    ) -> bool {
-        self.needed(retained, candidate)
-            .is_some_and(|needed| bounds.shortfall(needed) == SideBytes::default())
+    ) -> std::result::Result<(), Shortfall> {
+        let shortfall = self
+            .needed(retained, candidate)
+            .map_or_else(Shortfall::default, |needed| bounds.missing(needed));
+        if shortfall.future_bytes.is_some() && shortfall.lacks_nothing() {
+            Ok(())
+        } else {
+            Err(shortfall)
+        }
     }
 
     /// The first job runs whatever the target, which describes the steady
@@ -716,6 +850,10 @@ impl<J: Job> Scheduler<J> {
             if after.gpu.is_some_and(|gpu| gpu.in_flight_bytes > 0)
                 && over(self, after).is_some_and(|(_, over)| over > 0)
             {
+                let _wait = crate::diagnostics::scope(
+                    crate::diagnostics::Category::Memory,
+                    "memory.wait_for_released",
+                );
                 // A lost device fails the job's own work, so the error is its to report.
                 let _ = self.engine.wait_for_submitted_work();
             }
@@ -769,16 +907,16 @@ impl<J: Job> Scheduler<J> {
         })
     }
 
-    /// Whether retained memory plus the execution's delivered image fit the target.
-    /// A job without an estimate runs alone.
-    fn result_fits(
+    /// What the target lacks for retained memory plus the execution's
+    /// delivered image. A job without an estimate lacks nothing: it runs alone.
+    fn result_shortfall(
         &self,
         retained: &MemoryReservation,
         execution: &RenderExecution,
         target: MemoryTarget,
-    ) -> bool {
+    ) -> SideBytes {
         let Some(delivery) = execution.delivery_bytes() else {
-            return true;
+            return SideBytes::default();
         };
         let held = self
             .engine
@@ -787,7 +925,7 @@ impl<J: Job> Scheduler<J> {
             held,
             future_bytes: delivery,
         };
-        target.over(&delivered.at_peak(), Side::Any) == 0
+        target.shortfall(&delivered.at_peak())
     }
 
     /// Return the latest-submitted jobs to the queue while the admitted set no
@@ -805,9 +943,9 @@ impl<J: Job> Scheduler<J> {
                 .map(|admitted| admitted.job.purpose().priority())
                 .min()
                 .unwrap();
-            if self.group_fits(priority, &retained, None, bounds) {
+            let Err(shortfall) = self.group_fits(priority, &retained, None, bounds) else {
                 break;
-            }
+            };
             let newest = self
                 .admitted
                 .iter()
@@ -817,12 +955,13 @@ impl<J: Job> Scheduler<J> {
                 .unwrap();
             // It stays deferred so the same tick does not start it again.
             let admitted = self.admitted.remove(newest);
-            self.requeue(admitted, true);
+            self.requeue(admitted, Some(shortfall));
         }
     }
 
     fn step_all(&mut self, host: &mut impl Host<J>) {
         self.widest = self.widest.max(self.admitted.len());
+        self.count_admitted();
         let tick = self.engine.tick();
         for admitted in &mut self.admitted {
             let job = &admitted.job;
@@ -869,7 +1008,7 @@ impl<J: Job> Scheduler<J> {
             let outcome = admitted.outcome.take().unwrap();
             if outcome.is_err() && host.interruption(&admitted.job) == Interruption::Yield {
                 host.yielded(&admitted.job);
-                self.requeue(admitted, false);
+                self.requeue(admitted, None);
             } else if outcome
                 .as_ref()
                 .is_err_and(|error| self.retries_once(&**error, admitted.job.target()))
@@ -882,11 +1021,21 @@ impl<J: Job> Scheduler<J> {
                     // cache first keeps the photo the retry needs.
                     self.release_for_gpu_shortage(&host.retained());
                 }
-                self.requeue(admitted, false);
+                self.requeue(admitted, None);
             } else {
                 self.finish(admitted, outcome, host);
             }
         }
+        self.count_admitted();
+    }
+
+    /// How many jobs run together, traced when it is stepped and after.
+    fn count_admitted(&self) {
+        crate::diagnostics::counter(
+            crate::diagnostics::Category::Coordinator,
+            "render.admitted_jobs",
+            self.admitted.len() as f64,
+        );
     }
 
     fn finish(&mut self, admitted: Admitted<J>, outcome: Result<()>, host: &mut impl Host<J>) {
@@ -909,6 +1058,7 @@ impl<J: Job> Scheduler<J> {
                     waiting: false,
                     deferred: false,
                     short_of_room: false,
+                    short_of_memory_since: None,
                 });
                 return;
             }
@@ -936,11 +1086,18 @@ impl<J: Job> Scheduler<J> {
 
     /// Release a started execution that does not fit now. Nothing is committed,
     /// and the job retries after memory changes.
-    fn abandon(&mut self, execution: RenderExecution, mut queued: Queued<J>, mut profile: Profile) {
+    fn abandon(
+        &mut self,
+        execution: RenderExecution,
+        mut queued: Queued<J>,
+        mut profile: Profile,
+        shortfall: Shortfall,
+    ) {
         #[cfg(test)]
         {
             self.abandoned += 1;
         }
+        let estimated_bytes = execution.future_bytes();
         let _ = execution.finish(
             &self.engine,
             &mut self.working,
@@ -951,20 +1108,66 @@ impl<J: Job> Scheduler<J> {
         // A first job that missed free memory waits for room no admitted
         // job will free, so it holds nothing back.
         queued.short_of_room = !self.admitted.is_empty();
+        self.short_of_memory(&mut queued, false, shortfall, estimated_bytes);
         self.queue.put_back(queued);
     }
 
     fn retire(&mut self, index: usize) {
         let admitted = self.admitted.remove(index);
-        self.requeue(admitted, false);
+        self.requeue(admitted, None);
     }
 
-    /// Return a started job to the queue. Its released memory may let deferred jobs fit.
-    fn requeue(&mut self, admitted: Admitted<J>, short_of_room: bool) {
+    /// Return a started job to the queue, `short_of_room` when it no longer
+    /// fits for that reason. Its released memory may let deferred jobs fit.
+    fn requeue(&mut self, admitted: Admitted<J>, short_of_room: Option<Shortfall>) {
+        let estimated_bytes = admitted.execution.future_bytes();
         let mut queued = self.release(admitted);
-        queued.deferred = short_of_room;
-        queued.short_of_room = short_of_room;
+        queued.deferred = short_of_room.is_some();
+        queued.short_of_room = short_of_room.is_some();
+        if let Some(shortfall) = short_of_room {
+            self.short_of_memory(&mut queued, true, shortfall, estimated_bytes);
+        }
         self.queue.put_back(queued);
+    }
+
+    /// Record that a job waits for memory: it did not fit, or, `running`, it
+    /// no longer fit beside the jobs admitted with it, for `shortfall`. Its
+    /// remaining peak, with its delivered view, was estimated at `estimated_bytes`.
+    fn short_of_memory(
+        &mut self,
+        queued: &mut Queued<J>,
+        running: bool,
+        shortfall: Shortfall,
+        estimated_bytes: Option<u64>,
+    ) {
+        queued
+            .short_of_memory_since
+            .get_or_insert_with(web_time::Instant::now);
+        #[cfg(test)]
+        self.shortfalls.push(shortfall);
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Memory,
+            "memory.admission_deferred",
+            |fields| {
+                fields
+                    .bool("running", running)
+                    .u64("admitted", self.admitted.len() as u64)
+                    .u64("target_short_cpu_bytes", shortfall.target.cpu_bytes)
+                    .u64("target_short_gpu_bytes", shortfall.target.gpu_bytes)
+                    .u64("gpu_limit_over_bytes", shortfall.over_gpu_limit_bytes);
+                if let Some(bytes) = estimated_bytes {
+                    fields.u64("estimated_bytes", bytes);
+                }
+                if let Some(bytes) = shortfall.future_bytes {
+                    fields.u64("future_bytes", bytes);
+                }
+                if let Some(gpu) = shortfall.gpu {
+                    fields
+                        .u64("gpu_used_bytes", gpu.used_bytes)
+                        .u64("gpu_limit_bytes", gpu.limit_bytes);
+                }
+            },
+        );
     }
 
     /// End a started job's execution without committing it.
@@ -989,6 +1192,7 @@ impl<J: Job> Scheduler<J> {
             waiting: false,
             deferred: false,
             short_of_room: false,
+            short_of_memory_since: None,
         }
     }
 
@@ -1000,12 +1204,26 @@ impl<J: Job> Scheduler<J> {
         error: &(dyn std::error::Error + Send + Sync + 'static),
         target: &J::Target,
     ) -> bool {
-        let retryable = error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error);
-        if !retryable || self.retried.contains(target) {
-            return false;
+        let out_of_memory = error.is::<crate::gpu::OutOfGpuMemory>();
+        let retryable = out_of_memory || crate::gpu::work_failed(error);
+        let retried = retryable && !self.retried.contains(target);
+        if out_of_memory {
+            #[cfg(test)]
+            {
+                self.out_of_memory_retries += u64::from(retried);
+            }
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Memory,
+                "memory.out_of_gpu_memory",
+                |fields| {
+                    fields.bool("retried", retried);
+                },
+            );
         }
-        self.retried.push(target.clone());
-        true
+        if retried {
+            self.retried.push(target.clone());
+        }
+        retried
     }
 
     fn forget_retry(&mut self, target: &J::Target) {

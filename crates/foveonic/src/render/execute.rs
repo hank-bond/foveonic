@@ -349,6 +349,20 @@ pub(super) struct Traversal {
     /// GPU memory by owner while the graph runs, when a profile or the
     /// memory log asks for it.
     memory: Option<(crate::gpu_memory::MemoryWindow, Vec<&'static str>)>,
+    /// What only the memory log keeps, when it is on.
+    log: Option<MemoryLogEntry>,
+}
+
+/// When a graph run started and admission's estimate for it.
+struct MemoryLogEntry {
+    started_unix_ms: u128,
+    estimate: Option<super::allocation::GraphEstimate>,
+}
+
+fn unix_ms() -> u128 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
 }
 
 /// Appends one JSON line per graph with its GPU memory by owner.
@@ -365,18 +379,20 @@ fn gpu_memory_log() -> Option<&'static std::path::Path> {
 #[allow(clippy::disallowed_methods)]
 fn log_gpu_memory(
     path: &std::path::Path,
+    graph_id: Option<u64>,
     targets: &[&'static str],
     report: &crate::gpu_memory::MemoryReport,
+    entry: &MemoryLogEntry,
 ) -> Result<()> {
     use std::io::Write;
     static LOG: crate::platform::sync::Mutex<()> = crate::platform::sync::Mutex::new(());
-    let unix_ms = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
     let mut line = serde_json::to_vec(&serde_json::json!({
-        "unix_ms": unix_ms,
+        "started_unix_ms": entry.started_unix_ms,
+        "unix_ms": unix_ms(),
+        "graph_id": graph_id,
         "targets": targets,
         "report": report,
+        "estimate": entry.estimate,
     }))?;
     line.push(b'\n');
     let _log = LOG
@@ -518,6 +534,10 @@ impl Engine {
             pending_observation: None,
             shared_ranges,
             memory,
+            log: gpu_memory_log().map(|_| MemoryLogEntry {
+                started_unix_ms: unix_ms(),
+                estimate: None,
+            }),
         })
     }
 }
@@ -529,6 +549,16 @@ impl Traversal {
 
     pub(super) fn next_node(&self) -> usize {
         self.next_node
+    }
+
+    /// Keep admission's estimate to log beside what the run allocates.
+    pub(super) fn log_estimate(
+        &mut self,
+        estimate: impl FnOnce() -> Option<super::allocation::GraphEstimate>,
+    ) {
+        if let Some(log) = &mut self.log {
+            log.estimate = estimate();
+        }
     }
 
     /// Estimated GPU allocations for every remaining node, audited where a contract
@@ -578,11 +608,12 @@ impl Traversal {
                     output_bytes = output_bytes.checked_add(sizes[id])?;
                 }
             }
-            let allocation =
-                match super::allocation::estimate(&node.operation, &outputs, Some(input_extent)) {
-                    Some(audited) => audited,
-                    None => super::allocation::generic(output_bytes)?,
-                };
+            let audited =
+                super::allocation::estimate(&node.operation, &outputs, Some(input_extent));
+            let allocation = match audited {
+                Some(audited) => audited,
+                None => super::allocation::generic(output_bytes)?,
+            };
             let mut released_bytes = 0_u64;
             for &id in &self.reads[index] {
                 consumers[id] -= 1;
@@ -593,6 +624,8 @@ impl Traversal {
             costs[index] = super::allocation::NodeCost {
                 allocation,
                 released_bytes,
+                audited: audited.is_some(),
+                input_extent: Some(input_extent),
             };
         }
         Some(costs)
@@ -613,6 +646,11 @@ impl Traversal {
             .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
         if let Some(ranges) = &self.shared_ranges {
             retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
+        }
+        if let Some(estimate) = self.log.as_ref().and_then(|log| log.estimate.as_ref()) {
+            retained.add_bytes(
+                estimate.nodes.capacity() * size_of::<super::allocation::NodeEstimate>(),
+            );
         }
         self.trace.account(retained)
     }
@@ -650,6 +688,7 @@ impl Traversal {
             pending_observation,
             shared_ranges,
             memory: _,
+            log: _,
         } = self;
         let graph_id = *graph_id;
         while *next_node < graph.nodes.len() {
@@ -2683,6 +2722,7 @@ impl Traversal {
             shared_ranges,
             targets,
             memory,
+            log,
             ..
         } = self;
         let gpu = &engine.gpu;
@@ -2690,9 +2730,9 @@ impl Traversal {
         gpu.finish_trace(&trace, profile)?;
         if let Some((window, names)) = memory {
             let report = window.report();
-            if let Some(path) = gpu_memory_log() {
+            if let (Some(path), Some(entry)) = (gpu_memory_log(), &log) {
                 // The log is measurement only, so a failed write must not fail the render.
-                if let Err(error) = log_gpu_memory(path, &names, &report) {
+                if let Err(error) = log_gpu_memory(path, graph_id, &names, &report, entry) {
                     eprintln!("Could not append to {GPU_MEMORY_LOG}: {error}");
                 }
             }

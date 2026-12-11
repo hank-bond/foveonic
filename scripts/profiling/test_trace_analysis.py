@@ -1,7 +1,7 @@
 """Check real-trace query decoding and scheduling-independent scenario assertions without GPU work."""
 
 import unittest
-from trace_analysis import expected_work, analyze_tables, csv_tables, decode_transport, loss_status, typed_arg, memory_snapshots
+from trace_analysis import expected_work, analyze_tables, csv_tables, decode_transport, loss_status, typed_arg, memory_snapshots, time_weighted
 
 
 
@@ -81,6 +81,32 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertEqual(step['group_settled_ms'],6.)
         self.assertEqual(step['first_receipt_ms'],2.)
         self.assertEqual([row['task'] for row in step['current']],[22,11])
+
+    def test_steps_keep_their_clock_completed_graphs_settled_counters_and_memory_decisions(self):
+        rows=scenario()+[(1,'graph.complete',{'graph_id':4}),(9,'graph.complete',{'graph_id':5}),
+                         (2,'memory.admission_deferred',{'running':False}),(3,'memory.trim',{})]
+        data=tables(rows)
+        data['counters']=[{'ts':str(10_000_000_000+time*1_000_000),'value':str(value),'track_id':'2','name':'memory.retained_bytes'}
+                          for time,value in ((1,5.),(3,9.),(5,7.),(8,12.))]
+        result=analyze_tables(data,{'complete':True})
+        step=result['steps'][0]
+        self.assertEqual((step['begin_ns'],step['settled_ns']),(10_000_000_000,10_006_000_000))
+        self.assertEqual(step['completed_graph_ids'],[4])
+        self.assertEqual((step['counter_peaks']['memory.retained_bytes'],step['counter_last']['memory.retained_bytes']),(9.,7.))
+        self.assertEqual(result['counter_peaks'],{'memory.retained_bytes':12.})
+        names=[row['name'] for row in result['resource_events']]
+        self.assertIn('memory.admission_deferred',names);self.assertNotIn('memory.trim',names)
+
+    def test_jobs_running_together_are_weighted_by_how_long_each_count_held(self):
+        rows=[{'ts':str(ts),'value':str(value)} for ts,value in ((0,2.),(10,1.),(20,0.),(30,3.))]
+        # Two jobs from before the window until 10, one until 20, none until 30, then three.
+        self.assertEqual(time_weighted(rows,5,35),{'maximum':3.,'mean':(2*5+1*10+0*10+3*5)/30,
+                                                   'busy_mean':(2*5+1*10+3*5)/20,'busy_ms':20/1e6})
+        # With no earlier sample the window starts at the first.
+        self.assertEqual(time_weighted(rows[2:],15,40)['mean'],(0*10+3*10)/20)
+        self.assertEqual(time_weighted([],0,10),{'maximum':None,'mean':None,'busy_mean':None,'busy_ms':0.})
+        # Of two samples at one time, the one emitted last holds.
+        self.assertEqual(time_weighted([{'ts':'0','value':'2'},{'ts':'0','value':'1'}],0,10)['mean'],1.)
 
     def test_incomplete_group_stale_scale_and_pending_progress_fail_behavior(self):
         for mutate in [lambda rows:rows.pop(4),lambda rows:rows[4][2].update(scale_divisor=4),lambda rows:rows[5][2].update(progress_running=True),lambda rows:rows.pop()]:

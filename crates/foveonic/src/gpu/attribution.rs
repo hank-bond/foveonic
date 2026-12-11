@@ -114,6 +114,9 @@ pub struct MemoryReport {
     pub in_flight_bytes: u64,
     /// The most held and in flight at once since the window opened.
     pub peak_bytes: u64,
+    /// Held and in flight when the window opened. The peak less this is
+    /// what the window's work added, with any other work running beside it.
+    pub opened_bytes: u64,
     pub device: super::DeviceMemory,
     /// The device's usage less the engine's held and in-flight bytes: what
     /// the engine cannot see, such as the GUI's textures, wgpu's own
@@ -136,6 +139,7 @@ struct Peaks {
     by_owner: HashMap<Owner, u64>,
     total: u64,
     at_total: HashMap<Owner, u64>,
+    opened: u64,
 }
 
 /// A live charge.
@@ -421,6 +425,7 @@ impl Attribution {
             by_owner: books.counted.clone(),
             total: books.counted_total,
             at_total: books.counted.clone(),
+            opened: books.counted_total,
         };
         books.windows.push((id, peaks));
         MemoryWindow {
@@ -579,6 +584,7 @@ impl MemoryWindow {
             held_bytes: counted - books.in_flight_total,
             in_flight_bytes: books.in_flight_total,
             peak_bytes: peaks.total,
+            opened_bytes: peaks.opened,
             device,
             untracked_bytes: device.untracked(counted),
         }

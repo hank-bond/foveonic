@@ -2,7 +2,7 @@
 //! work that used it retires, and that the device reports its memory.
 
 use super::*;
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, SpareRelease};
 
 const MIB: u64 = 1 << 20;
 /// Long enough that the copy is still running when its buffers are dropped.
@@ -45,7 +45,7 @@ fn released_bytes_stay_in_flight_until_their_work_retires() {
         (0, 2 * MIB)
     );
     assert_eq!(during.owner(Owner::Spare), None);
-    gpu.trim_kept_for_reuse(0);
+    gpu.trim_kept_for_reuse(0, SpareRelease::Target);
     let trimmed = consistent(&gpu);
     assert_eq!(trimmed.held, 0);
     assert!(trimmed.in_flight >= 2 * MIB, "{trimmed:?}");
@@ -77,6 +77,7 @@ fn scratch_a_node_let_go_counts_to_it_at_a_later_peak_until_its_work_retires() {
     assert_eq!(first_bytes.in_flight_bytes, 3 * MIB);
     assert_eq!(first_bytes.at_peak_bytes, 3 * MIB);
     assert_eq!(report.peak_bytes, 7 * MIB);
+    assert_eq!(report.opened_bytes, 3 * MIB);
     assert_eq!(report.in_flight_bytes, 3 * MIB);
     gpu.wait_for_submitted_work().unwrap();
     let retired = window.report();
@@ -145,7 +146,7 @@ fn a_window_reports_each_owners_peak_and_what_it_held_at_the_overall_peak() {
     let scratch = node.storage("scratch", 2 * MIB).unwrap();
     let kept = gpu.test_context().storage("kept", MIB).unwrap();
     drop(scratch);
-    gpu.trim_kept_for_reuse(0);
+    gpu.trim_kept_for_reuse(0, SpareRelease::Target);
     let report = window.report();
     let probe = report.owner(Owner::Node("probe")).unwrap();
     assert_eq!((probe.held_bytes, probe.peak_bytes), (0, 2 * MIB));

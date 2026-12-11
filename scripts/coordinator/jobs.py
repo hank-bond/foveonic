@@ -226,18 +226,16 @@ def gui_environment(host):
     return {**startup_environment(host), **({'FOVEONIC_DISPLAY': host.display} if host.display else {})}
 
 
-def compare_job(base, options, memory=False):
+def compare_job(base, options):
     """The comparison of the tested revision's app with the base commit's on one host: build the base
     unless the host has it, then run perf_compare.py with `options`, its workflow and trial selection.
-    It runs where the scenario driver does, and with `memory` only on macOS, the one platform whose
-    peak memory the driver samples.
+    It runs where the scenario driver does.
     """
     def steps(host):
         return [Step('base-build', host_tool(host, 'base-build', base, *APP_BUILD)),
                 Step(COMPARE, (*host.gui_prefix, *host_tool(host, COMPARE, base, *options)),
                      startup_environment(host))]
-    platforms = frozenset({'macos'}) if memory else DRIVER_PLATFORMS['scenario']
-    return Job(COMPARE, platforms, COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
+    return Job(COMPARE, DRIVER_PLATFORMS['scenario'], COMPARE_NEEDS, steps, stages=('app-build', 'inputs'),
                evidence=(f'{COMPARISON}/comparison.json', f'{COMPARISON}/summary.txt'))
 
 

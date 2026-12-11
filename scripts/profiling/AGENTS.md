@@ -34,13 +34,14 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[perf_compare.py](./perf_compare.py)** Compare two app builds on the same latency workflows in alternating trials, and judge each change against their spread.
 - **[pipeline_benchmark.py](./pipeline_benchmark.py)** Record a render run from any revision and compare two runs by case for timing and pixel changes.
 - **[prepare_inputs.py](./prepare_inputs.py)** Resolve tracked test recipes and explicit photo aliases into portable runner inputs.
-- **[process_memory.py](./process_memory.py)** Identify owned macOS processes and guard their OS-accounted physical footprint.
+- **[process_memory.py](./process_memory.py)** Identify owned macOS processes, guard their OS-accounted physical footprint, and read each owned child's exact whole-process peak memory from the kernel when it exits.
 - **[render_fingerprints.py](./render_fingerprints.py)** Render the same cases with two revisions and compare their floating samples and exported TIFFs.
 - **[render_matrix.py](./render_matrix.py)** Record exact rendered samples across an explicit camera and preview matrix.
 - **[resources.py](./resources.py)** Sample settled macOS memory at explicit boundaries in an owned headless render run.
 - **[results.py](./results.py)** Report shared preview-scale assertions and exact image comparisons across test drivers.
 - **[rust_test_inventory.py](./rust_test_inventory.py)** Reconcile ignored Rust test capabilities and print pinned, serial libtest commands without running tests.
 - **[scenario_checks.py](./scenario_checks.py)** Check declared scenario actions and intended edits independently of image replay.
+- **[scenario_memory.py](./scenario_memory.py)** Join a scenario's GPU memory log with its trace: per step and per node what admission estimated and what graphs allocated, held memory, device usage, and what admission's memory decisions cost.
 - **[scenarios.py](./scenarios.py)** Run declared real-app diagnostic scenarios with isolated inputs and shared Perfetto artifacts.
 - **[slider_sessions.py](./slider_sessions.py)** Run finite slider correctness groups in one owned app, then check each case after exit.
 - **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation.

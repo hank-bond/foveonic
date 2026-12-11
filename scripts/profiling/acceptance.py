@@ -14,7 +14,7 @@ from native import recording_environment, remove_diagnostic_cache
 from file_hash import digest
 from inputs import stage_inputs
 from watch_workloads import require_quiet
-from process_memory import wait_guarded
+from process_memory import wait_measured
 
 HERE = Path(__file__).resolve().parent
 CATALOG = HERE / 'acceptance_cases.json'
@@ -307,8 +307,8 @@ def execute(job, args, root):
             process = subprocess.Popen(cmd, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                        start_new_session=job['driver'] == 'smoke')
             try:
-                code = (wait_guarded(process, args.timeout, limit_mb * 1024 * 1024,
-                                     out/'physical-memory.jsonl')
+                code = (wait_measured(process, args.timeout, limit_bytes=limit_mb * 1024 * 1024,
+                                      samples=out/'physical-memory.jsonl')[0]
                         if job['driver'] == 'smoke' and limit_mb is not None else
                         process.wait(timeout=args.timeout if job['driver'] == 'smoke' else None))
             except BaseException:

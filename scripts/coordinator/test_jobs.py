@@ -160,7 +160,6 @@ class CatalogJobTests(unittest.TestCase):
         self.assertEqual(compare.argv, ('caffeinate', '-u', '.local/test-python/bin/python', TOOL, 'compare', 'b' * 40,
                                         '--workflow', 'latency-initial-1'))
         self.assertEqual(stage_order([job]), ['app-build', 'inputs'])
-        self.assertEqual(compare_job('b' * 40, ['--memory'], memory=True).platforms, frozenset({'macos'}))
 
     def test_acceptance_steps_carry_the_gate_selection_and_the_host_settings(self):
         mac = registry({**host('mac', 'macos', **DESKTOP), 'trace_processor': 'tools/tp',

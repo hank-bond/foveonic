@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from process_memory import Completed
 from pipeline_benchmark import build, compare_reports, parse_run, portable_report, record, summary
 
 
@@ -52,7 +53,7 @@ class PipelineBenchmarkTests(unittest.TestCase):
         self.times = [1000, 500, 10, 30, 20]
         self.pixel_data = bytes(range(24))
         self.mutations = lambda rows: rows
-        self.memory = []
+        self.memory, self.metric = 2**30, 'host peak'
         self.addCleanup(patch.stopall)
         patch('pipeline_benchmark.require_quiet').start()
         patch('pipeline_benchmark.workload_monitor', fake_monitor).start()
@@ -64,13 +65,12 @@ class PipelineBenchmarkTests(unittest.TestCase):
         self.assertIn('--render-only', command)
         self.assertEqual(command[command.index('--warm') + 1], str(len(self.times) - 1))
         on_started(123)
-        if self.memory:
-            Path(samples).write_text(''.join(json.dumps({'physical_footprint_bytes': value}) + '\n' for value in self.memory))
         destination = Path(command[command.index('--goldens') + 1])
         destination.mkdir(parents=True)
         (destination / 'sample.f32').write_bytes(self.pixel_data)
         rows = self.mutations(renderer_records(str(self.source), self.times))
-        return subprocess.CompletedProcess(command, 0, '\n'.join(json.dumps(row) for row in rows), '')
+        return Completed(command, 0, '\n'.join(json.dumps(row) for row in rows), '',
+                         {'metric': self.metric, 'bytes': self.memory})
 
     def capture(self, name='run', **options):
         return record(self.binary, self.cases, self.root / name, warmups=2, samples=3, **options)
@@ -228,19 +228,22 @@ class PipelineBenchmarkTests(unittest.TestCase):
         self.assertEqual(changed['cases'][0]['numerical']['difference'], difference)
         self.assertIn('sample-thumb-quality: 50.0% of samples, max 0.5, mean 0.125', summary(changed))
 
-    def test_peak_memory_is_recorded_and_large_changes_are_reported(self):
-        self.memory = [2**30, 3 * 2**30, 2 * 2**30]
+    def test_exact_peak_memory_is_recorded_and_large_changes_are_reported(self):
+        self.memory = 3 * 2**30
         before = self.capture()
-        self.assertEqual(before['cases'][0]['peak_memory_bytes'], 3 * 2**30)
-        self.memory = [3 * 2**30 + 2**28]
+        self.assertEqual((before['cases'][0]['peak_memory_bytes'], before['cases'][0]['peak_memory_metric']),
+                         (3 * 2**30, 'host peak'))
+        self.memory = 3 * 2**30 + 2**28
         steady = compare_reports(before, self.capture('steady'))
         self.assertIn('Peak memory: 0 of 1 cases changed', summary(steady))
-        self.memory = [6 * 2**30]
+        self.memory = 6 * 2**30
         grown = compare_reports(before, self.capture('grown'))
         self.assertIn('sample-thumb-quality: 3.00 -> 6.00 GiB (+100%)', summary(grown))
-        self.memory = []
-        unsampled = compare_reports(before, self.capture('unsampled'))
-        self.assertIsNone(unsampled['cases'][0]['peak_memory']['delta_percent'])
+        self.assertEqual(grown['cases'][0]['peak_memory']['measures'], 'host peak')
+        # A peak another way, such as an earlier run's sampled footprint, does not compare.
+        self.metric = 'another host peak'
+        other = compare_reports(before, self.capture('other'))
+        self.assertIsNone(other['cases'][0]['peak_memory']['delta_percent'])
 
     def test_a_revision_is_exported_and_built_once_and_the_worktree_is_named_dirty(self):
         repository = self.root / 'repository'

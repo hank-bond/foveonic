@@ -111,7 +111,7 @@ pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::DeviceMemory;
 
 pub use kernels::Kernel;
-pub(crate) use storage::{Binding, ReadGuard, ReuseScope, WriteGuard};
+pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
 
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
@@ -672,14 +672,14 @@ impl Gpu {
     /// Free spare and cached uploads, oldest first, until at most `keep`
     /// bytes of them remain. Spare goes before uploads, which are small and
     /// cost a rebuild to replace.
-    pub(crate) fn trim_kept_for_reuse(&self, keep: u64) {
+    pub(crate) fn trim_kept_for_reuse(&self, keep: u64, reason: SpareRelease) {
         self.recycler
-            .trim_to(keep.saturating_sub(self.uploads.bytes()));
+            .trim_to(keep.saturating_sub(self.uploads.bytes()), reason);
         if self.kept_for_reuse_bytes() > keep {
             self.uploads.trim_to(keep);
             // A dropped upload's storage can return as spare.
             self.recycler
-                .trim_to(keep.saturating_sub(self.uploads.bytes()));
+                .trim_to(keep.saturating_sub(self.uploads.bytes()), reason);
         }
     }
 

@@ -771,6 +771,7 @@ fn cost(output_bytes: u64, temporary_bytes: u64, released_bytes: u64) -> NodeCos
         allocation: crate::render::allocation::GpuAllocation::new(output_bytes, temporary_bytes)
             .unwrap(),
         released_bytes,
+        ..NodeCost::default()
     }
 }
 

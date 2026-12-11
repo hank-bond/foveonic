@@ -14,8 +14,16 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from process_memory import (ProcessIdentity, ProcessStartTime, birth_reader,
-                            footprint_reader, run_captured, wait_guarded)
+from process_memory import (LINUX_PEAK, MACOS_PEAK, MemoryCounters, ProcessIdentity, ProcessStartTime,
+                            RusageInfo, birth_reader, footprint_reader, reap_with_peak, run_captured,
+                            wait_measured)
+
+PEAK = {'metric': 'test peak', 'bytes': 4096}
+
+
+def reaped(process):
+    """The test double's exit, as reap_with_peak reports it."""
+    return None if process.returncode is None else PEAK
 
 
 class Child:
@@ -124,10 +132,10 @@ class ProcessMemoryTests(unittest.TestCase):
 
     def test_exceeded_limit_kills_owned_child_and_records_evidence(self):
         child = Child()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch('process_memory.reap_with_peak', reaped):
             samples = Path(directory)/'memory.jsonl'
             with self.assertRaisesRegex(RuntimeError, 'exceeded physical-footprint limit'):
-                wait_guarded(child, 10, 1024, samples, reader=lambda _: 2048)
+                wait_measured(child, 10, limit_bytes=1024, samples=samples, reader=lambda _: 2048)
             self.assertTrue(child.killed)
             self.assertEqual(json.loads(samples.read_text())['physical_footprint_bytes'], 2048)
             self.assertTrue(json.loads(samples.read_text())['limit_exceeded'])
@@ -140,9 +148,10 @@ class ProcessMemoryTests(unittest.TestCase):
             child.returncode = 0
             return 512
 
-        with tempfile.TemporaryDirectory() as directory, patch('process_memory.time.sleep'):
+        with tempfile.TemporaryDirectory() as directory, patch('process_memory.time.sleep'), \
+                patch('process_memory.reap_with_peak', reaped):
             samples = Path(directory)/'memory.jsonl'
-            self.assertEqual(wait_guarded(child, 10, 1024, samples, reader=completed), 0)
+            self.assertEqual(wait_measured(child, 10, limit_bytes=1024, samples=samples, reader=completed), (0, PEAK))
             self.assertFalse(child.killed)
             self.assertFalse(json.loads(samples.read_text())['limit_exceeded'])
 
@@ -187,12 +196,63 @@ class ProcessMemoryTests(unittest.TestCase):
         child = Child()
         with tempfile.TemporaryDirectory() as directory, \
                 patch('process_memory.subprocess.Popen', return_value=child), \
+                patch('process_memory.reap_with_peak', reaped), \
                 patch('process_memory.footprint_reader', return_value=lambda _:512):
             with self.assertRaisesRegex(RuntimeError, 'controller gone'):
                 run_captured(['owned-test'], limit_bytes=1024, samples=Path(directory)/'memory.jsonl',
                              on_poll=lambda: (_ for _ in ()).throw(RuntimeError('controller gone')))
             self.assertTrue(child.killed)
             self.assertIsNotNone(child.returncode)
+
+    def test_unguarded_wait_samples_nothing_and_returns_the_peak(self):
+        child = Child()
+
+        def exits(process):
+            process.returncode = 0
+            return PEAK
+
+        with patch('process_memory.reap_with_peak', exits), patch('process_memory.footprint_reader') as sampler:
+            self.assertEqual(wait_measured(child, 10), (0, PEAK))
+        sampler.assert_not_called()
+
+    def test_public_sdk_layouts(self):
+        # sys/resource.h rusage_info_v4 and, on 64-bit Windows, psapi.h PROCESS_MEMORY_COUNTERS.
+        self.assertEqual((RusageInfo.phys_footprint.offset, RusageInfo.lifetime_max_phys_footprint.offset,
+                          ctypes.sizeof(RusageInfo)), (72, 240, 296))
+        if ctypes.sizeof(ctypes.c_size_t) == 8:
+            self.assertEqual((MemoryCounters.peak_working_set_size.offset,
+                              MemoryCounters.peak_pagefile_usage.offset, ctypes.sizeof(MemoryCounters)),
+                             (8, 64, 72))
+
+    def test_linux_peak_is_the_reaped_childs_high_water_resident_set(self):
+        child = Child()
+        with patch('process_memory.sys.platform', 'linux'), \
+                patch('process_memory.os.wait4', return_value=(0, 0, None)):
+            self.assertIsNone(reap_with_peak(child))
+        with patch('process_memory.sys.platform', 'linux'), \
+                patch('process_memory.os.wait4', return_value=(123, 3 << 8, SimpleNamespace(ru_maxrss=2048))):
+            self.assertEqual(reap_with_peak(child), {'metric': LINUX_PEAK, 'bytes': 2 << 20})
+        self.assertEqual(child.returncode, 3)
+
+    def test_windows_peak_is_read_after_exit(self):
+        child = Child()
+        with patch('process_memory.sys.platform', 'win32'), \
+                patch('process_memory.windows_peak', return_value=PEAK) as read:
+            self.assertIsNone(reap_with_peak(child))
+            child.returncode = 0
+            self.assertEqual(reap_with_peak(child), PEAK)
+        read.assert_called_once_with(123)
+
+    @unittest.skipIf(sys.platform == 'win32', 'the Windows reader needs an interactive Windows host')
+    def test_native_peak_covers_a_brief_allocation_before_exit(self):
+        # Touch every page of 128 MiB, free it, then exit at once: a sampler would likely miss it.
+        size = 128 << 20
+        child = subprocess.Popen([sys.executable, '-c', f'b = bytearray({size}); b[::4096] = bytes(len(b[::4096]))'])
+        returncode, peak = wait_measured(child, 30)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(child.poll(), 0)
+        self.assertEqual(peak['metric'], MACOS_PEAK if sys.platform == 'darwin' else LINUX_PEAK)
+        self.assertGreaterEqual(peak['bytes'], size)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS libproc')
     def test_native_reader_observes_own_process(self):

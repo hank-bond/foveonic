@@ -12,7 +12,7 @@ from unittest import mock
 
 import acceptance
 import perf_compare
-from perf_compare import (CACHE_HOURS, DRIFT_TRIALS, MEMORY_GUARD_MB, MINIMUM_TRIALS, BeforeCache, compare_builds, peak_footprint, pooled,
+from perf_compare import (CACHE_HOURS, DRIFT_TRIALS, MINIMUM_TRIALS, BeforeCache, compare_builds, exact_peak, pooled,
                           scenario_command, select, summary, trial_order)
 from interaction_latency import value_hash
 from test_compare import report
@@ -40,7 +40,7 @@ class SelectionTests(unittest.TestCase):
     def test_each_workflow_runs_one_distinct_natural_off_trial(self):
         commands = set()
         for job in select(self.catalog, [], True):
-            command = scenario_command(job, Path('app'), Path('cases.json'), Path('out'), memory=False)
+            command = scenario_command(job, Path('app'), Path('cases.json'), Path('out'))
             self.assertEqual([command[command.index(option) + 1] for option in ('--mode', '--trials')], ['off', '1'])
             self.assertIn('--background', command)
             self.assertEqual(command[command.index('--disk-cache-bytes') + 1], str(job.get('disk_cache_bytes', 0)))
@@ -48,9 +48,9 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(commands), len(full := select(self.catalog, [], True)))
         for quality in ('quality', 'speed'):
             job = next(job for job in full if job['id'] == f'latency-warm-edit-{quality}-1')
-            command = scenario_command(job, Path('app'), Path('cases.json'), Path('out'), memory=True)
+            command = scenario_command(job, Path('app'), Path('cases.json'), Path('out'))
             self.assertEqual(command[command.index('--quality') + 1], quality)
-            self.assertEqual(command[command.index('--max-memory-mb') + 1], str(MEMORY_GUARD_MB))
+            self.assertNotIn('--max-memory-mb', command)
 
     def test_trials_alternate_so_each_build_goes_first_equally_often(self):
         orders = [trial_order(index) for index in range(6)]
@@ -90,7 +90,7 @@ class CompareBuildsTests(unittest.TestCase):
         jitter = self.jitter[int(directory.name[-2:]) % 6]
         value = 200 + jitter + (self.slowdown if side == 'after' else self.drift)
         trial = report([value])
-        return (elsewhere(trial) if side in self.moved else trial), (1000. + jitter if memory else None)
+        return (elsewhere(trial) if side in self.moved else trial), ((1000. + jitter, 'test peak') if memory else None)
 
     def fake_warm_up(self, job, binary, cases, directory):
         self.warm_ups.append((job['id'], 'before' if binary == self.before else 'after'))
@@ -140,8 +140,8 @@ class CompareBuildsTests(unittest.TestCase):
         result = self.compare(directory='memory', memory=True)
         self.assertEqual(len(self.calls), 2 * 2 * 2 * 6)
         memory = result['workflows'][0]['memory']
-        self.assertEqual((memory['before'], memory['verdict']), (1000., 'within noise'))
-        self.assertIn('peak footprint', summary(result))
+        self.assertEqual((memory['before'], memory['verdict'], memory['measures']), (1000., 'within noise', 'test peak'))
+        self.assertIn('peak memory', summary(result))
 
     def test_a_cached_before_set_is_checked_by_a_few_new_trials_until_it_expires(self):
         cache = BeforeCache(self.folder / 'cache', False, now=lambda: self.now)
@@ -240,13 +240,9 @@ class TrialFileTests(unittest.TestCase):
         other['workload_key'] = {**other['workload_key'], 'sha256': 'different'}
         self.assertFalse(pooled([report([1]), other])['workload_consistent'])
 
-    def test_the_peak_footprint_is_the_largest_sample(self):
-        with tempfile.TemporaryDirectory() as folder:
-            samples = Path(folder) / 'trial-00' / 'physical-memory.jsonl'
-            samples.parent.mkdir()
-            samples.write_text(''.join(json.dumps({'physical_footprint_bytes': value}) + '\n'
-                                       for value in (1 << 20, 3 << 20, 2 << 20)))
-            self.assertEqual(peak_footprint(Path(folder)), 3.)
+    def test_the_peak_is_the_trials_exact_peak_with_its_metric(self):
+        report = {'trials': [{'process_peak': {'metric': 'host peak', 'bytes': 3 << 20}}]}
+        self.assertEqual(exact_peak(report), (3., 'host peak'))
 
 
 if __name__ == '__main__':

@@ -259,7 +259,7 @@ def compare(args, registry):
             chosen = ' (selected)' if workflow in workflows else ''
             print(f"{workflow['id']}{chosen}: {workflow['scenario']}, {workflow['count']} photos. {workflow['evidence']}")
         return 0
-    job = compare_job(base, options, args.memory)
+    job = compare_job(base, options)
     host = comparison_host(registry, job, args.host)
     print(f"comparing {revision[:8]} with {base[:8]} on {host.name}: {', '.join(w['id'] for w in workflows)}")
     result, directory = execute(args, registry, repository, revision, snapshot,
