@@ -161,11 +161,11 @@ class SliderSessionTests(unittest.TestCase):
                 return {'case-0': {'assertions': [{'name': 'image_samples', 'outcome': 'failed',
                                                    'failure': 'batch limit', 'failure_kind': 'memory_guard'}],
                                    'batch_manifest': manifest}}
-            def guarded(process, timeout, limit, samples, on_poll):
+            def guarded(process, timeout, limit_bytes, samples, on_poll):
                 on_poll()
-                return process.wait(timeout=timeout)
+                return process.wait(timeout=timeout), None
             with self.driver(image_failure=True) as (state, _, _, per_case_images), \
-                    patch('scenarios.wait_guarded', side_effect=guarded), \
+                    patch('scenarios.wait_measured', side_effect=guarded), \
                     patch('image_replay.verify_group_batch', side_effect=fake_group) as group_verify:
                 result = run_group(requests, root/'session', 'pair', cohort=policy, guard_cases=['case-1'])
             group_verify.assert_called_once()
