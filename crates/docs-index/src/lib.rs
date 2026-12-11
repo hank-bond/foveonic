@@ -550,23 +550,12 @@ const VENDOR_DIRECTORY: &str = "vendor";
 const VENDOR_PATCH_NOTE: &str = "FOVEONIC.md";
 
 fn collect_markdown_files(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    collect_markdown_files_in(root, files)?;
     let vendor = root.join(VENDOR_DIRECTORY);
-    for path in list_directory_paths(root)? {
-        if path == vendor {
-            for vendored in list_directory_paths(&path)? {
-                let note = vendored.join(VENDOR_PATCH_NOTE);
-                if note.is_file() {
-                    files.push(note);
-                }
-            }
-        } else if should_skip_directory(&path) {
-            continue;
-        } else if path.is_dir() {
-            collect_markdown_files_in(&path, files)?;
-        } else if path.is_file() && file_name(&path).ends_with(".md") {
-            files.push(path);
-        }
-    }
+    files.retain(|path| match path.strip_prefix(&vendor) {
+        Ok(vendored) => vendored.components().count() == 2 && file_name(path) == VENDOR_PATCH_NOTE,
+        Err(_) => true,
+    });
     Ok(())
 }
 
