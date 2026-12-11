@@ -168,8 +168,9 @@ fn input_extent(
 }
 
 /// The byte length the plan gives a node's output in `slot`, from its image
-/// description or the widest layout without one, and the extent it passes
-/// on. Like a run's values, only a described output passes one on.
+/// description, a packed defect map's size or the widest layout otherwise, and
+/// the extent it passes on. Like a run's values, only a described output
+/// passes one on.
 fn planned_output(
     graph: &Graph,
     node: &crate::graph::Node,
@@ -177,11 +178,12 @@ fn planned_output(
     input_extent: [u32; 2],
 ) -> Option<(Option<[u32; 2]>, u64)> {
     let extent = node.operation.output_extent(slot, input_extent);
-    match graph.outputs[node.outputs[slot]]
-        .data
-        .image_description(extent)
-    {
+    let data = graph.outputs[node.outputs[slot]].data;
+    match data.image_description(extent) {
         Some(description) => Some((Some(description.extent), description.byte_len())),
+        None if data == crate::graph::DataType::DefectFlags => {
+            Some((None, crate::nodes::sensor::defect_set::map_bytes(extent)))
+        }
         None => Some((None, super::allocation::undescribed_bytes(extent)?)),
     }
 }

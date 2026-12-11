@@ -83,7 +83,7 @@ pub enum Kernel {
     DirectionalBandingApply,
     PurpleFringe,
     Fppd,
-    FppdMask,
+    ExpandDefects,
     BluePattern,
     PhaseExtraction,
     PhaseGain,
@@ -429,7 +429,7 @@ impl Kernel {
             Self::DirectionalBandingApply => "apply weighted native directional bands",
             Self::PurpleFringe => "correct spatial purple fringes",
             Self::Fppd => "correct sparse phase gains",
-            Self::FppdMask => "mark sparse phase defects",
+            Self::ExpandDefects => "expand defect sets into packed maps",
             Self::BluePattern => "correct directional blue patterns",
             Self::PhaseExtraction => "extract sensor phases",
             Self::PhaseGain => "apply phase gain maps",
@@ -940,6 +940,19 @@ fn kernel_sources() -> Vec<KernelSource> {
         "{sensor_pair}\n{}",
         include_str!("../nodes/sensor/chroma_repair.wgsl")
     );
+    let defect_map = include_str!("../nodes/sensor/defect_map.wgsl");
+    let fppd = format!(
+        "{defect_map}\n{}",
+        include_str!("../nodes/sensor/fppd.wgsl")
+    );
+    let defect_set = format!(
+        "{defect_map}\n{}",
+        include_str!("../nodes/sensor/defect_set.wgsl")
+    );
+    let ordered_blue_repair = format!(
+        "{defect_map}\n{}",
+        include_str!("../nodes/sensor/ordered_blue_repair.wgsl")
+    );
     let rgb_despeckle = format!(
         "{sensor_pair}\n{}",
         include_str!("../nodes/sensor/rgb_despeckle.wgsl")
@@ -1286,8 +1299,8 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/color/purple_fringe.wgsl"),
             "purple_fringe",
         ),
-        (include_str!("../nodes/sensor/fppd.wgsl"), "fppd"),
-        (include_str!("../nodes/sensor/fppd_mask.wgsl"), "fppd_mask"),
+        (fppd.as_str(), "fppd"),
+        (defect_set.as_str(), "expand_defects"),
         (
             include_str!("../nodes/sensor/blue_pattern.wgsl"),
             "blue_pattern",
@@ -1363,10 +1376,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (chroma_repair.as_str(), "chroma_single"),
         (chroma_repair.as_str(), "chroma_general"),
-        (
-            include_str!("../nodes/sensor/ordered_blue_repair.wgsl"),
-            "ordered_blue_repair",
-        ),
+        (ordered_blue_repair.as_str(), "ordered_blue_repair"),
         (
             include_str!("../nodes/color/raw_color_blend_neutralize.wgsl"),
             "raw_color_neutralize",

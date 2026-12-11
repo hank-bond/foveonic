@@ -1,5 +1,6 @@
 //! Corrects sparse RGB gains and paired mono defects with explicit numerical grids.
 
+use super::defect_set::DefectSet;
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -20,7 +21,7 @@ struct Params {
     shape: [u32; 4],
     // First corrected x/y, then spacing between corrected x/y sites.
     grid: [u32; 4],
-    // Corrected columns/rows, Boolean defect positions, reserved.
+    // Corrected columns/rows, reserved.
     count: [u32; 4],
 }
 
@@ -28,7 +29,7 @@ struct Params {
 pub struct Prepared {
     params: Params,
     gains: Shared<f32>,
-    defects: Shared<u32>,
+    defects: DefectSet,
 }
 impl Prepared {
     /// Grid contains origin x/y and spacing x/y. Gains are channel-major.
@@ -68,16 +69,12 @@ impl Prepared {
                 count: [count[0], count[1], 0, 0],
             },
             gains: gains.into(),
-            defects: Shared::default(),
+            defects: DefectSet::new(extent, [])?,
         })
     }
+    /// Mono repair reads each position's state as one Boolean defect.
     pub(crate) fn with_defects(mut self, positions: Vec<u32>) -> Result<Self> {
-        let pixels = u64::from(self.params.shape[0]) * u64::from(self.params.shape[1]);
-        if positions.iter().any(|&v| u64::from(v) >= pixels) {
-            return Err("phase-correction mask position outside image".into());
-        }
-        self.params.count[2] = u32::try_from(positions.len())?;
-        self.defects = positions.into();
+        self.defects = DefectSet::new(self.extent(), positions.into_iter().map(|i| (i, 1)))?;
         Ok(self)
     }
     /// Correct R/G at the supplied sites while retaining the original blue channel.
@@ -102,7 +99,7 @@ impl Prepared {
     }
 }
 
-/// Metadata defect positions initialize an independent Boolean mask on the GPU.
+/// Metadata defect positions expand into an independent packed map on the GPU.
 pub(crate) fn apply(
     gpu: &Context,
     input: &ReadGuard,
@@ -118,24 +115,12 @@ pub(crate) fn apply(
     gpu.copy(input, output.write(), input.size());
     let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Sparse phase gains", &p.gains)?;
-    let mut mask = gpu.storage(
-        "Phase-correction Boolean defects",
-        if p.mono() { pixels * 4 } else { 4 },
-    )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    if !p.defects.is_empty() {
-        let defects = gpu.upload("Phase-correction defect positions", &p.defects)?;
-        gpu.dispatch(
-            Kernel::FppdMask,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(&defects)),
-                (2, Write(mask.write())),
-            ],
-            [p.params.count[2].div_ceil(64), 1],
-            &mut trace,
-        );
-    }
+    let mask = if p.mono() {
+        p.defects.expand(gpu, &mut trace)?
+    } else {
+        gpu.storage("Unused phase-correction defect map", 4)?
+    };
     gpu.dispatch(
         Kernel::Fppd,
         &mut [

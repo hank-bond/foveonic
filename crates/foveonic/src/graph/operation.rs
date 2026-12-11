@@ -83,11 +83,11 @@ pub enum Operation {
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
-    /// Directional blue repair. It also returns the mask that general repair continues.
+    /// Directional blue repair. It also returns the packed defect map that general repair continues.
     DirectionalBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     /// Dark-offset blue repair.
     DarkOffsetBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
-    /// General blue repair, continuing the directional mask.
+    /// General blue repair, continuing the directional defect map.
     GeneralBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     BlueMismatch(std::sync::Arc<crate::nodes::sensor::blue_mismatch::Prepared>),
     HighlightRestoration(std::sync::Arc<crate::nodes::sensor::highlight_restoration::Prepared>),

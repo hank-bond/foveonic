@@ -3,10 +3,12 @@ struct Params {
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> jobs: array<vec4<u32>>;
-// Marks are sorted by position.
+// The defect set's entries, sorted by position (defect_set.rs).
 @group(0) @binding(2) var<storage, read> marks: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read_write> blue: array<f32>;
-@group(0) @binding(4) var<storage, read_write> mask: array<u32>;
+// Packed defect states: 0 clear, 1 repaired, 2 defect (defect_map.wgsl). Jobs
+// in one batch can share a word, so every access is atomic.
+@group(0) @binding(4) var<storage, read_write> mask: array<atomic<u32>>;
 const NEIGHBORS: array<vec2<i32>, 8 >= array<vec2<i32>, 8>(vec2(-1, -1), vec2(0, -1), vec2(1, -1), vec2(-1, 0), vec2(1, 0), vec2(-1, 1), vec2(0, 1), vec2(1, 1));
 
 fn plus(a: f32, b: f32)->f32 {
@@ -37,6 +39,21 @@ fn sample(p: vec2<i32>)->f32 {
     return blue[index(p)];
 }
 
+// Job selection keeps every search window inside its rows (ordered_blue_repair.rs),
+// so x never leaves 0..width and the map needs no wrap to the next row.
+fn state(p: vec2<i32>)->u32 {
+    let x = u32(p.x);
+    return (atomicLoad(&mask[defect_word(x, u32(p.y), params.shape.x)]) >> defect_shift(x)) & 3u;
+}
+
+fn mark_repaired(p: vec2<i32>) {
+    let x = u32(p.x);
+    let word = defect_word(x, u32(p.y), params.shape.x);
+    let shift = defect_shift(x);
+    atomicAnd(&mask[word], ~(3u << shift));
+    atomicOr(&mask[word], 1u << shift);
+}
+
 var<workgroup> search_needed: u32;
 var<workgroup> shared_job: vec4<u32>;
 var<workgroup> search_scores: array<f32, 64>;
@@ -51,7 +68,7 @@ fn search(p: vec2<i32>, values: array<f32, 8>, valid: array<bool, 8>, fused: boo
         let dy = i32(candidate_index / 21u) - 10;
         let dx = i32(candidate_index % 21u) - 10;
         let candidate = p+vec2(dx, dy);
-        if (dx == 0 && dy == 0) || mask[index(candidate)] == 2u {
+        if (dx == 0 && dy == 0) || state(candidate) == 2u {
             continue;
         }
         var score = 0.;
@@ -126,7 +143,7 @@ fn directional(p: vec2<i32>, lane: u32) {
     }
     if lane == 0u {
         blue[at] = result;
-        mask[at] = 1u;
+        mark_repaired(p);
     }
 }
 
@@ -160,7 +177,7 @@ fn dark_offset(p: vec2<i32>, flags: u32) {
 
 fn general(p: vec2<i32>, lane: u32) {
     let at = index(p);
-    if lane == 0u { search_needed = u32(mask[at] == 1u); }
+    if lane == 0u { search_needed = u32(state(p) == 1u); }
     if workgroupUniformLoad(&search_needed) != 0u {
         return;
     }
@@ -177,7 +194,7 @@ fn general(p: vec2<i32>, lane: u32) {
             eligibility.y = -1;
         }
         values[k] = sample(p+offset);
-        valid[k] = mask[index(p+eligibility)] != 2u;
+        valid[k] = state(p+eligibility) != 2u;
         if valid[k] {
             total = plus(total, values[k]);
             count++;
@@ -207,36 +224,28 @@ fn general(p: vec2<i32>, lane: u32) {
     }
     if lane == 0u {
         blue[at] = result;
-        mask[at] = 1u;
+        mark_repaired(p);
     }
 }
 
 @compute @workgroup_size(64)
 
 fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let phase = params.controls.x;
     let slot = id.y*params.counts.z+id.x;
     // Per-invocation bounds stay inside these branches. An early return that
     // depends on the invocation would make the later barriers non-uniform,
     // which browser shader compilers reject.
-    if phase == 0u {
-        if slot < params.controls.z {
-            let mark = marks[slot];
-            mask[mark.x] = mark.y;
-        }
-        return;
-    }
     // Dark offsets read only their own neighbourhood, so each lane takes a job.
     if params.shape.z == 1u {
-        if slot < params.controls.z {
-            let job = jobs[params.controls.y+slot];
+        if slot < params.controls.y {
+            let job = jobs[params.controls.x+slot];
             dark_offset(vec2<i32>(i32(job.y), i32(job.x)), job.z);
         }
         return;
     }
     let job_index = group.y*(params.counts.z/64u)+group.x;
-    if job_index >= params.controls.z { return; }
-    if lane == 0u { shared_job = jobs[params.controls.y+job_index]; }
+    if job_index >= params.controls.y { return; }
+    if lane == 0u { shared_job = jobs[params.controls.x+job_index]; }
     let job = workgroupUniformLoad(&shared_job);
     let p = vec2<i32>(i32(job.y), i32(job.x));
     if params.shape.z == 0u {

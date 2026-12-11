@@ -14,7 +14,8 @@ pub(crate) use regions::{input_demand, lcm};
 pub enum DataType {
     /// Six original codes per cell: R, G and four spatial blue phases.
     PhaseCells,
-    /// Integer defect flags retained for later repair operations, not display samples.
+    /// Packed two-bit defect states for later repair operations, not display
+    /// samples. Sized by `defect_set::map_bytes`.
     DefectFlags,
     /// Integer processing flags. Inspection requires explicit floating conversion.
     HighlightMask,

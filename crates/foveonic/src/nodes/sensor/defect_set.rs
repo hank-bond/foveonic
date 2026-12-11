@@ -1,0 +1,109 @@
+//! Holds catalogue defects as sorted pixel indices with a two-bit state each, searched in place or expanded on the GPU into a packed map.
+
+use crate::{
+    gpu::{
+        Binding::{Read, Write},
+        Context, GpuTrace, Kernel, ReadGuard,
+    },
+    recipe::{Key, RetainedBytes, Shared},
+    source::Result,
+};
+use std::collections::BTreeMap;
+
+/// A packed map gives each pixel two bits, sixteen pixels to a 32-bit word,
+/// and starts each row on a new word (`defect_map.wgsl`).
+const PIXELS_PER_WORD: u32 = 16;
+const MAXIMUM_STATE: u32 = 3;
+
+#[derive(Clone, Debug)]
+pub struct DefectSet {
+    extent: [u32; 2],
+    /// Pixel index and nonzero state, sorted and unique by index.
+    entries: Shared<[u32; 2]>,
+}
+
+impl DefectSet {
+    /// Marks are pixel indices and states in catalogue order. A later mark for
+    /// the same pixel replaces an earlier one, as in the reference
+    /// implementation. Clear marks then add nothing, so they are dropped.
+    pub(crate) fn new(
+        extent: [u32; 2],
+        marks: impl IntoIterator<Item = (u32, u32)>,
+    ) -> Result<Self> {
+        let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+        if pixels == 0 || pixels > u64::from(u32::MAX) {
+            return Err("invalid defect set extent".into());
+        }
+        let mut states = BTreeMap::new();
+        for (index, state) in marks {
+            if u64::from(index) >= pixels || state > MAXIMUM_STATE {
+                return Err("defect mark outside its image or state range".into());
+            }
+            states.insert(index, state);
+        }
+        let entries: Vec<_> = states
+            .into_iter()
+            .filter(|&(_, state)| state != 0)
+            .map(|(index, state)| [index, state])
+            .collect();
+        Ok(Self {
+            extent,
+            entries: entries.into(),
+        })
+    }
+
+    pub(crate) fn len(&self) -> u32 {
+        self.entries.len() as u32
+    }
+
+    pub(crate) fn key(&self) -> Key {
+        Key::pod(&self.extent).join(self.entries.key())
+    }
+
+    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
+        self.entries.account(retained);
+    }
+
+    /// The sorted entries, for shaders that binary-search them. An empty set
+    /// uploads one placeholder that a search with a zero count never reads.
+    pub(crate) fn upload(&self, gpu: &Context) -> Result<ReadGuard> {
+        if self.entries.is_empty() {
+            gpu.upload("Defect set", &[[0_u32; 2]])
+        } else {
+            gpu.upload("Defect set", &self.entries)
+        }
+    }
+
+    /// A new packed map holding every entry's state.
+    pub(crate) fn expand(&self, gpu: &Context, trace: &mut GpuTrace) -> Result<ReadGuard> {
+        let mut map = gpu.storage("Packed defect map", map_bytes(self.extent))?;
+        let count = self.len();
+        if count == 0 {
+            return Ok(map);
+        }
+        let entries = gpu.upload("Defect set", &self.entries)?;
+        let groups = count.div_ceil(64);
+        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
+        let uniform = gpu.uniform(&[self.extent[0], count, groups_x * 64, 0])?;
+        gpu.dispatch(
+            Kernel::ExpandDefects,
+            &mut [
+                (0, Read(&uniform)),
+                (1, Read(&entries)),
+                (2, Write(map.write())),
+            ],
+            [groups_x, groups.div_ceil(groups_x)],
+            trace,
+        );
+        Ok(map)
+    }
+}
+
+/// Bytes in a packed map for `extent`.
+pub(crate) fn map_bytes([width, height]: [u32; 2]) -> u64 {
+    u64::from(width.div_ceil(PIXELS_PER_WORD)) * u64::from(height) * 4
+}
+
+#[cfg(test)]
+#[path = "defect_set_test.rs"]
+mod tests;
