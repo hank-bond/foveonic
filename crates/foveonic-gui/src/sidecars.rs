@@ -114,11 +114,23 @@ fn restore(
     // Only a missing recipe gets source defaults. Saved recipes,
     // including explicit neutral values, are complete edits.
     let settings = saved.unwrap_or_else(|| {
-        cached
+        let Some(Ok((settings, kept))) = cached
             .map(|selection| selection.record)
             .or_else(|| cache.metadata_summary(path).ok())
-            .and_then(|record| defaults.for_record(&record).ok())
-            .unwrap_or_default()
+            .map(|record| defaults.fit(&record))
+        else {
+            return Settings::default();
+        };
+        // Opening says nothing about these, so only the support log records them.
+        if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
+            foveonic::support::event(
+                foveonic::support::Level::Info,
+                "recipe.defaults_kept",
+                &message,
+                serde_json::json!({"source": path.to_string_lossy()}),
+            );
+        }
+        settings
     });
     (settings, warning)
 }

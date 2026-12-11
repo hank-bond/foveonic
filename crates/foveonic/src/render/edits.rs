@@ -23,18 +23,18 @@ pub fn camera_settings(
 }
 
 /// The camera's settings for a photograph with `edit` applied over them,
-/// fitted to the photograph and checked for valid values. A choice its
-/// camera does not offer stays As Shot.
+/// fitted to the photograph and checked for valid values, with the choices
+/// left As Shot because its camera does not offer the one `edit` named.
 pub fn fitted_settings(
     record: &MetadataSummary,
     edit: impl FnOnce(&mut Settings, ProcessingFamily),
-) -> crate::source::Result<Settings> {
+) -> crate::source::Result<(Settings, Vec<super::KeptChoice>)> {
     let camera = camera_settings(record, None)?;
     let mut settings = camera.clone();
     edit(&mut settings, record.family);
-    super::fit_to_photo(record, &mut settings, &camera);
+    let kept = super::fit_to_photo(record, &mut settings, &camera);
     settings.validate_values()?;
-    Ok(settings)
+    Ok((settings, kept))
 }
 
 /// Derive numeric control values and context-dependent reset values from camera metadata.
@@ -276,8 +276,16 @@ impl Defaults {
             .all(|defaults| defaults.all.is_none() && defaults.tools.is_empty())
     }
     /// A photo's settings before any edit: the camera's recorded choices,
-    /// then this default recipe, fitted to the family.
+    /// then this default recipe, fitted to the photo.
     pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
+        self.fit(record).map(|(settings, _)| settings)
+    }
+    /// `for_record`, with the choices kept As Shot because the photo's camera
+    /// does not offer the defaults' own.
+    pub fn fit(
+        &self,
+        record: &MetadataSummary,
+    ) -> crate::source::Result<(Settings, Vec<super::KeptChoice>)> {
         fitted_settings(record, |settings, family| {
             *settings = self.apply(family, settings);
         })

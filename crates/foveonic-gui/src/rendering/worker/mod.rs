@@ -2556,7 +2556,9 @@ pub(crate) mod tests {
                 revision += 1;
                 let mut request = whole_image(&path, revision);
                 request.preview_scale = preview_scale;
-                request.settings = foveonic::render::fitted_settings(&record, |_, _| {}).unwrap();
+                request.settings = foveonic::render::fitted_settings(&record, |_, _| {})
+                    .unwrap()
+                    .0;
                 request.settings.rendering = rendering;
                 worker.submit(request);
                 let reply = receive(&worker);

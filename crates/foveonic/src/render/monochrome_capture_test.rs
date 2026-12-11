@@ -77,7 +77,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         let family = family(family_id);
 
         // Opening: Monochrome, with As Shot choices.
-        let opened = fitted_settings(&mono.metadata.record, |_, _| {}).unwrap();
+        let opened = fitted_settings(&mono.metadata.record, |_, _| {}).unwrap().0;
         assert_eq!(opened.rendering, Rendering::Monochrome, "{mono_name}");
         assert_eq!(opened.color_mode, AS_SHOT, "{mono_name}");
         renders(&engine, &mono, &opened, &format!("{mono_name} opened"));
@@ -117,7 +117,9 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         }
 
         // Paste and family defaults between monochrome- and colour-shot photos.
-        let color_opened = fitted_settings(&color.metadata.record, |_, _| {}).unwrap();
+        let color_opened = fitted_settings(&color.metadata.record, |_, _| {})
+            .unwrap()
+            .0;
         let mono_on_color = {
             let mut pasted = color_opened.clone();
             EditScope::All.apply(&switched, &mut pasted, family_id);
