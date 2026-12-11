@@ -1873,25 +1873,19 @@ fn kernel_sources() -> Vec<KernelSource> {
 
 /// The module's code with the shared helpers this kernel's group needs.
 fn kernel_code(index: usize, code: &str) -> String {
-    with_precise_arithmetic(with_clipping_layout(grouped_code(index, code)))
+    with_detected_helpers(grouped_code(index, code))
 }
 
-/// A module that calls precise arithmetic is compiled with it.
-fn with_precise_arithmetic(code: String) -> String {
-    if code.contains("precise_") {
-        format!("{}\n{code}", include_str!("shaders/precise.wgsl"))
-    } else {
-        code
-    }
-}
-
-/// A module that reads a packed clipping map is compiled with its layout.
-pub(super) fn with_clipping_layout(code: String) -> String {
+/// A module is compiled with the clipping layout if it reads a packed clipping
+/// map, and with precise arithmetic if it calls a `precise_` function.
+pub(super) fn with_detected_helpers(mut code: String) -> String {
     if code.contains("clipping_flags(") {
-        format!("{}{code}", crate::nodes::sensor::highlight::clipping_wgsl())
-    } else {
-        code
+        code = format!("{}{code}", crate::nodes::sensor::highlight::clipping_wgsl());
     }
+    if code.contains("precise_") {
+        code = format!("{}\n{code}", include_str!("shaders/precise.wgsl"));
+    }
+    code
 }
 
 fn grouped_code(index: usize, code: &str) -> String {
