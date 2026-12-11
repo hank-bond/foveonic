@@ -202,13 +202,12 @@ fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
 pub(crate) fn apply(
     gpu: &Context,
     input: ReadGuard,
-    mask: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 || mask.size() != cells * 4 {
+    if input.size() != cells * 12 {
         return Err("chroma cluster input geometry mismatch".into());
     }
     if prepared.regions.is_empty() {
@@ -236,12 +235,11 @@ pub(crate) fn apply(
                 Kernel::ChromaClusters,
                 &mut [
                     (0, Write(output.write())),
-                    (1, Read(mask)),
-                    (2, Read(&p)),
-                    (3, Read(&regions)),
-                    (4, Read(&points)),
-                    (5, Read(&candidates)),
-                    (6, Write(scratch.write())),
+                    (1, Read(&p)),
+                    (2, Read(&regions)),
+                    (3, Read(&points)),
+                    (4, Read(&candidates)),
+                    (5, Write(scratch.write())),
                 ],
                 [count, 1],
                 &mut trace,

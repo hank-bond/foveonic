@@ -73,17 +73,13 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                 &input_rgb,
                 &input_blue,
                 &prepared,
-                Requested {
-                    blue: true,
-                    defects: true,
-                },
+                true,
                 &mut Profile::default(),
             )
             .unwrap();
             let full_activity = gpu.executor().activity().since(start);
             let expected_rgb = gpu.readback(&complete.rgb).unwrap();
             let expected_blue = gpu.readback(complete.blue.as_ref().unwrap()).unwrap();
-            let expected_defects = gpu.readback(complete.defects.as_ref().unwrap()).unwrap();
             assert_eq!(full_activity.dispatches, if rgb_only { 7 } else { 12 });
             let pixels: &[f32] = bytemuck::cast_slice(&expected_rgb);
             assert!(
@@ -99,62 +95,32 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                 }),
                 "fixture must execute interpolation outside the selected sensor sites"
             );
-            if !rgb_only {
-                assert!(
-                    bytemuck::cast_slice::<u8, u32>(&expected_defects)
-                        .iter()
-                        .any(|v| *v > 7),
-                    "fixture must exercise density's exported mask writes"
-                );
-            }
-            for requested in [
-                Requested::default(),
-                Requested {
-                    blue: false,
-                    defects: true,
-                },
-                Requested {
-                    blue: true,
-                    defects: false,
-                },
-            ] {
+            for blue_requested in [false, true] {
                 let start = gpu.executor().activity();
                 let output = apply(
                     &gpu,
                     &input_rgb,
                     &input_blue,
                     &prepared,
-                    requested,
+                    blue_requested,
                     &mut Profile::default(),
                 )
                 .unwrap();
                 let activity = gpu.executor().activity().since(start);
                 assert_eq!(
                     activity.dispatches,
-                    if rgb_only {
-                        7
-                    } else if requested.blue {
-                        12
-                    } else if requested.defects {
-                        8
-                    } else {
-                        7
-                    }
+                    if blue_requested && !rgb_only { 12 } else { 7 }
                 );
                 assert_eq!(
                     gpu.readback(&output.rgb).unwrap(),
                     expected_rgb,
                     "RGB mode{rgb_only} preserve{preserve}"
                 );
-                assert_eq!(output.blue.is_some(), requested.blue);
-                assert_eq!(output.defects.is_some(), requested.defects);
+                assert_eq!(output.blue.is_some(), blue_requested);
                 if let Some(blue) = output.blue {
                     assert_eq!(gpu.readback(&blue).unwrap(), expected_blue);
                 }
-                if let Some(defects) = output.defects {
-                    assert_eq!(gpu.readback(&defects).unwrap(), expected_defects);
-                }
-                if !rgb_only && !requested.blue && !requested.defects {
+                if !rgb_only && !blue_requested {
                     assert!(activity.storage_bytes < full_activity.storage_bytes);
                 }
             }

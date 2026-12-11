@@ -190,9 +190,10 @@ fn density_amount(density:vec4<f32>,p:vec2<u32>)->f32 {
     if p.y>=c.y {a=fma(f32(c.y-p.y+4u)/4.,a,product(f32(p.y-c.y)/4.,lower));}
     return divide(a,9.);
 }
-// Pattern-mask writes contain 253 or zero. Both clear bit one, which is
-// the only bit consulted by later density reads. Reconstruct that ordered bit
-// from the original mask and the first pixel of the cached cell.
+// The reference implementation writes 253 or zero into its mask in place as
+// density proceeds. Both clear bit one, the only bit later density reads
+// consult. Reconstruct that ordered bit from the original mask and the first
+// pixel of the cached cell.
 fn clears_density_bit(p:vec2<u32>)->bool {
     if !selected(p) || !interior(p) || p.x<48u || p.x>params.shape.x-32u {return false;}
     let c=density_coordinates(p);
@@ -216,16 +217,9 @@ fn density_bucket(bucket:u32,y:u32) {
         let q=min(c+vec2(col*16u-16u,row*4u-4u),params.shape.xy-vec2(1u));
         cells[row*4u+col]=original_density_bit(q,event);
     }}
-    var density=vec4<f32>(0.);var footprint_enabled=false;
-    for(var row=0u;row<3u;row++) {for(var col=0u;col<3u;col++) {footprint_enabled=footprint_enabled || cells[row*4u+col]!=0u;}}
+    var density=vec4<f32>(0.);
     for(var k=0u;k<4u;k++) {var total=0u;for(var row=0u;row<3u;row++) {for(var col=0u;col<3u;col++) {total+=cells[(row+k/2u)*4u+col+k%2u];}}density[k]=f32(total);}
     let offset=params.offsets.y+(y*buckets+bucket)*4u;for(var k=0u;k<4u;k++) {scratch.values[offset+k]=density[k];}
-    var first_bucket=bucket==0u;
-    if bucket>0u {first_bucket=c.x!=density_coordinates(vec2((bucket-1u)*16u,y)).x;}
-    if first_bucket && footprint_enabled && density_amount(density,event)>0. {
-        let i=point(event.x,event.y);let original=u32(scratch.values[params.offsets.x*4u+i]);
-        defects[i]=u32(product(product(minus(1.,params.controls.z),f32((original>>2u)&1u)),255.))&255u;
-    }
 }
 
 fn high_pass(block:array<f32,9>)->f32 {var value=0.;for(var k=0u;k<4u;k++) {value=fma(block[k],-.125,value);}value=plus(value,block[4]);for(var k=5u;k<9u;k++) {value=fma(block[k],-.125,value);}return value;}

@@ -1039,17 +1039,6 @@ impl Traversal {
                 Operation::ImageRegion { prepared, .. } => Some(
                     crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
                 ),
-                Operation::EmptyDefectFlags([width, height]) => {
-                    if *width == 0 || *height == 0 {
-                        return Err("empty defect flags require nonzero geometry".into());
-                    }
-                    // Fresh WebGPU buffers are zero initialized. These flags
-                    // belong to factory repair, independently of sparse-grid flags.
-                    Some(gpu.storage(
-                        "empty factory defect flags",
-                        u64::from(*width) * u64::from(*height) * 4,
-                    )?)
-                }
                 Operation::Source | Operation::SourcePhaseCells => {
                     let Input::Source(source) = &context else {
                         return Err("sensor input context required".into());
@@ -1599,7 +1588,6 @@ impl Traversal {
                     Some(crate::nodes::sensor::rgb_despeckle::apply(
                         gpu,
                         &input(0).buffer,
-                        &input(1).buffer,
                         prepared,
                         profile,
                     )?)
@@ -1608,7 +1596,6 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("RGB cluster extent does not match its input".into());
                     }
-                    let mask = input(1).buffer.clone();
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1619,7 +1606,7 @@ impl Traversal {
                         node.inputs[0],
                         |source, profile| {
                             crate::nodes::sensor::chroma_clusters::apply(
-                                gpu, source, &mask, prepared, profile,
+                                gpu, source, prepared, profile,
                             )
                         },
                     )?)
@@ -1628,7 +1615,6 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("chroma repair extent does not match its input".into());
                     }
-                    let mask = input(1).buffer.clone();
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1639,7 +1625,7 @@ impl Traversal {
                         node.inputs[0],
                         |source, profile| {
                             crate::nodes::sensor::chroma_repair::apply(
-                                gpu, source, &mask, prepared, *stage, profile,
+                                gpu, source, prepared, *stage, profile,
                             )
                         },
                     )?)
@@ -1652,28 +1638,23 @@ impl Traversal {
                             "sparse repair input extents do not match its sampling grid".into()
                         );
                     }
+                    let side = node.outputs[1];
                     let output = crate::nodes::sensor::sparse_repair::apply(
                         gpu,
                         &input(0).buffer,
                         &input(1).buffer,
                         prepared,
-                        crate::nodes::sensor::sparse_repair::Requested {
-                            blue: required[node.outputs[1]],
-                            defects: required[node.outputs[2]],
-                        },
+                        required[side],
                         profile,
                     )?;
-                    for (slot, buffer) in [(1, output.blue), (2, output.defects)] {
-                        let side = node.outputs[slot];
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: buffer.ok_or("missing requested sparse repair output")?,
-                                description: side_description(slot),
-                            });
-                        }
+                    if let Some(blue) = output.blue {
+                        values[side] = Some(Value {
+                            working_scale,
+                            view_baked,
+                            view,
+                            buffer: blue,
+                            description: side_description(1),
+                        });
                     }
                     required[index].then_some(output.rgb)
                 }

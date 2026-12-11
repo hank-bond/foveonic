@@ -31,8 +31,7 @@ pub struct Prepared {
 }
 impl Prepared {
     /// Records contain row, column and packed neighbor/channel/severity bits.
-    /// Both passes preserve dependencies between earlier writes. Mask samples are
-    /// immutable zero/nonzero exclusions, widened from the reference byte mask.
+    /// Both passes preserve dependencies between earlier writes.
     pub(crate) fn new(
         extent: [u32; 2],
         records: Vec<[u32; 3]>,
@@ -225,14 +224,13 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
 pub(crate) fn apply(
     gpu: &Context,
     input: ReadGuard,
-    mask: &ReadGuard,
     prepared: &Prepared,
     stage: Stage,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 || mask.size() != cells * 4 {
+    if input.size() != cells * 12 {
         return Err("chroma repair input geometry mismatch".into());
     }
     let stage_batches = &prepared.batches[match stage {
@@ -257,13 +255,12 @@ pub(crate) fn apply(
         let params = gpu.uniform(&params)?;
         let mut bindings = vec![
             (0, Write(output.write())),
-            (1, Read(mask)),
-            (2, Read(&params)),
-            (3, Read(&records)),
-            (4, Read(&noise)),
+            (1, Read(&params)),
+            (2, Read(&records)),
+            (3, Read(&noise)),
         ];
         if matches!(stage, Stage::Single) {
-            bindings.push((5, Read(&matrix)));
+            bindings.push((4, Read(&matrix)));
         }
         gpu.dispatch(
             match stage {

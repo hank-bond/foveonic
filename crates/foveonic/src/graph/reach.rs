@@ -248,7 +248,7 @@ impl Operation {
             Self::RedDetail(_) => {
                 main(vec![whole(halo(crate::nodes::sensor::red_detail::SUPPORT))])
             }
-            Self::RgbDespeckle(p) => main(vec![whole(halo(p.radius())); 2]),
+            Self::RgbDespeckle(p) => main(vec![whole(halo(p.radius()))]),
             Self::BlueMismatch(_) => main(vec![whole(aligned(
                 crate::nodes::sensor::blue_mismatch::SUPPORT,
                 crate::nodes::sensor::blue_mismatch::PHASE,
@@ -454,7 +454,7 @@ impl Operation {
             Self::GeneralBlueRepair(_) => main(global(2)),
             Self::DirectionalBlueRepair(_) => sided(global(1), vec![global_side(0..1)]),
             Self::DarkOffsetBlueRepair(_) => main(global(1)),
-            Self::SparseRepair(_) => sided(global(2), vec![global_side(0..2); 2]),
+            Self::SparseRepair(_) => sided(global(2), vec![global_side(0..2)]),
             Self::PhaseExtraction(_) => sided(global(1), vec![global_side(0..1)]),
             Self::Black(_) => sided(global(1), vec![global_side(0..1)]),
             Self::NoiseContext(_) => sided(global(1), vec![global_side(0..1)]),
@@ -483,18 +483,17 @@ impl Operation {
             | Self::HighlightStream(_)
             | Self::RangeReconstruct(_)
             | Self::Highlights(_)
-            | Self::DehazeEstimate { .. } => main(global(1)),
-            Self::LogReconstruct(_)
-            | Self::Repair(_)
             | Self::ChromaClusters(_)
             | Self::ChromaRepair { .. }
-            | Self::AdaptiveToneFit { .. } => main(global(2)),
+            | Self::DehazeEstimate { .. } => main(global(1)),
+            Self::LogReconstruct(_) | Self::Repair(_) | Self::AdaptiveToneFit { .. } => {
+                main(global(2))
+            }
             Self::ColorField(_) => main(global(5)),
 
             // Sources have no inputs.
             Self::Source
             | Self::SourcePhaseCells
-            | Self::EmptyDefectFlags(_)
             | Self::HighlightDensity(_)
             | Self::RenderedInput { .. } => main(Vec::new()),
         }

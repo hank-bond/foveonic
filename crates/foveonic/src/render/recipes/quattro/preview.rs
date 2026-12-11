@@ -2,7 +2,7 @@
 
 use super::{defects, highlights, stage2};
 use crate::{
-    graph::{DataType, Graph, Operation},
+    graph::{Graph, Operation},
     nodes::{
         color::purple_fringe,
         sensor::{chroma_clusters, pool},
@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 pub(super) struct NativeRepairs {
     pub rgb: usize,
-    pub defects: usize,
     pub clusters: Arc<chroma_clusters::Prepared>,
     pub optical: Option<Arc<purple_fringe::Prepared>>,
 }
@@ -38,7 +37,7 @@ pub(super) fn build(
     let geometry = super::color_grid(metadata, scale)?;
     let mut repaired = graph.add_scoped(
         Operation::ChromaClusters(native.clusters),
-        &[native.rgb, native.defects],
+        &[native.rgb],
         "preview-native-repairs",
     )?;
     if let Some(prepared) = native.optical {
@@ -65,15 +64,7 @@ pub(super) fn build(
         &[repaired],
         "sensor-clipping-grid",
     )?;
-    let flags = graph.add_scoped(
-        Operation::ReduceLayers {
-            prepared: pool(pool::Signal::Flags)?,
-            data: DataType::DefectFlags,
-        },
-        &[native.defects],
-        "sensor-defect-grid",
-    )?;
-    for input in [rgb, evidence, flags] {
+    for input in [rgb, evidence] {
         graph.retain_for_session(input);
         graph.retain_as_sensor_data(input);
     }
@@ -83,7 +74,7 @@ pub(super) fn build(
         Operation::RgbDespeckle(Arc::new(
             defects::prepare_despeckle(metadata)?.on_grid(geometry, energy)?,
         )),
-        &[rgb, flags],
+        &[rgb],
         "working-grid",
     )?;
     let restored = graph.add_scoped(

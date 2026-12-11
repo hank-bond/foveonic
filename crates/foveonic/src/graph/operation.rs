@@ -78,7 +78,6 @@ pub enum Operation {
     Source,
     SourcePhaseCells,
     CodeCrop(std::sync::Arc<crate::nodes::finish::code_crop::Prepared>),
-    EmptyDefectFlags([u32; 2]),
     TwoScaleNoise(std::sync::Arc<crate::nodes::color::two_scale_noise::Prepared>),
     PhaseExtraction(crate::nodes::sensor::phase_extraction::Params),
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
@@ -483,7 +482,6 @@ impl Operation {
             | Self::ResidualDetail(_)
             | Self::Source
             | Self::SourcePhaseCells
-            | Self::EmptyDefectFlags(_)
             | Self::TwoScaleNoise(_)
             | Self::PhaseExtraction(_)
             | Self::PhaseGain(_)
@@ -682,7 +680,6 @@ impl Operation {
             | Self::Source
             | Self::SourcePhaseCells
             | Self::CodeCrop(_)
-            | Self::EmptyDefectFlags(_)
             | Self::TwoScaleNoise(_)
             | Self::PhaseExtraction(_)
             | Self::PhaseGain(_)
@@ -802,7 +799,6 @@ impl Operation {
             Self::ColorSharpen(p) => p.key(),
             Self::ProportionalSharpen(p) => p.key(),
             Self::CellGain(prepared) => prepared.key(),
-            Self::EmptyDefectFlags(extent) => Key::pod(extent),
             Self::CodeCrop(p) => p.key(),
             Self::SpatialColorGain { prepared, .. } => prepared.key(),
             Self::RawColorBlend(prepared) => prepared.key(),
@@ -994,7 +990,6 @@ impl Operation {
             Self::Source => "Source",
             Self::SourcePhaseCells => "SourcePhaseCells",
             Self::CodeCrop(_) => "CodeCrop",
-            Self::EmptyDefectFlags(_) => "EmptyDefectFlags",
             Self::TwoScaleNoise(_) => "TwoScaleNoise",
             Self::PhaseExtraction(_) => "PhaseExtraction",
             Self::PhaseGain(_) => "PhaseGain",
@@ -1120,7 +1115,6 @@ impl Operation {
             Self::SectorColor(_) => "apply chroma-sector matrices",
             Self::Source => "upload sensor",
             Self::SourcePhaseCells => "upload sensor phase cells",
-            Self::EmptyDefectFlags(_) => "initialize empty defect flags",
             Self::ImageRegion { .. } => "copy numerical viewport region",
             Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
             Self::PhaseExtraction(_) => "extract sensor phases",
@@ -1306,7 +1300,6 @@ impl Operation {
                 (vec![data], data)
             }
             Self::SourcePhaseCells => (vec![], PhaseCells),
-            Self::EmptyDefectFlags(_) => (vec![], DefectFlags),
             Self::CodeCrop(_) => (vec![UnsignedCodeRgb], UnsignedCodeRgb),
             Self::LinearCodeBase => (vec![UnsignedCodeRgb], LinearCodeRgb),
             Self::BlueMismatch(_)
@@ -1325,11 +1318,8 @@ impl Operation {
             Self::HighlightRestoration(_) | Self::TwoScaleNoise(_) => {
                 (vec![CorrectedSensorRgb], CorrectedSensorRgb)
             }
-            Self::RgbDespeckle(_) | Self::ChromaClusters(_) => {
-                (vec![CorrectedSensorRgb, DefectFlags], CorrectedSensorRgb)
-            }
-            Self::ChromaRepair { .. } => {
-                (vec![CorrectedSensorRgb, DefectFlags], CorrectedSensorRgb)
+            Self::RgbDespeckle(_) | Self::ChromaClusters(_) | Self::ChromaRepair { .. } => {
+                (vec![CorrectedSensorRgb], CorrectedSensorRgb)
             }
             Self::BlueRefresh(_) | Self::HlpCalibration(_) | Self::SparseRepair(_) => (
                 vec![CorrectedSensorRgb, CorrectedSensorBlue],
@@ -1534,10 +1524,7 @@ impl Operation {
                 outputs
             }
             Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectFlags)],
-            Self::SparseRepair(_) => vec![
-                ("hlp-repair.blue", CorrectedSensorBlue),
-                ("hlp-repair.defects", DefectFlags),
-            ],
+            Self::SparseRepair(_) => vec![("hlp-repair.blue", CorrectedSensorBlue)],
             Self::HlpCalibration(_) => vec![
                 ("hlp.blue", CorrectedSensorBlue),
                 ("hlp.scratch", CorrectedSensorRgb),
@@ -1620,7 +1607,6 @@ impl Operation {
             Self::SectorColor(_) => "sector-color.rgb",
             Self::Source => "sensor.layers",
             Self::SourcePhaseCells => "sensor.phase-cells",
-            Self::EmptyDefectFlags(_) => "repair.empty-defects",
             Self::CodeCrop(_) => "crop.rgb",
             Self::LinearCodeBase => "base.linear-codes",
             Self::LinearCodeRgb { .. } => "linear.codes",

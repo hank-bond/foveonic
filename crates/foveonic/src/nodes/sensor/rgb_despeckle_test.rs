@@ -30,10 +30,7 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
             let input = gpu
                 .upload("Reduced RGB detection fixture", &values)
                 .unwrap();
-            let flags = gpu
-                .upload("Reduced RGB detection mask", &vec![0_u32; (w * h) as usize])
-                .unwrap();
-            let output = apply(&gpu, &input, &flags, &prepared, &mut Profile::default()).unwrap();
+            let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let result: &[f32] = bytemuck::cast_slice(&bytes);
             let expected = if value == 0. { 0. } else { 100. };
@@ -50,7 +47,7 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn isolated_rgb_outlier_is_repaired_unless_masked() {
+fn isolated_rgb_outlier_is_repaired() {
     let gpu = Context::test();
     let extent = [9, 9];
     let prepared =
@@ -59,16 +56,10 @@ fn isolated_rgb_outlier_is_repaired_unless_masked() {
     let center = (4 * 9 + 4) * 3;
     values[center..center + 3].fill(1000.);
     let input = gpu.upload("RGB outlier fixture", &values).unwrap();
-    for masked in [false, true] {
-        let mut flags = vec![0_u32; 9 * 9];
-        flags[4 * 9 + 4] = u32::from(masked);
-        let mask = gpu.upload("RGB outlier mask", &flags).unwrap();
-        let output = apply(&gpu, &input, &mask, &prepared, &mut Default::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
-        let expected = if masked { 1000. } else { 100. };
-        for value in &actual[center..center + 3] {
-            assert!((value - expected).abs() < 0.01);
-        }
+    let output = apply(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let bytes = gpu.readback(&output).unwrap();
+    let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
+    for value in &actual[center..center + 3] {
+        assert!((value - 100.).abs() < 0.01);
     }
 }

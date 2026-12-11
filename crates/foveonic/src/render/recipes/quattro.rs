@@ -456,17 +456,13 @@ fn compose(
         finish!(sparse);
         (sparse, blue)
     };
-    // Factory chroma repair receives a separate initially empty mask. Sparse
-    // repair writes another surface. Sharing those flags skips valid repairs.
-    let mask = graph.add(Operation::EmptyDefectFlags([width, height]), &[])?;
-    graph.set_view(mask, color_view);
     let prepared = defects::prepare(engine, metadata, profile)?;
     let single = graph.add(
         Operation::ChromaRepair {
             prepared: prepared.clone(),
             stage: crate::nodes::sensor::chroma_repair::Stage::Single,
         },
-        &[sparse, mask],
+        &[sparse],
     )?;
     finish!(single);
     let general = graph.add(
@@ -474,12 +470,12 @@ fn compose(
             prepared,
             stage: crate::nodes::sensor::chroma_repair::Stage::General,
         },
-        &[single, mask],
+        &[single],
     )?;
     finish!(general);
     let despeckled = graph.add(
         Operation::RgbDespeckle(std::sync::Arc::new(defects::prepare_despeckle(metadata)?)),
-        &[general, mask],
+        &[general],
     )?;
     finish!(despeckled);
     let cluster_controls = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
@@ -487,7 +483,7 @@ fn compose(
     })?;
     let chroma = graph.add(
         Operation::ChromaClusters(cluster_controls.clone()),
-        &[despeckled, mask],
+        &[despeckled],
     )?;
     finish!(chroma);
     use crate::nodes::sensor::{
@@ -668,7 +664,6 @@ fn compose(
             grid,
             preview::NativeRepairs {
                 rgb: general,
-                defects: mask,
                 clusters: cluster_controls,
                 optical: optical_controls,
             },

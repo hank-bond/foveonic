@@ -28,8 +28,10 @@ Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make 
 ## Steps
 
 - [x] **Inventory (read-only).** For every producer and reader of `DefectFlags`: which states it writes and reads, whether its pixel set is known before dispatch, its access pattern (own pixel, neighbours, scan), and the typical flagged-pixel count and shape (isolated, columns, regular grids) on real Merrill and Quattro originals, including monochrome and the sd bodies. Record the findings here.
-- [ ] **Choose.** One defect-set type with one owner, or the fewest structures the inventory justifies, each mapped to the stages it serves. Record the decision and why the others were rejected. Owner approval before implementation.
+- [x] **Choose.** One defect-set type with one owner, or the fewest structures the inventory justifies, each mapped to the stages it serves. Record the decision and why the others were rejected. Owner approval before implementation.
 - [ ] **Apply.** Migrate the stages one at a time. Each step keeps outputs byte-identical (shader changes are acceptable within expected rounding differences, owner 2026-12-10), passes the original-file and GPU tests for the stages it touches, and is reviewed independently. Retire `DefectFlags` dense maps and `EmptyDefectFlags` where nothing still needs them; the integer-layout sizing gap goes with them.
+  - [x] **Remove the empty colour mask and `hlp-repair.defects`** (2026-12-11). `EmptyDefectFlags`, the mask input and `!= 0` tests of `ChromaRepair`, `RgbDespeckle` and `ChromaClusters`, the preview's reduced flags and their session retention, and `SparseRepair`'s exported defects with the density writes that only fed it are gone. `RgbDespeckle`'s count of unmasked immediate neighbours went with the mask, since it is now always eight. Final float images were byte-identical to the base on dp0, dp1, dp2, dp3, dp3 ISO 800, sd Quattro and sd Quattro H in colour, monochrome, fast and draft, and on Merrill Medium and Hazy Coast in colour and monochrome. So were `hlp-repair.rgb`, `hlp-repair.blue` (dp bodies; the sd bodies have no HLP), `chroma-repair.single`, `chroma-repair.rgb`, `chroma-despeckle.rgb` and `chroma-clusters.rgb` on every Quattro.
+  - [ ] **One defect set, a packed map for blue repair and `Fppd` mono.**
 - [ ] **Measure.** `coordinate.py compare --memory` against the base on a Mac, and the scheduler's planned against attributed memory for the migrated stages.
 - [ ] **Guidance.** Add the patterns to the architecture guidance (when a node should use a dense map, a pixel list, a tiled map or a pattern rule, and how it declares and sizes the output), with the migrated stages as examples, so new nodes pick the right one.
 
@@ -61,7 +63,7 @@ Sizes today: a dense blue map is 82.5 MiB on a dp Quattro (5888 × 3672), 84.8 M
 - **HLP and phase correction.** Phase correction's set is known on the CPU before dispatch. HLP (`SparseRepair`) detects its set in the shader, but only on a fixed grid, and nothing downstream reads its output.
 - **States.** No catalogue-driven stage needs more than clear, repaired and defect. `Fppd` needs one. `SparseRepair` uses three bits internally.
 
-## Proposed decision (awaiting owner approval)
+## Decision (owner approved, 2026-12-10)
 
 One owner: a `DefectSet` built once on the CPU from a catalogue, holding the sorted, deduplicated pixel indices with a 2-bit state each (the sorted marks blue repair already prepares). A node uses it in one of two ways:
 
@@ -82,4 +84,4 @@ Risks to byte-identical output:
 - `Fppd` sums its mask reads, so its lookup must return 0 or 1.
 - Removing the colour mask and the HLP output changes bind layouts, cache keys and session retention, but not pixels.
 
-Open for the owner: whether `Fppd` belongs in this plan, since its mask is internal scratch rather than a `DefectFlags` output, and whether dark offsets should stay on the sorted list. The proposal keeps them there, because a map would add 5 MiB where they need none.
+The owner approved this decision on 2026-12-10, with `Fppd` mono's internal mask in scope and dark-offset blue repair staying on the sorted list, where a map would add 5 MiB it does not need.
