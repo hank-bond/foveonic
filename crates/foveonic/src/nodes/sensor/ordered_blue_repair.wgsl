@@ -1,13 +1,12 @@
 struct Params {
     shape: vec4<u32>, counts: vec4<u32>, controls: vec4<u32>, gains: vec4<f32>
 }
-@group(0) @binding(0) var<storage, read> source: array<f32>;
-@group(0) @binding(1) var<storage, read> prior_mask: array<u32>;
-@group(0) @binding(2) var<uniform> params: Params;
-@group(0) @binding(3) var<storage, read> jobs: array<vec4<u32>>;
-@group(0) @binding(4) var<storage, read> marks: array<vec2<u32>>;
-@group(0) @binding(5) var<storage, read_write> blue: array<f32>;
-@group(0) @binding(6) var<storage, read_write> mask: array<u32>;
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> jobs: array<vec4<u32>>;
+// Marks are sorted by position.
+@group(0) @binding(2) var<storage, read> marks: array<vec2<u32>>;
+@group(0) @binding(3) var<storage, read_write> blue: array<f32>;
+@group(0) @binding(4) var<storage, read_write> mask: array<u32>;
 const NEIGHBORS: array<vec2<i32>, 8 >= array<vec2<i32>, 8>(vec2(-1, -1), vec2(0, -1), vec2(1, -1), vec2(-1, 0), vec2(1, 0), vec2(-1, 1), vec2(0, 1), vec2(1, 1));
 
 fn plus(a: f32, b: f32)->f32 {
@@ -131,12 +130,27 @@ fn directional(p: vec2<i32>, lane: u32) {
     }
 }
 
+fn marked(at: u32)->bool {
+    var low = 0u;
+    var high = params.counts.y;
+    while low < high {
+        let middle = (low+high)/2u;
+        if marks[middle].x < at {
+            low = middle+1u;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low < params.counts.y && marks[low].x == at;
+}
+
 fn dark_offset(p: vec2<i32>, flags: u32) {
     var maximum = 0.;
     for (var dy = -1;dy <= 1;dy++) {
         for (var dx = -1;dx <= 1;dx++) {
             let q = p+vec2(dx, dy);
-            if mask[index(q)] == 0u {
+            if !marked(index(q)) {
                 maximum = max(maximum, sample(q));
             }
         }
@@ -206,18 +220,6 @@ fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(wo
     // depends on the invocation would make the later barriers non-uniform,
     // which browser shader compilers reject.
     if phase == 0u {
-        if slot < params.controls.z {
-            blue[slot] = source[slot];
-            if params.controls.w != 0u {
-                mask[slot] = prior_mask[slot];
-            }
-            else {
-                mask[slot] = 0u;
-            }
-        }
-        return;
-    }
-    if phase == 1u {
         if slot < params.controls.z {
             let mark = marks[slot];
             mask[mark.x] = mark.y;

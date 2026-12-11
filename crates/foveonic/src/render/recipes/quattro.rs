@@ -401,7 +401,7 @@ fn compose(
     let is_interchangeable = calibration::is_interchangeable(metadata);
     let (sparse, sparse_blue) = if is_interchangeable {
         let rgb = graph.add(
-            Operation::Fppd(
+            Operation::fppd(
                 engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
                     if is_tiger {
                         tiger::chroma(metadata)
@@ -497,7 +497,7 @@ fn compose(
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
         let corrected = graph.add(
-            Operation::Fppd(std::sync::Arc::new(if is_tiger {
+            Operation::fppd(std::sync::Arc::new(if is_tiger {
                 tiger::luma(metadata)?
             } else {
                 sd::luma(metadata)?
@@ -527,7 +527,7 @@ fn compose(
             phase_corrected_blue
         };
         let directional = graph.add(
-            Operation::OrderedBlueRepair(luma_repair::prepare_records(
+            Operation::ordered_blue_repair(luma_repair::prepare_records(
                 engine,
                 metadata,
                 Repair::Directional,
@@ -539,7 +539,7 @@ fn compose(
         let directional_mask = graph.named_output(directional, "luma-repair.defects")?;
         // The selected reference SuperBlue worker has no reachable pixel writes.
         let offsets = graph.add(
-            Operation::OrderedBlueRepair(luma_repair::prepare_records(
+            Operation::ordered_blue_repair(luma_repair::prepare_records(
                 engine,
                 metadata,
                 Repair::DarkOffsets,
@@ -557,7 +557,7 @@ fn compose(
         )?;
         finish!(dark_filtered);
         let repaired = graph.add(
-            Operation::OrderedBlueRepair(luma_repair::prepare_records(
+            Operation::ordered_blue_repair(luma_repair::prepare_records(
                 engine,
                 metadata,
                 Repair::General,
