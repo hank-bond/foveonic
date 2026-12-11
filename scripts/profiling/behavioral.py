@@ -12,6 +12,22 @@ from file_hash import digest
 from worker_resources import FAMILIES, resolve_worker_memory_mb, validate_case_memory
 
 SECTIONS = ('WhiteBalance', 'Mix', 'Tone', 'Saturation', 'ColorEditor', 'Noise', 'Detail', 'Sharpening', 'Corrections')
+# Verify every Nth case and the final case in its own fresh process instead of the group batch.
+GUARD_SAMPLE_STRIDE = 20
+
+
+def case_id(fixture, case, theme):
+    """A selected case's identity, also its output folder name."""
+    return '--'.join((fixture['name'], case['name'], theme, case['processing_quality']))
+
+
+def select_guard_cases(jobs):
+    """Choose deterministic run-wide guard case identities once in declaration order."""
+    count = len(jobs)
+    if count < 2:
+        return set()
+    indices = sorted({count - 1, *range(GUARD_SAMPLE_STRIDE - 1, count, GUARD_SAMPLE_STRIDE)})
+    return {case_id(*jobs[i]) for i in indices}
 
 
 def processing_qualities(case):
@@ -212,7 +228,7 @@ def run_scenario(command, log):
 
 def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, disk_cache_bytes=0, background=True, selection=None, provenance=None, compare_images=None, max_memory_mb=None, clean_start=False,
         *, workers=1, memory_budget_mb=None, cohort=None, batch_image_verification=False, prune_verified_images=False,
-        stripe_of=None):
+        stripe_of=None, guard_cases=None):
     """`stripe_of`: (index, count) to run only that stripe of the selection; see `stripe`."""
     binary = binary.resolve(strict=True)
     validate(fixtures, cases)
@@ -257,7 +273,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
 
     def prepare_case(fixture, case, theme, root=directory, memory_mb=max_memory_mb):
         recipes = case['recipes']
-        name = fixture['name']+'--'+case['name']+'--'+theme+'--'+case['processing_quality']
+        name = case_id(fixture, case, theme)
         out = root/name
         inputs = root/(name+'-inputs.json')
         inputs.write_text(json.dumps([{'source':source,'settings':recipe} for source,recipe in zip(fixture['sources'],recipes)],indent=2)+'\n')
@@ -328,27 +344,35 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
         for row in rows:
             if row.get('outcome') == 'unrun':
                 break
-            if not row['passed'] and not verifier_guard_stopped(Path(row['directory'])):
+            if not row['passed'] and not failed_only_as(Path(row['directory']), 'memory_guard'):
                 fixture, case, theme = jobs[case_order[(row['fixture'], row['case'], row['theme'], row['processing_quality'])]]
                 # A concurrent group ran under its resolved guard; keep it for the rerun.
                 memory_mb = (resolve_worker_memory_mb(fixture, max_memory_mb, case=case)
                              if workers > 1 else max_memory_mb)
+                # A case left unverified by an earlier case's batch failure is only verified here.
+                stopped = failed_only_as(Path(row['directory']), 'batch_stopped')
                 name, out, passed, failure = launch_case(fixture, case, theme, root, memory_mb)
+                finding = 'case' if not passed else 'batch-stopped' if stopped else 'carry-over'
                 reruns.append({'fixture':row['fixture'], 'case':row['case'], 'theme':row['theme'],
                                'processing_quality':row['processing_quality'],
                                'reused_session':{'directory':row['directory'], 'failure':row['failure']},
                                'clean_start':{'directory':str(out), 'passed':passed, 'failure':failure},
-                               'finding':'carry-over' if passed else 'case'})
-                print(name+': '+('passed with a clean start; carry-over between cases' if passed
-                                 else 'also FAILED with a clean start'), flush=True)
+                               'finding':finding})
+                print(name+': '+{'case': 'also FAILED with a clean start',
+                                 'batch-stopped': 'passed alone after its group batch stopped',
+                                 'carry-over': 'passed with a clean start; carry-over between cases'}[finding],
+                      flush=True)
                 write_report()
             if native_result(Path(row['directory'])).get('passed') is not True:
                 break
 
+    guard_set = (select_guard_cases(jobs) if guard_cases is None and batch_image_verification and not clean_start
+                 else set(guard_cases or ()))
     if workers > 1:
         from correctness_workers import run_parallel
         report = run_parallel(binary, compare_images, groups, guards, directory, workers,
-                              memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification, prune_verified_images=prune_verified_images)
+                              memory_budget_mb, report, disk_cache_bytes, batch_image_verification=batch_image_verification,
+                              prune_verified_images=prune_verified_images, guard_cases=guard_set)
         for group in report['worker_groups']:
             if group['outcome'] == 'failed' and Path(group['report']).is_file():
                 rerun_with_clean_start(json.loads(Path(group['report']).read_text())['results'])
@@ -375,7 +399,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
                 entry = {'directory': str(group_directory), 'cases': len(group), 'passed': False}
                 report['session_groups'].append(entry)
                 session = run_group(requests, group_directory, fixture['name'],
-                                    **({} if cohort is None else {'cohort': cohort}))
+                                    guard_cases=guard_set, **({} if cohort is None else {'cohort': cohort}))
                 entry.update(id=session['id'], passed=session['passed'], status=session['status'], pid=session.get('pid'))
                 for (fixture, case, theme, name, out, _), outcome in zip(prepared, session['cases']):
                     if outcome.get('outcome') == 'unrun':
@@ -402,13 +426,13 @@ def native_result(out):
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def verifier_guard_stopped(out):
-    """Whether every failed check of a case is a sampled memory-guard stop."""
+def failed_only_as(out, kind):
+    """Whether every failed check of a case has this failure kind."""
     path = out/'trial-00/evidence/test-result.json'
     if not path.exists():
         return False
     failed = [check for check in json.loads(path.read_text()).get('assertions', []) if check['outcome'] != 'passed']
-    return bool(failed) and all(check.get('failure_kind') == 'memory_guard' for check in failed)
+    return bool(failed) and all(check.get('failure_kind') == kind for check in failed)
 
 
 def case_outcome(out, returncode):
@@ -446,7 +470,7 @@ def main():
     parser.add_argument('--foreground',action='store_true',help='show scenario windows in the foreground')
     parser.add_argument('--max-memory-mb',type=int,help='guard each owned app and fresh renderer physical footprint on macOS')
     parser.add_argument('--prune-verified-images',action='store_true',help='keep JSON proofs while pruning only independently checked successful raw samples')
-    parser.add_argument('--batch-image-verification',action='store_true',help='verify each case in a finite fresh-graph renderer batch')
+    parser.add_argument('--batch-image-verification',action='store_true',help='verify each standalone case or reused session group in one fresh-graph renderer batch')
     parser.add_argument('--workers',type=int,default=1,help='maximum isolated slider correctness groups; default one')
     parser.add_argument('--memory-budget-mb',type=int,help='admission budget for guarded child processes; leave OS/Python headroom')
     args=parser.parse_args()

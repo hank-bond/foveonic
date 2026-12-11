@@ -140,6 +140,42 @@ class SliderSessionTests(unittest.TestCase):
             result = json.loads((root/'session/session-result.json').read_text())
             self.assertEqual(result['status'], 'interrupted'); self.assertFalse(result['passed'])
 
+    def test_group_batch_excludes_guards_to_per_case_verifier_and_collects_every_case(self):
+        make_jobs = lambda n: [({'name': 'f'}, {'name': f'c{i}', 'processing_quality': 'quality'}, 'dark') for i in range(n)]
+        self.assertEqual(behavioral.select_guard_cases(make_jobs(1)), set())
+        self.assertEqual(behavioral.select_guard_cases(make_jobs(2)), {'f--c1--dark--quality'})
+        self.assertEqual(behavioral.select_guard_cases(make_jobs(58)),
+                         {'f--c19--dark--quality', 'f--c39--dark--quality', 'f--c57--dark--quality'})
+        policy = MagicMock()
+        policy.reference.return_value = {'run_id': 'owned-cohort', 'group_id': 'pair'}
+        policy.check_quiet.return_value = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); requests = self.requests(root)
+            for request in requests:
+                request['args'].batch_image_verification = True
+                request['args'].max_memory_mb = 2048
+            def fake_group(cases, binary, group_dir, max_memory_mb, cohort=None):
+                self.assertEqual([c['case_id'] for c in cases], ['case-0'])
+                manifest = group_dir / 'fresh-batch.json'
+                manifest.write_text('{}\n')
+                return {'case-0': {'assertions': [{'name': 'image_samples', 'outcome': 'failed',
+                                                   'failure': 'batch limit', 'failure_kind': 'memory_guard'}],
+                                   'batch_manifest': manifest}}
+            def guarded(process, timeout, limit, samples, on_poll):
+                on_poll()
+                return process.wait(timeout=timeout)
+            with self.driver(image_failure=True) as (state, _, _, per_case_images), \
+                    patch('scenarios.wait_guarded', side_effect=guarded), \
+                    patch('image_replay.verify_group_batch', side_effect=fake_group) as group_verify:
+                result = run_group(requests, root/'session', 'pair', cohort=policy, guard_cases=['case-1'])
+            group_verify.assert_called_once()
+            per_case_images.assert_called_once()
+            self.assertFalse(result['passed'])
+            self.assertNotIn('case-1', [c['case_id'] for c in group_verify.call_args.args[0]])
+            self.assertEqual([c['case_id'] for c in result['cases']], ['case-0', 'case-1'])
+            second = json.loads((requests[1]['args'].directory/'trial-00/evidence/test-result.json').read_text())
+            self.assertTrue(any(a['name'] == 'image_samples' and a['outcome'] == 'failed' for a in second['assertions']))
+
     def test_groups_preserve_declared_selection_and_case_order_once(self):
         fixtures = [{'name': 'pair', 'family': 'merrill'}]
         cases = [{'name': name, 'pointer': '/exposure'} for name in ('first', 'second')]

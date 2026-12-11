@@ -405,7 +405,7 @@ def main():
     p.add_argument('--action-count', type=int, default=12)
     p.add_argument('--foreground', action='store_true')
     p.add_argument('--prune-verified-images',action='store_true',help='prune independently verified successful slider raw samples while retaining JSON proofs')
-    p.add_argument('--batch-image-verification',action='store_true',help='verify each checked case in a finite independent fresh-graph batch')
+    p.add_argument('--batch-image-verification',action='store_true',help='verify each standalone case or reused slider group in one independent fresh-graph batch')
     p.add_argument('--slider-workers', type=int, default=1, help='maximum concurrent isolated slider correctness groups')
     p.add_argument('--slider-stripe', metavar='INDEX/COUNT', help="run one stripe of the slider matrix's selection")
     p.add_argument('--combine-coverage', type=Path, nargs='+', metavar='REPORT',

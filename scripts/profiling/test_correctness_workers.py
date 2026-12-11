@@ -72,6 +72,62 @@ class WorkerEvidenceTests(unittest.TestCase):
             job,report,*_ = self.fixture(Path(tmp))
             self.assertEqual(validate_group(job,report,'app','renderer'), report['results'])
 
+    def test_group_batch_and_guard_sample_evidence_are_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job, report, launch, trial_dir, case_dir = self.fixture(root)
+            second_case = copy.deepcopy(job['cases'][0])
+            second_case['name'] = 'contrast'
+            job['cases'].append(second_case)
+            job['batch_image_verification'] = True
+            guard_case_id = 'pair--contrast--dark--quality'
+            job['guard_cases'] = [guard_case_id]
+            session_dir = Path(job['directory']) / 'session-groups/pair--dark--quality'
+            group_manifest = session_dir / 'fresh-batch.json'
+            write(group_manifest, {'schema_version': 1})
+            rows = []
+            for index, case in enumerate(job['cases']):
+                key = ('pair', case['name'], 'dark', 'quality')
+                cdir = Path(job['directory']) / '--'.join(key)
+                tdir = cdir / 'trial-00'
+                expected_session = {'id': 'session', 'case_id': '--'.join(key), 'index': index, 'count': 2, 'pid': 11}
+                case_launch = copy.deepcopy(launch)
+                case_launch['case_id'] = '--'.join(key)
+                case_launch['batch_image_verification'] = True
+                write(tdir / 'launch.json', case_launch)
+                write(tdir / 'evidence/scenario-result.json',
+                      {'session': expected_session, 'scenario': case_launch['scenario'], 'passed': True})
+                base = json.loads((case_dir / 'regression.json').read_text()) if index == 0 else None
+                shared = copy.deepcopy(base['trials'][0]['test_result']) if base else copy.deepcopy(
+                    json.loads((trial_dir / 'evidence/test-result.json').read_text()))
+                manifest = tdir / 'fresh-batch.json' if index == 1 else group_manifest
+                if index == 1:
+                    write(manifest, {'schema_version': 1})
+                files = [manifest]
+                for photo_index in range(len(job['fixture']['sources'])):
+                    term = tdir / f'fresh-{photo_index:02}-terminal.json'
+                    write(term, {'passed': True})
+                    files.append(term)
+                shared_path = tdir / 'evidence/test-result.json'
+                write(shared_path, shared)
+                artifacts = {
+                    'binary_sha256': 'app', 'fresh_renderer': {'sha256': 'renderer'},
+                    'launch': str(tdir / 'launch.json'), 'result': str(tdir / 'evidence/scenario-result.json'),
+                    'result_sha256': digest(tdir / 'evidence/scenario-result.json'),
+                    'test_result': {'path': str(shared_path), 'sha256': digest(shared_path)},
+                    'fresh_verification_batch': [{'path': str(p), 'sha256': digest(p)} for p in files],
+                }
+                trial = {'artifacts': artifacts, 'test_result': shared, 'session_reuse': {'expected': expected_session}}
+                write(cdir / 'regression.json', {'passed': True, 'timing_valid': False, 'trials': [trial]})
+                rows.append({'fixture': key[0], 'case': key[1], 'theme': key[2], 'processing_quality': key[3],
+                             'directory': str(cdir), 'passed': True})
+            report['results'] = rows
+            self.assertEqual(validate_group(job, report, 'app', 'renderer'), rows)
+            # A guard case using the shared group batch instead of its own manifest must fail.
+            job['guard_cases'] = []
+            with self.assertRaisesRegex(ValueError, 'batch verification'):
+                validate_group(job, report, 'app', 'renderer')
+
     def retention_fixture(self, root):
         job, report, launch, trial_dir, case_dir = self.fixture(root)
         job['prune_verified_images'] = True
