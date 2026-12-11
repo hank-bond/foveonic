@@ -47,20 +47,20 @@ fn pair(center: vec2<i32>, gain: vec2<f32>) -> vec2<f32> {
     let k = at(center+vec2<i32>(0, 2));
     let l = at(center+vec2<i32>(1, 2));
     let n = (bad(center+vec2<i32>(0, -1))+bad(center+vec2<i32>(-1, 0))+bad(center+vec2<i32>(1, 0))+bad(center+vec2<i32>(-1, 1))+bad(center+vec2<i32>(1, 1))+bad(center+vec2<i32>(0, 2)))&255u;
-    let horizontal = precise_divide_by_reciprocal(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, b), delta(b, c)), precise_multiply(delta(d, f), 0.5)), precise_multiply(delta(g, i), 0.5)), delta(j, k)), delta(k, l)), 6.0);
-    let vertical = precise_divide_by_reciprocal(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, d), delta(d, g)), delta(g, j)), delta(i, l)), delta(f, i)), delta(c, f)), 6.0);
+    let horizontal = precise_divide(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, b), delta(b, c)), precise_multiply(delta(d, f), 0.5)), precise_multiply(delta(g, i), 0.5)), delta(j, k)), delta(k, l)), 6.0);
+    let vertical = precise_divide(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, d), delta(d, g)), delta(g, j)), delta(i, l)), delta(f, i)), delta(c, f)), 6.0);
     let centers = precise_add(e, h);
     if n == 0u && (vertical>precise_multiply(horizontal, VERTICAL_DOMINANCE_RATIO) || vertical>precise_multiply(centers, VERTICAL_BRIGHTNESS_RATIO)) {
         return vec2<f32>(median(d, f, precise_multiply(e, gain.x)), median(g, i, precise_multiply(h, gain.y)));
     }
     if n == 0u && (vertical<precise_multiply(horizontal, HORIZONTAL_DOMINANCE_RATIO) || vertical<precise_multiply(centers, HORIZONTAL_BRIGHTNESS_RATIO)) {
-        let diagonal = precise_multiply(precise_add(precise_add(precise_add(precise_divide_by_reciprocal(delta(g, c), DOUBLE_DIAGONAL_DISTANCE), precise_divide_by_reciprocal(delta(b, d), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(i, k), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(j, f), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
-        let other = precise_multiply(precise_add(precise_add(precise_add(precise_divide_by_reciprocal(delta(b, f), DIAGONAL_DISTANCE), precise_divide_by_reciprocal(delta(a, i), DOUBLE_DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(g, k), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(d, l), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
+        let diagonal = precise_multiply(precise_add(precise_add(precise_add(precise_divide(delta(g, c), DOUBLE_DIAGONAL_DISTANCE), precise_divide(delta(b, d), DIAGONAL_DISTANCE)), precise_divide(delta(i, k), DIAGONAL_DISTANCE)), precise_divide(delta(j, f), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
+        let other = precise_multiply(precise_add(precise_add(precise_add(precise_divide(delta(b, f), DIAGONAL_DISTANCE), precise_divide(delta(a, i), DOUBLE_DIAGONAL_DISTANCE)), precise_divide(delta(g, k), DIAGONAL_DISTANCE)), precise_divide(delta(d, l), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
         // Preserve the instruction-level sum order above. Near-equal gradients
         // can select different diagonals when the four terms are reordered.
         if min(vertical, diagonal) <= other {
             if vertical <= diagonal {
-                return vec2<f32>(precise_divide_by_reciprocal(precise_add(k, precise_multiply(b, 2.0)), 3.0), precise_divide_by_reciprocal(precise_add(b, precise_multiply(k, 2.0)), 3.0));
+                return vec2<f32>(precise_divide(precise_add(k, precise_multiply(b, 2.0)), 3.0), precise_divide(precise_add(b, precise_multiply(k, 2.0)), 3.0));
             }
             return vec2<f32>(precise_multiply(precise_add(c, g), 0.5), precise_multiply(precise_add(f, j), 0.5));
         }

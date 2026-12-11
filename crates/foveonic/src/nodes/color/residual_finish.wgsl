@@ -67,7 +67,7 @@ fn residual_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     let stronger = params.shape.z>1u;
     let factor = select(1., 3., stronger);
     let dead = select(precise_multiply(scale, min(threshold, 40.)), min(precise_multiply(scale, threshold), 320.), stronger);
-    let absolute = select(precise_divide_guarded(2000., scale), 6000., stronger);
+    let absolute = select(precise_divide(2000., scale), 6000., stronger);
     let relative = select(.2, .35, stronger);
     let original = corrected(i);
     let center = luma(original, factor);
@@ -121,7 +121,7 @@ fn residual_gain(i: u32) -> f32 {
         gain = fma(precise_add(r, -1.), adaptive, 1.);
     }
     else {
-        gain = precise_divide_guarded(-r, precise_add(fma(r, adaptive, -r), -adaptive));
+        gain = precise_divide(-r, precise_add(fma(r, adaptive, -r), -adaptive));
     }
     return gain;
 }

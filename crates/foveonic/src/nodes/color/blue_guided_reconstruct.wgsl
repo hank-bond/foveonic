@@ -85,7 +85,7 @@ fn blue_guide_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
         channels[c] = value;
     }
     let i = id.y*params.shape.z+id.x;
-    let gain = precise_divide_guarded(precise_add(max(0., blue[i]), BLUE_RATIO_OFFSET), precise_add(max(0., channels.z), BLUE_RATIO_OFFSET));
+    let gain = precise_divide(precise_add(max(0., blue[i]), BLUE_RATIO_OFFSET), precise_add(max(0., channels.z), BLUE_RATIO_OFFSET));
     for (var c = 0u;c<3u;c++) {
         signed_guide[i*3u+c] = signed16(precise_add(precise_multiply(gain, channels[c]), .5));
     }
@@ -145,11 +145,11 @@ fn blue_guided_restore(@builtin(global_invocation_id) id: vec3<u32>) {
     let maximum = max(center.x, max(center.y, center.z));
     var range_scale = 25.;
     if maximum>1000. {
-        range_scale = precise_divide_guarded(precise_multiply(maximum, 25.), 1000.);
+        range_scale = precise_divide(precise_multiply(maximum, 25.), 1000.);
     }
     var spatial_scale = 1.;
     if params.controls.y != 0. {
-        let amount = clamp(precise_divide_guarded(precise_add(maximum, -ADAPTIVE_RANGE_LOW), ADAPTIVE_RANGE_HIGH - ADAPTIVE_RANGE_LOW), 0., 1.);
+        let amount = clamp(precise_divide(precise_add(maximum, -ADAPTIVE_RANGE_LOW), ADAPTIVE_RANGE_HIGH - ADAPTIVE_RANGE_LOW), 0., 1.);
         let other = precise_add(1., -amount);
         spatial_scale = fma(amount, ADAPTIVE_SPATIAL_MAX, other);
         range_scale = fma(amount, ADAPTIVE_RANGE_MAX, precise_multiply(other, 25.));
@@ -168,20 +168,20 @@ fn blue_guided_restore(@builtin(global_invocation_id) id: vec3<u32>) {
             let distance = precise_add(precise_add(abs(precise_add(g.x, -center.x)), abs(precise_add(g.y, -center.y))), abs(precise_add(g.z, -center.z)));
             var spatial_weight = spatial[parity+j].y;
             if params.controls.y != 0. { spatial_weight = exp(-precise_multiply(spatial[parity+j].x, spatial_scale)); }
-            let weight = precise_multiply(precise_divide_guarded(1., precise_add(precise_divide_guarded(distance, range_scale), 1.)), spatial_weight);
+            let weight = precise_multiply(precise_divide(1., precise_add(precise_divide(distance, range_scale), 1.)), spatial_weight);
             total = precise_add(total, weight);
             weighted_blue = fma(g.z, weight, weighted_blue);
             channels = vec3(precise_add(channels.x, precise_multiply(color[p], weight)), precise_add(channels.y, precise_multiply(color[p+1u], weight)), precise_add(channels.z, precise_multiply(color[p+2u], weight)));
             j++;
         }
     }
-    let mean_blue = precise_divide_guarded(weighted_blue, total);
+    let mean_blue = precise_divide(weighted_blue, total);
     var ratio = 1.;
     let b = blue[i];
     if mean_blue>0. {
-        ratio = precise_divide_guarded(precise_add(max(0., b), BLUE_RATIO_OFFSET), precise_add(mean_blue, BLUE_RATIO_OFFSET));
+        ratio = precise_divide(precise_add(max(0., b), BLUE_RATIO_OFFSET), precise_add(mean_blue, BLUE_RATIO_OFFSET));
         if b >= HIGHLIGHT_FADE_START && ratio<1. {
-            let fade = clamp(precise_divide_guarded(precise_add(b, -HIGHLIGHT_FADE_START), HIGHLIGHT_FADE_SPAN), 0., 1.);
+            let fade = clamp(precise_divide(precise_add(b, -HIGHLIGHT_FADE_START), HIGHLIGHT_FADE_SPAN), 0., 1.);
             ratio = fma(precise_add(ratio, -1.), precise_add(1., -fade), 1.);
         }
     }
@@ -189,17 +189,17 @@ fn blue_guided_restore(@builtin(global_invocation_id) id: vec3<u32>) {
     let red = source[nearest];
     let green = source[nearest+1u];
     let bguide = source[nearest+2u];
-    let chroma = precise_divide_guarded(fma(bguide, -2., precise_add(red, green)), max(.0001, bguide));
-    let gate = precise_add(1., -precise_divide_guarded(params.controls.x, precise_add(exp(fma(chroma, -4., 7.)), 1.)));
+    let chroma = precise_divide(fma(bguide, -2., precise_add(red, green)), max(.0001, bguide));
+    let gate = precise_add(1., -precise_divide(params.controls.x, precise_add(exp(fma(chroma, -4., 7.)), 1.)));
     if ratio >= 1. {
         ratio = fma(gate, precise_add(ratio, -1.), 1.);
     }
     else {
-        ratio = precise_divide_guarded(1., fma(gate, precise_add(precise_divide_guarded(1., ratio), -1.), 1.));
+        ratio = precise_divide(1., fma(gate, precise_add(precise_divide(1., ratio), -1.), 1.));
     }
     residual[i] = clamp(ratio, MIN_RESIDUAL_GAIN, MAX_RESIDUAL_GAIN);
     for (var c = 0u;c<3u;c++) {
-        rgb[i*3u+c] = trunc(clamp(precise_add(precise_divide_guarded(channels[c], total), .5), 0., RGB_CODE_MAX));
+        rgb[i*3u+c] = trunc(clamp(precise_add(precise_divide(channels[c], total), .5), 0., RGB_CODE_MAX));
     }
 }
 

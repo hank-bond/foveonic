@@ -143,11 +143,11 @@ fn ghost_interpolate(p:vec2<u32>) {
         for(var direction=0u;direction<4u;direction++) {
             let neighbor_position=vec2<u32>(vec2<i32>(p)+cardinal[direction]);let center=feature(neighbor_position,false);
             var samples:array<Feature,3>;var weights:vec3<f32>;
-            for(var c=0u;c<3u;c++) {samples[c]=feature(vec2<u32>(vec2<i32>(p)+candidates[direction*3u+c]),false);weights[c]=precise_divide_guarded(1.,precise_add(distance(center,samples[c]),1.));}
+            for(var c=0u;c<3u;c++) {samples[c]=feature(vec2<u32>(vec2<i32>(p)+candidates[direction*3u+c]),false);weights[c]=precise_divide(1.,precise_add(distance(center,samples[c]),1.));}
             let total=precise_add(weights.x,precise_add(weights.y,weights.z));var output:vec3<f32>;
-            for(var k=0u;k<select(2u,3u,rgb_only());k++) {output[k]=precise_divide_guarded(precise_add(precise_multiply(samples[0].value[k],weights.x),precise_add(precise_multiply(samples[1].value[k],weights.y),precise_multiply(samples[2].value[k],weights.z))),total);}
+            for(var k=0u;k<select(2u,3u,rgb_only());k++) {output[k]=precise_divide(precise_add(precise_multiply(samples[0].value[k],weights.x),precise_add(precise_multiply(samples[1].value[k],weights.y),precise_multiply(samples[2].value[k],weights.z))),total);}
             if !rgb_only() {var values:vec4<f32>;for(var k=0u;k<4u;k++) {
-                values[k]=precise_divide_guarded(fma(samples[0].value[k+2u],weights.x,fma(samples[2].value[k+2u],weights.z,precise_multiply(samples[1].value[k+2u],weights.y))),total);
+                values[k]=precise_divide(fma(samples[0].value[k+2u],weights.x,fma(samples[2].value[k+2u],weights.z,precise_multiply(samples[1].value[k+2u],weights.y))),total);
                 blue[phase_position(neighbor_position,k)]=values[k];
             }
             output.z=precise_multiply(precise_add(precise_add(precise_add(values.x,values.y),values.z),values.w),.25);}
@@ -186,7 +186,7 @@ fn density_amount(density:vec4<f32>,p:vec2<u32>)->f32 {
     let c=density_coordinates(p);var a=density.x;var lower=density.z;
     if p.x>=c.x {let t=f32(p.x-c.x)/16.;let s=f32(c.x-p.x+16u)/16.;a=fma(s,a,precise_multiply(t,density.y));lower=fma(s,lower,precise_multiply(t,density.w));}
     if p.y>=c.y {a=fma(f32(c.y-p.y+4u)/4.,a,precise_multiply(f32(p.y-c.y)/4.,lower));}
-    return precise_divide_guarded(a,9.);
+    return precise_divide(a,9.);
 }
 // The reference implementation writes 253 or zero into its mask in place as
 // density proceeds. Both clear bit one, the only bit later density reads
@@ -227,7 +227,7 @@ fn phase_pattern(p:vec2<u32>) {
     let amount=density_amount(vec4(scratch.values[offset],scratch.values[offset+1u],scratch.values[offset+2u],scratch.values[offset+3u]),p);if amount<=0. {return;}
     var blocks:array<array<f32,9>,7>;
     for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));let i=point(q.x,q.y);let k=u32((dy+1)*3+dx+1);for(var channel=0u;channel<4u;channel++) {blocks[channel][k]=scratch.values[channel*params.offsets.x+i];}for(var channel=0u;channel<3u;channel++) {blocks[channel+4u][k]=rgb[i*3u+channel];}}}
-    var ratios:array<f32,7>;for(var k=0u;k<7u;k++) {ratios[k]=precise_divide_guarded(high_pass(blocks[k]),precise_add(blocks[k][4],.000001));}
+    var ratios:array<f32,7>;for(var k=0u;k<7u;k++) {ratios[k]=precise_divide(high_pass(blocks[k]),precise_add(blocks[k][4],.000001));}
     var square=precise_multiply(ratios[0],ratios[0]);for(var k=1u;k<7u;k++) {square=fma(ratios[k],ratios[k],square);}
     let index=u32(round(clamp(precise_multiply(precise_multiply(square,1023.),1./3.),0.,1023.)));let weight=response[index];
     // The source retains five middle values but scales their sum by one-third.
@@ -235,7 +235,7 @@ fn phase_pattern(p:vec2<u32>) {
     var means:vec4<f32>;
     for(var k=0u;k<4u;k++) {let ordered=sorted(blocks[k]);let trim=precise_add(precise_add(precise_add(ordered[0],ordered[1]),ordered[7]),ordered[8]);var sum=0.;for(var j=0u;j<9u;j++) {sum=precise_add(sum,blocks[k][j]);}means[k]=precise_multiply(precise_subtract(sum,trim),1./3.);}
     let alpha=min(1.,precise_multiply(amount,params.controls.y));let other=precise_subtract(1.,alpha);
-    for(var k=1u;k<4u;k++) {let value=blocks[k][4];let scaled=precise_divide_guarded(precise_multiply(means[0],value),precise_add(means[k],.00001));let corrected=fma(weight,scaled,precise_multiply(value,precise_subtract(1.,weight)));let i=phase_position(p,k);blue[i]=fma(other,blue[i],precise_multiply(alpha,corrected));}
+    for(var k=1u;k<4u;k++) {let value=blocks[k][4];let scaled=precise_divide(precise_multiply(means[0],value),precise_add(means[k],.00001));let corrected=fma(weight,scaled,precise_multiply(value,precise_subtract(1.,weight)));let i=phase_position(p,k);blue[i]=fma(other,blue[i],precise_multiply(alpha,corrected));}
 }
 fn median_blue(p:vec2<u32>) {
     // The smoothing pass reads the border as zero.
@@ -244,7 +244,7 @@ fn median_blue(p:vec2<u32>) {
     scratch.values[params.offsets.x*4u+point(p.x,p.y)]=sorted(block)[4];
 }
 fn smooth_blue(p:vec2<u32>) {
-    var alpha=0.;if interior(p) {var block:array<f32,9>;for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];}}alpha=min(1.,precise_divide_guarded(abs(high_pass(block)),200.));}
+    var alpha=0.;if interior(p) {var block:array<f32,9>;for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];}}alpha=min(1.,precise_divide(abs(high_pass(block)),200.));}
     let other=precise_subtract(1.,alpha);for(var k=0u;k<4u;k++) {let i=phase_position(p,k);if interior(p) {final_blue[i]=fma(other,blue[i],precise_multiply(alpha,scratch.values[k*params.offsets.x+point(p.x,p.y)]));}else {final_blue[i]=blue[i];}}
 }
 @compute @workgroup_size(8,8)

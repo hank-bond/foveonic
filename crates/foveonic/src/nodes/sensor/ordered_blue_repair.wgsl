@@ -117,7 +117,7 @@ fn directional(p: vec2<i32>, lane: u32) {
     for (var k = 0u;k<8u;k++) {
         deviation = precise_add(deviation, abs(precise_subtract(mean, values[order[k]])));
     }
-    if lane == 0u { search_needed = u32(mean == 0. || precise_divide_guarded(precise_multiply(deviation, .125), mean)>.05); }
+    if lane == 0u { search_needed = u32(mean == 0. || precise_divide(precise_multiply(deviation, .125), mean)>.05); }
     if workgroupUniformLoad(&search_needed) != 0u {
         result = search(p, values, valid, true, lane);
     }
@@ -172,10 +172,10 @@ fn general(p: vec2<i32>, lane: u32) {
     if workgroupUniformLoad(&search_needed) != 0u {
         return;
     }
-    let mean = precise_divide_guarded(total, f32(count));
+    let mean = precise_divide(total, f32(count));
     var result = mean;
     if count>2u {
-        result = precise_divide_guarded(precise_subtract(total, precise_add(low, high)), f32(count-2u));
+        result = precise_divide(precise_subtract(total, precise_add(low, high)), f32(count-2u));
     }
     var deviation = 0.;
     for (var k = 0u;k<8u;k++) {
@@ -183,7 +183,7 @@ fn general(p: vec2<i32>, lane: u32) {
             deviation = precise_add(deviation, abs(precise_subtract(mean, values[k])));
         }
     }
-    if lane == 0u { search_needed = u32(mean == 0. || precise_divide_guarded(precise_divide_guarded(deviation, f32(count)), mean)>.025); }
+    if lane == 0u { search_needed = u32(mean == 0. || precise_divide(precise_divide(deviation, f32(count)), mean)>.025); }
     if workgroupUniformLoad(&search_needed) != 0u {
         result = search(p, values, valid, false, lane);
     }

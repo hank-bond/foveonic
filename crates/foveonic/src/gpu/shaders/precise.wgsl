@@ -64,25 +64,14 @@ fn precise_scale_by_pair(value: f32, gain: vec2<f32>) -> f32 {
 }
 
 // Metal's division may be off by one ulp. One correction step from the
-// remainder restores the rounded quotient.
+// remainder restores the rounded quotient. Zero operands, NaN and overflow
+// return the plain quotient, keeping signed zeros and nonfinite results.
 fn precise_divide(a: f32, b: f32) -> f32 {
-    let q = a / b;
-    return fma(1., q, fma(-q, b, a) / b);
-}
-
-// As `precise_divide`, but zero operands, NaN and overflow return the plain quotient.
-fn precise_divide_guarded(a: f32, b: f32) -> f32 {
     let q = a / b;
     if a == 0. || b == 0. || q != q || abs(q) > 3.402823e38 {
         return q;
     }
     return precise_add(q, fma(-q, b, a) / b);
-}
-
-// As `precise_divide`, multiplying the remainder by the reciprocal.
-fn precise_divide_by_reciprocal(a: f32, b: f32) -> f32 {
-    let quotient = a / b;
-    return fma(fma(-quotient, b, a), 1. / b, quotient);
 }
 
 // A pair divided by a value, with the remainder taken as a pair.

@@ -506,14 +506,14 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let total = precise_multiply(precise_add(source[first], source[second]), 0.5);
         let baseline_mean = precise_multiply(precise_add(work[first], work[second]), 0.5);
-        let ratio = precise_divide_by_reciprocal(baseline_mean, precise_add(total, 1.0));
+        let ratio = precise_divide(baseline_mean, precise_add(total, 1.0));
         var total_mask = 0u;
         for(var dy = -1;dy <= 1;dy++) {
             for(var dx = -1;dx <= 1;dx++) {
                 total_mask+=extended_mask(i32(i)+dy*i32(width)+dx);
             }
         }
-        let amount = precise_multiply(p.controls.x, precise_divide_by_reciprocal(f32(total_mask), 9.0));
+        let amount = precise_multiply(p.controls.x, precise_divide(f32(total_mask), 9.0));
         var value = source[i];
         if amount>0.0 {
             value = precise_add(precise_multiply(precise_multiply(value, ratio), amount), precise_multiply(precise_add(1.0, -amount), value));
