@@ -73,8 +73,7 @@ fn dynamic_range_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    var green=u32(ceil(min(total*255., 255.)));if p.controls.x!=0u{green=select(0u,u32(evidence[n*2u+1u].w),evidence_valid(n));}
-    store_green_mask(id.x, id.y, green);
+    store_green_mask(id.x, id.y, n, total);
 }
 @compute @workgroup_size(8, 8)
 fn dynamic_range_cells(@builtin(global_invocation_id) id: vec3<u32>) {

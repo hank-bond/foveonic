@@ -15,8 +15,7 @@ fn highlight_prepare(@builtin(global_invocation_id) id:vec3<u32>){
    // Only the central three rows have nonzero convolution weights.
    for(var dy=-1;dy<=1;dy++){for(var dx=-1;dx<=1;dx++){let weight=select(1.,0.25,dx!=0&&dy!=0);let neighbor=u32(i32(y)+dy)*p.shape.x+u32(i32(x)+dx);total=fma(weight,f32(original_rgb(neighbor).y>=p.thresholds.y),total);}}
  }
- var green=u32(ceil(min(total*255.,255.)));if p.controls.x!=0u{green=select(0u,u32(evidence[n*2u+1u].w),evidence_valid(n));}
- store_green_mask(x,y,green);
+ store_green_mask(x,y,n,total);
 }
 @compute @workgroup_size(8,8)
 fn highlight_classify(@builtin(global_invocation_id) id:vec3<u32>){
