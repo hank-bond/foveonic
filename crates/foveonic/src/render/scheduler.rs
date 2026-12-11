@@ -208,6 +208,17 @@ impl Shortfall {
     }
 }
 
+/// What releasing cache must free.
+#[derive(Clone, Copy)]
+enum Release {
+    /// This much from each side. Below the target, eviction-protected photos
+    /// keep their finishing inputs: their next finishing edits restart there.
+    Shortfall(SideBytes),
+    /// Everything releasable, finishing inputs included: after a shortage no
+    /// figure says how much a job needs.
+    Everything,
+}
+
 /// Why a job is retried once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Retry {
@@ -329,20 +340,29 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
-    /// Release cache, in the trimming order, until `shortfall` has gone
-    /// from each side, or only what jobs and eviction-protected photos need
-    /// is left. Below the target, eviction-protected photos keep their
-    /// finishing inputs: their next finishing edits restart from them.
-    fn release_shortfall(
+    /// Release cache, in the trimming order, as `release` asks, or until only
+    /// what jobs and eviction-protected photos need is left.
+    fn release_cache(
         &mut self,
         retained: &MemoryReservation,
         target: MemoryTarget,
-        shortfall: SideBytes,
+        release: Release,
     ) {
         let before = self.resources(retained);
+        let (shortfall, reason) = match release {
+            Release::Shortfall(shortfall) => (shortfall, SpareRelease::Admission),
+            Release::Everything => (SideBytes::gpu(u64::MAX), SpareRelease::OutOfMemory),
+        };
         let limit = target.lowered(&before, shortfall);
-        let (_, trim) =
-            self.release_down_to(retained, before, limit, target, SpareRelease::Admission);
+        let kept_to = match release {
+            Release::Shortfall(_) => target,
+            Release::Everything => limit,
+        };
+        let (_, trim) = self.release_down_to(retained, before, limit, kept_to, reason);
+        // `memory.out_of_gpu_memory` already records a shortage, which names no figure.
+        let Release::Shortfall(shortfall) = release else {
+            return;
+        };
         let released = SideBytes {
             cpu_bytes: before.cpu_bytes.saturating_sub(trim.resources.cpu_bytes),
             gpu_bytes: before.gpu_bytes.saturating_sub(trim.resources.gpu_bytes),
@@ -391,34 +411,26 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Make room for a job its caller has just put back in the queue for its
-    /// one retry. After a shortage, the device refused what the estimate
-    /// allowed, so no figure says how much the job needs: everything on the
-    /// GPU side goes that running jobs and eviction-protected photos do not
-    /// hold, finishing inputs and spare storage too. Requeueing first returned
-    /// the failed attempt's storage as spare, so it goes as well. The job's
-    /// photo is guarded meanwhile, so the retry still finds it and its stored
-    /// stages.
+    /// one retry. Requeueing first returned the failed attempt's storage as
+    /// spare. The job's photo is guarded meanwhile, so the retry still finds
+    /// it and its stored stages.
     fn retry(&mut self, retry: Retry, photo: PhotoKey, host: &mut impl Host<J>) {
-        if retry == Retry::WorkFailed {
-            return;
+        if retry == Retry::OutOfMemory {
+            // Absent when it was never loaded, or when a job for it still runs.
+            let _guard = self.working.guard(photo).ok();
+            self.make_room(&host.retained(), Release::Everything);
         }
-        let retained = host.retained();
-        let shortfall = SideBytes {
-            cpu_bytes: 0,
-            gpu_bytes: u64::MAX,
-        };
-        let resources = self.resources(&retained);
-        let limit = self.bounds(false).target.lowered(&resources, shortfall);
-        // Absent when it was never loaded, or when a job for it still runs.
-        let guard = self.working.guard(photo).ok();
-        self.release_down_to(
-            &retained,
-            resources,
-            limit,
-            limit,
-            SpareRelease::OutOfMemory,
-        );
-        drop(guard);
+    }
+
+    /// Make room on the device for a job that will run alone: release cache
+    /// as `release` asks, then every spare buffer and cached upload, since a
+    /// full device cannot place a request no spare buffer fits, and wait for
+    /// submitted work so released memory is free before the job allocates.
+    fn make_room(&mut self, retained: &MemoryReservation, release: Release) {
+        self.release_cache(retained, self.bounds(false).target, release);
+        self.engine
+            .gpu
+            .trim_kept_for_reuse(0, SpareRelease::Admission);
         self.wait_for_released();
     }
 
@@ -831,7 +843,7 @@ impl<J: Job> Scheduler<J> {
         if !bounds.within_reach(missing, self.releasable_bytes()) {
             return Err(missing);
         }
-        self.release_shortfall(retained, bounds.target, shortfall);
+        self.release_cache(retained, bounds.target, Release::Shortfall(shortfall));
         // Released memory shows in the device's usage once it is freed.
         let bounds = Bounds {
             gpu: bounds.gpu.and(self.bounds(true).gpu),
@@ -861,10 +873,8 @@ impl<J: Job> Scheduler<J> {
 
     /// The first job runs whatever the target, which describes the steady
     /// state: trimming after the tick returns memory to it. It must still fit
-    /// the GPU limit beside what is held. When its estimate does not, it
-    /// releases what it can: GPU-side cache in the trimming order, then spare
-    /// storage, and it waits for released memory that submitted work still
-    /// uses. No other job of this scheduler is admitted to free memory for it.
+    /// the GPU limit beside what is held. When its estimate does not, it makes
+    /// room. No other job of this scheduler is admitted to free memory for it.
     /// A job still over the limit then runs alone, since only the device can
     /// tell whether a large estimate is right, and a shortage retries it once.
     fn make_room_alone(&mut self, retained: &MemoryReservation, execution: &RenderExecution) {
@@ -876,24 +886,11 @@ impl<J: Job> Scheduler<J> {
             let bounds = scheduler.bounds(true);
             (bounds, bounds.over_gpu_limit(future_bytes))
         };
-        let (bounds, shortfall) = over(self);
+        let (_, shortfall) = over(self);
         if shortfall == 0 {
             return;
         }
-        let gpu_side = SideBytes {
-            cpu_bytes: 0,
-            gpu_bytes: shortfall,
-        };
-        self.release_shortfall(retained, bounds.target, gpu_side);
-        let (_, still_over) = over(self);
-        if still_over > 0 {
-            // Spare does not count as used, but a full device cannot place a
-            // request no spare buffer fits.
-            self.engine
-                .gpu
-                .trim_kept_for_reuse(0, SpareRelease::Admission);
-            self.wait_for_released();
-        }
+        self.make_room(retained, Release::Shortfall(SideBytes::gpu(shortfall)));
         let (bounds, shortfall) = over(self);
         if shortfall == 0 {
             return;

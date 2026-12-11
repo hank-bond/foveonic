@@ -239,7 +239,7 @@ thread_local! {
 
 /// Take what spare this thread has freed since the last call, by reason.
 #[cfg(test)]
-pub(super) fn take_freed() -> Vec<(SpareRelease, u64)> {
+pub(crate) fn take_freed() -> Vec<(SpareRelease, u64)> {
     FREED.with(|freed| freed.take())
 }
 

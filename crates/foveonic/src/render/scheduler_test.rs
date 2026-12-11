@@ -1226,7 +1226,9 @@ fn the_gpu_limit_follows_the_budget_between_admissions() {
 
 /// The first job's peak counts against the GPU limit. When it does not fit
 /// beside what is held, admission releases cache before it runs, here a
-/// photo rendered earlier that nothing needs, instead of running over.
+/// photo rendered earlier that nothing needs, instead of running over. It
+/// frees spare storage too, though releasing the photo made the room: a
+/// full device cannot place a request no spare buffer fits.
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
@@ -1252,6 +1254,7 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
     // Room for all but half of what the leftover holds.
     let peak = estimated_peak(&mut scheduler, 1);
     leave_gpu_room(&scheduler, peak - before / 2);
+    crate::gpu::take_freed();
     scheduler.submit(job("edit", 1, false));
     assert!(scheduler.tick(&mut host));
     assert_eq!(admitted(&scheduler), ["edit"]);
@@ -1260,6 +1263,12 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
         "the leftover made room"
     );
     assert!(scheduler.released_for_admission() > 0);
+    assert!(
+        crate::gpu::take_freed()
+            .iter()
+            .any(|&(reason, _)| reason == SpareRelease::Admission),
+        "spare went too"
+    );
     assert_eq!(scheduler.over_limit_alone(), 0);
     while scheduler.tick(&mut host) {}
 }

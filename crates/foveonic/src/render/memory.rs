@@ -134,6 +134,13 @@ pub struct SideBytes {
 }
 
 impl SideBytes {
+    pub fn gpu(gpu_bytes: u64) -> Self {
+        Self {
+            cpu_bytes: 0,
+            gpu_bytes,
+        }
+    }
+
     /// The larger side's bytes.
     pub fn bytes(self) -> u64 {
         self.cpu_bytes.max(self.gpu_bytes)
