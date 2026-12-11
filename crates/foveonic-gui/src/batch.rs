@@ -1048,8 +1048,7 @@ impl Renderer<'_> {
                 Ok(result) => return result,
                 Err(RecvTimeoutError::Timeout) => {
                     if !cancelled.load(Ordering::Relaxed) && (self.stop)() {
-                        cancelled.store(true, Ordering::Relaxed);
-                        self.exports.wake();
+                        self.exports.cancel(&cancelled);
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

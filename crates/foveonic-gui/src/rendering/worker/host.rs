@@ -132,11 +132,10 @@ pub(super) struct WorkerHost {
     served_pick: Option<crate::rendering::coordinator::TaskId>,
     served_scopes: Option<crate::rendering::coordinator::TaskId>,
     resubmit: Vec<WorkJob>,
-    /// The plan, pending source and exports seen by the last sync, to notice changes before waiting.
+    /// The plan and pending source seen by the last sync, to notice changes before waiting.
     observed: (
         Arc<crate::rendering::coordinator::WorkPlan>,
         Option<std::path::PathBuf>,
-        Vec<(u64, bool)>,
     ),
     pub(super) disconnected: bool,
     /// A job finished since the last trim, so memory may need restoring to the target.
@@ -210,7 +209,7 @@ impl WorkerHost {
 
     /// Submit new or changed work from the current plan and drop work it no longer wants.
     pub(super) fn sync(&mut self, scheduler: &mut Scheduler<WorkJob>) {
-        let state = self.slot.0.lock().unwrap();
+        let mut state = self.slot.0.lock().unwrap();
         let plan = state.plan.clone();
         self.emptied |= self.photo_open && !plan.open;
         self.photo_open = plan.open;
@@ -305,12 +304,12 @@ impl WorkerHost {
                 });
             }
         }
-        let exports = state.exports.clone();
         self.observed = (
             plan.clone(),
             state.source.as_ref().map(|source| source.path.clone()),
-            exports.iter().map(|export| export.observed()).collect(),
         );
+        state.exports_changed = false;
+        let exports = state.exports.clone();
         drop(state);
         for export in exports {
             let target = JobTarget::Export(export.id);
@@ -342,11 +341,7 @@ impl WorkerHost {
     pub(super) fn plan_changed(&self, state: &Pending) -> bool {
         !Arc::ptr_eq(&state.plan, &self.observed.0)
             || state.source.as_ref().map(|source| &source.path) != self.observed.1.as_ref()
-            || !state.exports.iter().map(|export| export.observed()).eq(self
-                .observed
-                .2
-                .iter()
-                .copied())
+            || state.exports_changed
     }
 
     /// Release working photos loaded only for exports once no job uses them

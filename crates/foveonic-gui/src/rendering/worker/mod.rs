@@ -322,6 +322,8 @@ pub(super) struct Pending {
     /// Exports waiting for their render, in submission order. Each stays
     /// until it is answered, so a clear that drops jobs does not lose one.
     pub(super) exports: Vec<Arc<ExportRequest>>,
+    /// An export was asked for or cancelled since the last sync.
+    pub(super) exports_changed: bool,
 }
 /// The memory cache preference and the frontend's memory, which the
 /// scheduler's target counts.
@@ -367,13 +369,6 @@ pub struct ExportRequest {
 }
 pub type ExportResult = foveonic::source::Result<foveonic::export::Encoded>;
 impl ExportRequest {
-    /// What a sync saw of the request, to notice a new or cancelled one.
-    pub(super) fn observed(&self) -> (u64, bool) {
-        (
-            self.id,
-            self.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
     /// Answer the request. Later answers are dropped.
     pub(super) fn answer(&self, result: ExportResult) {
         if let Some(reply) = self.reply.lock().unwrap().take() {
@@ -404,7 +399,9 @@ impl Exports {
         });
         match self.0.upgrade() {
             Some(pending) => {
-                pending.0.lock().unwrap().exports.push(request);
+                let mut state = pending.0.lock().unwrap();
+                state.exports.push(request);
+                state.exports_changed = true;
                 pending.1.notify_all();
             }
             None => request.answer(Err("the render thread has stopped".into())),
@@ -416,9 +413,11 @@ impl Exports {
     pub fn disconnected() -> Self {
         Self(std::sync::Weak::new())
     }
-    /// Wake the render thread to look at its requests again, as after a cancel.
-    pub fn wake(&self) {
+    /// Abandon the export `cancelled` was given to.
+    pub fn cancel(&self, cancelled: &std::sync::atomic::AtomicBool) {
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(pending) = self.0.upgrade() {
+            pending.0.lock().unwrap().exports_changed = true;
             pending.1.notify_all();
         }
     }
@@ -551,6 +550,7 @@ impl Worker {
                 clear_all: false,
                 retained: Default::default(),
                 exports: Vec::new(),
+                exports_changed: false,
             }),
             Condvar::new(),
         ));
@@ -1260,6 +1260,49 @@ pub(crate) mod tests {
             foveonic::platform::thread::yield_now();
         }
         batch.progress()
+    }
+    /// A batch that stops cancels its export while the photo view's work
+    /// holds the export back, and the export is answered rather than left
+    /// waiting.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_cancelled_export_is_answered_while_held_back() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let output = foveonic::export::Output {
+            path: directory.path().join("photo.jpg"),
+            format: foveonic::output::Format::Jpeg,
+            encoding: Default::default(),
+            tiff_color_space: None,
+            conflict: foveonic::importing::ConflictPolicy::Rename,
+            sections: Default::default(),
+        };
+        let export = foveonic::export::Export::plan(
+            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap()),
+            &path,
+            &output,
+        )
+        .unwrap();
+        let viewport = worker
+            .cache
+            .priority()
+            .demand(foveonic::priority::Priority::Viewport);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exports = worker.exports();
+        let answer = exports.render(std::sync::Arc::new(export), None, cancelled.clone());
+        exports.cancel(&cancelled);
+        let result = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the cancelled export was not answered");
+        assert_eq!(result.err().unwrap().to_string(), "export cancelled");
+        drop(viewport);
+        assert!(!output.path.exists());
     }
     /// An export after editing a photo makes room on a device too full for
     /// it beside what the edit keeps, as the photo view's renders do, rather
