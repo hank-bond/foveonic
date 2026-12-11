@@ -68,6 +68,8 @@ rustdoc-args = [
 ]
 
 [features]
+# Foveonic: a test constructor for `KeyEvent`; see FOVEONIC.md.
+synthetic-key-events = []
 android-game-activity = ["android-activity/game-activity"]
 android-native-activity = ["android-activity/native-activity"]
 default = [
