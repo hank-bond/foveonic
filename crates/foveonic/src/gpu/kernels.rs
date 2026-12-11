@@ -505,7 +505,7 @@ impl Kernel {
             Self::DwtGain => "adjust contrast wavelet bands",
             Self::DwtInverse => "reconstruct contrast wavelets",
             Self::DwtCopyback => "restore bounded contrast lightness",
-            Self::MaskImage => "display integer mask",
+            Self::MaskImage => "display byte mask",
             Self::CellGain => "apply per-cell spatial gain",
             Self::CodeCrop => "crop and resample unsigned RGB codes",
             Self::Histogram => "black histogram",

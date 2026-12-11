@@ -40,8 +40,7 @@ impl DefectSet {
         {
             return Err("defect mark outside its image or state range".into());
         }
-        // Recipes rebuild these sets for every graph, and catalogues arrive
-        // nearly sorted, so a stable sort costs far less than a tree.
+        // Catalogues arrive nearly sorted, which a stable sort handles cheaply.
         marks.sort_by_key(|&(index, _)| index);
         let entries: Vec<_> = marks
             .chunk_by(|a, b| a.0 == b.0)

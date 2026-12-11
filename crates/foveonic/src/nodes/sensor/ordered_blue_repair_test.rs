@@ -99,11 +99,11 @@ fn batched_jobs_sharing_map_words_match_serial_repair() {
     let run = |directional_stage: &Prepared, general_stage: &Prepared| {
         let first =
             super::directional(&gpu, &input, directional_stage, &mut Default::default()).unwrap();
-        let map = gpu.readback(&first.mask).unwrap();
+        let map = gpu.readback(&first.map).unwrap();
         let blue = super::general(
             &gpu,
             &first.blue,
-            first.mask,
+            first.map,
             general_stage,
             &mut Default::default(),
         )

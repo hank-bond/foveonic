@@ -542,7 +542,7 @@ fn compose(
             &[blue],
         )?;
         finish!(directional);
-        let directional_mask = graph.named_output(directional, "luma-repair.defects")?;
+        let directional_map = graph.named_output(directional, "luma-repair.defects")?;
         // The selected reference SuperBlue worker has no reachable pixel writes.
         let offsets = graph.add(
             Operation::ordered_blue_repair(luma_repair::prepare_records(
@@ -569,7 +569,7 @@ fn compose(
                 Repair::General,
                 profile,
             )?),
-            &[dark_filtered, directional_mask],
+            &[dark_filtered, directional_map],
         )?;
         finish!(repaired);
         let filtered = graph.add(

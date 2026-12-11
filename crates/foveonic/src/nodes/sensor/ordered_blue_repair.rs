@@ -39,7 +39,7 @@ pub struct Prepared {
 impl Prepared {
     /// Records contain row, column and original packed flags. Overrides and crop
     /// translation belong to preparation. General repair requires the directional
-    /// mask and a nonempty eligible neighborhood for each selected record.
+    /// map and a nonempty eligible neighborhood for each selected record.
     pub(crate) fn new(
         extent: [u32; 2],
         records: Vec<[u32; 3]>,
@@ -189,7 +189,7 @@ impl Prepared {
 
 pub(crate) struct Directional {
     pub(crate) blue: ReadGuard,
-    pub(crate) mask: ReadGuard,
+    pub(crate) map: ReadGuard,
 }
 
 /// Repairs the directional records and returns the blue plane with the packed
@@ -201,10 +201,10 @@ pub(crate) fn directional(
     profile: &mut Profile,
 ) -> Result<Directional> {
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let mut mask = prepared.marks.expand(gpu, &mut trace)?;
+    let mut map = prepared.marks.expand(gpu, &mut trace)?;
     gpu.finish_trace(&trace, profile)?;
-    let blue = repair(gpu, input, &mut mask, prepared, profile)?;
-    Ok(Directional { blue, mask })
+    let blue = repair(gpu, input, &mut map, prepared, profile)?;
+    Ok(Directional { blue, map })
 }
 
 /// Offsets dark records. Their neighborhood test searches the sorted marks,
@@ -224,21 +224,21 @@ pub(crate) fn dark_offsets(
 pub(crate) fn general(
     gpu: &Context,
     input: &ReadGuard,
-    directional_mask: ReadGuard,
+    directional_map: ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    if directional_mask.size() != defect_set::map_bytes(prepared.extent()) {
+    if directional_map.size() != defect_set::map_bytes(prepared.extent()) {
         return Err("general blue repair map does not match its extent".into());
     }
-    let mut mask = gpu.own_or_copy(directional_mask, "Packed defect map")?;
-    repair(gpu, input, &mut mask, prepared, profile)
+    let mut map = gpu.own_or_copy(directional_map, "Packed defect map")?;
+    repair(gpu, input, &mut map, prepared, profile)
 }
 
 fn repair(
     gpu: &Context,
     input: &ReadGuard,
-    mask: &mut ReadGuard,
+    map: &mut ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
@@ -281,7 +281,7 @@ fn repair(
                 (1, Read(&jobs)),
                 (2, Read(&marks)),
                 (3, Write(blue.write())),
-                (4, Write(mask.write())),
+                (4, Write(map.write())),
             ],
             [groups_x, groups.div_ceil(groups_x)],
             &mut trace,

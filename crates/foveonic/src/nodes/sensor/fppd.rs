@@ -109,14 +109,14 @@ pub(crate) fn apply(
     let pixels = u64::from(p.params.shape[0]) * u64::from(p.params.shape[1]);
     let components = if p.mono() { 1 } else { 3 };
     if input.size() != pixels * components * 4 {
-        return Err("phase-correction input or mask does not match its extent".into());
+        return Err("phase-correction input does not match its extent".into());
     }
     let mut output = gpu.storage("Sparse phase correction", input.size())?;
     gpu.copy(input, output.write(), input.size());
     let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Sparse phase gains", &p.gains)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    let mask = if p.mono() {
+    let map = if p.mono() {
         p.defects.expand(gpu, &mut trace)?
     } else {
         gpu.storage("Unused phase-correction defect map", 4)?
@@ -125,7 +125,7 @@ pub(crate) fn apply(
         Kernel::Fppd,
         &mut [
             (0, Read(input)),
-            (1, Read(&mask)),
+            (1, Read(&map)),
             (2, Read(&uniform)),
             (3, Read(&gains)),
             (4, Write(output.write())),

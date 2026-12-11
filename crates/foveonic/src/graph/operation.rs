@@ -1116,7 +1116,7 @@ impl Operation {
             Self::PhaseGain(_) => "apply sensor phase gain maps",
             Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
             Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-            Self::MaskImage { .. } => "display integer mask",
+            Self::MaskImage { .. } => "display byte mask",
             Self::BlueGuidedReconstruct(p) => {
                 if p.output_extent() == p.extent() {
                     "reconstruct same-resolution color"

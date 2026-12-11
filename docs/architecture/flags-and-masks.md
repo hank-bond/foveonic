@@ -15,7 +15,7 @@ Ask three questions: is the set of marked pixels known on the CPU before dispatc
 | Structure | Use when | Lookup | Example |
 |---|---|---|---|
 | None | nothing writes the mask, or nothing reads it | — | The always-empty colour mask and `hlp-repair.defects` were deleted, not converted |
-| Sorted set (`DefectSet`) | the set is known before dispatch, the node only reads it, and each pixel looks at a small neighbourhood | binary search, about 18 reads | Dark-offset blue repair; Merrill calibrated defects |
+| Sorted set (`DefectSet`) | the set is known before dispatch, the node only reads it, and each pixel looks at a small neighbourhood | binary search, about 18 reads | Dark-offset blue repair. Merrill calibrated defects search their own sorted `SensorDefects` records the same way |
 | Packed map expanded from a sorted set | the set is known before dispatch and the node writes states, or searches large windows | one read and a shift | Directional and general blue repair; `Fppd` mono |
 | Grid-indexed buffer | the shader detects the set, but only on a fixed lattice | one read for lattice pixels, none elsewhere | `SparseRepair`'s 16 × 4 grid |
 | Computed where read | one consumer reads a derived mask once per pixel | the derivation, inside the consumer | Residual detail doubles the highlight mask as it reads it |

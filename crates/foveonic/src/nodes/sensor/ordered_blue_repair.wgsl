@@ -8,7 +8,7 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> blue: array<f32>;
 // Packed defect states: 0 clear, 1 repaired, 2 defect (defect_map.wgsl). Jobs
 // in one batch can share a word, so every access is atomic.
-@group(0) @binding(4) var<storage, read_write> mask: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> defects: array<atomic<u32>>;
 const NEIGHBORS: array<vec2<i32>, 8 >= array<vec2<i32>, 8>(vec2(-1, -1), vec2(0, -1), vec2(1, -1), vec2(-1, 0), vec2(1, 0), vec2(-1, 1), vec2(0, 1), vec2(1, 1));
 
 fn plus(a: f32, b: f32)->f32 {
@@ -43,15 +43,15 @@ fn sample(p: vec2<i32>)->f32 {
 // so x never leaves 0..width and the map needs no wrap to the next row.
 fn state(p: vec2<i32>)->u32 {
     let x = u32(p.x);
-    return (atomicLoad(&mask[defect_word(x, u32(p.y), params.shape.x)]) >> defect_shift(x)) & 3u;
+    return (atomicLoad(&defects[defect_word(x, u32(p.y), params.shape.x)]) >> defect_shift(x)) & 3u;
 }
 
 fn mark_repaired(p: vec2<i32>) {
     let x = u32(p.x);
     let word = defect_word(x, u32(p.y), params.shape.x);
     let shift = defect_shift(x);
-    atomicAnd(&mask[word], ~(3u << shift));
-    atomicOr(&mask[word], 1u << shift);
+    atomicAnd(&defects[word], ~(3u << shift));
+    atomicOr(&defects[word], 1u << shift);
 }
 
 var<workgroup> search_needed: u32;
