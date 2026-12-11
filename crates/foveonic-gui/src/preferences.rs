@@ -128,11 +128,18 @@ pub const MIB: u64 = 1024 * 1024;
 pub const MIN_MEMORY_CACHE_BYTES: u64 = 64 * MIB;
 /// The default earlier versions saved as a number before Automatic existed.
 const EARLIER_DEFAULT_MEMORY_CACHE_BYTES: u64 = 2048 * MIB;
-pub const DEFAULT_THUMBNAIL_BYTES: u64 = foveonic::render::DEFAULT_COMBINED_TARGET_BYTES / 4;
+/// The settings format. Files saved before it was written read as 0, and a
+/// 2 GiB memory cache in them is that earlier default rather than a choice.
+const FORMAT_VERSION: u32 = 1;
+/// Thumbnails' share of memory while the memory cache is Automatic.
+pub const DEFAULT_THUMBNAIL_BYTES: u64 = 512 * MIB;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    /// `FORMAT_VERSION` once loaded. A file that lacks it reads as 0.
+    #[serde(default)]
+    pub format_version: u32,
     pub last_folder: Option<std::path::PathBuf>,
     pub last_folder_mode: FolderMode,
     pub processing_destination: Option<std::path::PathBuf>,
@@ -176,6 +183,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            format_version: FORMAT_VERSION,
             last_folder: None,
             last_folder_mode: FolderMode::Browse,
             processing_destination: None,
@@ -277,11 +285,15 @@ impl Preferences {
         }
         self.direct_color.normalize();
         // An earlier default loads as Automatic, so it brings no GPU cap
-        // nobody chose. A number chosen now that equals it loads as
-        // Automatic too, which is the same on unified memory.
+        // nobody chose.
+        if self.format_version < FORMAT_VERSION
+            && self.memory_cache_bytes == Some(EARLIER_DEFAULT_MEMORY_CACHE_BYTES)
+        {
+            self.memory_cache_bytes = None;
+        }
+        self.format_version = FORMAT_VERSION;
         self.memory_cache_bytes = self
             .memory_cache_bytes
-            .filter(|&bytes| bytes != EARLIER_DEFAULT_MEMORY_CACHE_BYTES)
             .map(|bytes| bytes.max(MIN_MEMORY_CACHE_BYTES));
         crate::editor::normalize_sections(&mut self.editing_sections);
         let mut seen = BTreeSet::new();
@@ -742,6 +754,23 @@ mod tests {
         assert_eq!(store.load().last_folder_mode, FolderMode::Browse);
     }
 
+    /// A 2 GiB memory cache saved now was chosen, so it survives a restart.
+    /// An earlier file's 2 GiB loads as Automatic and stays so once saved.
+    #[test]
+    fn a_chosen_2_gib_memory_cache_survives_restart() {
+        let mut storage = Storage::default();
+        storage.save(&Preferences {
+            memory_cache_bytes: Some(2048 * MIB),
+            ..Default::default()
+        });
+        assert_eq!(storage.load().memory_cache_bytes, Some(2048 * MIB));
+
+        let mut earlier = Storage::holding(r#"{"memory_cache_bytes":2147483648}"#);
+        let migrated = earlier.load();
+        assert_eq!(migrated.memory_cache_bytes, None);
+        earlier.save(&migrated);
+        assert_eq!(earlier.load().memory_cache_bytes, None);
+    }
     #[test]
     fn editing_target_limit_defaults_and_persists_separately_from_memory_settings() {
         let mut store = Storage::holding(r#"{"organizer":"List"}"#);

@@ -1,7 +1,7 @@
 //! Checks shared readers, exclusive writes, recycling rules and submission-ordered content lifetime.
 
 use super::*;
-use crate::gpu::{Gpu, Kernel};
+use crate::gpu::{Gpu, Kernel, MemoryPool};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MIB: u64 = 1 << 20;
@@ -10,11 +10,10 @@ fn reused(gpu: &Gpu) -> u64 {
     gpu.activity().reused_bytes
 }
 
-/// A device whose spare follows the idle rule of unified memory or of a
-/// discrete GPU, as `unified` says, whatever the host has.
-fn gpu_with_spare_for(unified: bool) -> Gpu {
+/// A device whose spare follows the idle rule of `pool`, whatever the host has.
+fn gpu_with_spare_for(pool: MemoryPool) -> Gpu {
     let mut gpu = Gpu::new().unwrap();
-    gpu.recycler = Arc::new(Recycler::new(unified));
+    gpu.recycler = Arc::new(Recycler::new(pool));
     gpu
 }
 
@@ -158,12 +157,12 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         4 * MIB,
         6 * MIB,
     ];
-    for (seed, unified) in [1_u64, 7, 42]
+    for (seed, pool) in [1_u64, 7, 42]
         .into_iter()
-        .flat_map(|seed| [(seed, true), (seed, false)])
+        .flat_map(|seed| [(seed, MemoryPool::Shared), (seed, MemoryPool::Separate)])
     {
-        let gpu = gpu_with_spare_for(unified);
-        let idle_limit = idle_limit(unified);
+        let gpu = gpu_with_spare_for(pool);
+        let idle_limit = idle_limit(pool);
         let mut state = seed;
         let mut random = |bound: usize| {
             // A fixed linear congruential sequence keeps failures reproducible.
@@ -377,7 +376,7 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
-    let gpu = gpu_with_spare_for(true);
+    let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let chunk = 64 * MIB;
     take_freed();
     {
@@ -403,31 +402,30 @@ fn spare_outgrows_the_old_cap_and_idles_by_device_kind() {
     // More than the 512 MiB that once capped active spare.
     let chunk = 128 * MIB;
     let chunks = 5;
-    for (unified, idle) in [
-        (true, MAX_IDLE_UNIFIED_SPARE_BYTES / chunk * chunk),
-        (false, chunks * chunk),
+    for (pool, idle) in [
+        (
+            MemoryPool::Shared,
+            MAX_IDLE_UNIFIED_SPARE_BYTES / chunk * chunk,
+        ),
+        (MemoryPool::Separate, chunks * chunk),
     ] {
-        let gpu = gpu_with_spare_for(unified);
+        let gpu = gpu_with_spare_for(pool);
         {
             let _scope = gpu.reuse_scope();
             let held: Vec<_> = (0..chunks)
                 .map(|_| gpu.test_context().output_storage("held", chunk).unwrap())
                 .collect();
             drop(held);
-            assert_eq!(
-                gpu.recycler.spare_bytes(),
-                chunks * chunk,
-                "unified {unified}"
-            );
+            assert_eq!(gpu.recycler.spare_bytes(), chunks * chunk, "{pool:?}");
         }
-        assert_eq!(gpu.recycler.spare_bytes(), idle, "unified {unified}, idle");
+        assert_eq!(gpu.recycler.spare_bytes(), idle, "{pool:?}, idle");
     }
 }
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
-    let gpu = gpu_with_spare_for(true);
+    let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let small = 48 * MIB;
     let oversized = 224 * MIB;
     take_freed();

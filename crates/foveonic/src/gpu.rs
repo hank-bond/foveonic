@@ -109,7 +109,7 @@ mod storage;
 pub use attribution::{MemoryReport, MemoryWindow, Owner, OwnerBytes};
 pub(crate) use attribution::{NodeMemory, RunBytes};
 pub(crate) use context::{Context, DeclaredOutput};
-pub use device_memory::DeviceMemory;
+pub use device_memory::{DeviceMemory, MemoryPool};
 
 pub use kernels::Kernel;
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
@@ -117,8 +117,9 @@ pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuar
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuMemoryNow {
-    /// CPU and GPU memory count as one total, as on Apple silicon natively.
-    pub unified: bool,
+    /// Whether CPU and GPU memory count as one total, from the device's
+    /// memory description.
+    pub pool: MemoryPool,
     pub limit_bytes: u64,
     pub used_bytes: u64,
     /// The part of `used_bytes` the engine released that its submitted
@@ -629,7 +630,7 @@ impl Gpu {
         let (held, in_flight_bytes) = self.attribution.now();
         let used_bytes = device.usage_bytes.unwrap_or(held + in_flight_bytes);
         Some(GpuMemoryNow {
-            unified: device.unified,
+            pool: device.pool,
             limit_bytes,
             used_bytes: used_bytes.saturating_sub(self.kept_for_reuse_bytes()),
             in_flight_bytes,

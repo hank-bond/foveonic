@@ -1126,7 +1126,7 @@ fn report_gpu(
     let memory = crate::gpu::DeviceMemory {
         budget_bytes: Some(budget_bytes),
         usage_bytes: usage,
-        unified: true,
+        pool: crate::gpu::MemoryPool::Shared,
         ..Default::default()
     };
     let gpu = &scheduler.engine().gpu;
@@ -1145,7 +1145,7 @@ fn exhaust_gpu_budget(scheduler: &Scheduler<TestJob>) {
         .gpu
         .report_memory(crate::gpu::DeviceMemory {
             budget_bytes: Some(1),
-            unified: true,
+            pool: crate::gpu::MemoryPool::Shared,
             ..Default::default()
         });
 }
