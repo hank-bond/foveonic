@@ -226,7 +226,7 @@ impl Engine {
             calibration_statistics: Default::default(),
             preparation: Default::default(),
             calibration_resources: Some(Arc::new(
-                recipes::quattro::resources::ResourceDirectory::bundled()?,
+                recipes::quattro::resources::ResourceDirectory::configured()?,
             )),
         })
     }
@@ -267,8 +267,8 @@ impl Engine {
     ) -> Result<Self> {
         let began = profile.mode.enabled().then(web_time::Instant::now);
         let gpu = Gpu::from_device_progress(device, queue, adapter_name, profile, &mut progress)?;
-        let calibration_resources = profile.measure("bundled calibration maps", || {
-            recipes::quattro::resources::ResourceDirectory::bundled()
+        let calibration_resources = profile.measure("calibration maps", || {
+            recipes::quattro::resources::ResourceDirectory::configured()
         })?;
         if let Some(began) = began {
             profile.record("engine initialization", began);

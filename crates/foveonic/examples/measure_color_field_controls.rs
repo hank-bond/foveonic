@@ -254,10 +254,7 @@ fn main() -> Result<()> {
         .collect::<std::io::Result<Vec<_>>>()?;
     inputs.sort();
     for path in inputs {
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
-        {
+        if !foveonic::source::is_x3f(&path) {
             continue;
         }
         let stem = path.file_stem().unwrap().to_string_lossy().to_string();

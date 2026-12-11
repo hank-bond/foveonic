@@ -28,13 +28,7 @@ pub(crate) fn discover(root: &Path) -> io::Result<Vec<PathBuf>> {
             }
             match kind {
                 Kind::Folder => children.push(path),
-                Kind::File
-                    if path
-                        .extension()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("x3f")) =>
-                {
-                    photographs.push(path)
-                }
+                Kind::File if foveonic::source::is_x3f(&path) => photographs.push(path),
                 _ => {}
             }
         }

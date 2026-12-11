@@ -121,13 +121,7 @@ fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
             let mut entries = Vec::new();
             for entry in std::fs::read_dir(input)? {
                 let entry = entry?;
-                if entry.file_type()?.is_file()
-                    && entry
-                        .path()
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("x3f"))
-                {
+                if entry.file_type()?.is_file() && foveonic::source::is_x3f(&entry.path()) {
                     entries.push(entry.path());
                 }
             }
@@ -204,16 +198,7 @@ fn parse_export_options(
             .ok_or_else(|| format!("missing value for {flag}"))?;
         let value = value.to_str().ok_or("export option must be text")?;
         match flag {
-            "--format" => {
-                options.format = Some(match value {
-                    "tif" | "tiff" => Format::Tiff,
-                    "jpg" | "jpeg" => Format::Jpeg,
-                    "png" => Format::Png,
-                    "jxl" => Format::Jxl,
-                    "dng" => Format::Dng,
-                    _ => return Err("format must be tiff, jpeg, png, jxl or dng".into()),
-                });
-            }
+            "--format" => options.format = Some(Format::from_name(value)?),
             "--conflict" => {
                 options.conflict = match value {
                     "rename" => ConflictPolicy::Rename,
@@ -321,19 +306,10 @@ fn open_source(input: &Path) -> Result<Source> {
     })
 }
 
-fn configured_engine() -> Result<Engine> {
-    let engine = Engine::new()?;
-    if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
-        engine.with_calibration_resources(directory)
-    } else {
-        Ok(engine)
-    }
-}
-
 /// Start the engine, reporting the session when profiling.
 fn session_engine(profiling: Mode) -> Result<Engine> {
     let mut setup = Profile::new(profiling);
-    let engine = setup.measure("GPU init", configured_engine)?;
+    let engine = setup.measure("GPU init", Engine::new)?;
     if profiling.enabled() {
         profiling.check_gpu_features(engine.device().features())?;
         eprintln!(
@@ -715,6 +691,7 @@ mod tests {
             "--shadows 3",
             "--channel-gains 1,1,1", // retired CLI option
             "--sensor-gain 1",
+            "--processing-quality speed", // exports always render at Quality
             "--saturation -1",
             "--color-dq-gain -1",
             "--color-dq-gain NaN",

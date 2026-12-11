@@ -451,10 +451,7 @@ fn original_merrill_previews_decode_at_thumbnail_size() {
     let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap();
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("x3f"))
-        {
+        if crate::source::is_x3f(&path) {
             let preview = read(&path).unwrap();
             assert_eq!(preview.native_extent, [4704, 3136]);
             assert!(preview.extent[0] < preview.native_extent[0]);

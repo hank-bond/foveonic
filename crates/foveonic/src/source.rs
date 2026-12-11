@@ -977,6 +977,12 @@ impl From<Vec<f32>> for SensorSamples {
     }
 }
 
+/// Whether `path` names an original this reader opens, judged by its extension in any case.
+pub fn is_x3f(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("x3f"))
+}
+
 pub struct Source {
     pub(crate) origin: SourceOrigin,
     pub metadata: std::sync::Arc<Metadata>,

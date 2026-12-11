@@ -43,7 +43,19 @@ pub(crate) struct ResourceDirectory {
     maps: BTreeMap<u16, Vec<GainMap>>,
 }
 
+/// Names a folder of maps that replaces the bundled ones, for checking new maps.
+const RESOURCES_VARIABLE: &str = "FOVEONIC_CALIBRATION_RESOURCES";
+
 impl ResourceDirectory {
+    /// The bundled maps, or the folder `FOVEONIC_CALIBRATION_RESOURCES` names.
+    /// Every engine reads the variable here, so the app and the command line agree.
+    pub(crate) fn configured() -> Result<Self> {
+        match std::env::var_os(RESOURCES_VARIABLE) {
+            Some(directory) => Self::new(Path::new(&directory)),
+            None => Self::bundled(),
+        }
+    }
+
     /// Exact imported map bytes travel with the processor on every platform.
     pub(crate) fn bundled() -> Result<Self> {
         macro_rules! camera {

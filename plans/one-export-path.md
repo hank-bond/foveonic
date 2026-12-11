@@ -152,7 +152,7 @@ Behavioral tests come first in each slice.
 Each slice ends with focused checks, an independent review and a commit. Line estimates are non-test code.
 
 - [x] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
-- [ ] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. Estimate: about 60 deleted, 25 added.
+- [x] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. `profile_pipeline` parses it itself, since the render matrix still passes it. Estimate: about 60 deleted, 25 added.
 - [ ] **3. Flags from control descriptions.** The control table, the generic parser and generated help replace the hand-written parser and `USAGE`. Estimate: about 500 deleted, 450 added. This is the slice whose saving is smallest. It buys flags that cannot silently disagree with the engine's checks.
 - [ ] **4. Export on the scheduler.** The DNG base as a schedulable recipe, the CLI's minimal host, then the GUI batch worker submitting export jobs. Estimate: about 200 deleted, 250 added. The CLI half can land before the GUI half.
 
@@ -173,3 +173,4 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 
 - 2026-12-11: inventory and design written.
 - 2026-12-11: slice 1 landed. `foveonic::export` holds the writer and `output_path`. The CLI calls it for every format, and the capture export tests go through it too. Review findings fixed: encoder choices are checked once before any photo opens, reserved names became `importing::Reserved` with case-folded keys instead of a linear scan, and the command-line test checks its photograph's hash.
+- 2026-12-11: slice 2 landed. Review findings fixed: `profile_pipeline` reads the quality through serde as `profile_checkpoints` does, the `--format` error lists the choices, and the test-only extension checks use `source::is_x3f` too.

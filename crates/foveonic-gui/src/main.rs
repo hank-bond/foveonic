@@ -353,20 +353,6 @@ impl App {
             error.to_string()
         })?;
         queue_order.attach(engine.priority());
-        let engine = if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
-            engine
-                .with_calibration_resources(directory)
-                .map_err(|error| {
-                    foveonic::support::report_error(
-                        "startup.calibration_resources",
-                        error.as_ref(),
-                        Default::default(),
-                    );
-                    error.to_string()
-                })?
-        } else {
-            engine
-        };
         if let Some(smoke) = &smoke {
             smoke.configure_cache(&mut preferences.value.disk_cache);
         }

@@ -192,11 +192,7 @@ fn original_result_outlives_source_and_another_render() {
     let mut files: Vec<_> = std::fs::read_dir(directory)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
-        })
+        .filter(|p| crate::source::is_x3f(p))
         .collect();
     files.sort();
     let engine = Engine::new().unwrap();

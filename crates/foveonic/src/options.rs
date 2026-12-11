@@ -302,13 +302,6 @@ pub(crate) fn parse_settings(
                     }
                 }
             }
-            "--processing-quality" => {
-                settings.parameters.processing_quality = match value.as_str() {
-                    "quality" => foveonic::render::ProcessingQuality::Quality,
-                    "speed" => foveonic::render::ProcessingQuality::Speed,
-                    _ => return Err("processing quality must be quality or speed".into()),
-                };
-            }
             "--size" => {
                 let (width, height) = value.split_once('x').ok_or("size requires WIDTHxHEIGHT")?;
                 settings.parameters.output_size = Some([width.parse()?, height.parse()?]);

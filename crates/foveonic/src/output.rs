@@ -76,18 +76,20 @@ impl Format {
         }
     }
     pub fn from_extension(path: &std::path::Path) -> Result<Self> {
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        match extension.as_str() {
+        Self::from_name(path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
+    }
+    /// A format named by its extension or a common alternative, in any case.
+    pub fn from_name(name: &str) -> Result<Self> {
+        match name.to_ascii_lowercase().as_str() {
             "tif" | "tiff" => Ok(Self::Tiff),
             "jpg" | "jpeg" => Ok(Self::Jpeg),
             "png" => Ok(Self::Png),
             "jxl" => Ok(Self::Jxl),
             "dng" => Ok(Self::Dng),
-            _ => Err(format!("unsupported output extension: {extension}").into()),
+            _ => Err(format!(
+                "unsupported output format {name}: choose tiff, jpeg, png, jxl or dng"
+            )
+            .into()),
         }
     }
 }
