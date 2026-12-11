@@ -11,6 +11,14 @@ struct Gain {ordinary:vec4<f32>,mono:vec4<f32>,red_green:vec4<f32>,blue:vec4<f32
 @group(0) @binding(5) var<storage,read_write> out_rgb:array<f32>;
 @group(0) @binding(6) var<storage,read_write> out_blue:array<f32>;
 @group(0) @binding(7) var<storage,read_write> scratch:array<f32>;
+// A value times a pair, rounded to one f32, with plain operators. Built from
+// precise.wgsl's fma pair forms it moved values by up to 4 ulp, which later
+// integer stages turned into code changes of up to 19.
+fn scale_by_pair(value:f32,gain:vec2<f32>)->f32 {
+    let product=value*gain.x;
+    let error=fma(value,gain.x,-product);
+    return product+(error+value*gain.y);
+}
 @compute @workgroup_size(8,8)
 fn hlp_calibration(@builtin(global_invocation_id) id:vec3<u32>){
     let w=p.shape.x;let h=p.shape.y;if id.x>=w||id.y>=h{return;}
@@ -31,7 +39,7 @@ fn hlp_calibration(@builtin(global_invocation_id) id:vec3<u32>){
         let total=((codes.x+codes.y)+codes.z)+codes.w;
         color.b=(p.controls.y*total)*0.25;
         if same_size { color.b=p.controls.y*codes.x; }
-        color.b=precise_scale_by_pair(color.b,gain.ordinary.xy);
+        color.b=scale_by_pair(color.b,gain.ordinary.xy);
         phases=phases*gain.mono.x;
     }
     if id.x>0u&&id.y>0u&&id.x%SCRATCH_X_STEP==0u&&id.y%SCRATCH_Y_STEP==0u {
@@ -39,11 +47,11 @@ fn hlp_calibration(@builtin(global_invocation_id) id:vec3<u32>){
         scratch[i]=color.r;scratch[i+1u]=color.g;scratch[i+2u]=color.b;
     }
     if sparse {
-        color.b=precise_scale_by_pair(color.b,gain.ordinary.zw);
+        color.b=scale_by_pair(color.b,gain.ordinary.zw);
         phases=phases*gain.mono.y;
-        color.r=precise_scale_by_pair(color.r,gain.red_green.xy);
-        color.g=precise_scale_by_pair(color.g,gain.red_green.zw);
-        color.b=precise_scale_by_pair(color.b,gain.blue.xy);
+        color.r=scale_by_pair(color.r,gain.red_green.xy);
+        color.g=scale_by_pair(color.g,gain.red_green.zw);
+        color.b=scale_by_pair(color.b,gain.blue.xy);
         phases=phases*gain.phases;
     }
     if !same_size { phases=min(phases,vec4<f32>(p.controls.z)); }

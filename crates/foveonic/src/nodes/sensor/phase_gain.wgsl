@@ -6,8 +6,6 @@ struct Axis { index: vec2<u32>, weight: vec2<f32> }
 @group(0) @binding(3) var<storage, read> axes: array<Axis>;
 @group(0) @binding(4) var<storage, read_write> destination: array<f32>;
 
-// Two Float32 words retain the product residuals that ordinary Float32 resizing
-// loses. The native operation accumulates both separable passes in Double.
 fn sample_map(x: u32, y: u32, phase: vec2<u32>) -> f32 {
     return gain_map[(y * 2u + phase.y) * params.shape.z + x * 2u + phase.x];
 }

@@ -31,36 +31,12 @@ fn precise_pair_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return vec2(high, fma(-1., fma(-1., sum, high), error));
 }
 
-// Plain operators, adding the low parts one at a time.
-fn precise_pair_add_plain(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let hi = a.x + b.x;
-    let v = hi - a.x;
-    let lo = ((b.x - v) + (a.x - (hi - v))) + a.y + b.y;
-    let result = hi + lo;
-    return vec2(result, lo - (result - hi));
-}
-
 fn precise_pair_scale(a: vec2<f32>, b: f32) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b), precise_product(a.y, b));
 }
 
 fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
-}
-
-// Plain operators, which the backend may fuse.
-fn precise_pair_multiply_plain(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let hi = a.x * b.x;
-    let lo = fma(a.x, b.x, -hi) + a.x * b.y + a.y * b.x;
-    let result = hi + lo;
-    return vec2(result, lo - (result - hi));
-}
-
-// A value times a pair, rounded to one f32, with plain operators.
-fn precise_scale_by_pair(value: f32, gain: vec2<f32>) -> f32 {
-    let product = value * gain.x;
-    let error = fma(value, gain.x, -product);
-    return product + (error + value * gain.y);
 }
 
 // Metal's division may be off by one ulp. One correction step from the

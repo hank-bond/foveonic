@@ -5,7 +5,7 @@ struct Params { shape: vec4<u32>, controls: vec4<f32>, dark: vec4<f32> }
 @group(0) @binding(3) var<storage, read_write> destination: array<f32>;
 
 // High/low words retain Double coefficient and accumulation residuals until
-// the native callback's final Float32 rounding. Explicit fma blocks contraction.
+// the native callback's final Float32 rounding.
 fn write_converted(i: u32, color: vec3<f32>) {
     for (var channel = 0u; channel < 3u; channel++) {
         let row = channel * 3u;
