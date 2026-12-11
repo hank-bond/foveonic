@@ -94,59 +94,42 @@ fn parse_export_options(
     let mut args = args;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or("");
-        if flag == "--jxl-lossless" {
-            options.encoding.jxl_lossless = true;
-            continue;
-        }
-        if flag == "--jxl-lossy" {
-            options.encoding.jxl_lossless = false;
-            continue;
-        }
-        if !matches!(
-            flag,
-            "--format"
-                | "--conflict"
-                | "--jpeg-quality"
-                | "--png-depth"
-                | "--jxl-quality"
-                | "--jxl-effort"
-                | "--tiff-compression"
-        ) {
-            rest.push(arg);
-            continue;
-        }
-        let value = args
-            .next()
-            .ok_or_else(|| format!("missing value for {flag}"))?;
-        let value = value.to_str().ok_or("export option must be text")?;
+        let mut value = || -> Result<String> {
+            args.next()
+                .ok_or_else(|| format!("missing value for {flag}"))?
+                .into_string()
+                .map_err(|_| "export option must be text".into())
+        };
         match flag {
-            "--format" => options.format = Some(Format::from_name(value)?),
+            "--jxl-lossless" => options.encoding.jxl_lossless = true,
+            "--jxl-lossy" => options.encoding.jxl_lossless = false,
+            "--format" => options.format = Some(Format::from_name(&value()?)?),
             "--conflict" => {
-                options.conflict = match value {
+                options.conflict = match value()?.as_str() {
                     "rename" => ConflictPolicy::Rename,
                     "overwrite" => ConflictPolicy::Overwrite,
                     _ => return Err("conflict must be rename or overwrite".into()),
                 }
             }
-            "--jpeg-quality" => options.encoding.jpeg_quality = value.parse()?,
+            "--jpeg-quality" => options.encoding.jpeg_quality = value()?.parse()?,
             "--png-depth" => {
-                options.encoding.png_depth = match value {
+                options.encoding.png_depth = match value()?.as_str() {
                     "8" => BitDepth::Eight,
                     "16" => BitDepth::Sixteen,
                     _ => return Err("PNG depth must be 8 or 16".into()),
                 }
             }
-            "--jxl-quality" => options.encoding.jxl_quality = value.parse()?,
-            "--jxl-effort" => options.encoding.jxl_effort = value.parse()?,
+            "--jxl-quality" => options.encoding.jxl_quality = value()?.parse()?,
+            "--jxl-effort" => options.encoding.jxl_effort = value()?.parse()?,
             "--tiff-compression" => {
-                options.encoding.tiff_compression = match value {
+                options.encoding.tiff_compression = match value()?.as_str() {
                     "none" => TiffCompression::None,
                     "lzw" => TiffCompression::Lzw,
                     "zip" | "deflate" => TiffCompression::Zip,
                     _ => return Err("TIFF compression must be none, lzw or zip".into()),
                 }
             }
-            _ => unreachable!(),
+            _ => rest.push(arg),
         }
     }
     Ok((options, rest))
