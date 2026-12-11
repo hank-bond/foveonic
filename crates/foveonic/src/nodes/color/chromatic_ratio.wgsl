@@ -56,8 +56,8 @@ fn chromatic_ratio(@builtin(global_invocation_id) id:vec3<u32>) {
                 let neighbor=load(u32(i32(id.x)+dx),u32(i32(id.y)+dy));
                 mean_r=precise_pair_add(mean_r,vec2(neighbor.x,0.));mean_g=precise_pair_add(mean_g,vec2(neighbor.y,0.));
             } }
-            mean_r=precise_pair_divide_fma_remainder(precise_pair_multiply(mean_r,coefficients[9]),25.);
-            mean_g=precise_pair_divide_fma_remainder(precise_pair_multiply(mean_g,coefficients[10]),25.);
+            mean_r=precise_pair_divide(precise_pair_multiply(mean_r,coefficients[9]),25.);
+            mean_g=precise_pair_divide(precise_pair_multiply(mean_g,coefficients[10]),25.);
         }
         let average=((scaled.x+scaled.y)+scaled.z)/3.;
         let lower=floor(average);
@@ -66,7 +66,7 @@ fn chromatic_ratio(@builtin(global_invocation_id) id:vec3<u32>) {
         let filtered_green=blend(scaled.y,scaled.z,gcurve,mean_g,1u,strength)/p.gains.y;
         var green=input.y;
         if filtered_green>=0. && filtered_green<=3.402823466e38 {green=filtered_green;}
-        let gratio=precise_pair_divide_fma_remainder(precise_pair_multiply(coefficients[10],vec2(green,0.)),blue);
+        let gratio=precise_pair_divide(precise_pair_multiply(coefficients[10],vec2(green,0.)),blue);
         let rcurve=nearest_curve(curves(gratio,RED_FROM_GREEN),ratio);
         let red=blend(scaled.x,scaled.z,rcurve,mean_r,0u,strength)/p.gains.x;
         if green>=0. && green<=3.402823466e38 {result.y=green;}

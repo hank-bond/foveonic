@@ -91,10 +91,3 @@ fn precise_pair_divide(a: vec2<f32>, b: f32) -> vec2<f32> {
     let r = precise_pair_add(a, -precise_product(q, b));
     return precise_pair_add(vec2(q, 0.), vec2((r.x + r.y) / b, 0.));
 }
-
-// A pair divided by a value, with the remainder from one fma.
-fn precise_pair_divide_fma_remainder(a: vec2<f32>, b: f32) -> vec2<f32> {
-    let q = a.x / b;
-    let residual = fma(-q, b, a.x) + a.y;
-    return precise_pair_add(vec2(q, 0.), vec2(residual / b, 0.));
-}
