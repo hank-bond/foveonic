@@ -161,23 +161,16 @@ fn a_paste_event_after_the_key_in_one_frame_needs_no_request() {
     assert!(!requests_paste(&ctx));
 }
 
+// The browser menu test covers a menu's copy and paste; this checks what follows.
 #[test]
-fn menu_requests_run_through_the_shortcut_path_on_the_next_frame() {
+fn an_answered_or_unavailable_menu_paste_leaves_pastes_to_widgets() {
     let ctx = egui::Context::default();
-    request(&ctx, Action::CopySettings);
     request(&ctx, Action::PasteSettings);
     let mut input = egui::RawInput::default();
-    let actions = capture(&ctx, &mut input, available());
-    assert_eq!(
-        actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-        [Action::CopySettings]
-    );
+    assert!(capture(&ctx, &mut input, available()).is_empty());
     assert!(requests_paste(&ctx));
     input.events = vec![egui::Event::Paste("recipe".into())];
-    let actions = capture(&ctx, &mut input, available());
-    assert_eq!(actions[0].action, Action::PasteSettings);
-    assert_eq!(actions[0].text.as_deref(), Some("recipe"));
-    // An answered request leaves later pastes to widgets.
+    assert_eq!(capture(&ctx, &mut input, available()).len(), 1);
     input.events = vec![egui::Event::Paste("text".into())];
     assert!(capture(&ctx, &mut input, available()).is_empty());
     assert_eq!(input.events.len(), 1);
