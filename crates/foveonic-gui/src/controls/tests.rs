@@ -5593,3 +5593,55 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
         }
     }
 }
+
+/// Every field a panel edits is a command-line control, or the engine's table
+/// says why it is not offered. A new panel control fails here until it is added.
+#[test]
+fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
+    use foveonic::render::controls::{CONTROLS, NOT_OFFERED};
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.ends_with(".rs") && !name.contains("test")
+        })
+        .collect();
+    files.push(source.join("multi_edit_controls.rs"));
+    let under =
+        |pointer: &str, field: &str| pointer == field || pointer.starts_with(&format!("{field}/"));
+    let mut checked = 0;
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Inline tests name fields that do not exist on purpose.
+        let text = text.split("#[cfg(test)]").next().unwrap();
+        for literal in text.split('"').skip(1).step_by(2) {
+            if !literal.starts_with('/') || literal.len() == 1 || literal.contains(' ') {
+                continue;
+            }
+            checked += 1;
+            // A formatted pointer, such as one band of several, or a group a
+            // helper extends, is covered by the entries below it. Any other
+            // pointer needs a control of its own.
+            let base = literal.split('{').next().unwrap();
+            let listed = CONTROLS
+                .iter()
+                .map(|control| control.pointer)
+                .chain(NOT_OFFERED.iter().map(|(field, _)| *field))
+                .filter(|pointer| !pointer.is_empty());
+            let covered = CONTROLS.iter().any(|control| control.pointer == literal)
+                || listed
+                    .into_iter()
+                    .any(|pointer| pointer != base && pointer.starts_with(base));
+            // A field the app edits as a whole, such as the crop, also covers its parts.
+            let excluded = NOT_OFFERED.iter().any(|(field, _)| under(literal, field));
+            assert!(
+                covered || excluded,
+                "{} edits {literal}, which the command line neither offers nor lists in NOT_OFFERED",
+                file.display()
+            );
+        }
+    }
+    assert!(checked > 50, "found {checked} fields");
+}

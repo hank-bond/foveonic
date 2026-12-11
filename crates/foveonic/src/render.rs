@@ -17,6 +17,7 @@ use web_time::Instant;
 pub(crate) mod allocation;
 mod artifacts;
 mod banding_controls;
+pub mod controls;
 #[path = "dng/gpu.rs"]
 mod dng_gpu;
 mod driver;

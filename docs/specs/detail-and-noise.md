@@ -49,7 +49,7 @@ The safeguard must share GUI, CLI, TIFF, DNG, native, reduced and regional proce
 
 Disabling a section must preserve all its values. Disabled Detail uses unit Fine/Coarse amounts and skips the spatial detail pyramid. Disabled Noise bypasses chroma/luma cleanup and column correction. Detail can still use the filtered sensor base to separate its frequency bands. Disabling both groups bypasses their tile processing. An enabled neutral Detail section with Noise off takes the same bypass. Automatic ColorDQ follows Noise independently of Detail. Explicit ColorDQ gain remains authoritative, including zero. Shared sensor corrections remain independently selectable. Reduced overviews honor both groups and ColorDQ under either processing-quality policy.
 
-CLI controls are `--reconstruction`, `--merrill-noise-method`, `--chroma-noise`, `--luma-noise`, `--banding-noise`, `--fine-detail`, `--coarse-detail`, `--fine-size`, and `--coarse-size`. Parameter options enable reconstruction. `--smooth-crisp` belongs to Quattro.
+CLI controls are `--reconstruction` and `--no-reconstruction`, `--noise` and `--no-noise`, `--detail-restoration` and `--no-detail-restoration`, `--merrill-noise-method`, `--chroma-noise`, `--luma-noise`, `--banding-noise`, `--fine-detail`, `--coarse-detail`, `--fine-size`, and `--coarse-size`. Any of them except `--no-reconstruction` enables reconstruction, starting from the camera family's defaults. `--no-reconstruction` turns Classic processing off. Merrill and Quattro turn noise and detail off with `--no-noise` and `--no-detail-restoration`, and refuse `--no-reconstruction`. `--smooth-crisp` belongs to Quattro. They come from the engine's [control table](../../crates/foveonic/src/render/controls.rs).
 
 Useful inspection roots include:
 

@@ -103,21 +103,21 @@ A core table describes each control the command line offers: its flag, its JSON 
 | Number list | `--mono-mix`, `--haze-color` | `--mono-mix 1,1,2` |
 | Combined | `--highlight-mode`, `--color-sensitivity`, `--adaptive-*-limit` | a value form and a function that writes several fields |
 
-- The parser writes each value into the serialized recipe at its pointer and reads the recipe back. The default printed in help is read at the same pointer from the camera defaults of a representative photo per family, so help shows defaults the engine owns.
+- The parser writes each value into the serialized recipe at its pointer and reads the recipe back. Render parameters are not part of the saved recipe and are kept across the write.
 - Section switches (`tone_enabled`, `saturation_enabled`, `/reconstruction/noise_enabled` and the rest) become ordinary switches, which fixes the missing way to turn noise reduction off.
 - A test sets every numeric control to its range ends and just beyond them and checks that `Settings::validate_values` accepts and refuses the same values the table does. Drift between the table and the engine's checks fails a test instead of reaching a user.
-- Help is generated: usage, then each control's flag, value forms, range, default and help sentence, grouped by the table's sections. The help sentence later comes from the per-control help files of the [help system](./help-system.md) once those exist.
-- Output options (`--format`, encoding, TIFF space, conflict policy) are a second, smaller table of the same kinds over `Output`.
+- Help is generated: usage and output options by hand, then each control's flag, value form and help sentence in the table's order. The help sentence later comes from the per-control help files of the [help system](./help-system.md) once those exist.
+- Output options (`--format`, encoding, conflict policy) stay hand-written in `main.rs`. There are seven of them, they edit `Output` rather than the recipe, and the app has no panel pointers for them to check against.
 - Flags that write combinations of fields keep their names and value forms as Combined entries. The profiling cases in `scripts/profiling/test_inputs.json` and the help examples pass `--highlight-mode color-field-local`, `--color-sensitivity`, `--reconstruction` and the rest, and a build comparison runs main's cases against both builds, so a renamed flag would break every comparison across the change. Combined entries are the hand-kept part of the table.
 - An entry may name fields it also sets (`--mono-mix` selects monochrome, `--exposure` turns automatic exposure off), and writing under `/reconstruction` first fills the family's noise defaults, as the hand-written parser does today.
 - Help lists flags, value forms and ranges, not defaults: every photograph starts from its camera's defaults, which the help says once.
 
-What stays hand-kept, checked by the release step in [releases](../docs/releases.md#review-locally). Until slice 3 lands, the whole command-line parser and its help are hand-kept.
+What stays hand-kept, checked by the release step in [releases](../docs/releases.md#review-locally):
 
 
 - Which controls the command line offers. The table lists them by hand. A test fails when a GUI panel names a pointer the table lacks, but a new non-slider control (a list editor, a curve) needs a person to decide its flag.
-- Ranges that differ per family (exposure, Quattro sharpening), which the table records from `Family` and the GUI panels pass inline.
-- The help sentences until the help files land.
+- Ranges that differ per family. The table records the widest range the engine accepts, as `validate_values` does. Exposure and the camera's sharpening amount have no fixed range: the table leaves them open and the engine's final check refuses an exposure whose gain overflows.
+- The help sentences until the help files land, and the output options.
 - Combined entries and the fields an entry also sets.
 - The GUI panels' own inline ranges. Moving them onto the table is a later slice, not part of this track.
 
@@ -148,8 +148,9 @@ Behavioral tests come first in each slice.
 - [x] A CLI batch with two inputs sharing a stem keeps an existing `photo.tiff` and writes `photo-1.tiff` and `photo-2.tiff`. `--conflict overwrite` replaces `photo.tiff` and still gives the second photo its own name (slice 1).
 - [x] A CLI batch continues after a photo that cannot be read and exits with failure (slice 1).
 - [x] `render` to `.dng` writes a DNG, refuses an existing destination and replaces it with `--conflict overwrite` (slice 1). The app and the CLI share `export::write`, and the capture export tests now go through it for every format.
-- [ ] Every table control round-trips through its flag into the field at its pointer, and its range ends agree with `validate_values` (slice 3).
-- [ ] Every pointer a GUI panel edits has a table entry, or is on the table's short list of controls the command line does not offer (slice 3).
+- [x] Every table control round-trips through its flag into the field at its pointer, and its range ends and just beyond them agree with `validate_values` (slice 3).
+- [x] Every pointer a GUI panel edits has a table entry, or is on the table's short list of controls the command line does not offer (slice 3).
+- [x] Every command line the profiling cases, help examples and help assets pass parses, and one use of every flag the old parser took parses (slice 3). Before the old parser went, both parsers gave identical settings for all 126 of these command lines.
 - [ ] An export job yields to viewport work and completes, and its working photo is released afterwards (slice 4).
 
 ## Slices
@@ -158,7 +159,7 @@ Each slice ends with focused checks, an independent review and a commit. Line es
 
 - [x] **1. One core export path.** Move `export::write` and the naming rule into `foveonic::export`. The CLI's `render`, `export-dng` and `batch` call it, `convert`, `batch_jobs` and `dng::write_file` go, and `render` accepts `.dng`. Batch conflicts follow the conflict policy. Estimate: about 250 deleted, 120 added.
 - [x] **2. Smaller command-line copies.** One X3F extension check in core used by the CLI scan, the GUI browser, noise calibration and the examples. The engine reads `FOVEONIC_CALIBRATION_RESOURCES`. `--format` uses `Format`'s own name table. Remove `--processing-quality` from the CLI. `profile_pipeline` parses it itself, since the render matrix still passes it. Estimate: about 60 deleted, 25 added.
-- [ ] **3. Flags from control descriptions.** The control table, the generic parser and generated help replace the hand-written parser and `USAGE`. Estimate: about 500 deleted, 450 added. This is the slice whose saving is smallest. It buys flags that cannot silently disagree with the engine's checks.
+- [x] **3. Flags from control descriptions.** The control table, the generic parser and generated help replace the hand-written parser and `USAGE`. Estimate: about 500 deleted, 450 added. This is the slice whose saving is smallest. It buys flags that cannot silently disagree with the engine's checks.
 - [ ] **4. Export on the scheduler.** The DNG base as a schedulable recipe, the CLI's minimal host, then the GUI batch worker submitting export jobs. Estimate: about 200 deleted, 250 added. The CLI half can land before the GUI half.
 
 ## Decisions taken for the owner to check
@@ -175,7 +176,12 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 - **The `export_dng` example goes** rather than moving to the core path, since `foveonic render INPUT OUTPUT.dng --wb NAME --mode NAME` does the same.
 - **Existing flag names stay.** The profiling cases, help examples and main's build comparison pass them, so renaming would break comparisons across the change for little gain. This replaces the first design's renames.
 - **The engine reads `FOVEONIC_CALIBRATION_RESOURCES`** when it starts, so the app and the command line cannot disagree. `Engine::with_calibration_resources` stays for tests, which should not set a process-wide variable.
-- - **GUI slider ranges stay inline in this track.** Moving them onto the table touches every panel and per-family range. The release review and the pointer coverage test keep them in line meanwhile.
+- **Output options stay hand-written.** They edit the output rather than the recipe, there are seven, and nothing in the app names them by pointer, so a table would add a second mechanism for no check.
+- **`--detail-restoration`, not `--detail`.** `--detail` once set a different Merrill control and was removed. Reusing it would give an old command line a silently different meaning, while an unknown flag fails loudly.
+- **The stale `--detail 0.97` leaves the highlight-correction help asset.** The command line refused it, so the recorded arguments could not reproduce the images. The images predate that flag's removal and are unchanged.
+- **New flags are switches and sliders the app already shows**: the five section switches, `--noise`, `--detail-restoration`, `--no-reconstruction`, `--no-auto-exposure`, `--brightness`, `--warmth` and `--tint`. Merrill research controls (speckle method and shadow neutralization) and the banding curves stay app-only and are listed in the table's `NOT_OFFERED`.
+- **`--no-reconstruction` is Classic's off.** Only Classic stores off as no noise controls. Merrill restores missing controls to its defaults and Quattro reads them from the file, so on those cameras the flag is refused with a pointer to `--no-noise` and `--no-detail-restoration`, which is how their recipes store off.
+- **GUI slider ranges stay inline in this track.** Moving them onto the table touches every panel and per-family range. The release review and the pointer coverage test keep them in line meanwhile.
 
 ## Progress and findings
 
@@ -183,4 +189,5 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 - 2026-12-11: slice 1 landed. `foveonic::export` holds the writer and `output_path`. The CLI calls it for every format, and the capture export tests go through it too. Review findings fixed: encoder choices are checked once before any photo opens, reserved names became `importing::Reserved` with case-folded keys instead of a linear scan, and the command-line test checks its photograph's hash.
 - 2026-12-11: slice 2 landed. Review findings fixed: `profile_pipeline` reads the quality through serde as `profile_checkpoints` does, the `--format` error lists the choices, and the test-only extension checks use `source::is_x3f` too.
 - 2026-12-11: build comparison of slices 1–2 (`035974a8`) against main (`bf946c4d`) on the MacBook M1 Pro, default workflows: within noise. Warm edit 16.5 → 16.7 ms, cached switch 33.1 → 33.2 ms, opening 166 → 158 ms. Export itself is not among the latency workflows.
-- Next: slice 3. Stopped at the slice 2 boundary on 2026-12-11 so the owner can review the first two slices and the revised slice 3 design before the parser is replaced.
+- 2026-12-11: slice 3 landed. Review findings fixed: `--no-reconstruction` did nothing on Merrill and Quattro, the GUI coverage test accepted any pointer under a control's, and a non-finite Combined value could turn into a missing one in the recipe write. Fields a control also sets now apply to Combined entries too. `foveonic::render::controls` holds the table, the CLI and the profiling examples parse through it, and `--help` lists it. The profiling, scripts and asset Python suites pass with the system Python. Two help-example tests skip without Pillow, and both mock the renderer.
+- Next: slice 4.

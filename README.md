@@ -53,7 +53,7 @@ cargo run --release -p foveonic -- render photo.x3f photo.dng --wb Sunlight --mo
 cargo run --release -p foveonic -- batch exports/ card/ --format jpeg
 ```
 
-These examples use daylight white balance and the Standard colour mode. The command line does not load edits saved in the GUI. The output's extension chooses its format. An existing output is kept: `render` refuses it and `batch` adds `-1`, `-2` to the new name. `--conflict overwrite` replaces it instead.
+These examples use daylight white balance and the Standard colour mode. The command line does not load edits saved in the GUI. The output's extension chooses its format. An existing output is kept: `render` refuses it and `batch` adds `-1`, `-2` to the new name. `--conflict overwrite` replaces it instead. `--help` lists every editing control with its range.
 
 ## Build the Mac app
 

@@ -24,81 +24,11 @@ unless --conflict overwrite is given. Batch directories are scanned nonrecursive
 A name already taken gets a -1, -2 suffix, unless --conflict overwrite replaces it.
 A batch continues past a photo that fails and reports each failure. Outputs are
 published only once complete.
-Each photograph starts from its camera defaults, as in the app. --wb and --mode
-default to As Shot, the choices recorded in the file. Classic monochrome ignores
---wb. Merrill --mono-* options select monochrome automatically. Classic uses its camera mixture and rejects overrides.
-Quattro supports white balance, camera color modes, tone, saturation,
-chroma and luminance noise, native Smooth/Crisp detail and sharpening, with camera-derived ISO controls.
 
-Options (also available for batch):
-  --tone-method METHOD      reference (default) or universal tone
-  --base-response RESPONSE  camera (default), natural or strong (Merrill Universal tone)
-  --adaptive-black-limit AMOUNT   Override both profile caps, 0..1
-  --adaptive-shadow-limit AMOUNT  Override both profile caps, 0..1
-  --adaptive-highlight-limit AMOUNT  Override both profile caps, 0..1
-  --adaptive-white-limit AMOUNT  Override both profile caps, 0..1
-  --blacks VALUE            Shared HDR -1..1, default 0
-  --hdr-shadows VALUE       Shared HDR -1..1, default 0
-  --hdr-highlights VALUE    Shared HDR -1..1, default 0
-  --whites VALUE            Shared HDR -1..1, default 0
-  --local-contrast VALUE    -1..1, default 0. Shared multiscale contrast
-  --dehaze VALUE            -100..100, default 0. Remove or add haze
-  --haze-color VALUE        auto or R,G,B in normalized linear sRGB
-                            HDR, Local Contrast and Universal sharpening bake into DNG
-  --color-sensitivity VALUES Eight amounts -1..1: Red,Orange,Yellow,Green,Cyan,Blue,Purple,Magenta\n                            Color/mono sensitivity is baked into DNG
-  --sharpen-method METHOD   reference (default) or universal
-  --universal-sharpen VALUE 0..4, default 0
-  --sharpen-radius PIXELS   Universal Gaussian sigma 0.3..4, default 0.8
-  --sharpen-threshold VALUE Universal threshold 0..0.2, default 0.01
-  --halo-suppression VALUE  Universal halo suppression 0..1, default 0.5
-                            Universal sharpening runs before camera tone
-  --exposure STOPS           Default 0
-  --auto-exposure            Use inverse capture exposure compensation per photo
-  --auto-exposure-compensation MODE  bracket, dial or both (default both)
-  --contrast VALUE          -2..2, default 0
-  --shadows VALUE           -2..2, default 0
-  --highlights VALUE        -2..2, default 0
-  --rendering MODE          color (default) or monochrome
-  --mono-mix R,G,B          Nonnegative sensor-layer amounts, normalized to one
-  --mono-noise N            Mono histogram-noise preset 0..4 (default 2, 0 skips)
-  --mono-banding N          Mono column-correction preset 0..4 (default 2)
-  --saturation FACTOR       Reference amount, nonnegative, default 1
-  --saturation-method METHOD reference (default) or universal, independent of tone
-  --universal-saturation N   Processing amount, -1..2 (GUI +1 maps to +2), default 0
-  --saturation-contrast N    Universal colorfulness contrast, -1..1, default 0
-  --saturation-shadows N     Universal shadow amount, -1..2, default 0
-  --saturation-midtones N    Universal midtone amount, -1..2, default 0
-  --saturation-highlights N  Universal highlight amount, -1..2, default 0
-  --prevent-color-clipping  Protect Universal/Color Range saturation (default)
-  --no-prevent-color-clipping Unlock saturation while retaining the shoulder
-  --color-dq-gain FACTOR     Override native ColorDQ gain (0 off). Reconstruction defaults to auto
-  --repair                  Camera-derived ordered repair (default on)
-  --no-repair               Disable camera-record repair
-  --despeckle               Detect and correct remaining speckles (default on)
-  --no-despeckle            Disable dynamic speckle correction
-  --highlight-restoration   Restore original clipped-layer color (default on)
-  --no-highlight-restoration Disable clipped-layer restoration and neutralization
-  --highlight-threshold EV  Merrill classic method: -2..2 relative to camera threshold, or auto
-  --highlight-mode MODE     classic (default), color-field-local, or color-field-global
-  --color-field-selectivity N 0..1 selection strength (default 0: original behavior)
-                            Higher rejects more inconsistent evidence
-  --row-correction          Reduce additive per-row sensor banding (default on)
-  --no-row-correction       Disable per-row banding correction
-  --repair-badness MIN       Enable ordered repair with a manual cutoff in 0..15
-  --reconstruction          Enable noise/detail processing (on by default)
-  --fine-detail FACTOR      Fine texture restoration 0..2, default 1
-  --coarse-detail FACTOR    Coarse texture restoration 0..2, default 1
-  --fine-size FACTOR        Fine boundary size 0.5..2, default 1
-  --coarse-size FACTOR      Coarse boundary size 0.5..2, default 1
-  --chroma-noise CHOICE      Chroma cleanup 0..4, default 2. Enables reconstruction
-  --merrill-banding-method NAME  reference (default) or directional
-  --merrill-noise-method NAME  reference (default), rows, or rows-columns. Enables reconstruction
-  --luma-noise CHOICE        Luma cleanup 0..4, default 2. Enables reconstruction
-  --banding-noise CHOICE     Column-noise preset 0..4, default 2. Enables reconstruction
-  --mono-smoothness VALUE    Quattro monochrome Smooth/Crisp 0..1, default from file or 0.5
-  --smooth-crisp FACTOR     Quattro Smooth/Crisp 0..1 (default from file or 0.5)
-  --sharpen AMOUNT           auto, off, or manual amount (Quattro -2..2, default from file)
-  --highlight-amount VALUE  Quattro highlight recovery 0..1, default from file or 1
+Each photograph starts from its camera's defaults, as in the app, and the
+options below change them. Classic uses its camera mixture for monochrome.
+
+Output options:
   --format FORMAT           Batch format: tiff (default), jpeg, png, jxl or dng
   --conflict POLICY         rename (default) or overwrite existing outputs
   --jpeg-quality N          1..100, default 95
@@ -108,10 +38,14 @@ Options (also available for batch):
   --jxl-quality N           Lossy quality 1..100, default 90
   --jxl-effort N            Compression effort 1..11, default 7. 11 is extremely slow
   --tiff-compression NAME   none (default), lzw or zip. All preserve RGB16
-  --tiff-color-space SPACE   camera (default), srgb, adobe-rgb, or prophoto-rgb
-  --size WIDTHxHEIGHT       Exact final oriented photographic dimensions, reference photographic resampling
   --profile MODE            off (default), wall, or synchronized gpu diagnostics
-  --help                    Show this help";
+  --help                    Show this help
+
+Editing options:";
+
+fn print_help() {
+    println!("{USAGE}\n{}", foveonic::render::controls::help());
+}
 
 /// Batch directories are scanned one level deep for originals, in name order.
 fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -327,7 +261,7 @@ fn session_engine(profiling: Mode) -> Result<Engine> {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|a| a == "--help") {
-        println!("{USAGE}");
+        print_help();
         return Ok(());
     }
     let mut args = args.into_iter();
