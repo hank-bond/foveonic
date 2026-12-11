@@ -48,7 +48,10 @@ pub enum Operation {
         prepared: std::sync::Arc<crate::nodes::color::directional_banding::Prepared>,
     },
     BluePattern(std::sync::Arc<crate::nodes::sensor::blue_pattern::Prepared>),
-    Fppd(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
+    /// Paired mono phase-detection repair on the full-resolution blue plane.
+    FppdMono(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
+    /// Sparse phase-detection gains on the RGB layers.
+    FppdColor(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
     PurpleFringe(std::sync::Arc<crate::nodes::color::purple_fringe::Prepared>),
     PackedLab(crate::nodes::color::packed_lab::Prepared),
     WaveletContrast(std::sync::Arc<crate::nodes::finish::wavelet_contrast::Prepared>),
@@ -81,7 +84,11 @@ pub enum Operation {
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
-    OrderedBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    /// Ordered blue repair has one operation per stage, so each has fixed outputs.
+    /// Directional repair also returns the mask that general repair continues.
+    DirectionalBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    DarkOffsetBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    GeneralBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     BlueMismatch(std::sync::Arc<crate::nodes::sensor::blue_mismatch::Prepared>),
     HighlightRestoration(std::sync::Arc<crate::nodes::sensor::highlight_restoration::Prepared>),
     BlueDespeckle(std::sync::Arc<crate::nodes::sensor::blue_despeckle::Prepared>),
@@ -306,6 +313,27 @@ pub(super) fn native_encoding(params: &EncodeParams) -> bool {
 }
 
 impl Operation {
+    /// The phase-detection operation for the plane its preparation targets.
+    pub(crate) fn fppd(prepared: std::sync::Arc<crate::nodes::sensor::fppd::Prepared>) -> Self {
+        if prepared.mono() {
+            Self::FppdMono(prepared)
+        } else {
+            Self::FppdColor(prepared)
+        }
+    }
+
+    /// The ordered blue repair operation for the stage its records were prepared for.
+    pub(crate) fn ordered_blue_repair(
+        prepared: std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>,
+    ) -> Self {
+        use crate::nodes::sensor::ordered_blue_repair::Stage;
+        match prepared.stage() {
+            Stage::Directional => Self::DirectionalBlueRepair(prepared),
+            Stage::DarkOffsets => Self::DarkOffsetBlueRepair(prepared),
+            Stage::General => Self::GeneralBlueRepair(prepared),
+        }
+    }
+
     /// Accounts owned parameter storage for the initial Merrill admission scope.
     /// Other prepared owners remain unestimated even when their nodes are cached.
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
@@ -441,7 +469,8 @@ impl Operation {
             | Self::CalibratedDefects(_)
             | Self::DirectionalBanding { .. }
             | Self::BluePattern(_)
-            | Self::Fppd(_)
+            | Self::FppdMono(_)
+            | Self::FppdColor(_)
             | Self::PurpleFringe(_)
             | Self::CellGain(_)
             | Self::SpatialColorGain { .. }
@@ -459,7 +488,9 @@ impl Operation {
             | Self::PhaseGain(_)
             | Self::BlueRefresh(_)
             | Self::HlpCalibration(_)
-            | Self::OrderedBlueRepair(_)
+            | Self::DirectionalBlueRepair(_)
+            | Self::DarkOffsetBlueRepair(_)
+            | Self::GeneralBlueRepair(_)
             | Self::BlueMismatch(_)
             | Self::HighlightRestoration(_)
             | Self::BlueDespeckle(_)
@@ -631,7 +662,8 @@ impl Operation {
             | Self::RowGuard(_)
             | Self::DirectionalBanding { .. }
             | Self::BluePattern(_)
-            | Self::Fppd(_)
+            | Self::FppdMono(_)
+            | Self::FppdColor(_)
             | Self::PurpleFringe(_)
             | Self::PackedLab(_)
             | Self::WaveletContrast(_)
@@ -655,7 +687,9 @@ impl Operation {
             | Self::PhaseGain(_)
             | Self::BlueRefresh(_)
             | Self::HlpCalibration(_)
-            | Self::OrderedBlueRepair(_)
+            | Self::DirectionalBlueRepair(_)
+            | Self::DarkOffsetBlueRepair(_)
+            | Self::GeneralBlueRepair(_)
             | Self::BlueMismatch(_)
             | Self::HighlightRestoration(_)
             | Self::BlueDespeckle(_)
@@ -757,7 +791,7 @@ impl Operation {
             Self::ShieldNoise(p) => p.key(),
             Self::RowGuard(p) => p.key(),
             Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
-            Self::Fppd(p) => p.key(),
+            Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
             Self::PurpleFringe(p) => p.key(),
             Self::PackedLab(p) => p.key(),
             Self::WaveletContrast(p) => p.key(),
@@ -783,7 +817,9 @@ impl Operation {
             Self::PhaseGain(p) => p.key(),
             Self::BlueRefresh(p) => p.key(),
             Self::HlpCalibration(p) => p.key(),
-            Self::OrderedBlueRepair(p) => p.key(),
+            Self::DirectionalBlueRepair(p)
+            | Self::DarkOffsetBlueRepair(p)
+            | Self::GeneralBlueRepair(p) => p.key(),
             Self::BlueMismatch(p) => p.key(),
             Self::HighlightRestoration(p) => p.key(),
             Self::TwoScaleNoise(p) => p.key(),
@@ -938,7 +974,8 @@ impl Operation {
             Self::RowGuard(_) => "RowGuard",
             Self::DirectionalBanding { .. } => "DirectionalBanding",
             Self::BluePattern(_) => "BluePattern",
-            Self::Fppd(_) => "Fppd",
+            Self::FppdMono(_) => "FppdMono",
+            Self::FppdColor(_) => "FppdColor",
             Self::PurpleFringe(_) => "PurpleFringe",
             Self::PackedLab(_) => "PackedLab",
             Self::WaveletContrast(_) => "WaveletContrast",
@@ -962,7 +999,9 @@ impl Operation {
             Self::PhaseGain(_) => "PhaseGain",
             Self::BlueRefresh(_) => "BlueRefresh",
             Self::HlpCalibration(_) => "HlpCalibration",
-            Self::OrderedBlueRepair(_) => "OrderedBlueRepair",
+            Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
+            Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
+            Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
             Self::BlueMismatch(_) => "BlueMismatch",
             Self::HighlightRestoration(_) => "HighlightRestoration",
             Self::BlueDespeckle(_) => "BlueDespeckle",
@@ -1071,7 +1110,8 @@ impl Operation {
             Self::ShieldNoise(_) => "correct shield-predicted native color errors",
             Self::RowGuard(_) => "estimate guarded fine native row errors",
             Self::DirectionalBanding { stage, .. } => stage.label(),
-            Self::Fppd(_) => "correct sparse phase gains",
+            Self::FppdMono(_) => "repair paired mono phase-detection pixels",
+            Self::FppdColor(_) => "correct sparse phase gains",
             Self::PurpleFringe(_) => "correct spatial purple fringes",
             Self::CellGain(_) => "apply gain to phase cells",
             Self::SpatialColorGain { .. } => "apply spatial color gain",
@@ -1097,7 +1137,9 @@ impl Operation {
             }
             Self::ResidualRgb { .. } => "finish reconstruction residual",
             Self::ResidualDetail(_) => "derive signed residual detail",
-            Self::OrderedBlueRepair(_) => "repair ordered blue defects",
+            Self::DirectionalBlueRepair(_) => "repair directional blue defects",
+            Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
+            Self::GeneralBlueRepair(_) => "repair general blue defects",
             Self::BlueMismatch(_) => "repair highlight blue mismatch",
             Self::HighlightRestoration(_) => "restore directional highlights",
             Self::TwoScaleNoise(_) => "filter RGB at two scales",
@@ -1203,19 +1245,13 @@ impl Operation {
                 (vec![UnsignedCodeRgb], UnsignedCodeRgb)
             }
             Self::ProportionalSharpen(_) => (vec![UnsignedCodeRgb, SignedDetail], UnsignedCodeRgb),
-            Self::Fppd(p) => {
-                if p.mono() {
-                    (vec![CorrectedSensorBlue], CorrectedSensorBlue)
-                } else {
-                    (vec![CorrectedSensorRgb], CorrectedSensorRgb)
-                }
-            }
-            Self::BluePattern(_) | Self::CellGain(_) => {
+            Self::FppdMono(_) | Self::BluePattern(_) | Self::CellGain(_) => {
                 (vec![CorrectedSensorBlue], CorrectedSensorBlue)
             }
-            Self::PurpleFringe(_) | Self::SpatialColorGain { .. } | Self::SectorColor(_) => {
-                (vec![CorrectedSensorRgb], CorrectedSensorRgb)
-            }
+            Self::FppdColor(_)
+            | Self::PurpleFringe(_)
+            | Self::SpatialColorGain { .. }
+            | Self::SectorColor(_) => (vec![CorrectedSensorRgb], CorrectedSensorRgb),
             Self::RawColorBlend(p) => (
                 if p.requires_highlight_mask() {
                     vec![CorrectedSensorRgb, HighlightMask]
@@ -1275,15 +1311,12 @@ impl Operation {
             Self::BlueMismatch(_)
             | Self::BlueDespeckle(_)
             | Self::LumaClusters(_)
-            | Self::PhaseGain(_) => (vec![CorrectedSensorBlue], CorrectedSensorBlue),
-            Self::OrderedBlueRepair(p) => (
-                if p.stage() == crate::nodes::sensor::ordered_blue_repair::Stage::General {
-                    vec![CorrectedSensorBlue, DefectFlags]
-                } else {
-                    vec![CorrectedSensorBlue]
-                },
-                CorrectedSensorBlue,
-            ),
+            | Self::PhaseGain(_)
+            | Self::DirectionalBlueRepair(_)
+            | Self::DarkOffsetBlueRepair(_) => (vec![CorrectedSensorBlue], CorrectedSensorBlue),
+            Self::GeneralBlueRepair(_) => {
+                (vec![CorrectedSensorBlue, DefectFlags], CorrectedSensorBlue)
+            }
             Self::HighlightRestoration(p) if p.requires_evidence() => (
                 vec![CorrectedSensorRgb, HighlightEvidence, CorrectedSensorRgb],
                 CorrectedSensorRgb,
@@ -1499,11 +1532,7 @@ impl Operation {
                 }
                 outputs
             }
-            Self::OrderedBlueRepair(p)
-                if p.stage() == crate::nodes::sensor::ordered_blue_repair::Stage::Directional =>
-            {
-                vec![("luma-repair.defects", DefectFlags)]
-            }
+            Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectFlags)],
             Self::SparseRepair(_) => vec![
                 ("hlp-repair.blue", CorrectedSensorBlue),
                 ("hlp-repair.defects", DefectFlags),
@@ -1568,13 +1597,8 @@ impl Operation {
             Self::CodeChannelMap(_) => "channel-map.rgb",
             Self::ColorSharpen(_) => "color-sharpen.rgb",
             Self::ProportionalSharpen(_) => "sharpen.rgb",
-            Self::Fppd(p) => {
-                if p.mono() {
-                    "phase-detection.blue"
-                } else {
-                    "phase-detection.rgb"
-                }
-            }
+            Self::FppdMono(_) => "phase-detection.blue",
+            Self::FppdColor(_) => "phase-detection.rgb",
             Self::BoxContrast(_) => "local-contrast.rgb",
             Self::ColumnGain(p) => {
                 if p.is_triplets() {
@@ -1608,15 +1632,9 @@ impl Operation {
             Self::BlueGuidedReconstruct(_) => "reconstruction.rgb",
             Self::ResidualRgb { .. } => "residual.rgb",
             Self::ResidualDetail(_) => "reconstruction.detail",
-            Self::OrderedBlueRepair(p) => match p.stage() {
-                crate::nodes::sensor::ordered_blue_repair::Stage::Directional => {
-                    "luma-repair.directional"
-                }
-                crate::nodes::sensor::ordered_blue_repair::Stage::DarkOffsets => {
-                    "luma-repair.dark-offsets"
-                }
-                crate::nodes::sensor::ordered_blue_repair::Stage::General => "luma-repair.blue",
-            },
+            Self::DirectionalBlueRepair(_) => "luma-repair.directional",
+            Self::DarkOffsetBlueRepair(_) => "luma-repair.dark-offsets",
+            Self::GeneralBlueRepair(_) => "luma-repair.blue",
             Self::BlueDespeckle(p) => match p.stage() {
                 crate::nodes::sensor::blue_despeckle::Stage::DarkPairs => {
                     "luma-despeckle.dark-pairs"

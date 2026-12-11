@@ -1080,21 +1080,13 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::OrderedBlueRepair(prepared) => {
+                Operation::DirectionalBlueRepair(prepared) => {
                     if inherited != prepared.extent() {
                         return Err("ordered blue repair extent does not match its input".into());
                     }
-                    let prior = if prepared.stage()
-                        == crate::nodes::sensor::ordered_blue_repair::Stage::General
-                    {
-                        Some(&input(1).buffer)
-                    } else {
-                        None
-                    };
-                    let output = crate::nodes::sensor::ordered_blue_repair::apply(
+                    let output = crate::nodes::sensor::ordered_blue_repair::directional(
                         gpu,
                         &input(0).buffer,
-                        prior,
                         prepared,
                         profile,
                     )?;
@@ -1110,6 +1102,27 @@ impl Traversal {
                         }
                     }
                     required[index].then_some(output.blue)
+                }
+                Operation::DarkOffsetBlueRepair(prepared) => {
+                    if inherited != prepared.extent() {
+                        return Err("ordered blue repair extent does not match its input".into());
+                    }
+                    Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
+                        gpu,
+                        &input(0).buffer,
+                        prepared,
+                        profile,
+                    )?)
+                }
+                Operation::GeneralBlueRepair(prepared) => {
+                    if inherited != prepared.extent() {
+                        return Err("ordered blue repair extent does not match its input".into());
+                    }
+                    let blue = input(0).buffer.clone();
+                    let mask = last_read_or_share(values, consumers, node.inputs[1]);
+                    Some(crate::nodes::sensor::ordered_blue_repair::general(
+                        gpu, &blue, mask, prepared, profile,
+                    )?)
                 }
                 Operation::BlueDespeckle(prepared) => {
                     if inherited != prepared.extent() {
@@ -1321,7 +1334,7 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::Fppd(prepared) => {
+                Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
                     if inherited != prepared.extent() {
                         return Err("phase-detection extent mismatch".into());
                     }
