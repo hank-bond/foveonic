@@ -404,9 +404,9 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn admission_keeps_cache_that_could_not_make_room() {
-    let events = test_events::start();
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
+    let events = test_events::start();
     let mut host = RecordingHost::default();
     let leftover = PhotoKey {
         photo: 3,
@@ -440,9 +440,9 @@ fn admission_keeps_cache_that_could_not_make_room() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_job_that_waited_for_memory_counts_once_when_admitted() {
-    let events = test_events::start();
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
+    let events = test_events::start();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
     scheduler.submit(job("first", 1, false));
@@ -475,9 +475,9 @@ fn a_job_that_waited_for_memory_counts_once_when_admitted() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
-    let events = test_events::start();
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
+    let events = test_events::start();
     let mut host = RecordingHost::default();
     scheduler.set_memory_preference(Some(needed / 2));
     for _ in 0..4 {
@@ -1476,10 +1476,10 @@ fn added_by_an_edit() -> u64 {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
-    let events = test_events::start();
     let added = added_by_an_edit();
     let mut scheduler = scheduler();
     let before = render_leftover(&mut scheduler);
+    let events = test_events::start();
     let gpu = &scheduler.engine().gpu;
     assert!(gpu.kept_for_reuse_bytes() > 0);
     // The device has room for the edit only once the leftover is gone.
@@ -1508,13 +1508,13 @@ fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
 fn a_job_out_of_gpu_memory_retries_with_released_memory_freed() {
-    let events = test_events::start();
     // Spare a fresh buffer replaces is freed before it and counted until its
     // work retires, so the peak varies by about a buffer with when that work
     // retires. The largest of a few runs is what the retry may need.
     let added = (0..3).map(|_| added_by_an_edit()).max().unwrap();
     let mut scheduler = scheduler();
     let before = render_leftover(&mut scheduler);
+    let events = test_events::start();
     drop_spare(&scheduler);
     let gpu = &scheduler.engine().gpu;
     // The device is short of the edit's peak by the leftover, more than the

@@ -466,6 +466,8 @@ pub(crate) mod test_events {
 
     /// Capture the events this thread emits until the returned guard drops.
     pub(crate) fn start() -> Capture {
+        // A second capture would end with the first one's guard.
+        assert!(CAPTURED.with_borrow(Option::is_none), "already capturing");
         CAPTURED.set(Some(Vec::new()));
         Capture(PhantomData)
     }
