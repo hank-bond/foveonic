@@ -270,30 +270,7 @@ fn curve_table_sampled(
     if knots.last() != Some(&(count - 1)) {
         knots.push(count - 1);
     }
-    let mut values = Vec::with_capacity(knots.len().next_multiple_of(CURVE_LANES));
-    let mut scratch = vec![[0_f32; CURVE_LANES]; controls.len()];
-    // Each lane evaluates one knot with the same operations in the same order,
-    // so a knot matches a one-at-a-time evaluation exactly.
-    for batch in knots.chunks(CURVE_LANES) {
-        let t: [f32; CURVE_LANES] = std::array::from_fn(|lane| {
-            t_scale * batch.get(lane).copied().unwrap_or(count - 1) as f32
-        });
-        let remaining = t.map(|t| 1. - t);
-        for (lanes, &control) in scratch.iter_mut().zip(&controls) {
-            *lanes = [control; CURVE_LANES];
-        }
-        for length in (1..scratch.len()).rev() {
-            for j in 0..length {
-                let next = scratch[j + 1];
-                for lane in 0..CURVE_LANES {
-                    // ARM64 rounds the right product before fusing the left.
-                    scratch[j][lane] =
-                        remaining[lane].mul_add(scratch[j][lane], t[lane] * next[lane]);
-                }
-            }
-        }
-        values.extend_from_slice(&scratch[0][..batch.len()]);
-    }
+    let values = evaluate_knots(&knots, count, t_scale, &controls);
     // Hermite segments keep every knot exact; secant tangents need no solve.
     let slope = |a: usize, b: usize| (values[b] - values[a]) / (knots[b] - knots[a]) as f32;
     let mut smoothed = Vec::with_capacity(count);
@@ -348,6 +325,61 @@ fn curve_table_sampled(
         .collect();
     tone.resize(65536, *tone.last().unwrap());
     tone
+}
+
+/// Evaluates the smoothing curve at each knot. Without the FMA instruction
+/// every `mul_add` is a call to the C library, which also stops the lanes
+/// from sharing vector instructions; baseline x86-64 builds lack it.
+fn evaluate_knots(knots: &[usize], count: usize, t_scale: f32, controls: &[f32]) -> Vec<f32> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("fma") {
+        // SAFETY: the processor supports FMA.
+        return unsafe { evaluate_knots_with_fma(knots, count, t_scale, controls) };
+    }
+    evaluate_knots_body(knots, count, t_scale, controls)
+}
+
+/// A fused multiply-add rounds once with or without the instruction, so both
+/// paths give the same bits.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+fn evaluate_knots_with_fma(
+    knots: &[usize],
+    count: usize,
+    t_scale: f32,
+    controls: &[f32],
+) -> Vec<f32> {
+    evaluate_knots_body(knots, count, t_scale, controls)
+}
+
+/// Always inlined, so the FMA copy compiles this body with the instruction.
+#[inline(always)]
+fn evaluate_knots_body(knots: &[usize], count: usize, t_scale: f32, controls: &[f32]) -> Vec<f32> {
+    let mut values = Vec::with_capacity(knots.len().next_multiple_of(CURVE_LANES));
+    let mut scratch = vec![[0_f32; CURVE_LANES]; controls.len()];
+    // Each lane evaluates one knot with the same operations in the same order,
+    // so a knot matches a one-at-a-time evaluation exactly.
+    for batch in knots.chunks(CURVE_LANES) {
+        let t: [f32; CURVE_LANES] = std::array::from_fn(|lane| {
+            t_scale * batch.get(lane).copied().unwrap_or(count - 1) as f32
+        });
+        let remaining = t.map(|t| 1. - t);
+        for (lanes, &control) in scratch.iter_mut().zip(controls) {
+            *lanes = [control; CURVE_LANES];
+        }
+        for length in (1..scratch.len()).rev() {
+            for j in 0..length {
+                let next = scratch[j + 1];
+                for lane in 0..CURVE_LANES {
+                    // ARM64 rounds the right product before fusing the left.
+                    scratch[j][lane] =
+                        remaining[lane].mul_add(scratch[j][lane], t[lane] * next[lane]);
+                }
+            }
+        }
+        values.extend_from_slice(&scratch[0][..batch.len()]);
+    }
+    values
 }
 
 #[cfg(test)]
