@@ -1,6 +1,6 @@
 // Precise arithmetic, prepended to every kernel that calls a `precise_` function.
-// Explicit fma fixes each rounding step: with plain operators the backend may
-// fuse a product into a sum and lose the residual terms. A pair (high, low) is
+// Products that feed a sum are written as fma: with plain operators the backend
+// may fuse them and lose the residual terms. A pair (high, low) is
 // an unevaluated sum carrying about twice the precision of one f32.
 
 fn precise_add(a: f32, b: f32) -> f32 {
@@ -45,12 +45,14 @@ fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
 }
 
+const LARGEST_CORRECTED_QUOTIENT: f32 = 3.402823e38;
+
 // Metal's division may be off by one ulp. One correction step from the
 // remainder restores the rounded quotient. Zero operands, NaN and overflow
 // return the plain quotient, keeping signed zeros and nonfinite results.
 fn precise_divide(a: f32, b: f32) -> f32 {
     let q = a / b;
-    if a == 0. || b == 0. || q != q || abs(q) > 3.402823e38 {
+    if a == 0. || b == 0. || q != q || abs(q) > LARGEST_CORRECTED_QUOTIENT {
         return q;
     }
     return precise_add(q, fma(-q, b, a) / b);
