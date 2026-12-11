@@ -155,8 +155,12 @@ pub(crate) fn apply(
     )?;
     // Hot-pixel and mask words for each cell of the 16 x 4 sampling grid, the
     // only pixels repair flags.
+    const WORDS_PER_CELL: u64 = 2;
     let grid_cells = u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4));
-    let mut defects = gpu.storage("Sparse defect mask", grid_cells * 2 * 4)?;
+    let mut defects = gpu.storage(
+        "Sparse defect mask",
+        grid_cells * WORDS_PER_CELL * size_of::<u32>() as u64,
+    )?;
     let mut scratch = gpu.storage(
         "Sparse repair phase snapshots and density",
         if !prepared.rgb_only() && !blue_requested {

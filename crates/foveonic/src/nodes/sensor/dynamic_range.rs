@@ -14,7 +14,8 @@ const GRID_COMPONENTS: u64 = 4;
 const COEFFICIENT_WORDS: u64 = 8;
 const COEFFICIENT_BYTES: u64 = COEFFICIENT_WORDS * size_of::<f32>() as u64;
 
-/// Color cells: one per 16 × 16 block when channels are extended, else one unused.
+/// Bytes of the color cells: one per 16 × 16 block when channels are extended,
+/// else one unused.
 fn grid_bytes([width, height]: [u32; 2], extend: bool) -> u64 {
     let cells = if extend {
         u64::from(width.div_ceil(CELL_SIDE)) * u64::from(height.div_ceil(CELL_SIDE))

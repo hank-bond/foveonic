@@ -28,7 +28,8 @@ fn evidence_valid(index:u32)->bool {
  let i=index*3u;
  return pixels[i]==unfiltered[i]&&pixels[i+1u]==unfiltered[i+1u]&&pixels[i+2u]==unfiltered[i+2u];
 }
-// Green coverage, or a repaired speckle's own, into a byte mask (byte_mask.wgsl).
+// Store green clipping coverage, or a valid repaired speckle's recorded value,
+// in the byte mask (byte_mask.wgsl).
 fn store_green_mask(x:u32,y:u32,n:u32,total:f32){
  var green=u32(ceil(min(total*255.,255.)));if p.controls.x!=0u{green=select(0u,u32(evidence[n*2u+1u].w),evidence_valid(n));}
  if green!=0u{atomicOr(&green_mask[byte_word(x,y,p.shape.x)],green<<byte_shift(x));}
