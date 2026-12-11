@@ -103,7 +103,7 @@ STAGES = {
         Step('build-app', APP_BUILD),
         Step('build-renderer', _cargo('build', '--workspace', '--example', 'profile_pipeline'))]),
     # The key drive needs the app built with its feature. That build is kept under its own name and
-    # the ordinary build restored, which Cargo does without recompiling.
+    # the ordinary build restored, so the other jobs test the app as published.
     'key-drive-build': Stage(('app-build',), lambda host: [
         Step('build-key-drive', (*APP_BUILD, '--features', 'foveonic-gui/key-drive')),
         Step('keep-key-drive', host_tool(host, 'keep-build', 'key-drive')),
