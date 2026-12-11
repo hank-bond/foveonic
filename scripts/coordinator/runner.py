@@ -15,7 +15,16 @@ from coordinator.rex import RexError, StepTimeout
 
 # A step that runs longer is stopped with its session. Full workspace builds take minutes.
 STEP_SECONDS = 3 * 60 * 60
-# The exit status recorded for a step stopped at that limit, as coreutils timeout reports it.
+# A step whose terminal shows no progress, a change in its text's length or in its program status,
+# for this long is stopped too, so a hang is found in about half an hour rather than three. The
+# longest quiet stretch recorded is one GPU test under --test-threads=1: about 10 minutes on a Windows
+# host (core_synthetic-none stripe 4 of 6 took 550-654 s while the others took 4-14 s), and at most
+# 17 minutes on a Linux host, where that whole group takes that long. The slider matrix prints
+# nothing for up to 93 minutes but reports each case, seconds apart, as a program status.
+STALL_SECONDS = 30 * 60
+# How often a running step's progress is looked at.
+STALL_POLL_SECONDS = 60
+# The exit status recorded for a step stopped at either limit, as coreutils timeout reports it.
 STEP_TIMED_OUT = 124
 # When Rex fails while putting a host back, the whole sequence gets this many tries this far apart,
 # so a short outage does not leave the host locked. Then the report lists what was left behind.
@@ -188,17 +197,16 @@ class HostRun:
                 self.sleep(pause)
                 pause = min(2 * pause, RECONNECT_LONGEST_PAUSE)
 
-    def step(self, session, folder, name, argv, cwd=None, environment=None, exited=None):
-        """Run argv and keep its output. A step past STEP_SECONDS fails with STEP_TIMED_OUT and
-        is stopped when its session is killed. Waiting for the step and reading its output back
-        outlast a dropped link (see `reconnecting`). `exited` hears the exit status before the
-        output is read back.
+    def step(self, session, folder, name, argv, cwd=None, environment=None, exited=None, stall_seconds=None):
+        """Run argv and keep its output. A step past STEP_SECONDS, or whose terminal shows no progress
+        for `stall_seconds` (STALL_SECONDS by default), fails with STEP_TIMED_OUT and is stopped when its
+        session is killed. Waiting for the step and reading its output back outlast a dropped link (see
+        `reconnecting`). `exited` hears the exit status before the output is read back.
         """
         started = time.monotonic()
         block = self.rex.run(session, argv, f'{folder}/{name}', cwd, environment)
         try:
-            code, ended = self.reconnecting(
-                lambda: self.rex.wait(session, block, max(started + STEP_SECONDS - time.monotonic(), 1)))
+            code, ended = self.await_exit(session, block, STALL_SECONDS if stall_seconds is None else stall_seconds)
             # Only Rex can say that a signal ended the command.
             note = f'{ended}\n' if code and ended else ''
         except StepTimeout as error:
@@ -212,6 +220,26 @@ class HostRun:
         log.write_text(output)
         self.log(f"[{self.host.name}] {folder}/{name}: {'passed' if code == 0 else f'FAILED ({code})'} in {seconds} s")
         return {'name': name, 'returncode': code, 'seconds': seconds, 'log': str(log), 'block': block}
+
+    def await_exit(self, session, block, stall_seconds):
+        """The step's exit status and how it ended, waiting in turns of STALL_POLL_SECONDS and looking
+        at its terminal's progress after each. Raise StepTimeout at STEP_SECONDS, or once the progress
+        has not changed for `stall_seconds`, counted from the first look that saw it.
+        """
+        deadline = self.clock() + STEP_SECONDS
+        seen, changed = None, None
+        while True:
+            turn = min(deadline - self.clock(), STALL_POLL_SECONDS)
+            try:
+                return self.reconnecting(lambda: self.rex.wait(session, block, max(turn, 1)))
+            except StepTimeout:
+                if turn < STALL_POLL_SECONDS:
+                    raise StepTimeout(f'{self.host.name}: the step ran past its time limit of {STEP_SECONDS} s')
+            progress = self.reconnecting(lambda: self.rex.progress(session, block))
+            if progress != seen:
+                seen, changed = progress, self.clock()
+            elif self.clock() - changed >= stall_seconds:
+                raise StepTimeout(f'{self.host.name}: the step showed no progress for {stall_seconds} s')
 
     @property
     def checkout(self):
@@ -231,7 +259,7 @@ class HostRun:
         environment = {'CARGO_TARGET_DIR': from_checkout(TARGET), 'TMPDIR': temporary, 'TMP': temporary,
                        'TEMP': temporary, **status, **step.environment}
         return {**self.step(session, folder, step.name, [*self.host.command_prefix, *step.argv], self.checkout,
-                            environment), 'argv': list(step.argv)}
+                            environment, stall_seconds=step.stall_seconds), 'argv': list(step.argv)}
 
     def hook(self, session, folder, name, argv):
         """A setup or teardown command, run in the checkout without the command prefix, so a broken

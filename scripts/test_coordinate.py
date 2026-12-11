@@ -235,6 +235,94 @@ class ComparisonHostTests(unittest.TestCase):
             comparison_host(self.hosts, compare_job('b', [], memory=True), 'linux')
 
 
+class ExecTests(unittest.TestCase):
+    """The exec command's plan, waiting and exit status, with a stand-in for the run that answers
+    each attempt in turn: busy, or running the planned command here."""
+    revision = 'a' * 40
+    hooked = registry({**host('linux', 'linux'), 'setup': [['sh', 'display.sh', 'setup']],
+                       'teardown': [['sh', 'display.sh', 'teardown']]})
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.attempts, self.slept, self.now = [], [], 0
+
+    def execute(self, args, registry, repository, revision, snapshot, planned, *others, command=None):
+        (placement,) = planned.placements
+        (host_row,) = placement.hosts
+        self.attempts.append((placement.job, host_row, command))
+        answer = self.answers.pop(0)
+        if answer == 'busy':
+            report = {'status': 'busy', 'reason': 'the host lock is held: {"command": ["cargo", "build"]}', 'jobs': []}
+            return {'hosts': {host_row.name: report}, 'left_behind': {}}, self.folder
+        (step,) = placement.job.steps(host_row)
+        ran = subprocess.run(step.argv, capture_output=True, text=True)
+        log = self.folder / f'{len(self.attempts)}.log'
+        log.write_text(ran.stdout)
+        report = {'status': 'ran', 'reason': None,
+                  'jobs': [{'id': placement.job.id, 'steps': [{'returncode': ran.returncode, 'log': str(log)}]}]}
+        return {'hosts': {host_row.name: report}, 'left_behind': answer}, self.folder
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def exec_(self, *arguments, answers=({},)):
+        self.answers = list(answers)
+        args = coordinate.main_parser().parse_args(['exec', '--hosts', 'hosts.json', '--host', 'linux', *arguments])
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(coordinate, 'Repository'), \
+                mock.patch.object(coordinate, 'tested_revision', return_value=(self.revision, None)), \
+                mock.patch.object(coordinate, 'execute', self.execute), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            status = coordinate.exec_command(args, self.hooked, sleep=self.sleep, clock=lambda: self.now)
+        return status, output.getvalue(), errors.getvalue()
+
+    def test_the_command_runs_alone_on_the_host_prints_its_output_and_gives_its_status(self):
+        status, output, _ = self.exec_('--', 'sh', '-c', 'echo built; exit 3')
+        self.assertEqual((status, output), (3, 'built\n'))
+        ((job, host_row, command),) = self.attempts
+        (step,) = job.steps(host_row)
+        self.assertEqual((job.id, job.stages, step.argv, step.stall_seconds), ('exec', (), ('sh', '-c', 'echo built; exit 3'), None))
+        # The lock's owner names the command, so a waiting agent sees what holds the host.
+        self.assertEqual(command, ['sh', '-c', 'echo built; exit 3'])
+
+    def test_display_setup_runs_only_for_gui_work_and_teardown_always(self):
+        self.exec_('--', 'true')
+        self.exec_('--gui', '--', 'true')
+        (_, plain, _), (_, gui, _) = self.attempts
+        registered = self.hooked.hosts[0]
+        self.assertEqual((plain.setup, plain.teardown), ((), registered.teardown))
+        self.assertEqual((gui.setup, gui.teardown), (registered.setup, registered.teardown))
+
+    def test_a_stall_limit_in_minutes_reaches_the_step(self):
+        self.exec_('--stall-minutes', '2.5', '--', 'true')
+        ((job, host_row, _),) = self.attempts
+        self.assertEqual(job.steps(host_row)[0].stall_seconds, 150)
+        for minutes in ('0', '0.001'):
+            with self.subTest(minutes=minutes), self.assertRaisesRegex(ValueError, 'at least a second'):
+                self.exec_('--stall-minutes', minutes, '--', 'true')
+
+    def test_a_busy_host_fails_at_once_naming_the_holder(self):
+        status, output, errors = self.exec_('--', 'true', answers=['busy'])
+        self.assertEqual((status, output, len(self.attempts), self.slept), (1, '', 1, []))
+        self.assertIn('"command": ["cargo", "build"]', errors)
+
+    def test_waiting_tries_a_busy_host_again_until_it_is_free_or_the_time_is_up(self):
+        status, output, _ = self.exec_('--wait', '5', '--', 'echo', 'done', answers=['busy', 'busy', {}])
+        self.assertEqual((status, output), (0, 'done\n'))
+        self.assertEqual(self.slept, [coordinate.WAIT_RETRY_SECONDS] * 2)
+        self.attempts, self.now = [], 0
+        status, _, _ = self.exec_('--wait', '2', '--', 'true', answers=['busy'] * 10)
+        # Tried at 0, 1 and 2 minutes.
+        self.assertEqual((status, len(self.attempts)), (1, 3))
+
+    def test_a_host_not_put_back_fails_even_when_the_command_passed(self):
+        status, _, _ = self.exec_('--', 'true', answers=[{'linux': {'lock': 'work/host.lock'}}])
+        self.assertEqual(status, 1)
+
+
 class RunIdTests(unittest.TestCase):
     def test_coordinators_started_in_the_same_second_on_one_commit_get_different_run_ids(self):
         # Each run holds its commit under refs/coordinator/<run id> and deletes that ref when it

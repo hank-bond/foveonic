@@ -20,7 +20,8 @@ from coordinator.layout import (BUILDS, CHECKOUT, TARGET, TEMPORARY, FIXTURES, I
 from coordinator.report import merge
 from coordinator.rex import RexError, StepTimeout
 from coordinator.runner import (CLOCK_TOLERANCE_SECONDS, RUN_FILES, RECONNECT_FIRST_PAUSE, RECONNECT_SECONDS, RESTORE_ATTEMPTS, RESTORE_RETRY_SECONDS,
-                                LOCK_HELD_ELSEWHERE, PREPARE, STEP_TIMED_OUT, HostRun, bootstrap, move)
+                                LOCK_HELD_ELSEWHERE, PREPARE, STALL_POLL_SECONDS, STALL_SECONDS, STEP_SECONDS, STEP_TIMED_OUT,
+                                HostRun, bootstrap, move)
 from coordinator.shards import ShardPool
 from coordinator.test_jobs import host as host_row, registry
 
@@ -51,6 +52,8 @@ class LocalRex:
         self.failed_waits, self.waits_fail_on = 0, lambda argv: True
         self.lose_contact_on = self.timeout_on = self.fail_capture_on = lambda argv: False
         self.capture_error, self.refusals, self.refused = RexError('connection lost'), float('inf'), 0
+        # Called with a wait's limit when the wait runs out, so a test's clock can move with it.
+        self.elapse = lambda seconds: None
         # Blocks by ID: (argv, exit status, output). Sessions the server holds, by ID; their IDs are their labels.
         self.blocks, self.open = {}, {}
 
@@ -97,6 +100,7 @@ class LocalRex:
             self.failed_waits -= 1
             raise RexError('server went away: operation timed out')
         if code is None:
+            self.elapse(limit)
             raise StepTimeout('ran over')
         # As Rex reports it: a signal's end is status -1 with the signal named.
         return (-1, f'signal: {-code}') if code < 0 else (code, f'exit status {code}' if code else None)
@@ -104,6 +108,10 @@ class LocalRex:
     def process(self, session, block):
         self.reach()
         return {'home': str(self.home), 'last_exit': None}
+
+    def progress(self, session, block):
+        self.reach()
+        return len(self.blocks[block][2]), []
 
     def capture(self, session, block):
         self.reach()
@@ -175,7 +183,11 @@ class HostRunTests(unittest.TestCase):
         self.shipment = FakeShipment()
         # A clock that moves only when the run sleeps or a test moves it.
         self.slept, self.now = [], 0
+        self.rex.elapse = self.elapse
         self.run_ = self.host_run(self.host)
+
+    def elapse(self, seconds):
+        self.now += seconds
 
     def sleep(self, seconds):
         self.slept.append(seconds)
@@ -680,6 +692,52 @@ class HostRunTests(unittest.TestCase):
         report = self.jobs_run([job(step(name), name=name) for name in ('first', 'broken', 'last')])
         self.assertEqual([job['outcome'] for job in report['jobs']], ['passed', 'failed', 'passed'])
         self.assertEqual(report['status'], 'ran')
+
+    def stalled_step(self, step_):
+        """The report of the one step of a job, and the log it left."""
+        report = self.jobs_run([job(step_, name='slow')])
+        result = report['jobs'][0]['steps'][0]
+        return result, Path(result['log']).read_text()
+
+    def test_a_step_whose_terminal_shows_no_progress_is_stopped_at_the_stall_limit(self):
+        self.rex.timeout_on = lambda argv: 'hung' in argv
+        result, log = self.stalled_step(step('hung'))
+        self.assertEqual(result['returncode'], STEP_TIMED_OUT)
+        self.assertIn(f'no progress for {STALL_SECONDS} s', log)
+        # Counted from the first look at its terminal, one turn in.
+        self.assertEqual(self.now, STALL_POLL_SECONDS + STALL_SECONDS)
+
+    def test_the_stall_limit_counts_from_the_last_progress_and_a_step_can_set_its_own(self):
+        # Output that grows for an hour, then stops.
+        self.rex.timeout_on = lambda argv: 'quiet' in argv
+        self.rex.progress = lambda session, block: (min(self.now, 3600), [])
+        result, log = self.stalled_step(Step('quiet', ('true', 'quiet'), stall_seconds=600))
+        self.assertEqual(result['returncode'], STEP_TIMED_OUT)
+        self.assertIn('no progress for 600 s', log)
+        self.assertEqual(self.now, 3600 + 600)
+
+    def test_a_step_that_keeps_making_progress_runs_past_the_stall_limit_to_its_end(self):
+        real_wait = self.rex.wait
+
+        def wait(session, block, limit):
+            if 'long' in self.rex.blocks[block][0] and self.now < 2 * STALL_SECONDS:
+                self.now += limit
+                raise StepTimeout('still running')
+            return real_wait(session, block, limit)
+        self.rex.wait = wait
+        # A changed program status alone is progress.
+        self.rex.progress = lambda session, block: (0, [{'msg': f'{self.now // 600} cases'}])
+        result, _ = self.stalled_step(step('long'))
+        self.assertEqual(result['returncode'], 0)
+        self.assertEqual(self.now, 2 * STALL_SECONDS)
+
+    def test_a_step_that_never_stops_making_progress_is_stopped_at_the_step_limit(self):
+        self.rex.timeout_on = lambda argv: 'endless' in argv
+        self.rex.progress = lambda session, block: (self.now, [])
+        result, log = self.stalled_step(step('endless'))
+        self.assertEqual(result['returncode'], STEP_TIMED_OUT)
+        self.assertIn(f'time limit of {STEP_SECONDS} s', log)
+        self.assertLessEqual(self.now, STEP_SECONDS + 1)
 
     def test_any_other_failure_in_a_job_fails_that_job_only(self):
         self.rex.fail_capture_on, self.rex.capture_error = (lambda argv: 'broken' in argv), OSError('disk full')
