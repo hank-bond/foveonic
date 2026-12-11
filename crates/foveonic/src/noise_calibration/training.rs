@@ -507,7 +507,7 @@ mod tests {
         let clipped_fixed = calibrated_defects::apply(
             &gpu,
             &original,
-            &calibrated_defects::Prepared::new(defects.clone(), true),
+            &calibrated_defects::Prepared::new(defects, true),
         )
         .unwrap();
         let result = floats(gpu.readback(&clipped_fixed).unwrap());

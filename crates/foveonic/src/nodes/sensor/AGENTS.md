@@ -26,7 +26,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[chroma_repair.rs](./chroma_repair.rs)** Repairs ordered RGB defect records with directional and masked-neighborhood passes.
 - **[color_field.rs](./color_field.rs)** Owns original evidence and working-grid GPU brightness/color recovery.
 - **[column_gain.rs](./column_gain.rs)** Applies per-column affine gains while preserving triplet or six-channel sensor storage.
-- **[defect_set.rs](./defect_set.rs)** Holds catalogue defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
+- **[defect_set.rs](./defect_set.rs)** Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 - **[despeckle.rs](./despeckle.rs)** Prepares camera-based thresholds and bounded dependency rounds for GPU speckle repair.
 - **[dynamic_range.rs](./dynamic_range.rs)** Reconstructs near-saturated channels from GPU cell colors and ordered global color-ratio fits.
 - **[estimated_iso.rs](./estimated_iso.rs)** Estimates processing ISO from camera histograms and reference metadata.

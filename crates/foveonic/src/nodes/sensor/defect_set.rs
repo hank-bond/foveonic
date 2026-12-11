@@ -1,4 +1,4 @@
-//! Holds catalogue defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
+//! Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
 use crate::{
     gpu::{
@@ -13,7 +13,7 @@ use crate::{
 /// and starts each row on a new word (`defect_map.wgsl`).
 const PIXELS_PER_WORD: u32 = 16;
 const MAXIMUM_MAP_STATE: u32 = 3;
-/// Blue repair's two-bit states, or a Merrill calibrated defect's channels.
+/// States hold three bits, enough for a channel mask of the three layers.
 const MAXIMUM_STATE: u32 = 7;
 
 #[derive(Clone, Debug)]
@@ -21,12 +21,15 @@ pub struct DefectSet {
     extent: [u32; 2],
     /// Pixel index and nonzero state, sorted and unique by index.
     entries: Shared<[u32; 2]>,
+    /// The largest state, so expansion checks it fits the map without a scan.
+    widest: u32,
 }
 
 impl DefectSet {
-    /// Marks are pixel indices and states in catalogue order. A later mark for
-    /// the same pixel replaces an earlier one, as in the reference
-    /// implementation. Clear marks then add nothing, so they are dropped.
+    /// Marks are pixel indices and states in source order, such as a
+    /// catalogue's. A later mark for the same pixel replaces an earlier one, as
+    /// in the reference implementation. Clear marks then add nothing, so they
+    /// are dropped.
     pub(crate) fn new(
         extent: [u32; 2],
         marks: impl IntoIterator<Item = (u32, u32)>,
@@ -42,7 +45,7 @@ impl DefectSet {
         {
             return Err("defect mark outside its image or state range".into());
         }
-        // Catalogues arrive nearly sorted, which a stable sort handles cheaply.
+        // Marks arrive nearly sorted, which a stable sort handles cheaply.
         marks.sort_by_key(|&(index, _)| index);
         let entries: Vec<_> = marks
             .chunk_by(|a, b| a.0 == b.0)
@@ -53,6 +56,7 @@ impl DefectSet {
             .collect();
         Ok(Self {
             extent,
+            widest: entries.iter().map(|&[_, state]| state).max().unwrap_or(0),
             entries: entries.into(),
         })
     }
@@ -85,11 +89,7 @@ impl DefectSet {
 
     /// A new packed map holding every entry's state, which must fit two bits.
     pub(crate) fn expand(&self, gpu: &Context, trace: &mut GpuTrace) -> Result<ReadGuard> {
-        if self
-            .entries
-            .iter()
-            .any(|&[_, state]| state > MAXIMUM_MAP_STATE)
-        {
+        if self.widest > MAXIMUM_MAP_STATE {
             return Err("defect state too wide for a packed map".into());
         }
         let mut map = gpu.storage("Packed defect map", map_bytes(self.extent))?;
