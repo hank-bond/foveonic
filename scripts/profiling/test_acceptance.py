@@ -253,6 +253,25 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(launch['cache_namespace'],env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'])
             self.assertIn('binary_sha256',launch)
 
+    def test_monochrome_capture_jobs_list_their_merrill_and_quattro_photos(self):
+        class Args:
+            foreground = False
+            batch_image_verification = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);args=Args();args.binary=root/'gui';args.binary.write_bytes(b'binary')
+            args.source=[root/'merrill.x3f'];args.quattro_source=root/'quattro.x3f'
+            for source in (*args.source, args.quattro_source): source.write_bytes(b'fixture')
+            args.cases=args.renderer=args.binary
+            for job_id, staged in (('smoke-base-response-monochrome-capture', 'merrill'),
+                                   ('smoke-base-response-monochrome-capture-quattro', 'quattro')):
+                job=next(j for j in self.catalog['jobs'] if j['id']==job_id)
+                _,env,_=acceptance.command(job,args,root/job_id)
+                self.assertEqual(env['FOVEONIC_TEST_MONOCHROME_CAPTURES'],str(root/job_id/'inputs'/f'00-{staged}.x3f'))
+            job=next(j for j in self.catalog['jobs'] if j['id']=='scenario-lifecycle-journey-monochrome-capture')
+            cmd,_,_=acceptance.command(job,args,root/'journey')
+            self.assertEqual(cmd[cmd.index('--count')+1],'3')
+            self.assertEqual([cmd[i+1] for i,a in enumerate(cmd) if a=='--monochrome-capture'],['0','2'])
+
     def test_a_smoke_job_naming_a_build_runs_the_app_kept_under_that_name(self):
         job = {'id': 'smoke-keys', 'binary': 'key-drive'}
         self.assertEqual(acceptance.smoke_binary(job, Path('release/foveonic-gui.exe')),

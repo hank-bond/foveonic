@@ -212,12 +212,10 @@ def command(job, args, out):
             raise ValueError('requires at least %d --source inputs' % job['minimum'])
         sources = [Path(s).resolve(strict=True) for s in args.source[:job['minimum']]]
         # Callers pass each prepared smoke source as --REQUIREMENT-source, so these flags follow that name.
-        if job.get('source_requirement') == 'tiger':
-            require('tiger_source')
-            sources = [Path(args.tiger_source).resolve(strict=True)]
-        elif job.get('source_requirement') == 'dehaze':
-            require('dehaze_source')
-            sources = [Path(args.dehaze_source).resolve(strict=True)]
+        if 'source_requirement' in job:
+            name = job['source_requirement'] + '_source'
+            require(name)
+            sources = [Path(getattr(args, name)).resolve(strict=True)]
         if not binary.is_file():
             raise ValueError('missing app build: %s' % binary)
         if len(set(sources)) != len(sources) or any(not s.is_file() for s in sources):
@@ -236,8 +234,8 @@ def command(job, args, out):
         env['FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES'] = str(budget)
         if job.get('flag'):
             env['FOVEONIC_GUI_SMOKE_' + job['flag']] = '1'
-        if job.get('monochrome_capture'):
-            env[MONOCHROME_CAPTURES] = inputs[0]['staged_source']
+        if 'monochrome_captures' in job:
+            env[MONOCHROME_CAPTURES] = os.pathsep.join(inputs[i]['staged_source'] for i in job['monochrome_captures'])
         # An X11 job hides the Wayland session, so the window opens through Xwayland.
         for name in job.get('unset_environment', ()):
             env.pop(name, None)
@@ -270,8 +268,8 @@ def command(job, args, out):
         if 'step_timeout' in job:
             cmd += ['--step-timeout', str(job['step_timeout'])]
         cmd += ['--folder-mode', job.get('folder_mode', 'import')]
-        if job.get('monochrome_capture'):
-            cmd.append('--monochrome-capture')
+        for index in job.get('monochrome_captures', ()):
+            cmd += ['--monochrome-capture', str(index)]
         if job['scenario'] in ('selection-journey', 'selection-pressure', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'background-edit', 'choice-journey'):
             require('renderer')
             cmd += ['--compare-images', str(args.renderer.resolve())]
@@ -416,6 +414,7 @@ def main():
     p.add_argument('--choice-cases', type=Path, help='two choice-journey recipes: Sunlight and Incandescent white balance, neutral bias, tone enabled with contrast 0.25, and manual exposure')
     p.add_argument('--tiger-source', type=Path, help='Tiger source for the Tiger smoke suite')
     p.add_argument('--dehaze-source', type=Path, help='source with an automatic haze estimate for the Dehaze suite')
+    p.add_argument('--quattro-source', type=Path, help='Quattro source read as shot in monochrome for the base response smoke')
     p.add_argument('--trace-processor', type=Path, help='local Perfetto Trace Processor for capture checks')
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--action-count', type=int, default=12)

@@ -1843,6 +1843,10 @@
     {
       "source_requirement": "tiger",
       "source": "sd-quattro-h.x3f"
+    },
+    {
+      "source_requirement": "quattro",
+      "source": "dp0-quattro.x3f"
     }
   ]
 }

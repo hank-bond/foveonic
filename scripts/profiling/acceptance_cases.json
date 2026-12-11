@@ -98,8 +98,19 @@
       "flag": "BASE_RESPONSE",
       "terminal": "base-monochrome",
       "minimum": 1,
-      "monochrome_capture": true,
+      "monochrome_captures": [0],
       "evidence": "Repeats the base response smoke on a Merrill original read as shot in monochrome: it opens in Monochrome, switches to Color with As Shot choices and back."
+    },
+    {
+      "id": "smoke-base-response-monochrome-capture-quattro",
+      "domain": "editor",
+      "driver": "smoke",
+      "flag": "BASE_RESPONSE",
+      "terminal": "base-monochrome",
+      "minimum": 1,
+      "source_requirement": "quattro",
+      "monochrome_captures": [0],
+      "evidence": "Repeats the base response smoke on a Quattro original read as shot in monochrome: it opens in Monochrome, switches to Color with As Shot choices and back."
     },
     {
       "id": "smoke-advanced-color",
@@ -401,8 +412,9 @@
       "domain": "lifecycle",
       "driver": "scenario",
       "scenario": "lifecycle-journey",
-      "monochrome_capture": true,
-      "evidence": "Repeats the lifecycle journey with its first photo, a Merrill original, read as shot in monochrome: its saved Color recipe with As Shot choices renders, saves, reloads, pastes to and from a colour-shot photo, and takes defaults and presets; final images are verified."
+      "count": 3,
+      "monochrome_captures": [0, 2],
+      "evidence": "Repeats the lifecycle journey with its first and third photos, a Merrill and a Quattro original, read as shot in monochrome: their saved Color recipes with As Shot choices render, save, reload, paste to and from a colour-shot Merrill photo, and take defaults and presets; final images are verified."
     },
     {
       "id": "scenario-browser-journey",
@@ -893,6 +905,7 @@
       "path": "Captures shot in the camera's monochrome mode",
       "jobs": [
         "smoke-base-response-monochrome-capture",
+        "smoke-base-response-monochrome-capture-quattro",
         "scenario-lifecycle-journey-monochrome-capture"
       ],
       "checks": [
@@ -913,6 +926,7 @@
       "smoke-workflow": {},
       "smoke-base-response": {},
       "smoke-base-response-monochrome-capture": {},
+      "smoke-base-response-monochrome-capture-quattro": {},
       "smoke-advanced-color": {},
       "smoke-dehaze": {},
       "smoke-white-balance": {},
