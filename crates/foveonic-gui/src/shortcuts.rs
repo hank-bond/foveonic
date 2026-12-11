@@ -1,4 +1,4 @@
-//! Defines workspace actions and routes their keys before widgets, preserving text and modal input.
+//! Defines workspace actions and routes their keys and menu requests before widgets, preserving text and modal input.
 
 use eframe::egui::{self, Key, Modifiers};
 
@@ -187,12 +187,52 @@ impl Availability {
     }
 }
 
+/// Settings paste needs clipboard text, which arrives only as a paste event.
+/// egui-winit turns Command+V into one, but sends Command+Shift+V as a key, so
+/// a settings paste asks for the clipboard and takes the paste event that answers.
+#[derive(Clone, Default)]
+struct Requests {
+    /// Actions chosen from menus since the last capture.
+    chosen: Vec<Action>,
+    clipboard_asked: bool,
+}
+
+fn requests_id() -> egui::Id {
+    egui::Id::unique("workspace action requests")
+}
+
+/// Run an action chosen from a menu through the same path as its key.
+pub fn request(ctx: &egui::Context, action: Action) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Requests>(requests_id())
+            .chosen
+            .push(action);
+    });
+    ctx.request_repaint();
+}
+
+/// The action's key, as menus show it beside the item.
+pub fn shortcut_text(ctx: &egui::Context, action: Action) -> String {
+    let binding = BINDINGS
+        .iter()
+        .find(|binding| binding.action == action)
+        .expect("menu actions have a binding");
+    let ModifierRule::Exact(modifiers) = binding.modifiers else {
+        panic!("menu actions have exact modifiers");
+    };
+    ctx.format_shortcut(&egui::KeyboardShortcut::new(modifiers, binding.key))
+}
+
 /// Capture only workspace commands. Widget-local editing keys stay with egui.
 pub fn capture(
     ctx: &egui::Context,
     input: &mut egui::RawInput,
     available: Availability,
 ) -> Vec<Invocation> {
+    // Requests last one frame, so a paste that does not answer one stays with widgets.
+    let requests = ctx
+        .data_mut(|data| data.remove_temp::<Requests>(requests_id()))
+        .unwrap_or_default();
     let mut actions = Vec::new();
     if !input.focused {
         return actions;
@@ -202,45 +242,77 @@ pub fn capture(
     // Load widget state after releasing egui's context lock. DragValue edits
     // use TextEdit with the same focused ID.
     let typing = focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
-    if typing || modal || egui::Popup::is_any_open(ctx) {
+    if typing || modal || egui::Popup::is_any_open(ctx) || crate::photo_tools::menu_open(ctx) {
         return actions;
     }
-    // Clipboard events carry no modifiers; egui tracks them through change events.
-    let mut held = ctx.input(|input| input.modifiers);
-    input.events.retain(|event| {
-        // egui-winit emits clipboard events instead of C/V key presses, even
-        // with Shift held. Retain their payload and leave plain text copy/paste alone.
-        let (key, modifiers, text, clipboard) = match event {
-            egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } => (*key, *modifiers, None, false),
-            egui::Event::Copy => (Key::C, held, None, true),
-            egui::Event::Paste(text) => (Key::V, held, Some(text), true),
-            egui::Event::ModifiersChanged(modifiers) => {
-                held = *modifiers;
-                return true;
+    let mut ask_clipboard = false;
+    let mut awaiting_clipboard = requests.clipboard_asked;
+    for action in requests.chosen {
+        if available.allows(action) {
+            invoke(&mut actions, &mut ask_clipboard, action, Modifiers::NONE);
+        }
+    }
+    input.events.retain(|event| match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => match BINDINGS
+            .iter()
+            .find(|b| b.matches(*key, *modifiers) && available.allows(b.action))
+        {
+            Some(binding) => {
+                invoke(&mut actions, &mut ask_clipboard, binding.action, *modifiers);
+                false
             }
-            _ => return true,
-        };
-        if let Some(binding) = BINDINGS.iter().find(|b| {
-            (!clipboard || matches!(b.action, Action::CopySettings | Action::PasteSettings))
-                && b.matches(key, modifiers)
-                && available.allows(b.action)
-        }) {
+            None => true,
+        },
+        // A browser sends its own paste event right after the key.
+        egui::Event::Paste(text) if ask_clipboard || awaiting_clipboard => {
+            ask_clipboard = false;
+            awaiting_clipboard = false;
             actions.push(Invocation {
-                action: binding.action,
-                modifiers,
-                text: text.cloned(),
+                action: Action::PasteSettings,
+                modifiers: Modifiers::NONE,
+                text: Some(text.clone()),
             });
             false
-        } else {
-            true
         }
+        _ => true,
     });
+    if ask_clipboard {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        // The answer is queued after this frame, so make sure another one runs.
+        ctx.request_repaint();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                requests_id(),
+                Requests {
+                    chosen: Vec::new(),
+                    clipboard_asked: true,
+                },
+            )
+        });
+    }
     actions
+}
+
+fn invoke(
+    actions: &mut Vec<Invocation>,
+    ask_clipboard: &mut bool,
+    action: Action,
+    modifiers: Modifiers,
+) {
+    if action == Action::PasteSettings {
+        *ask_clipboard = true;
+    } else {
+        actions.push(Invocation {
+            action,
+            modifiers,
+            text: None,
+        });
+    }
 }
 
 #[cfg(test)]

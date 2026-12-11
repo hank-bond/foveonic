@@ -16,6 +16,8 @@ struct Fixture {
     number: f64,
     preserve_viewport: Option<bool>,
     copied: Vec<String>,
+    settings: bool,
+    settings_actions: Vec<(crate::shortcuts::Action, Option<String>)>,
 }
 
 #[test]
@@ -250,6 +252,7 @@ struct Frame {
     green_border: bool,
     restore: Option<egui::Pos2>,
     copy_path: Option<egui::Pos2>,
+    texts: Vec<(String, egui::Pos2)>,
     cursor: egui::CursorIcon,
 }
 impl Fixture {
@@ -275,6 +278,8 @@ impl Fixture {
             number: 0.5,
             preserve_viewport: None,
             copied: Vec::new(),
+            settings: false,
+            settings_actions: Vec::new(),
         }
     }
     fn frame(&mut self, events: Vec<egui::Event>) -> Frame {
@@ -306,13 +311,16 @@ impl Fixture {
             crate::shortcuts::Availability {
                 browser: !self.browser.files.is_empty(),
                 import: self.browser.import_mode,
-                settings: false,
+                settings: self.settings,
                 viewport_hovered: false,
                 framing_active: false,
             },
         ) {
             if let crate::shortcuts::Action::Browser(action) = invocation.action {
                 browser_actions.push((action, invocation.modifiers));
+            } else {
+                self.settings_actions
+                    .push((invocation.action, invocation.text));
             }
         }
         self.browser.set_actions(browser_actions);
@@ -387,6 +395,7 @@ impl Fixture {
                         green_border: false,
                         restore: None,
                         copy_path: None,
+                        texts: Vec::new(),
                         cursor: egui::CursorIcon::Default,
                     });
                 });
@@ -428,6 +437,17 @@ impl Fixture {
             }
             _ => None,
         });
+        result.texts = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.job.text.clone(),
+                    text.pos + text.galley.size() / 2.,
+                )),
+                _ => None,
+            })
+            .collect();
         result.markers = output
             .shapes
             .iter()
@@ -710,6 +730,58 @@ fn file_menus_copy_absolute_paths_without_changing_photo_selection_in_every_view
             assert!(fixture.browser.marks.is_empty());
         }
     }
+}
+
+#[test]
+fn file_menus_copy_and_paste_settings_through_the_shortcut_path_for_selected_photos() {
+    use crate::shortcuts::Action;
+    let text = |frame: &Frame, label: &str| {
+        frame
+            .texts
+            .iter()
+            .find_map(|(text, pos)| (text == label).then_some(*pos))
+    };
+    let mut fixture = Fixture::new(Organizer::Icons);
+    fixture.ctx.set_os(egui::os::OperatingSystem::Windows);
+    fixture.settings = true;
+    let frame = fixture.select_first();
+    let first = frame.grid.min + egui::vec2(30., 20.);
+    let second = frame.grid.min + egui::vec2(frame.grid.width() / 2. + 30., 20.);
+    let open_menu = |fixture: &mut Fixture, pos| {
+        for pressed in [true, false] {
+            fixture.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        fixture.frame(vec![])
+    };
+
+    let menu = open_menu(&mut fixture, first);
+    assert!(text(&menu, "Ctrl+Shift+C").is_some());
+    assert!(text(&menu, "Ctrl+Shift+V").is_some());
+    // The click's settling frame runs the request.
+    fixture.click(text(&menu, "Copy settings").unwrap());
+    assert_eq!(fixture.settings_actions, [(Action::CopySettings, None)]);
+
+    let menu = open_menu(&mut fixture, first);
+    fixture.click(text(&menu, "Paste settings").unwrap());
+    fixture.frame(vec![egui::Event::Paste("recipe".into())]);
+    assert_eq!(
+        fixture.settings_actions[1..],
+        [(Action::PasteSettings, Some("recipe".into()))]
+    );
+
+    // Settings commands do not act on a photo outside the selection.
+    let menu = open_menu(&mut fixture, second);
+    fixture.click(text(&menu, "Paste settings").unwrap());
+    fixture.frame(vec![egui::Event::Paste("recipe".into())]);
+    assert_eq!(fixture.settings_actions.len(), 2);
 }
 
 #[test]

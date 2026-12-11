@@ -1,7 +1,10 @@
 //! Handles browser highlighting, import checkboxes, and shared hidden-photo visibility.
 
 use super::{Browser, Mark};
-use crate::widgets;
+use crate::{
+    shortcuts::{self, Action},
+    widgets,
+};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,26 @@ impl Browser {
                 }
                 ui.separator();
             }
+            // Settings commands act on the selection, so only its photos offer them.
+            let selected = self.highlighted.contains(path);
+            for (action, label) in [
+                (Action::CopySettings, "Copy settings"),
+                (Action::PasteSettings, "Paste settings"),
+            ] {
+                let item = egui::Button::new(label)
+                    .shortcut_text(shortcuts::shortcut_text(ui.ctx(), action));
+                // A browser gives its clipboard only to a paste shortcut, not to a click.
+                let clickable = !(cfg!(browser) && action == Action::PasteSettings);
+                let mut response = ui.add_enabled(selected && clickable, item);
+                if !clickable {
+                    response = response.on_disabled_hover_text("Paste with the keyboard shortcut");
+                }
+                if response.clicked() {
+                    shortcuts::request(ui.ctx(), action);
+                    ui.close_kind(egui::UiKind::Menu);
+                }
+            }
+            ui.separator();
             let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
             if ui.button("Copy file path").clicked() {
                 ui.ctx().copy_text(path.to_string_lossy().into_owned());
