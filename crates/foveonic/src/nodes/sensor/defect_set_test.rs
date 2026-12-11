@@ -1,4 +1,4 @@
-//! Checks defect-set ordering, duplicate marks, packed-map sizing and GPU expansion.
+//! Checks defect-set ordering, duplicate marks, state range, packed-map sizing and GPU expansion.
 
 use super::*;
 
@@ -14,11 +14,11 @@ fn last_mark_for_a_pixel_wins_and_clear_marks_are_dropped() {
 }
 
 #[test]
-fn rejects_marks_outside_the_image_or_two_bits() {
+fn rejects_marks_outside_the_image_or_three_bits() {
     assert!(DefectSet::new([10, 10], [(100, 1)]).is_err());
-    assert!(DefectSet::new([10, 10], [(99, 4)]).is_err());
+    assert!(DefectSet::new([10, 10], [(99, 8)]).is_err());
     assert!(DefectSet::new([0, 10], []).is_err());
-    assert!(DefectSet::new([10, 10], [(99, 3)]).is_ok());
+    assert!(DefectSet::new([10, 10], [(99, 7)]).is_ok());
 }
 
 #[test]
@@ -50,4 +50,7 @@ fn expansion_packs_every_state_into_its_row_word() {
         gpu.readback(&map).unwrap(),
         bytemuck::cast_slice::<u32, u8>(&expected)
     );
+    // A channel mask's third bit would spill into the next pixel.
+    let channels = DefectSet::new(extent, [(5, 4)]).unwrap();
+    assert!(channels.expand(&gpu, &mut trace).is_err());
 }

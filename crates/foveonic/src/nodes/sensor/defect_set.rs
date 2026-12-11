@@ -1,4 +1,4 @@
-//! Holds catalogue defects as sorted pixel indices with a two-bit state each, searched in place or expanded on the GPU into a packed map.
+//! Holds catalogue defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
 use crate::{
     gpu::{
@@ -12,7 +12,9 @@ use crate::{
 /// A packed map gives each pixel two bits, sixteen pixels to a 32-bit word,
 /// and starts each row on a new word (`defect_map.wgsl`).
 const PIXELS_PER_WORD: u32 = 16;
-const MAXIMUM_STATE: u32 = 3;
+const MAXIMUM_MAP_STATE: u32 = 3;
+/// Blue repair's two-bit states, or a Merrill calibrated defect's channels.
+const MAXIMUM_STATE: u32 = 7;
 
 #[derive(Clone, Debug)]
 pub struct DefectSet {
@@ -55,6 +57,10 @@ impl DefectSet {
         })
     }
 
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        self.extent
+    }
+
     pub(crate) fn len(&self) -> u32 {
         self.entries.len() as u32
     }
@@ -77,8 +83,15 @@ impl DefectSet {
         }
     }
 
-    /// A new packed map holding every entry's state.
+    /// A new packed map holding every entry's state, which must fit two bits.
     pub(crate) fn expand(&self, gpu: &Context, trace: &mut GpuTrace) -> Result<ReadGuard> {
+        if self
+            .entries
+            .iter()
+            .any(|&[_, state]| state > MAXIMUM_MAP_STATE)
+        {
+            return Err("defect state too wide for a packed map".into());
+        }
         let mut map = gpu.storage("Packed defect map", map_bytes(self.extent))?;
         let count = self.len();
         if count == 0 {

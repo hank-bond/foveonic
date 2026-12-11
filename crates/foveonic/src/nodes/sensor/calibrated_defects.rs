@@ -1,5 +1,6 @@
 //! Repairs serial-matched persistent sensor locations before noise filtering and restores clipped defects afterward.
 
+use super::defect_set::DefectSet;
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -13,25 +14,21 @@ use crate::{
 pub(crate) const SUPPORT: u32 = 2;
 #[derive(Clone, Debug)]
 pub struct Prepared {
-    map: SensorDefects,
+    defects: DefectSet,
     clipped_only: bool,
 }
 impl Prepared {
-    pub(crate) fn new(map: &SensorDefects, clipped_only: bool) -> Self {
+    pub(crate) fn new(defects: DefectSet, clipped_only: bool) -> Self {
         Self {
-            map: map.clone(),
+            defects,
             clipped_only,
         }
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
-        self.map.extent
+        self.defects.extent()
     }
     pub(crate) fn key(&self) -> Key {
-        let mut key = Key::pod(&self.map.extent).with(&u32::from(self.clipped_only));
-        for p in &self.map.points {
-            key = key.with(&[p.pixel, p.channels]);
-        }
-        key
+        Key::pod(&u32::from(self.clipped_only)).join(self.defects.key())
     }
     pub(crate) fn output(&self) -> &'static str {
         if self.clipped_only {
@@ -41,11 +38,16 @@ impl Prepared {
         }
     }
 }
+/// A body's calibrated defects, each with the channels it affects as its state.
+pub(crate) fn defects(map: &SensorDefects) -> Result<DefectSet> {
+    DefectSet::new(map.extent, map.points.iter().map(|p| (p.pixel, p.channels)))
+}
 pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    if input.size() != u64::from(prepared.map.extent[0]) * u64::from(prepared.map.extent[1]) * 12 {
+    let [width, height] = prepared.extent();
+    if input.size() != u64::from(width) * u64::from(height) * 12 {
         return Err("calibrated defect geometry mismatch".into());
     }
-    repair(gpu, input, &prepared.map, prepared.clipped_only)
+    repair(gpu, input, &prepared.defects, prepared.clipped_only)
 }
 
 #[repr(C)]
@@ -58,25 +60,17 @@ struct Params {
 fn repair(
     gpu: &Context,
     input: &ReadGuard,
-    map: &SensorDefects,
+    defects: &DefectSet,
     clipped_only: bool,
 ) -> Result<ReadGuard> {
-    if map.points.is_empty() {
+    let count = defects.len();
+    if count == 0 {
         return Ok(input.clone());
     }
-    let records: Vec<[u32; 4]> = map
-        .points
-        .iter()
-        .map(|p| [p.pixel, p.channels, 0, 0])
-        .collect();
-    let records = gpu.upload("Serial-matched sensor defects", &records)?;
+    let entries = defects.upload(gpu)?;
+    let [width, height] = defects.extent();
     let params = Params {
-        source: [
-            map.extent[0],
-            map.extent[1],
-            map.points.len() as u32,
-            u32::from(clipped_only),
-        ],
+        source: [width, height, count, u32::from(clipped_only)],
         area: [0; 4],
     };
     let uniform = gpu.uniform(&params)?;
@@ -88,10 +82,10 @@ fn repair(
         &mut [
             (0, Read(&uniform)),
             (1, Read(input)),
-            (7, Read(&records)),
+            (7, Read(&entries)),
             (8, Write(output.write())),
         ],
-        [(map.points.len() as u32).div_ceil(64), 1],
+        [count.div_ceil(64), 1],
         &mut trace,
     );
     gpu.finish_capture_trace(&trace)?;

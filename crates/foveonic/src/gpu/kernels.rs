@@ -968,9 +968,14 @@ fn kernel_sources() -> Vec<KernelSource> {
         "{defect_map}\n{}",
         include_str!("../nodes/sensor/defect_set.wgsl")
     );
+    let defect_search = include_str!("../nodes/sensor/defect_search.wgsl");
     let ordered_blue_repair = format!(
-        "{defect_map}\n{}",
+        "{defect_map}\n{defect_search}\n{}",
         include_str!("../nodes/sensor/ordered_blue_repair.wgsl")
+    );
+    let calibrated_defects = format!(
+        "{defect_search}\n{}",
+        include_str!("../nodes/sensor/calibrated_defects.wgsl")
     );
     let rgb_despeckle = format!(
         "{sensor_pair}\n{}",
@@ -1165,10 +1170,7 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../noise_calibration/training.wgsl"),
             "cap_defects",
         ),
-        (
-            include_str!("../nodes/sensor/calibrated_defects.wgsl"),
-            "calibrated_defect_repair",
-        ),
+        (calibrated_defects.as_str(), "calibrated_defect_repair"),
         (
             concat!(
                 include_str!("../nodes/boundary.wgsl"),

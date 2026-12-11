@@ -15,7 +15,7 @@ Ask three questions: is the set of marked pixels known on the CPU before dispatc
 | Structure | Use when | Lookup | Example |
 |---|---|---|---|
 | None | nothing writes the mask, or nothing reads it | — | The always-empty colour mask and `hlp-repair.defects` were deleted, not converted |
-| Sorted set (`DefectSet`) | the set is known before dispatch, the node only reads it, and each pixel looks at a small neighbourhood | binary search, about 18 reads | Dark-offset blue repair. Merrill calibrated defects search their own sorted `SensorDefects` records the same way |
+| Sorted set (`DefectSet`) | the set is known before dispatch, the node only reads it, and each pixel looks at a small neighbourhood | binary search, about 18 reads | Dark-offset blue repair; Merrill calibrated defects |
 | Packed map expanded from a sorted set | the set is known before dispatch and the node writes states, or searches large windows | one read and a shift | Directional and general blue repair; `Fppd` mono |
 | Grid-indexed buffer | the shader detects the set, but only on a fixed lattice | one read for lattice pixels, none elsewhere | `SparseRepair`'s 16 × 4 grid |
 | Computed where read | one consumer reads a derived mask once per pixel | the derivation, inside the consumer | Residual detail doubles the highlight mask as it reads it |
@@ -25,13 +25,13 @@ Measure the set before choosing: count, share of pixels, run lengths and tile oc
 
 ## Sorted sets
 
-`DefectSet` is the one owner of a catalogue's marks: pixel indices sorted and unique, each with a nonzero state of at most two bits. The last mark for a pixel wins, as in the reference implementation, and clear marks are dropped. Build it once per photo through the engine's preparation cache (`Engine::prepared`), not inside graph building: recipes build a graph for every edit, and rebuilding a large set there once cost 10 ms per warm edit.
+`DefectSet` is the one owner of a catalogue's marks: pixel indices sorted and unique, each with a nonzero state of at most three bits: blue repair's states, or the channels a Merrill calibrated defect affects. The last mark for a pixel wins, as in the reference implementation, and clear marks are dropped. Build it once per photo through the engine's preparation cache (`Engine::prepared`), not inside graph building: recipes build a graph for every edit, and rebuilding a large set there once cost 10 ms per warm edit. A set built from settings, such as a noise calibration, takes their identity in its key.
 
-A shader that searches the set binds the uploaded entries and their count. An empty set uploads one placeholder entry that a search with a zero count never reads.
+A shader that searches the set binds the uploaded entries as `defect_entries` and looks pixels up with `defect_state` (`defect_search.wgsl`), passing their count. An empty set uploads one placeholder entry that a search with a zero count never reads.
 
 ## Packed maps
 
-`DefectSet::expand` writes a new packed map on the GPU with the shared `ExpandDefects` kernel. A map holds sixteen pixels in each 32-bit word, two bits each, and every row starts on a new word. Shaders read it through `defect_map.wgsl` (`defect_word`, `defect_shift`).
+`DefectSet::expand` writes a new packed map on the GPU with the shared `ExpandDefects` kernel. It refuses states wider than the map's two bits. A map holds sixteen pixels in each 32-bit word, two bits each, and every row starts on a new word. Shaders read it through `defect_map.wgsl` (`defect_word`, `defect_shift`).
 
 - When jobs running together can write pixels that share a word, write with `atomicAnd` to clear the bits, then `atomicOr` to set them, and read with `atomicLoad`. Bit operations commute, so results stay deterministic.
 - A node that only reads after expansion may bind the map as plain `u32` and read without atomics.

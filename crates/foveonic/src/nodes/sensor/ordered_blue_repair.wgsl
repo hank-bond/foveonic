@@ -3,8 +3,8 @@ struct Params {
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> jobs: array<vec4<u32>>;
-// The defect set's entries, sorted by position (defect_set.rs).
-@group(0) @binding(2) var<storage, read> marks: array<vec2<u32>>;
+// The defect set's entries, sorted by position (defect_search.wgsl).
+@group(0) @binding(2) var<storage, read> defect_entries: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read_write> blue: array<f32>;
 // Packed defect states: 0 clear, 1 repaired, 2 defect (defect_map.wgsl). Jobs
 // in one batch can share a word, so every access is atomic.
@@ -147,27 +147,12 @@ fn directional(p: vec2<i32>, lane: u32) {
     }
 }
 
-fn marked(at: u32)->bool {
-    var low = 0u;
-    var high = params.counts.y;
-    while low < high {
-        let middle = (low+high)/2u;
-        if marks[middle].x < at {
-            low = middle+1u;
-        }
-        else {
-            high = middle;
-        }
-    }
-    return low < params.counts.y && marks[low].x == at;
-}
-
 fn dark_offset(p: vec2<i32>, flags: u32) {
     var maximum = 0.;
     for (var dy = -1;dy <= 1;dy++) {
         for (var dx = -1;dx <= 1;dx++) {
             let q = p+vec2(dx, dy);
-            if !marked(index(q)) {
+            if defect_state(index(q), params.counts.y) == 0u {
                 maximum = max(maximum, sample(q));
             }
         }
