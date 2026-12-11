@@ -66,7 +66,26 @@ pub struct Render {
 pub enum Outputs {
     /// The photographic recipe's outputs of these names.
     Named(Vec<String>),
-    /// The scene-referred image a DNG stores.
+    /// The scene-referred image a DNG stores: technical corrections stay in
+    /// the samples and the selected look goes in metadata.
+    ///
+    /// It is rebuilt from the original and the frozen output settings.
+    /// White-balance-dependent calibration, repair, highlight recovery, noise,
+    /// detail, ColorDQ and selected sharpening stay baked, along with active
+    /// Color Editor, HDR and Local Contrast. Camera response, exposure, global
+    /// tone and saturation remain presentation metadata. Active chromatic Color
+    /// Editor edits also bake selected pre-tone color reconstruction, mapping
+    /// it back through the profile's inverse linear basis. Classic monochrome
+    /// also bakes the selected color-mode mixture, because it collapses the
+    /// sensor channels before reconstruction; its tone and exposure remain
+    /// editable. With scalar-only edits, Quattro uses a canonical Standard
+    /// technical color recipe. Its adaptive color and spatial corrections stay
+    /// baked, while the embedded selected mode is an approximation. Existing
+    /// reconstruction clamps cannot be undone by export.
+    ///
+    /// The result is still linear working RGB, not stored DNG camera samples.
+    /// Its settings retain the whole requested recipe, including the later
+    /// appearance.
     DngBase,
 }
 
