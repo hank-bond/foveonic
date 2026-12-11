@@ -27,14 +27,59 @@ Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make 
 
 ## Steps
 
-- [ ] **Inventory (read-only).** For every producer and reader of `DefectFlags`: which states it writes and reads, whether its pixel set is known before dispatch, its access pattern (own pixel, neighbours, scan), and the typical flagged-pixel count and shape (isolated, columns, regular grids) on real Merrill and Quattro originals, including monochrome and the sd bodies. Record the findings here.
+- [x] **Inventory (read-only).** For every producer and reader of `DefectFlags`: which states it writes and reads, whether its pixel set is known before dispatch, its access pattern (own pixel, neighbours, scan), and the typical flagged-pixel count and shape (isolated, columns, regular grids) on real Merrill and Quattro originals, including monochrome and the sd bodies. Record the findings here.
 - [ ] **Choose.** One defect-set type with one owner, or the fewest structures the inventory justifies, each mapped to the stages it serves. Record the decision and why the others were rejected. Owner approval before implementation.
 - [ ] **Apply.** Migrate the stages one at a time. Each step keeps outputs byte-identical (shader changes are acceptable within expected rounding differences, owner 2026-12-10), passes the original-file and GPU tests for the stages it touches, and is reviewed independently. Retire `DefectFlags` dense maps and `EmptyDefectFlags` where nothing still needs them; the integer-layout sizing gap goes with them.
 - [ ] **Measure.** `coordinate.py compare --memory` against the base on a Mac, and the scheduler's planned against attributed memory for the migrated stages.
 - [ ] **Guidance.** Add the patterns to the architecture guidance (when a node should use a dense map, a pixel list, a tiled map or a pattern rule, and how it declares and sizes the output), with the migrated stages as examples, so new nodes pick the right one.
 
-## Open questions
+## Inventory (2026-12-10)
 
-- Do any readers scan every pixel rather than look up known ones? A scan favours a dense or packed map.
-- Are the HLP and phase-correction pixel sets known before dispatch, as blue repair's are?
-- Does any stage need more than the three states blue repair uses (clear, repaired, defect)?
+Read from the shaders and node modules, and measured by printing counts from the prepared CPU lists of a throwaway test (reverted) over the example originals. Only the Quattro recipe uses `DefectFlags`. Merrill has no defect-flag map: its calibrated defect repair already binary-searches a sorted record list (`calibrated_defects.wgsl`). Monochrome is a rendering setting, so the repair graph and catalogues are the same as for colour. Quattro LOW-resolution renders skip the blue repair stages.
+
+| Stage | States written / read | Set known before dispatch | Access | Typical count and shape |
+|---|---|---|---|---|
+| `DirectionalBlueRepair` (`luma-repair.defects`) | Marking pass writes 2 (defect) or 0 at every catalogue mark; each job reads 2 in a 21 × 21 search window and writes 1 (repaired) at its own pixel | Yes: marks and jobs come from `BadPixelsLumaF23` | Up to 440 window lookups per job when its search runs; writes at own pixel, in ordered batches whose jobs are more than 11 px apart | Marks 0.54–1.0 % of blue pixels; defect (2) 0.32–0.80 %; jobs equal the defect pixels at base ISO |
+| `GeneralBlueRepair` | Reads 1 at own pixel (skip), not-2 at the 5 neighbours above and beside it, 2 in the window; writes 1 at own pixel | Yes, same marks | Same as directional; the map is not read after this stage | 4.6k–15k jobs (0.02–0.07 %) |
+| `DarkOffsetBlueRepair` | No map; reads marks | Yes | 3 × 3, binary search in sorted marks | 41k–116k jobs |
+| `EmptyDefectFlags` → `ChromaRepair` Single and General, `RgbDespeckle`, `ChromaClusters`, preview `ReduceLayers` → working-grid `RgbDespeckle` | Nothing ever writes it; all readers test `!= 0` | Yes: always empty | Own pixel, 3 × 3, despeckle window, and a full scan in the reduction | Zero pixels |
+| `SparseRepair` (`hlp-repair.defects`) | Bits 1, 2, 4 from hot-pixel detection, later a byte value at density events | No: detected in the shader | Full-grid write pass; reads only at the fixed grid x % 16 = 0, y % 4 = 0 (at most 1/64 of RGB pixels) | Not measured (needs a GPU run); bounded by the grid. No recipe requests the output; only the node's unit test does |
+| `Fppd` mono (sd Quattro and sd Quattro H), internal Boolean mask | Writes 1 at positions; reads 0/1 | Yes: `BadPixelsLumaF23` filtered by image severity | 6 fixed neighbours, two 21 × 21 searches and a 10-sample patch per site, at 340 × 90 sites; read-only after marking | 0.31 % (sd Quattro H) and 0.73 % (sd Quattro) |
+
+Measured shapes on dp0, dp1, dp2, dp3 (ISO 100 and 800), sd Quattro and sd Quattro H originals:
+
+- Defects are isolated points scattered over the whole sensor. Only 3–8 % of defect pixels touch another, the longest vertical or horizontal run is 3–6 pixels, and the busiest column holds 46–87 marks out of about 3,700 rows. One sd Quattro H row holds 773 marks (12 % of the row); nothing forms full columns or rows.
+- They do not cluster: 62–82 % of 16 × 16 tiles and 86–92 % of 32 × 32 tiles contain a mark.
+- A 21 × 21 search window holds 1.6–4.0 defect pixels on average, and 3–20 % of windows hold none.
+- Colour catalogues (`BadPixelsChromaF23`) hold 2–3.8 % of RGB pixels, but their stages read only the empty mask, never a map built from them.
+
+Sizes today: a dense blue map is 82.5 MiB on a dp Quattro (5888 × 3672), 84.8 MiB on an sd Quattro and 113.8 MiB on an sd Quattro H, and the planner plans it at four times that (330–455 MiB). The empty colour mask is 20.6–28.4 MiB and is planned at 82.5–113.8 MiB; its reduced copy is retained for the session. The sd `Fppd` mask is a further 84.8–113.8 MiB transient, and `SparseRepair`'s internal mask 20.6–28.4 MiB.
+
+### Answers to the open questions
+
+- **Scans.** Only readers of the always-empty colour mask scan every pixel (`RgbDespeckle` and the preview reduction). `SparseRepair` writes every pixel but reads only its grid. No reader of a non-empty set scans.
+- **HLP and phase correction.** Phase correction's set is known on the CPU before dispatch. HLP (`SparseRepair`) detects its set in the shader, but only on a fixed grid, and nothing downstream reads its output.
+- **States.** No catalogue-driven stage needs more than clear, repaired and defect. `Fppd` needs one. `SparseRepair` uses three bits internally.
+
+## Proposed decision (awaiting owner approval)
+
+One owner: a `DefectSet` built once on the CPU from a catalogue, holding the sorted, deduplicated pixel indices with a 2-bit state each (the sorted marks blue repair already prepares). A node uses it in one of two ways:
+
+1. **Search the sorted list** when the node only reads, and only a small neighbourhood. Dark offsets already do this, as does Merrill's calibrated defect repair. Cost: about 18 reads per lookup, kilobytes to 1.4 MiB.
+2. **Expand it on the GPU into a packed 2-bit map** (16 pixels to a 32-bit word, row-padded) when the node writes states or searches windows: directional and general blue repair, and `Fppd` mono. Lookup costs one read plus a shift, as today. Writes use `atomicOr` and `atomicAnd`, because two jobs in one batch can share a word: same row, 12–15 pixels apart. The map is 5.2 MiB (dp), 5.3 MiB (sd) or 7.1 MiB (sd H), saving 77–107 MiB per blue repair chain and the same again for the sd `Fppd` mask. A `DefectFlags` output declares its own byte length, ceil(width / 16) × height × 4, so the planner stops falling back to 16 bytes a pixel. The planned size of `luma-repair.defects` drops from 330–455 MiB to 5–7 MiB.
+
+Remove, rather than convert:
+
+- **The empty colour mask.** Remove `EmptyDefectFlags`, the mask input of `ChromaRepair`, `RgbDespeckle` and `ChromaClusters`, and the preview's reduced flags, with their `!= 0` tests. This saves 20.6–28.4 MiB, its planned 82–114 MiB, and the session-retained reduced copy. It is the first slice: simplest, and output is identical by construction.
+- **`hlp-repair.defects`.** No recipe requests it. Drop the output and the density-phase writes that only feed it. Keep `SparseRepair`'s internal mask dense for now: it is detected per image, written by a full-grid pass, and the shader's many reference-matched phases make a grid-indexed layout (a pattern rule, 1/64 of the size) a separate, riskier follow-up.
+
+Rejected: a tiled sparse map, because 62–92 % of tiles are occupied; run-length rows, because runs are at most 6 pixels; pattern rules for catalogue sets, because their points do not follow the phase-detection grid, which `Fppd` already handles through its grid parameters; and the sorted list for blue repair and `Fppd`, because their 21 × 21 searches would make about 440 binary searches per job, about 18 reads per lookup instead of one, on the hottest loop.
+
+Risks to byte-identical output:
+
+- Duplicate catalogue coordinates. Today the last record's mark value wins, and the set must keep that. None of the seven Quattro originals has duplicates in the valid range, so a unit test must cover it.
+- Packed writes in one batch are commutative bit operations, and batches stay ordered across dispatches, so results are deterministic. `atomicLoad` reads in the search loop may cost more than plain loads on some backends; time blue repair and `Fppd` on the M1 Pro, and check Windows and the browser for correctness.
+- `Fppd` sums its mask reads, so its lookup must return 0 or 1.
+- Removing the colour mask and the HLP output changes bind layouts, cache keys and session retention, but not pixels.
+
+Open for the owner: whether `Fppd` belongs in this plan, since its mask is internal scratch rather than a `DefectFlags` output, and whether dark offsets should stay on the sorted list. The proposal keeps them there, because a map would add 5 MiB where they need none.
