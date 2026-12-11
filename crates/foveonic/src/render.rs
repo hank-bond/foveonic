@@ -623,27 +623,7 @@ impl Engine {
 
     /// Report graph stages after per-operation GPU completion.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_native_photo_with_progress(
-        &self,
-        session: &mut NativePhoto,
-        settings: &Settings,
-        names: &[&str],
-        cancel: impl Fn() -> bool,
-        profile: &mut Profile,
-        progress: impl Fn(RenderProgress),
-    ) -> Result<Option<Vec<crate::inspection::Artifact>>> {
-        self.render_native_photo_observed(
-            session,
-            settings,
-            names,
-            cancel,
-            profile,
-            Some(&progress),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_native_photo_observed(
+    pub(crate) fn render_native_photo_observed(
         &self,
         session: &mut NativePhoto,
         settings: &Settings,

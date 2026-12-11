@@ -961,13 +961,13 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
         settings.exposure = exposure;
         let stages = RefCell::new(Vec::new());
         let mut artifacts = engine
-            .render_native_photo_with_progress(
+            .render_native_photo_observed(
                 &mut session,
                 &settings,
                 &["final"],
                 || false,
                 &mut Profile::default(),
-                |stage| stages.borrow_mut().push(stage),
+                Some(&|stage| stages.borrow_mut().push(stage)),
             )
             .unwrap()
             .unwrap();
