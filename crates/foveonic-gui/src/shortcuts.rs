@@ -200,7 +200,7 @@ struct Requests {
 
 /// eframe handles a frame's clipboard request after painting the next frame,
 /// so its answer arrives in the second frame after the request.
-const CLIPBOARD_ANSWER_FRAMES: u8 = 2;
+pub(crate) const CLIPBOARD_ANSWER_FRAMES: u8 = 2;
 
 fn requests_id() -> egui::Id {
     egui::Id::unique("workspace action requests")
