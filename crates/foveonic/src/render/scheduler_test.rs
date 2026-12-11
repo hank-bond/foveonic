@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::diagnostics::test_events;
+use crate::gpu::MemoryPool;
 use crate::render::{driver::tests::fixture, driver::tests::settings, NativePhoto, Resolution};
 use std::path::{Path, PathBuf};
 
@@ -1152,11 +1153,10 @@ fn report_gpu(
     let memory = crate::gpu::DeviceMemory {
         budget_bytes: Some(budget_bytes),
         usage_bytes: usage,
-        pool: crate::gpu::MemoryPool::Shared,
         ..Default::default()
     };
     let gpu = &scheduler.engine().gpu;
-    gpu.report_memory(memory);
+    gpu.report_memory(MemoryPool::Shared, memory);
     assert!(gpu.memory_now().unwrap().limit_bytes >= limit);
     memory
 }
@@ -1166,14 +1166,13 @@ const ROOMY: u64 = 1 << 40;
 /// Report a device whose budget is smaller than its margin, so the GPU
 /// limit is zero.
 fn exhaust_gpu_budget(scheduler: &Scheduler<TestJob>) {
-    scheduler
-        .engine()
-        .gpu
-        .report_memory(crate::gpu::DeviceMemory {
+    scheduler.engine().gpu.report_memory(
+        MemoryPool::Shared,
+        crate::gpu::DeviceMemory {
             budget_bytes: Some(1),
-            pool: crate::gpu::MemoryPool::Shared,
             ..Default::default()
-        });
+        },
+    );
 }
 
 /// The estimated GPU peak of a test job's render of `photo`, as admission
@@ -1339,10 +1338,13 @@ fn a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits() {
         protect(&mut scheduler, &[1]);
         // A discrete device, so only GPU memory is released.
         let gpu = &scheduler.engine().gpu;
-        gpu.report_memory(crate::gpu::DeviceMemory {
-            budget_bytes: Some(if over_the_limit { 1 } else { ROOMY }),
-            ..Default::default()
-        });
+        gpu.report_memory(
+            MemoryPool::Separate,
+            crate::gpu::DeviceMemory {
+                budget_bytes: Some(if over_the_limit { 1 } else { ROOMY }),
+                ..Default::default()
+            },
+        );
         scheduler.submit(job("first", 1, false));
         let walks = WALKS.with(|walks| walks.get());
         assert!(scheduler.tick(&mut RecordingHost::default()));
@@ -1373,10 +1375,13 @@ fn memory_the_engine_does_not_hold_counts_as_used() {
     scheduler.submit(job("first", 1, false));
     assert!(scheduler.tick(&mut host));
     let gpu = &scheduler.engine().gpu;
-    gpu.report_memory(crate::gpu::DeviceMemory {
-        usage_bytes: reported.limit_bytes(),
-        ..reported
-    });
+    gpu.report_memory(
+        MemoryPool::Shared,
+        crate::gpu::DeviceMemory {
+            usage_bytes: reported.limit_bytes(),
+            ..reported
+        },
+    );
     scheduler.submit(job("second", 2, false));
     scheduler.tick(&mut host);
     assert_eq!(admitted(&scheduler), ["first"], "the second waited");

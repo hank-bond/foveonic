@@ -123,6 +123,8 @@ pub struct MemoryReport {
     /// what the window's work added, with any other work running beside it.
     pub opened_bytes: u64,
     pub device: super::DeviceMemory,
+    /// Whether CPU and GPU memory count as one total on the device.
+    pub pool: super::MemoryPool,
     /// The device's usage less the engine's held and in-flight bytes: what
     /// the engine cannot see, such as the GUI's textures, wgpu's own
     /// resources and driver padding. `None` without a usage figure.
@@ -568,7 +570,7 @@ impl Attribution {
         }
     }
 
-    pub(super) fn open_window(self: &Arc<Self>) -> MemoryWindow {
+    pub(super) fn open_window(self: &Arc<Self>, pool: super::MemoryPool) -> MemoryWindow {
         let mut books = self.settled();
         books.next_id += 1;
         let id = books.next_id;
@@ -582,6 +584,7 @@ impl Attribution {
         MemoryWindow {
             attribution: self.clone(),
             id,
+            pool,
         }
     }
 
@@ -695,6 +698,7 @@ impl Drop for Charge {
 pub struct MemoryWindow {
     attribution: Arc<Attribution>,
     id: u64,
+    pool: super::MemoryPool,
 }
 
 impl MemoryWindow {
@@ -743,6 +747,7 @@ impl MemoryWindow {
             peak_bytes: peaks.total,
             opened_bytes: peaks.opened,
             device,
+            pool: self.pool,
             untracked_bytes: device.untracked(counted),
         }
     }
