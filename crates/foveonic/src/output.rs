@@ -151,9 +151,9 @@ impl EncodingOptions {
         format == Format::Jxl && !self.jxl_lossless()
     }
 
+    /// Check the choices for `format`. DNG has none.
     pub fn validate(self, format: Format) -> Result<()> {
         match format {
-            Format::Dng => return Err("DNG requires the linear export recipe".into()),
             Format::Jpeg if !(1..=100).contains(&self.jpeg_quality) => {
                 return Err("JPEG quality must be 1 through 100".into())
             }
@@ -341,7 +341,7 @@ pub fn write<W: Write + Seek>(
             )?;
             start
         }
-        Format::Dng => unreachable!("validated photographic format"),
+        Format::Dng => return Err("DNG requires the linear export recipe".into()),
     };
     writer.flush()?;
     profile.record(format.label(), start);

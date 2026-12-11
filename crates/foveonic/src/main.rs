@@ -81,18 +81,6 @@ struct ExportOptions {
     conflict: ConflictPolicy,
 }
 
-impl ExportOptions {
-    /// Fail on bad encoder choices once, before any photo opens. The export
-    /// path checks them again for every caller.
-    fn validate(&self, format: Format) -> Result<()> {
-        if format == Format::Dng {
-            Ok(())
-        } else {
-            self.encoding.validate(format)
-        }
-    }
-}
-
 fn parse_export_options(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(ExportOptions, Vec<OsString>)> {
@@ -280,7 +268,8 @@ fn run() -> Result<()> {
             {
                 return Err("format does not match output extension".into());
             }
-            export_options.validate(format)?;
+            // Fail on bad encoder choices once, before any photo opens.
+            export_options.encoding.validate(format)?;
             let (_settings, extra, profiling) = options::parse_args(control_args.iter().cloned())?;
             if !extra.is_empty() {
                 return Err(USAGE.into());
@@ -309,7 +298,7 @@ fn run() -> Result<()> {
             let destination = PathBuf::from(path);
             let (export_options, control_args) = parse_export_options(args)?;
             let format = export_options.format.unwrap_or(Format::Tiff);
-            export_options.validate(format)?;
+            export_options.encoding.validate(format)?;
             let (_settings, inputs, profiling) = options::parse_args(control_args.iter().cloned())?;
             if inputs.is_empty() {
                 return Err(USAGE.into());

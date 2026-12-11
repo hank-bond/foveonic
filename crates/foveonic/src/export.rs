@@ -96,9 +96,7 @@ impl Export {
         settings.parameters.processing_sections = output.sections;
         settings.parameters.tiff_color_space = output.tiff_color_space;
         let checked = settings.validate_for_camera(metadata).and_then(|()| {
-            if output.format != Format::Dng {
-                output.encoding.validate(output.format)?;
-            }
+            output.encoding.validate(output.format)?;
             // Rename never replaces a file, so an existing destination fails before the render.
             if output.conflict == ConflictPolicy::Rename && output.path.exists() {
                 return Err(format!("output already exists: {}", output.path.display()).into());
