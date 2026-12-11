@@ -24,6 +24,7 @@ read_when: "Read first when entering the repository."
 - Comment only to explain a non-obvious choice: the why, not the what.
 - Name things precisely for what the code actually does.
 - Name configuration values and magic numbers as visible constants or settings instead of inlining them.
+- Work in two passes, tick then tock. Tick: drive the problem or request to a working resolution by whatever means it takes. Tock: with that working result as the functional reference, rework it until it is the best way to reach the same state: simplest, smallest and clearest, without code golf. Check the tock against the tick's behaviour and evidence. Tock passes often find tangible improvements in speed, memory or reliability, so a slice is not finished until its tock is done.
 - Build the smallest useful end-to-end slice first, then add processing stages incrementally.
 - Keep scope grounded in Merrill X3F requirements.
 - Defer advanced logging and production hardening to a dedicated later phase.
@@ -35,6 +36,7 @@ read_when: "Read first when entering the repository."
 - Get the independent review before the long checks, so its fixes are covered by one run.
 - Before a release, run all maintained correctness tests, including GPU/original-file checks and native GUI acceptance suites, using the [test inventory](./docs/testing-coverage.md). Workspace unit tests alone are insufficient. Record skipped, unavailable and failed checks explicitly and discuss unresolved release blockers with the owner.
 - Before publishing each release, compare the previous published app and the candidate for latency and memory on matched hardware, inputs, recipes, cache policy and display geometry. Follow the [release performance checks](./docs/releases.md#compare-performance-before-publication): their build comparison runs every latency workflow and samples memory in trials of its own. Review per-workflow regressions and unavailable comparisons before publication. Passing correctness checks does not establish acceptable performance.
+- Shaders may change whenever their outputs stay within the expected rounding-error differences. Confirm that with the affected byte-identity or tolerance checks before closing the change.
 - Platform priority (owner): we care about the app not being broken on Windows, but we only care about it being optimized for Mac and Linux. Windows gets correctness and smoke coverage, not timing or Windows-specific optimization work.
 - Test the actual packaged release app on macOS, an interactive Windows desktop and a Linux desktop through startup, photographic rendering and the native GUI smoke checks. `--help` exits before graphics initialization and does not establish GUI coverage. Do not increase the tested application's stack to hide a failure.
 - Preserve attribution when importing code.
