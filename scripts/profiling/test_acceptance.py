@@ -252,6 +252,13 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(launch['cache_namespace'],env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'])
             self.assertIn('binary_sha256',launch)
 
+    def test_a_smoke_job_naming_a_build_runs_the_app_kept_under_that_name(self):
+        job = {'id': 'smoke-keys', 'binary': 'key-drive'}
+        self.assertEqual(acceptance.smoke_binary(job, Path('release/foveonic-gui.exe')),
+                         Path('release/foveonic-gui-key-drive.exe'))
+        self.assertEqual(acceptance.smoke_binary({'id': 'smoke-browser'}, Path('release/foveonic-gui')),
+                         Path('release/foveonic-gui'))
+
     def test_the_x11_smoke_hides_the_wayland_session_and_runs_on_linux_only(self):
         class Args:
             foreground = False

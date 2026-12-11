@@ -217,6 +217,14 @@ def release_folder():
     return Path(os.environ.get('CARGO_TARGET_DIR', 'target')).resolve() / 'release'
 
 
+def keep_build(args):
+    """Keep the release app just built under another name, such as the key drive's build, so the
+    ordinary build can take its place again. The acceptance runner's smoke_binary finds it by this name."""
+    release = release_folder()
+    shutil.copy2(release / GUI, release / f'foveonic-gui-{args.build}{EXECUTABLE_SUFFIX}')
+    return 0
+
+
 def acceptance(args):
     """Run one acceptance job against the built app with the prepared inputs."""
     release = release_folder()
@@ -438,12 +446,13 @@ def main():
     handlers = {'check-tools': check_tools, 'init': init, 'checkout': checkout, 'reset': reset,
                 'test-build': test_build, 'photographs': photographs, 'inputs': inputs, 'web-check': web_check,
                 'plan': plan, 'group': group, 'acceptance': acceptance, 'state': state, 'prune': prune, 'clean': clean,
-                'base-build': base_build, 'compare': compare}
+                'base-build': base_build, 'compare': compare, 'keep-build': keep_build}
     parsers = {name: commands.add_parser(name) for name in handlers}
     parsers['checkout'].add_argument('revision')
     parsers['group'].add_argument('group')
     parsers['web-check'].add_argument('script', help="the revision's browser check")
     parsers['group'].add_argument('--stripe', metavar='INDEX/COUNT', help='run every COUNTth test from the INDEXth')
+    parsers['keep-build'].add_argument('build', help="the build's name, as acceptance jobs name it")
     parsers['base-build'].add_argument('commit')
     parsers['base-build'].add_argument('build', nargs=argparse.REMAINDER, help="the tested app's build command")
     parsers['compare'].add_argument('base', help='the commit whose base build is compared against')

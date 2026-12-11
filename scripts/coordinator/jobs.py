@@ -102,6 +102,12 @@ STAGES = {
     'app-build': Stage((), lambda host: [
         Step('build-app', APP_BUILD),
         Step('build-renderer', _cargo('build', '--workspace', '--example', 'profile_pipeline'))]),
+    # The key drive needs the app built with its feature. That build is kept under its own name and
+    # the ordinary build restored, which Cargo does without recompiling.
+    'key-drive-build': Stage(('app-build',), lambda host: [
+        Step('build-key-drive', (*APP_BUILD, '--features', 'foveonic-gui/key-drive')),
+        Step('keep-key-drive', host_tool(host, 'keep-build', 'key-drive')),
+        Step('restore-app', APP_BUILD)]),
 }
 
 
@@ -195,7 +201,8 @@ def acceptance_jobs(catalog):
                          gui_environment(host))]
         report = f'acceptance/{job_id}/acceptance.json'
         platforms = DRIVER_PLATFORMS[entry['driver']] & frozenset(entry.get('platforms', ALL_PLATFORMS))
-        return Job(job_id, platforms, NATIVE_NEEDS, steps, stages=('app-build', 'inputs'),
+        build = f"{entry['binary']}-build" if 'binary' in entry else 'app-build'
+        return Job(job_id, platforms, NATIVE_NEEDS, steps, stages=(build, 'inputs'),
                    evidence=(report,), verdict=report, **fields)
 
     for entry in catalog['jobs']:
