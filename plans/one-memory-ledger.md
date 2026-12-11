@@ -182,7 +182,7 @@ Open:
 
 ## Learned per-node estimates (2026-12-10)
 
-Follows the [owner decisions](#owner-decisions-2026-12-09-and-2026-12-10). Admission keeps its structure: what is held and the remaining estimated peaks of running jobs, against the target and the live GPU limit. Only each node's numbers change. Spare credit, the release order and the 512 MiB spare cap stay as they are. What is learned is read from the allocator's attribution, so nodes need no code to learn, and buffer reuse stays behind the node's context.
+Follows the [owner decisions](#owner-decisions-2026-12-09-and-2026-12-10). Admission keeps its structure: what is held and the remaining estimated peaks of running jobs, against the target and the live GPU limit. Only each node's numbers change. Spare credit and the release order stay as they are; the 512 MiB spare cap stayed too until [spare up to the target](#spare-up-to-the-target-2026-12-10) removed it. What is learned is read from the allocator's attribution, so nodes need no code to learn, and buffer reuse stays behind the node's context.
 
 Built:
 
@@ -320,3 +320,29 @@ Checks:
 - [x] **broken-screen-macbook-pro, `coordinate.py compare --memory` against main:** memory pressure, warm edit (8), cache workflow (2) and initial (8) all within noise, peak memory included (memory pressure 1601 → 1621 MiB, warm edit 1607 → 1604, cache workflow 1401 → 1399, initial 1611 → 1629).
 - [x] **media-box, `coordinate.py compare` against main:** the same four workflows within noise (warm edit under memory pressure 83.2 → 80.9 ms, warm edit (8) 33.3 → 33.2 ms, cache-workflow zoom 310.8 → 310.5 ms, initial (8) 1180 → 1178 ms).
 - [x] **media-box stress at the discrete default (Automatic), eight native photos in the cache workflow, 5 trials each, base main and this change back to back,** with the temporary harness of [spare up to the target](#spare-up-to-the-target-2026-12-10), deleted afterwards. Both 5/5, one shortage a trial recovered by the retry, 2–3 lone starts over the limit a trial, device usage peak 4708–4772 MiB, process peak 1603–1675 MiB (base) and 1619–1723 MiB (this change), cache-workflow step median 6055 ms (base) and 6084 ms (this change). These lone jobs were still over the limit after releasing cache, so both builds freed spare before them, as expected.
+
+## Simplification pass (2026-12-11)
+
+A pass over the memory work as a whole (`bf946c4d..work/make-room`), after an independent review of its Rust production code. No agreed behaviour changed. Production Rust against bf946c4d: +1612 −488 before, +1612 −510 after.
+
+Applied, one commit each:
+
+- [x] A first speculative job's admission walks what is held once: its delivered result is checked against the target from the walk `needed` already made, and `result_shortfall` goes. Guarded by `a_lone_speculative_job_short_of_free_memory_holds_nothing_back`.
+- [x] The output size a node run learns from is named `planned_bytes`, as the plan sizes it, not the size the node declares.
+- [x] The recycler's trim frees a released buffer too large for spare, instead of `release` repeating that rule. Guarded by the oversized-buffer test in `storage_test.rs`.
+
+Considered and not done: one match in `release_cache` and passing the target into `make_room` (more lines, one device read saved); moving `MemoryReport::node` and `Needed::total` into tests (test-only already, nothing gained).
+
+For the owner:
+
+- [ ] One test sink in `diagnostics::event` would replace the scheduler's seven test-only counters and the recycler's `take_freed` (about 70 production lines). It is a new test hook, and the scheduler and storage tests would read events by name.
+- [ ] The memory pool is one rule (`pool_of`), but it is evaluated on every device read and again for the recycler. Holding it once on `Gpu` would drop `DeviceMemory::pool` (about 10 lines), which the scenario report reads and the test hooks set.
+- [ ] `DEFAULT_COMBINED_TARGET_BYTES` and `DEFAULT_CPU_TARGET_BYTES` are both 4 GiB. One constant, unless the two defaults are meant to diverge.
+
+Checks:
+
+- [x] This Mac: formatting, Clippy native and for the browser, the documentation check.
+- [x] broken-screen-macbook-pro, at 366e5f54: workspace tests in release, and the ignored `render::memory`, `render::scheduler` and `gpu::` tests together (101 of 102 passed). The one failure was `a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more` at its precondition, "the driver did not abort the stalled command buffer", after the GPU failure tests, as its comment describes. Run alone it passed 5 of 5 on this branch, and on main (4386c6c6) 2 of 5, failing at the same precondition. The flake is the driver's and predates this pass.
+- [x] broken-screen-macbook-pro, `coordinate.py compare --memory` against main: memory pressure, warm edit (8), cache workflow (2) and initial (8) all within noise, peak memory included (1601 → 1608, 1607 → 1626, 1401 → 1394, 1611 → 1621 MiB).
+- [x] media-box, `coordinate.py compare` against main: the same four within noise (warm edit under memory pressure 83.2 → 83.2 ms, warm edit (8) 33.3 → 33.3 ms, cache-workflow zoom 310.8 → 313.1 ms, initial (8) 1180 → 1176 ms).
+- [x] media-box stress at the discrete default, eight native photos in the cache workflow, with the temporary harness of [spare up to the target](#spare-up-to-the-target-2026-12-10) on temporary commits, deleted afterwards. Main 10 trials, this pass 10 trials, interleaved: all passed, one shortage a trial recovered by the retry, 3–4 lone starts over the limit a trial, 1664–1728 MiB spare freed at the shortage in both, process peak 1553–1682 MiB (main) and 1584–1720 MiB (this pass), cache-workflow step median 6097 and 6025 ms (main) and 5964 and 5999 ms (this pass).
