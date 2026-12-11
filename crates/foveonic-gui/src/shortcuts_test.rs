@@ -161,7 +161,8 @@ fn a_paste_event_after_the_key_in_one_frame_needs_no_request() {
     assert!(!requests_paste(&ctx));
 }
 
-// The browser menu test covers a menu's copy and paste; this checks what follows.
+// The browser menu test covers a menu's copy and paste; this checks a menu paste's
+// lapse and its unavailable case.
 #[test]
 fn an_answered_or_unavailable_menu_paste_leaves_pastes_to_widgets() {
     let ctx = egui::Context::default();

@@ -12,8 +12,8 @@ pub(super) const TARGETS: &[&str] = &["keys-focused", "keys-browse", "keys-paste
 const MINIMUM_PHOTOS: usize = 3;
 /// Frames between asking for a text field's focus and pressing the key.
 const FOCUS_FRAMES: u32 = 2;
-/// Frames a press waits before its effect is checked: twice what settings
-/// paste needs, the press's frame and the clipboard's answer.
+/// Frames a press waits before its effect is checked: twice, for margin, what
+/// settings paste needs, its press's frame and the clipboard answer's frames.
 const SETTLE_FRAMES: u32 = 2 * (1 + shortcuts::CLIPBOARD_ANSWER_FRAMES as u32);
 /// An exposure no photo starts with, so the paste check sees the copied recipe.
 const COPIED_EXPOSURE: f32 = 0.625;
