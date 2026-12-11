@@ -150,20 +150,11 @@ impl Bounds {
         })
     }
 
-    /// What must be released to meet the target and the GPU limit.
-    fn to_release(self, needed: Needed) -> SideBytes {
-        let missing = self.missing(needed);
-        SideBytes {
-            gpu_bytes: missing.target.gpu_bytes.max(missing.over_gpu_limit_bytes),
-            ..missing.target
-        }
-    }
-
-    /// Whether releasing `releasable` could meet the target and the GPU
-    /// limit. Only GPU memory released lowers the device's usage, while a
-    /// combined target counts either side.
-    fn within_reach(self, needed: Needed, releasable: SideBytes) -> bool {
-        let target = self.target.shortfall(&needed.at_peak());
+    /// Whether releasing `releasable` could make up `missing`. Only GPU
+    /// memory released lowers the device's usage, while a combined target
+    /// counts either side.
+    fn within_reach(self, missing: Shortfall, releasable: SideBytes) -> bool {
+        let target = missing.target;
         let target_reached = match self.target {
             MemoryTarget::Combined(_) => {
                 target.bytes() <= releasable.cpu_bytes.saturating_add(releasable.gpu_bytes)
@@ -172,7 +163,7 @@ impl Bounds {
                 target.cpu_bytes <= releasable.cpu_bytes && target.gpu_bytes <= releasable.gpu_bytes
             }
         };
-        target_reached && self.over_gpu_limit(needed.future_bytes) <= releasable.gpu_bytes
+        target_reached && missing.over_gpu_limit_bytes <= releasable.gpu_bytes
     }
 
     /// What the target and the GPU limit lack with every job at its peak.
@@ -202,6 +193,14 @@ struct Shortfall {
 }
 
 impl Shortfall {
+    /// What must be released to meet the target and the GPU limit.
+    fn to_release(self) -> SideBytes {
+        SideBytes {
+            gpu_bytes: self.target.gpu_bytes.max(self.over_gpu_limit_bytes),
+            ..self.target
+        }
+    }
+
     /// Neither the target nor the GPU limit lacks anything. A job without
     /// an estimate may still not fit beside others.
     fn lacks_nothing(&self) -> bool {
@@ -391,21 +390,15 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
-    /// Return a job to the queue, through `requeue`, for its one retry. After
-    /// a shortage, the device refused what the estimate allowed, so no figure
-    /// says how much the job needs: everything on the GPU side goes that
-    /// running jobs and eviction-protected photos do not hold, finishing
-    /// inputs and spare storage too. Requeueing first returns the failed
-    /// attempt's storage as spare, so it goes as well. The job's photo is
-    /// guarded meanwhile, so the retry still finds it and its stored stages.
-    fn retry(
-        &mut self,
-        retry: Retry,
-        photo: PhotoKey,
-        host: &mut impl Host<J>,
-        requeue: impl FnOnce(&mut Self),
-    ) {
-        requeue(self);
+    /// Make room for a job its caller has just put back in the queue for its
+    /// one retry. After a shortage, the device refused what the estimate
+    /// allowed, so no figure says how much the job needs: everything on the
+    /// GPU side goes that running jobs and eviction-protected photos do not
+    /// hold, finishing inputs and spare storage too. Requeueing first returned
+    /// the failed attempt's storage as spare, so it goes as well. The job's
+    /// photo is guarded meanwhile, so the retry still finds it and its stored
+    /// stages.
+    fn retry(&mut self, retry: Retry, photo: PhotoKey, host: &mut impl Host<J>) {
         if retry == Retry::WorkFailed {
             return;
         }
@@ -732,9 +725,8 @@ impl<J: Job> Scheduler<J> {
                     host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
                     return true;
                 };
-                self.retry(retry, render.key, host, |scheduler| {
-                    scheduler.queue.put_back(queued);
-                });
+                self.queue.put_back(queued);
+                self.retry(retry, render.key, host);
                 return false;
             }
         };
@@ -829,14 +821,15 @@ impl<J: Job> Scheduler<J> {
         let Some(needed) = self.needed(&held, candidate) else {
             return Err(Shortfall::default());
         };
-        let shortfall = bounds.to_release(needed);
+        let missing = bounds.missing(needed);
+        let shortfall = missing.to_release();
         if shortfall == SideBytes::default() {
             return Ok(());
         }
         // Cache that could not make the room stays: releasing it would cost
         // its next use and the group would take turns all the same.
-        if !bounds.within_reach(needed, self.releasable_bytes()) {
-            return Err(bounds.missing(needed));
+        if !bounds.within_reach(missing, self.releasable_bytes()) {
+            return Err(missing);
         }
         self.release_shortfall(retained, bounds.target, shortfall);
         // Released memory shows in the device's usage once it is freed.
@@ -1067,9 +1060,8 @@ impl<J: Job> Scheduler<J> {
                 .and_then(|error| self.retries_once(&**error, admitted.job.target()))
             {
                 let key = admitted.execution.key();
-                self.retry(retry, key, host, |scheduler| {
-                    scheduler.requeue(admitted, None);
-                });
+                self.requeue(admitted, None);
+                self.retry(retry, key, host);
             } else {
                 self.finish(admitted, outcome, host);
             }
@@ -1108,17 +1100,16 @@ impl<J: Job> Scheduler<J> {
             .filter(|_| !offered)
             .and_then(|error| self.retries_once(&**error, job.target()))
         {
-            self.retry(retry, key, host, |scheduler| {
-                scheduler.memory_changed();
-                scheduler.queue.put_back(Queued {
-                    job,
-                    order,
-                    waiting: false,
-                    deferred: false,
-                    short_of_room: false,
-                    short_of_memory_since: None,
-                });
+            self.memory_changed();
+            self.queue.put_back(Queued {
+                job,
+                order,
+                waiting: false,
+                deferred: false,
+                short_of_room: false,
+                short_of_memory_since: None,
             });
+            self.retry(retry, key, host);
             return;
         }
         let outcome = match rendered {
