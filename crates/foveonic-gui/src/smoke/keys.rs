@@ -299,18 +299,6 @@ fn steps() -> VecDeque<Step> {
     steps.into()
 }
 
-/// Every binding has a press that shows it ran, so a new shortcut needs a case here.
-fn uncovered(steps: &VecDeque<Step>) -> Vec<Press> {
-    shortcuts::chords()
-        .map(|(key, modifiers)| press(key, modifiers))
-        .filter(|binding| {
-            !steps.iter().any(|step| {
-                matches!(step, Step::Press(check) if !check.text_focused && check.press == *binding)
-            })
-        })
-        .collect()
-}
-
 enum Pending {
     Acting(fn(&App) -> bool),
     Focusing(u32),
@@ -328,14 +316,8 @@ pub(super) struct Drive {
 }
 impl Drive {
     pub(super) fn new() -> Self {
-        let steps = steps();
-        let missing = uncovered(&steps);
-        assert!(
-            missing.is_empty(),
-            "shortcuts without a key drive case: {missing:?}"
-        );
         Self {
-            steps,
+            steps: steps(),
             pending: None,
             current: None,
             results: Vec::new(),
@@ -601,8 +583,18 @@ fn key_code(key: Key) -> (winit::keyboard::KeyCode, winit::keyboard::Key) {
 mod tests {
     use super::*;
 
+    /// A new shortcut needs a case here.
     #[test]
     fn every_binding_has_a_press_that_shows_it_ran() {
-        assert_eq!(uncovered(&steps()), []);
+        let steps = steps();
+        let uncovered: Vec<_> = shortcuts::chords()
+            .map(|(key, modifiers)| press(key, modifiers))
+            .filter(|binding| {
+                !steps.iter().any(|step| {
+                    matches!(step, Step::Press(check) if !check.text_focused && check.press == *binding)
+                })
+            })
+            .collect();
+        assert_eq!(uncovered, []);
     }
 }
