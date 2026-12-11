@@ -106,7 +106,7 @@ Admission and trimming now use the limits. Estimates are unchanged: generic thre
 - **No margin over the learned maximum** unless measurement shows repeat runs exceed it. Memory is deterministic per size, so only shape rounding and unseen sizes could.
 - **Reuse stays behind `ctx`.** Nodes only declare what they need.
 - **Spare credit in admission and changes to the release order are dropped for now.** The stress test of 2026-12-09 measured no payoff.
-- **The recycler's active cap becomes a fitting function:** spare for the largest running job's learned peak, capped by the room under the GPU limit. First confirm with a cap sweep that larger caps pay off.
+- ~~**The recycler's active cap becomes a fitting function.**~~ Superseded on 2026-12-10 by [spare up to the target](#spare-up-to-the-target-2026-12-10): the fixed cap goes, and trimming to the target bounds spare.
 - **GPU saturation is recorded by default in performance A/B runs,** from the ledger in wall mode if it matches timestamps.
 
 ## GPU out of memory (2026-12-10)
@@ -206,3 +206,12 @@ Measured (2026-12-10, release builds, 8-photo cache workflow at the default cach
 - **Full-size jobs still run one at a time, and estimates are not why.** On media-box, 360 of the 365 lone starts over the limit found the GPU already holding more than the 2 GiB target before the job (median 3.1 GiB held against a median 30 MiB still to allocate). The Mac's deferred jobs needed 90 to 180 MiB but were 1.9 GiB short of the target. The target, not the estimate, keeps the cache workflow serial.
 - **Latency.** Media-box cache workflow step, median of trial medians: 8768 ms before the out-of-memory fix (b7c10e8a), 10000 ms with it (cc7ae945), 9778 ms with learned estimates on top. All three had the same 73 lone over-limit starts. Waiting for submitted work before them took 30 to 50 ms per trial in both later builds, so it does not explain the fix's cost. The extra time shows as admission waits: 6.2 s, 7.8 s and 7.7 s per trial. The Mac step was 7834 ms against 8404 ms before the fix.
 - The 1 GiB scenarios on media-box were compared only with runs before the out-of-memory fix: rapid supersession took 501 ms against 435 ms, and cached switch kept 133 ms. Process and GPU peaks stayed within 3% of the earlier runs.
+
+## Spare up to the target (2026-12-10)
+
+Owner design, 2026-12-10. The recycler is a cache of spare GPU buffers inside the allocator, and admission already treats spare as free room (`Gpu::memory_now` subtracts it).
+
+- **The fixed 512 MiB cap on active spare is gone.** Spare may fill the room up to the target. Trimming to the target already frees spare first, whatever of it does not fit beside what is retained, and beside a discrete GPU the GPU target is the GPU limit, so spare stays under the limit too. While jobs run, spare still never lifts held storage above their own high-water mark.
+- **The 192 MiB idle cap stays on unified memory only** (`MAX_IDLE_UNIFIED_SPARE_BYTES`), where the 2 GiB combined target already keeps spare small. The recycler takes the device's `unified` flag when the device is made. Beside a discrete GPU it keeps no idle cap: the render thread's trim after each render bounds idle spare by the target.
+- Tests: `spare_is_bounded_by_the_jobs_high_water_mark_and_on_unified_memory_by_the_idle_limit` keeps 640 MiB of active spare (the old cap kept 512) and checks the idle rule of each kind of device. The random recycling model runs for both kinds. The tests that check the idle cap build a unified recycler, so they pass on a discrete host.
+

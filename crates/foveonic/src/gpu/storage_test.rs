@@ -10,6 +10,14 @@ fn reused(gpu: &Gpu) -> u64 {
     gpu.activity().reused_bytes
 }
 
+/// A device whose spare follows the idle rule of unified memory or of a
+/// discrete GPU, whichever the host has.
+fn gpu_with_spare_for(unified: bool) -> Gpu {
+    let mut gpu = Gpu::new().unwrap();
+    gpu.recycler = Arc::new(Recycler::new(unified));
+    gpu
+}
+
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn readers_block_writes_and_recycling_until_the_last_owner() {
@@ -112,7 +120,7 @@ fn spare_survives_across_scopes_and_skips_small_storage() {
     assert_eq!(
         gpu.recycler.spare_bytes(),
         MIB,
-        "warm spare stays bounded by MAX_IDLE_SPARE_BYTES when idle"
+        "warm spare stays bounded when idle"
     );
     gpu.drop_spare();
     assert_eq!(gpu.recycler.spare_bytes(), 0);
@@ -150,8 +158,16 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         4 * MIB,
         6 * MIB,
     ];
-    for seed in [1_u64, 7, 42] {
-        let gpu = Gpu::new().unwrap();
+    for (seed, unified) in [1_u64, 7, 42]
+        .into_iter()
+        .flat_map(|seed| [(seed, true), (seed, false)])
+    {
+        let gpu = gpu_with_spare_for(unified);
+        let idle_limit = if unified {
+            MAX_IDLE_UNIFIED_SPARE_BYTES
+        } else {
+            u64::MAX
+        };
         let mut state = seed;
         let mut random = |bound: usize| {
             // A fixed linear congruential sequence keeps failures reproducible.
@@ -165,11 +181,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         // The model: spare capacities oldest first, live recyclable bytes and their peak.
         let (mut spare, mut live, mut high) = (Vec::<u64>::new(), 0_u64, 0_u64);
         let trim = |spare: &mut Vec<u64>, live: u64, high: u64, active: bool| {
-            let limit = if active {
-                MAX_SPARE_BYTES
-            } else {
-                MAX_IDLE_SPARE_BYTES
-            };
+            let limit = if active { u64::MAX } else { idle_limit };
             spare.retain(|&capacity| capacity <= limit);
             while !spare.is_empty()
                 && (spare.iter().sum::<u64>() > limit
@@ -216,10 +228,10 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                     drop(buffer);
                     if capacity >= MIB {
                         live -= capacity;
-                        let limit = if !jobs.is_empty() {
-                            MAX_SPARE_BYTES
+                        let limit = if jobs.is_empty() {
+                            idle_limit
                         } else {
-                            MAX_IDLE_SPARE_BYTES
+                            u64::MAX
                         };
                         if capacity <= limit {
                             spare.push(capacity);
@@ -251,10 +263,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
                 "seed {seed} step {step}: spare"
             );
             if jobs.is_empty() {
-                assert!(
-                    actual <= MAX_IDLE_SPARE_BYTES,
-                    "idle spare exceeded MAX_IDLE_SPARE_BYTES"
-                );
+                assert!(actual <= idle_limit, "idle spare exceeded the idle limit");
             } else {
                 assert!(live + actual <= high.max(live), "spare lifted held storage");
             }
@@ -372,7 +381,7 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = gpu_with_spare_for(true);
     let chunk = 64 * MIB;
     take_freed();
     {
@@ -386,16 +395,43 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
     }
     assert_eq!(
         gpu.recycler.spare_bytes(),
-        MAX_IDLE_SPARE_BYTES,
-        "dropping the last scope trims spare down to MAX_IDLE_SPARE_BYTES"
+        MAX_IDLE_UNIFIED_SPARE_BYTES,
+        "dropping the last scope trims spare down to the unified idle limit"
     );
     assert_eq!(take_freed(), [(SpareRelease::Limit, chunk)]);
 }
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
+fn spare_is_bounded_by_the_jobs_high_water_mark_and_on_unified_memory_by_the_idle_limit() {
+    // More than the 512 MiB that once capped active spare.
+    let chunk = 128 * MIB;
+    let chunks = 5;
+    for (unified, idle) in [
+        (true, MAX_IDLE_UNIFIED_SPARE_BYTES / chunk * chunk),
+        (false, chunks * chunk),
+    ] {
+        let gpu = gpu_with_spare_for(unified);
+        {
+            let _scope = gpu.reuse_scope();
+            let held: Vec<_> = (0..chunks)
+                .map(|_| gpu.test_context().output_storage("held", chunk).unwrap())
+                .collect();
+            drop(held);
+            assert_eq!(
+                gpu.recycler.spare_bytes(),
+                chunks * chunk,
+                "unified {unified}"
+            );
+        }
+        assert_eq!(gpu.recycler.spare_bytes(), idle, "unified {unified}, idle");
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
 fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
-    let gpu = Gpu::new().unwrap();
+    let gpu = gpu_with_spare_for(true);
     let small = 48 * MIB;
     let oversized = 224 * MIB;
     take_freed();
