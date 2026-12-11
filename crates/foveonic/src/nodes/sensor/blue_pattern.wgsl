@@ -95,7 +95,7 @@ fn interpolate_float(point: vec2<u32>, shape: vec2<u32>, factor: vec2<u32>) -> f
         let xx = u32(clamp(base.x+x, 0, i32(shape.x)-1));
         let y0 = u32(clamp(base.y, 0, i32(shape.y)-1));
         let y1 = u32(clamp(base.y+1, 0, i32(shape.y)-1));
-        columns[x] = precise_pair_add(precise_product(source[y0*shape.x+xx], 1.0-weight.y), precise_product(source[y1*shape.x+xx], weight.y));
+        columns[x] = precise_pair_add(precise_two_product(source[y0*shape.x+xx], 1.0-weight.y), precise_two_product(source[y1*shape.x+xx], weight.y));
     }
     let value = precise_pair_add(precise_pair_scale(columns[0], 1.0-weight.x), precise_pair_scale(columns[1], weight.x));
     return precise_add(value.x, value.y);

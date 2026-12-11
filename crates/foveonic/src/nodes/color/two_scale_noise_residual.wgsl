@@ -11,7 +11,7 @@ fn power_three_halves(value:f32)->f32 {
     if value==0.0 { return 0.0; }
     let root=sqrt(value);
     let correction=precise_divide(fma(-root,root,value),fma(root,2.0,0.0));
-    let powered=precise_pair_add(precise_product(value,root),precise_product(value,correction));
+    let powered=precise_pair_add(precise_two_product(value,root),precise_two_product(value,correction));
     return fma(1.0,powered.x,powered.y);
 }
 @compute @workgroup_size(8,8)

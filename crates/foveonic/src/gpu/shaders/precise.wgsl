@@ -15,8 +15,7 @@ fn precise_multiply(a: f32, b: f32) -> f32 {
     return fma(a, b, 0.);
 }
 
-// The exact product as a pair.
-fn precise_product(a: f32, b: f32) -> vec2<f32> {
+fn precise_two_product(a: f32, b: f32) -> vec2<f32> {
     let high = fma(a, b, 0.);
     return vec2(high, fma(a, b, -high));
 }
@@ -32,7 +31,7 @@ fn precise_pair_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 }
 
 fn precise_pair_scale(a: vec2<f32>, b: f32) -> vec2<f32> {
-    return precise_pair_add(precise_product(a.x, b), precise_product(a.y, b));
+    return precise_pair_add(precise_two_product(a.x, b), precise_two_product(a.y, b));
 }
 
 // A row of three pairs times a vector. Changing the summing order changes
@@ -42,7 +41,7 @@ fn precise_pair_dot(x: vec2<f32>, y: vec2<f32>, z: vec2<f32>, v: vec3<f32>) -> v
 }
 
 fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    return precise_pair_add(precise_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
+    return precise_pair_add(precise_two_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
 }
 
 const LARGEST_CORRECTED_QUOTIENT: f32 = 3.402823e38;
@@ -61,6 +60,6 @@ fn precise_divide(a: f32, b: f32) -> f32 {
 // A pair divided by a value, with the remainder taken as a pair.
 fn precise_pair_divide(a: vec2<f32>, b: f32) -> vec2<f32> {
     let q = a.x / b;
-    let r = precise_pair_add(a, -precise_product(q, b));
+    let r = precise_pair_add(a, -precise_two_product(q, b));
     return precise_pair_add(vec2(q, 0.), vec2((r.x + r.y) / b, 0.));
 }

@@ -5,7 +5,7 @@ struct Params { shape: vec4<u32> }
 @group(0) @binding(3) var<storage, read_write> output: array<f32>;
 
 fn weighted(value: f32, coefficient: vec2<f32>) -> vec2<f32> {
-    return precise_pair_add(precise_product(value, coefficient.x), precise_product(value, coefficient.y));
+    return precise_pair_add(precise_two_product(value, coefficient.x), precise_two_product(value, coefficient.y));
 }
 fn mix_codes(rgb: vec3<f32>, row: u32) -> f32 {
     let green = weighted(rgb.y, weights[row * 3u + 1u]);

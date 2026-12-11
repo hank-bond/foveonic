@@ -52,7 +52,7 @@ fn blue_guide_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = vec2(0.);
         for (var k = 0u;k<4u;k++) {
             let y = u32(clamp(first+i32(k), 0, i32(params.shape.y)-1));
-            sum = precise_pair_add(sum, precise_product(source[(y*params.shape.x+id.x)*3u+c], weights[k]));
+            sum = precise_pair_add(sum, precise_two_product(source[(y*params.shape.x+id.x)*3u+c], weights[k]));
         }
         vertical[(id.y*params.shape.x+id.x)*3u+c] = sum;
     }

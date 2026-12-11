@@ -7,7 +7,7 @@ struct Params{shape:vec4<u32>,crop:vec4<u32>,controls:vec4<f32>,levels:vec4<u32>
 @group(0) @binding(5) var<storage,read> bands:array<vec4<f32>>;
 @group(0) @binding(6) var<storage,read> kernel:array<f32>;
 
-fn inverse_scale(v:f32)->f32{let result=precise_pair_add(precise_product(v,p.controls.z),precise_product(v,p.controls.w));return fma(1.,result.x,result.y);}
+fn inverse_scale(v:f32)->f32{let result=precise_pair_add(precise_two_product(v,p.controls.z),precise_two_product(v,p.controls.w));return fma(1.,result.x,result.y);}
 @compute @workgroup_size(8,8)
 fn dwt_extract(@builtin(global_invocation_id) id:vec3<u32>){if id.x>=p.shape.x||id.y>=p.shape.y{return;}let x=clamp(id.x,p.crop.x,p.crop.z-1u);let y=clamp(id.y,p.crop.y,p.crop.w-1u);destination[id.y*p.shape.x+id.x]=packed[(y*p.shape.z+x)*3u];}
 fn line_index(x:u32,y:u32,coordinate:u32)->u32{return select(y*p.shape.x+coordinate,coordinate*p.shape.x+x,step.z==1u);}

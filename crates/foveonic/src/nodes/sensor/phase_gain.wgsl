@@ -23,8 +23,8 @@ fn phase_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     let horizontal = axes[id.x / 2u];
     let vertical = axes[width / 2u + id.y / 2u];
     let phase = id.xy % vec2<u32>(2u);
-    let left = precise_pair_add(precise_product(sample_map(horizontal.index.x, vertical.index.x, phase), vertical.weight.x), precise_product(sample_map(horizontal.index.x, vertical.index.y, phase), vertical.weight.y));
-    let right = precise_pair_add(precise_product(sample_map(horizontal.index.y, vertical.index.x, phase), vertical.weight.x), precise_product(sample_map(horizontal.index.y, vertical.index.y, phase), vertical.weight.y));
+    let left = precise_pair_add(precise_two_product(sample_map(horizontal.index.x, vertical.index.x, phase), vertical.weight.x), precise_two_product(sample_map(horizontal.index.x, vertical.index.y, phase), vertical.weight.y));
+    let right = precise_pair_add(precise_two_product(sample_map(horizontal.index.y, vertical.index.x, phase), vertical.weight.x), precise_two_product(sample_map(horizontal.index.y, vertical.index.y, phase), vertical.weight.y));
     let result = precise_pair_add(precise_pair_scale(left, horizontal.weight.x), precise_pair_scale(right, horizontal.weight.y));
     let gain = fma(1.0, result.x, result.y);
     destination[position] = value * gain;

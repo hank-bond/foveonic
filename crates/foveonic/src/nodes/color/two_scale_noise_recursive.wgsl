@@ -7,7 +7,7 @@ struct Params { shape: vec4<u32>, controls: vec4<f32> }
 @group(0) @binding(5) var<storage, read_write> scratch: array<vec4<f32>>;
 
 fn gain_product(value: f32, weight: f32) -> f32 {
-    let product=precise_pair_scale(precise_product(params.controls.x,weight),value);
+    let product=precise_pair_scale(precise_two_product(params.controls.x,weight),value);
     return fma(1.0,product.x,product.y);
 }
 @compute @workgroup_size(64)
