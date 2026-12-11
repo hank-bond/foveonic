@@ -335,8 +335,8 @@ Considered and not done: one match in `release_cache` and passing the target int
 
 For the owner:
 
-- [ ] One test sink in `diagnostics::event` would replace the scheduler's seven test-only counters and the recycler's `take_freed` (about 70 production lines). It is a new test hook, and the scheduler and storage tests would read events by name.
-- [ ] The memory pool is one rule (`pool_of`), but it is evaluated on every device read and again for the recycler. Holding it once on `Gpu` would drop `DeviceMemory::pool` (about 10 lines), which the scenario report reads and the test hooks set.
+- [x] (approved and done, see [owner cleanups](#owner-cleanups-2026-12-11)) One test sink in `diagnostics::event` would replace the scheduler's seven test-only counters and the recycler's `take_freed` (about 70 production lines). It is a new test hook, and the scheduler and storage tests would read events by name.
+- [x] (approved and done, see below) The memory pool is one rule (`pool_of`), but it is evaluated on every device read and again for the recycler. Holding it once on `Gpu` would drop `DeviceMemory::pool` (about 10 lines), which the scenario report reads and the test hooks set.
 - [ ] `DEFAULT_COMBINED_TARGET_BYTES` and `DEFAULT_CPU_TARGET_BYTES` are both 4 GiB. One constant, unless the two defaults are meant to diverge.
 
 Checks:
@@ -346,3 +346,17 @@ Checks:
 - [x] broken-screen-macbook-pro, `coordinate.py compare --memory` against main: memory pressure, warm edit (8), cache workflow (2) and initial (8) all within noise, peak memory included (1601 → 1608, 1607 → 1626, 1401 → 1394, 1611 → 1621 MiB).
 - [x] media-box, `coordinate.py compare` against main: the same four within noise (warm edit under memory pressure 83.2 → 83.2 ms, warm edit (8) 33.3 → 33.3 ms, cache-workflow zoom 310.8 → 313.1 ms, initial (8) 1180 → 1176 ms).
 - [x] media-box stress at the discrete default, eight native photos in the cache workflow, with the temporary harness of [spare up to the target](#spare-up-to-the-target-2026-12-10) on temporary commits, deleted afterwards. Main 10 trials, this pass 10 trials, interleaved: all passed, one shortage a trial recovered by the retry, 3–4 lone starts over the limit a trial, 1664–1728 MiB spare freed at the shortage in both, process peak 1553–1682 MiB (main) and 1584–1720 MiB (this pass), cache-workflow step median 6097 and 6025 ms (main) and 5964 and 5999 ms (this pass).
+
+## Owner cleanups (2026-12-11)
+
+The owner approved the first two items above. One commit each, then a tock and the review's fixes. No production behaviour changed.
+
+- [x] Tests read diagnostics events instead of test-only counters. `diagnostics::test_events::start()` captures the events the test's own thread emits through `diagnostics::event`, by name and fields, until its guard drops; a captured event is not traced. The scheduler's seven counters and the recycler's `take_freed` are gone (scheduler and storage −103 lines). The hook adds about 75 test-only lines and a test-only sink arm to each `Fields` method, so the crate's line count is about even; the gain is that production code no longer keeps copies of what it already reports. None of the counters was read outside tests. A test starts its capture just before the work it checks, so helpers' own schedulers are not counted. `abandoned` is now the `memory.admission_deferred` events with `running` false, which only `abandon` emits.
+- [x] `Gpu` decides its `MemoryPool` once, when it is built, and executors copy it. `DeviceMemory::pool` is gone; `MemoryReport` carries `pool` beside `device`, and `scenario_memory.py` reads `report['pool']`. The test hook is `report_memory(pool, memory)`, overriding `memory_now` only, as before.
+
+Checks:
+
+- [x] This Mac: formatting, Clippy native and for the browser, workspace unit tests, the documentation check, the profiling Python tests (415).
+
+- [x] broken-screen-macbook-pro, at 76ab9b73: workspace tests in release (at eda60188, before the review's test-only fixes), and the ignored `render::memory`, `render::scheduler` and `gpu::` tests together, 102 of 102 passed, the driver-abort test included.
+- [x] broken-screen-macbook-pro, `coordinate.py compare --memory` against ba597960: memory pressure (8) and warm edit (8) within noise, peak memory included (1619 → 1593, 1595 → 1618 MiB).
