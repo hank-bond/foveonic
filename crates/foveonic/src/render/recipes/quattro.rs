@@ -55,6 +55,9 @@ use std::sync::Arc;
 // The reference color route leaves optional sparse HP correction disabled.
 // Photographic highlight reconstruction remains a separate operation.
 const COLOR_HP_CORRECTION: bool = false;
+/// Keys the cached luma phase correction apart from the chroma one, which
+/// holds the default key for the same preparation type.
+const LUMA_FPPD_KEY: u32 = 1;
 /// Camera component grids share one numerical scale without changing metadata.
 pub(super) use crate::render::Scale as WorkingGrid;
 
@@ -493,11 +496,18 @@ fn compose(
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
         let corrected = graph.add(
-            Operation::fppd(std::sync::Arc::new(if is_tiger {
-                tiger::luma(metadata)?
-            } else {
-                sd::luma(metadata)?
-            })),
+            Operation::fppd(engine.prepared(
+                metadata,
+                Key::pod(&LUMA_FPPD_KEY),
+                Keep::ForPhoto,
+                || {
+                    if is_tiger {
+                        tiger::luma(metadata)
+                    } else {
+                        sd::luma(metadata)
+                    }
+                },
+            )?),
             &[sparse_blue],
         )?;
         finish!(corrected);

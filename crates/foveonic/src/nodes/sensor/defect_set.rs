@@ -8,7 +8,6 @@ use crate::{
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use std::collections::BTreeMap;
 
 /// A packed map gives each pixel two bits, sixteen pixels to a 32-bit word,
 /// and starts each row on a new word (`defect_map.wgsl`).
@@ -34,17 +33,22 @@ impl DefectSet {
         if pixels == 0 || pixels > u64::from(u32::MAX) {
             return Err("invalid defect set extent".into());
         }
-        let mut states = BTreeMap::new();
-        for (index, state) in marks {
-            if u64::from(index) >= pixels || state > MAXIMUM_STATE {
-                return Err("defect mark outside its image or state range".into());
-            }
-            states.insert(index, state);
+        let mut marks: Vec<_> = marks.into_iter().collect();
+        if marks
+            .iter()
+            .any(|&(index, state)| u64::from(index) >= pixels || state > MAXIMUM_STATE)
+        {
+            return Err("defect mark outside its image or state range".into());
         }
-        let entries: Vec<_> = states
-            .into_iter()
-            .filter(|&(_, state)| state != 0)
-            .map(|(index, state)| [index, state])
+        // Recipes rebuild these sets for every graph, and catalogues arrive
+        // nearly sorted, so a stable sort costs far less than a tree.
+        marks.sort_by_key(|&(index, _)| index);
+        let entries: Vec<_> = marks
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter_map(|same| {
+                let &(index, state) = same.last()?;
+                (state != 0).then_some([index, state])
+            })
             .collect();
         Ok(Self {
             extent,
