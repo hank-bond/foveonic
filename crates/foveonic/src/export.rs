@@ -309,10 +309,8 @@ impl render::Host<Job> for Host {
                 return Start::Finished;
             }
         }
-        // The render records into the caller's profile, which comes back
-        // with its outputs for the encode.
         let mut render = job.export.render(key);
-        render.profile = std::mem::take(&mut self.profile);
+        render.profile = Profile::new(self.profile.mode);
         Start::Render(Box::new(render))
     }
 
@@ -327,7 +325,7 @@ impl render::Host<Job> for Host {
     fn finish(&mut self, engine: &mut Engine, job: Job, outcome: Outcome) {
         self.encoded = Some(match outcome {
             Outcome::Rendered(artifacts, profile) => {
-                self.profile = profile;
+                self.profile.append(profile);
                 job.export.encode(engine, artifacts, &mut self.profile)
             }
             Outcome::Failed(error) => Err(error),

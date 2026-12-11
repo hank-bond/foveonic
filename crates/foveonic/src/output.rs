@@ -208,6 +208,9 @@ pub fn write<W: Write + Seek>(
     metadata: &Metadata,
     profile: &mut crate::profile::Profile,
 ) -> Result<()> {
+    if format == Format::Dng {
+        return Err("DNG requires the linear export recipe".into());
+    }
     options.validate(format)?;
     let (bytes, space, [width, height]) = (&image.samples[..], image.color_space, image.extent);
     let count = (width as usize)
@@ -341,7 +344,7 @@ pub fn write<W: Write + Seek>(
             )?;
             start
         }
-        Format::Dng => return Err("DNG requires the linear export recipe".into()),
+        Format::Dng => unreachable!("refused above"),
     };
     writer.flush()?;
     profile.record(format.label(), start);

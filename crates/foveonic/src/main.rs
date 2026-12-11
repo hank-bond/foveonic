@@ -94,7 +94,7 @@ fn parse_export_options(
     let mut args = args;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().unwrap_or("");
-        let mut value = || -> Result<String> {
+        let mut next_value = || -> Result<String> {
             args.next()
                 .ok_or_else(|| format!("missing value for {flag}"))?
                 .into_string()
@@ -103,26 +103,26 @@ fn parse_export_options(
         match flag {
             "--jxl-lossless" => options.encoding.jxl_lossless = true,
             "--jxl-lossy" => options.encoding.jxl_lossless = false,
-            "--format" => options.format = Some(Format::from_name(&value()?)?),
+            "--format" => options.format = Some(Format::from_name(&next_value()?)?),
             "--conflict" => {
-                options.conflict = match value()?.as_str() {
+                options.conflict = match next_value()?.as_str() {
                     "rename" => ConflictPolicy::Rename,
                     "overwrite" => ConflictPolicy::Overwrite,
                     _ => return Err("conflict must be rename or overwrite".into()),
                 }
             }
-            "--jpeg-quality" => options.encoding.jpeg_quality = value()?.parse()?,
+            "--jpeg-quality" => options.encoding.jpeg_quality = next_value()?.parse()?,
             "--png-depth" => {
-                options.encoding.png_depth = match value()?.as_str() {
+                options.encoding.png_depth = match next_value()?.as_str() {
                     "8" => BitDepth::Eight,
                     "16" => BitDepth::Sixteen,
                     _ => return Err("PNG depth must be 8 or 16".into()),
                 }
             }
-            "--jxl-quality" => options.encoding.jxl_quality = value()?.parse()?,
-            "--jxl-effort" => options.encoding.jxl_effort = value()?.parse()?,
+            "--jxl-quality" => options.encoding.jxl_quality = next_value()?.parse()?,
+            "--jxl-effort" => options.encoding.jxl_effort = next_value()?.parse()?,
             "--tiff-compression" => {
-                options.encoding.tiff_compression = match value()?.as_str() {
+                options.encoding.tiff_compression = match next_value()?.as_str() {
                     "none" => TiffCompression::None,
                     "lzw" => TiffCompression::Lzw,
                     "zip" | "deflate" => TiffCompression::Zip,

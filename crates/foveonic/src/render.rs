@@ -621,9 +621,10 @@ impl Engine {
         self.render_native_photo_observed(session, settings, names, cancel, profile, None)
     }
 
-    /// Report graph stages after per-operation GPU completion.
+    /// Render as `render_native_photo` does, reporting graph stages to
+    /// `progress`, if given, after per-operation GPU completion.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_native_photo_observed(
+    fn render_native_photo_observed(
         &self,
         session: &mut NativePhoto,
         settings: &Settings,
