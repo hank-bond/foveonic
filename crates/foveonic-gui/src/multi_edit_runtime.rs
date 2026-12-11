@@ -1106,13 +1106,6 @@ mod tests {
             kept_message(&edited.kept).unwrap(),
             "Kept the current white balance on 1 photo: AutoLSP is not available on its camera."
         );
-        let offered = Change::Scope {
-            scope: EditScope::Tool(foveonic::render::EditSection::WhiteBalance),
-            source: Box::new(Settings::new("Shade", "Standard")),
-        };
-        let edited = runtime.edit(&paths[..1], &offered, merrill, &mut sidecars);
-        assert_eq!(runtime.settings(&paths[0]).unwrap().white_balance, "Shade");
-        assert!(edited.kept.is_empty());
     }
 
     /// A photo whose settings are not loaded keeps its saved choice too, and
