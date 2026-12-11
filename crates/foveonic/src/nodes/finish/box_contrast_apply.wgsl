@@ -3,7 +3,6 @@ struct Params { shape:vec4<u32>, controls:vec4<f32> }
 @group(0) @binding(1) var<storage,read> horizontal:array<f32>;
 @group(0) @binding(2) var<uniform> params:Params;
 @group(0) @binding(3) var<storage,read_write> destination:array<f32>;
-fn divide(a:f32,b:f32)->f32 { let q=a/b; return fma(1.0,q,fma(-q,b,a)/b); }
 @compute @workgroup_size(8,8)
 fn box_contrast_apply(@builtin(global_invocation_id) id:vec3<u32>) {
     let width=params.shape.x; let height=params.shape.y; let radius=params.shape.z;
@@ -22,6 +21,6 @@ fn box_contrast_apply(@builtin(global_invocation_id) id:vec3<u32>) {
     let directed=fma(sign(difference),magnitude,0.0);
     let change=fma(params.controls.y,directed,0.0);
     let adjusted=clamp(fma(1.0,signal,change),fma(-1.0,20.0,signal),fma(1.0,20.0,signal));
-    let gain=clamp(divide(fma(1.0,adjusted,5.0),max(0.0001,fma(1.0,signal,5.0))),fma(-1.0,params.controls.w,1.0),fma(1.0,params.controls.w,1.0));
+    let gain=clamp(precise_divide(fma(1.0,adjusted,5.0),max(0.0001,fma(1.0,signal,5.0))),fma(-1.0,params.controls.w,1.0),fma(1.0,params.controls.w,1.0));
     for(var ch=0u;ch<3u;ch++) { destination[pixel*3u+ch]=floor(clamp(fma(gain,source[pixel*3u+ch],0.0),0.0,65534.0)); }
 }

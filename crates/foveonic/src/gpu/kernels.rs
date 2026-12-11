@@ -919,7 +919,6 @@ fn kernel_sources() -> Vec<KernelSource> {
     let sharpen = include_str!("../nodes/finish/sharpen.wgsl");
     let dng = include_str!("../dng/dng.wgsl");
     let mono = include_str!("../nodes/monochrome/mono.wgsl");
-    let sensor_pair = include_str!("../nodes/sensor/pair_arithmetic.wgsl");
     // WGSL cannot choose a storage format with an override, so the half-float
     // view (see `Engine::display_texture`) substitutes it in the same shader.
     let view_half = include_str!("shaders/view.wgsl").replace(
@@ -931,14 +930,7 @@ fn kernel_sources() -> Vec<KernelSource> {
         include_str!("shaders/view.wgsl"),
         "view shader declares its storage format"
     );
-    let scalar_bilateral = format!(
-        "{sensor_pair}\n{}",
-        include_str!("../nodes/color/scalar_bilateral.wgsl")
-    );
-    let chroma_repair = format!(
-        "{sensor_pair}\n{}",
-        include_str!("../nodes/sensor/chroma_repair.wgsl")
-    );
+    let chroma_repair = include_str!("../nodes/sensor/chroma_repair.wgsl");
     let byte_mask = include_str!("../nodes/sensor/byte_mask.wgsl");
     let pool_cell = include_str!("../nodes/sensor/pool_cell.wgsl");
     let pool = format!("{pool_cell}\n{}", include_str!("../nodes/sensor/pool.wgsl"));
@@ -975,10 +967,6 @@ fn kernel_sources() -> Vec<KernelSource> {
     let calibrated_defects = format!(
         "{defect_search}\n{}",
         include_str!("../nodes/sensor/calibrated_defects.wgsl")
-    );
-    let rgb_despeckle = format!(
-        "{sensor_pair}\n{}",
-        include_str!("../nodes/sensor/rgb_despeckle.wgsl")
     );
     let photographic_tone = format!(
         "{}\n{}",
@@ -1395,8 +1383,8 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/color/two_scale_noise_blend.wgsl"),
             "noise_protection_blend",
         ),
-        (chroma_repair.as_str(), "chroma_single"),
-        (chroma_repair.as_str(), "chroma_general"),
+        (chroma_repair, "chroma_single"),
+        (chroma_repair, "chroma_general"),
         (ordered_blue_repair.as_str(), "ordered_blue_repair"),
         (raw_color_neutralize.as_str(), "raw_color_neutralize"),
         (
@@ -1414,7 +1402,10 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/sensor/blue_despeckle.wgsl"),
             "blue_despeckle",
         ),
-        (rgb_despeckle.as_str(), "rgb_despeckle"),
+        (
+            include_str!("../nodes/sensor/rgb_despeckle.wgsl"),
+            "rgb_despeckle",
+        ),
         (
             include_str!("../nodes/sensor/chroma_clusters.wgsl"),
             "chroma_clusters",
@@ -1483,7 +1474,10 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/color/histogram_bilateral.wgsl"),
             "histogram_bilateral",
         ),
-        (&scalar_bilateral, "scalar_bilateral"),
+        (
+            include_str!("../nodes/color/scalar_bilateral.wgsl"),
+            "scalar_bilateral",
+        ),
         (
             include_str!("../nodes/color/blue_guided_reconstruct.wgsl"),
             "blue_guide_vertical",
@@ -1879,7 +1873,16 @@ fn kernel_sources() -> Vec<KernelSource> {
 
 /// The module's code with the shared helpers this kernel's group needs.
 fn kernel_code(index: usize, code: &str) -> String {
-    with_clipping_layout(grouped_code(index, code))
+    with_precise_arithmetic(with_clipping_layout(grouped_code(index, code)))
+}
+
+/// A module that calls precise arithmetic is compiled with it.
+fn with_precise_arithmetic(code: String) -> String {
+    if code.contains("precise_") {
+        format!("{}\n{code}", include_str!("shaders/precise.wgsl"))
+    } else {
+        code
+    }
 }
 
 /// A module that reads a packed clipping map is compiled with its layout.

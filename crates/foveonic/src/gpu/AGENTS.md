@@ -4,7 +4,7 @@ summary: "GPU internals register node shaders and protect storage ownership and 
 
 # GPU resources
 
-The [device facade](../gpu.rs) owns submissions, transfers, tracing, and readback. Kernel registration loads shaders from their owning node groups. Shared presentation sampling shaders live in `shaders/`.
+The [device facade](../gpu.rs) owns submissions, transfers, tracing, and readback. Kernel registration loads shaders from their owning node groups. Shared presentation sampling shaders and the precise arithmetic prepended to kernels that call it live in `shaders/`.
 
 Keep raw buffers inside the GPU/storage layer. Reads borrow tracked ownership and writes require exclusive guards through submission. Released storage is recycled only after its last owner drops it, and only while a render job runs.
 

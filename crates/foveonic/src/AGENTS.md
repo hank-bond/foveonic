@@ -6,7 +6,7 @@ summary: "The library separates source decoding, metadata preparation, typed gra
 
 Keep decoding separate from image processing. Preserve original sensor samples, camera matrix encodings, and property-list order. Read [`x3f/AGENTS.md`](./x3f/AGENTS.md) for input implementation guidance.
 
-Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.md). Shared presentation sampling lives in `gpu/shaders/`. Host code prepares metadata-derived parameters, constructs typed nodes, and packages output. [Recipe builders](./render/recipes/AGENTS.md) choose processing order independently of [execution](./render/execute.rs). Keep the graph focused on supported operations. The selected plan records photographic gaps and pending work.
+Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.md). Shared presentation sampling and precise arithmetic live in `gpu/shaders/`. Host code prepares metadata-derived parameters, constructs typed nodes, and packages output. [Recipe builders](./render/recipes/AGENTS.md) choose processing order independently of [execution](./render/execute.rs). Keep the graph focused on supported operations. The selected plan records photographic gaps and pending work.
 
 <!-- INDEX:START -->
 

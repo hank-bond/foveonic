@@ -38,34 +38,8 @@ const BLOCKER_DENSITY: f32 = 0.75;
 @group(0) @binding(4) var<storage, read> auxiliary: array<u32>;
 @group(0) @binding(5) var<storage, read_write> destination: array<f32>;
 @group(0) @binding(6) var<storage, read_write> output_mask: array<u32>;
-// Explicit FMA calls retain Float32 rounding between native arithmetic steps.
-fn add(a: f32, b: f32) -> f32 {
-    return fma(1.0, a, b);
-}
-fn mul(a: f32, b: f32) -> f32 {
-    return fma(a, b, 0.0);
-}
-fn product(a: f32, b: f32) -> vec2<f32> {
-    let high = mul(a, b);
-    return vec2<f32>(high, fma(a, b, -high));
-}
-fn wide_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = add(a.x, b.x);
-    let vb = add(sum, -a.x);
-    let error = add(add(add(a.x, -add(sum, -vb)), add(b.x, -vb)), add(a.y, b.y));
-    let high = add(sum, error);
-    return vec2<f32>(high, add(error, -add(high, -sum)));
-}
-fn wide_mul(a: vec2<f32>, b: f32) -> vec2<f32> {
-    return wide_add(product(a.x, b), product(a.y, b));
-}
-// Preserve Float32 division rounding in pair ratios and 3x3 mask means.
-fn divide(a: f32, b: f32) -> f32 {
-    let quotient = a/b;
-    return fma(fma(-quotient, b, a), 1.0/b, quotient);
-}
 fn mean4(a: f32, b: f32, c: f32, d: f32) -> f32 {
-    return mul(add(add(add(a, b), c), d), 0.25);
+    return precise_multiply(precise_add(precise_add(precise_add(a, b), c), d), 0.25);
 }
 fn directional_mean(x: u32, y: u32, vertical: bool, baseline: bool) -> f32 {
     var values: array<f32, 4>;
@@ -100,12 +74,12 @@ fn field(x: u32, y: u32) -> f32 {
         if y == 0u || y+1u == shape.y {
             return 0.0;
         }
-        return add(add(mean, mean)/add(add(phase_mean(x, y-1u), phase_mean(x, y+1u)), 1.0), -1.0);
+        return precise_add(precise_add(mean, mean)/precise_add(precise_add(phase_mean(x, y-1u), phase_mean(x, y+1u)), 1.0), -1.0);
     }
     if x == 0u || x+1u == shape.x {
         return mean;
     }
-    return add(add(mean, mean)/add(add(phase_mean(x-1u, y), phase_mean(x+1u, y)), 1.0), -1.0);
+    return precise_add(precise_add(mean, mean)/precise_add(precise_add(phase_mean(x-1u, y), phase_mean(x+1u, y)), 1.0), -1.0);
 }
 fn sign_value(v: f32) -> i32 {
     return select(select(0, 1, v>0.0), -1, v<0.0);
@@ -121,10 +95,10 @@ fn interpolate_float(point: vec2<u32>, shape: vec2<u32>, factor: vec2<u32>) -> f
         let xx = u32(clamp(base.x+x, 0, i32(shape.x)-1));
         let y0 = u32(clamp(base.y, 0, i32(shape.y)-1));
         let y1 = u32(clamp(base.y+1, 0, i32(shape.y)-1));
-        columns[x] = wide_add(product(source[y0*shape.x+xx], 1.0-weight.y), product(source[y1*shape.x+xx], weight.y));
+        columns[x] = precise_pair_add(precise_product(source[y0*shape.x+xx], 1.0-weight.y), precise_product(source[y1*shape.x+xx], weight.y));
     }
-    let value = wide_add(wide_mul(columns[0], 1.0-weight.x), wide_mul(columns[1], weight.x));
-    return add(value.x, value.y);
+    let value = precise_pair_add(precise_pair_scale(columns[0], 1.0-weight.x), precise_pair_scale(columns[1], weight.x));
+    return precise_add(value.x, value.y);
 }
 fn interpolate_mask(point: vec2<u32>, shape: vec2<u32>, factor: vec2<u32>, offset: u32) -> u32 {
     let center = (vec2<f32>(point)+vec2<f32>(0.5))/vec2<f32>(factor)-vec2<f32>(0.5);
@@ -188,7 +162,7 @@ fn contrast_score(line: u32, along: u32, vertical: bool) -> f32 {
         offset = 0u;
     }
     let brightness = work[offset+count+i];
-    return add(work[offset+i], -select(NORMAL_CONTRAST_LIMIT, LOW_LIGHT_CONTRAST_LIMIT, brightness <= LOW_LIGHT_CUTOFF_CODE));
+    return precise_add(work[offset+i], -select(NORMAL_CONTRAST_LIMIT, LOW_LIGHT_CONTRAST_LIMIT, brightness <= LOW_LIGHT_CUTOFF_CODE));
 }
 fn mark_contrast(line: u32, start: u32, end: u32, vertical: bool) {
     if end-start <= 2u {
@@ -266,7 +240,7 @@ fn refine_run(line: u32, start: u32, end: u32, vertical: bool) {
             var total = 0.0;
             for(var k = -2;k <= 2;k++) {
                 if k != 0 {
-                    total = add(total, work[line_position(u32(i32(line)+k), i, false)]);
+                    total = precise_add(total, work[line_position(u32(i32(line)+k), i, false)]);
                 }
             }
             keep = blocked_count(line, i, i, false) == 0u || total >= 4.0;
@@ -411,14 +385,14 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
         let vi = id.y*width+id.x;
         let vm = directional_mean(id.x, id.y, true, false);
         let vs = directional_mean(id.x, id.y, true, true);
-        destination[vi] = select(0.0, abs(add(vm, -vs))/add(vs, 1.0), vm >= MIN_PATTERN_MEAN_CODE);
+        destination[vi] = select(0.0, abs(precise_add(vm, -vs))/precise_add(vs, 1.0), vm >= MIN_PATTERN_MEAN_CODE);
         destination[count+vi] = vs;
         let hi = vi;
         let hx = hi%(width/4u);
         let hy = hi/(width/4u);
         let hm = directional_mean(hx, hy, false, false);
         let hs = directional_mean(hx, hy, false, true);
-        destination[count*2u+hi] = select(0.0, abs(add(hm, -hs))/add(hs, 1.0), hm >= MIN_PATTERN_MEAN_CODE);
+        destination[count*2u+hi] = select(0.0, abs(precise_add(hm, -hs))/precise_add(hs, 1.0), hm >= MIN_PATTERN_MEAN_CODE);
         destination[count*3u+hi] = hs;
         return;
     }
@@ -530,24 +504,24 @@ fn blue_pattern(@builtin(global_invocation_id) id: vec3<u32>) {
             first = i-(id.y%2u)*width;
             second = first+width;
         }
-        let total = mul(add(source[first], source[second]), 0.5);
-        let baseline_mean = mul(add(work[first], work[second]), 0.5);
-        let ratio = divide(baseline_mean, add(total, 1.0));
+        let total = precise_multiply(precise_add(source[first], source[second]), 0.5);
+        let baseline_mean = precise_multiply(precise_add(work[first], work[second]), 0.5);
+        let ratio = precise_divide_by_reciprocal(baseline_mean, precise_add(total, 1.0));
         var total_mask = 0u;
         for(var dy = -1;dy <= 1;dy++) {
             for(var dx = -1;dx <= 1;dx++) {
                 total_mask+=extended_mask(i32(i)+dy*i32(width)+dx);
             }
         }
-        let amount = mul(p.controls.x, divide(f32(total_mask), 9.0));
+        let amount = precise_multiply(p.controls.x, precise_divide_by_reciprocal(f32(total_mask), 9.0));
         var value = source[i];
         if amount>0.0 {
-            value = add(mul(mul(value, ratio), amount), mul(add(1.0, -amount), value));
+            value = precise_add(precise_multiply(precise_multiply(value, ratio), amount), precise_multiply(precise_add(1.0, -amount), value));
         }
         destination[i] = value;
         return;
     }
     if stage == RESTORE_UNITS {
-        destination[i] = mul(source[i], p.controls.y);
+        destination[i] = precise_multiply(source[i], p.controls.y);
     }
 }

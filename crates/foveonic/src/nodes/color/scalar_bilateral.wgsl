@@ -6,11 +6,6 @@ struct Params { shape: vec4<u32>, controls: vec4<f32>, noise: array<vec4<f32>, 3
 @group(0) @binding(4) var<storage, read> adaptive: array<f32>;
 @group(0) @binding(5) var<storage, read_write> output: array<f32>;
 
-fn divide(a: f32, b: f32) -> f32 {
-    let quotient = a / b;
-    return fma(1., quotient, fma(-quotient, b, a) / b);
-}
-
 @compute @workgroup_size(8, 8)
 fn scalar_bilateral(@builtin(global_invocation_id) id: vec3<u32>) {
     let width = params.shape.x;
@@ -24,16 +19,16 @@ fn scalar_bilateral(@builtin(global_invocation_id) id: vec3<u32>) {
         output[pixel] = center;
         return;
     }
-    var variance = add_pair(params.noise[1].xy, multiply_pair(params.noise[2].xy, center));
-    variance = add_pair(params.noise[0].xy, multiply_pair(variance, center));
+    var variance = precise_pair_add(params.noise[1].xy, precise_pair_scale(params.noise[2].xy, center));
+    variance = precise_pair_add(params.noise[0].xy, precise_pair_scale(variance, center));
     let magnitude = abs(variance.x);
     if magnitude <= 0. {
         output[pixel] = center;
         return;
     }
     let intensity_index = 14382u - u32(clamp(center, 1., 14382.));
-    let scale = divide(
-        divide(params.controls.y, fma(intensity[intensity_index], magnitude, 0.)),
+    let scale = precise_divide(
+        precise_divide(params.controls.y, fma(intensity[intensity_index], magnitude, 0.)),
         params.controls.x,
     );
     var numerator = 0.;
@@ -53,7 +48,7 @@ fn scalar_bilateral(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     var filtered = center;
-    if denominator > 0. { filtered = divide(numerator, denominator); }
+    if denominator > 0. { filtered = precise_divide(numerator, denominator); }
     let position = filtered * params.controls.z;
     let integer = floor(position);
     let index = u32(clamp(integer + select(0., 1., position - integer >= .5), 0., 16383.));

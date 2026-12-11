@@ -23,21 +23,8 @@ fn bad(point: vec2<i32>) -> u32 {
     let x = u32(point.x);
     return (defects[defect_word(x, u32(point.y), p.shape.x)] >> defect_shift(x)) & 1u;
 }
-// Explicit FMA calls retain Float32 rounding between native arithmetic steps.
-fn add(a: f32, b: f32) -> f32 {
-    return fma(1.0, a, b);
-}
-fn mul(a: f32, b: f32) -> f32 {
-    return fma(a, b, 0.0);
-}
 fn delta(a: f32, b: f32) -> f32 {
-    return abs(add(a, -b));
-}
-// Correct the quotient residual so Metal's approximate divide cannot change
-// direction selection when two gradients are almost equal.
-fn divide(a: f32, b: f32) -> f32 {
-    let quotient = a/b;
-    return fma(fma(-quotient, b, a), 1.0/b, quotient);
+    return abs(precise_add(a, -b));
 }
 fn median(a: f32, b: f32, c: f32) -> f32 {
     return max(min(a, b), min(max(a, b), c));
@@ -60,27 +47,27 @@ fn pair(center: vec2<i32>, gain: vec2<f32>) -> vec2<f32> {
     let k = at(center+vec2<i32>(0, 2));
     let l = at(center+vec2<i32>(1, 2));
     let n = (bad(center+vec2<i32>(0, -1))+bad(center+vec2<i32>(-1, 0))+bad(center+vec2<i32>(1, 0))+bad(center+vec2<i32>(-1, 1))+bad(center+vec2<i32>(1, 1))+bad(center+vec2<i32>(0, 2)))&255u;
-    let horizontal = divide(add(add(add(add(add(delta(a, b), delta(b, c)), mul(delta(d, f), 0.5)), mul(delta(g, i), 0.5)), delta(j, k)), delta(k, l)), 6.0);
-    let vertical = divide(add(add(add(add(add(delta(a, d), delta(d, g)), delta(g, j)), delta(i, l)), delta(f, i)), delta(c, f)), 6.0);
-    let centers = add(e, h);
-    if n == 0u && (vertical>mul(horizontal, VERTICAL_DOMINANCE_RATIO) || vertical>mul(centers, VERTICAL_BRIGHTNESS_RATIO)) {
-        return vec2<f32>(median(d, f, mul(e, gain.x)), median(g, i, mul(h, gain.y)));
+    let horizontal = precise_divide_by_reciprocal(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, b), delta(b, c)), precise_multiply(delta(d, f), 0.5)), precise_multiply(delta(g, i), 0.5)), delta(j, k)), delta(k, l)), 6.0);
+    let vertical = precise_divide_by_reciprocal(precise_add(precise_add(precise_add(precise_add(precise_add(delta(a, d), delta(d, g)), delta(g, j)), delta(i, l)), delta(f, i)), delta(c, f)), 6.0);
+    let centers = precise_add(e, h);
+    if n == 0u && (vertical>precise_multiply(horizontal, VERTICAL_DOMINANCE_RATIO) || vertical>precise_multiply(centers, VERTICAL_BRIGHTNESS_RATIO)) {
+        return vec2<f32>(median(d, f, precise_multiply(e, gain.x)), median(g, i, precise_multiply(h, gain.y)));
     }
-    if n == 0u && (vertical<mul(horizontal, HORIZONTAL_DOMINANCE_RATIO) || vertical<mul(centers, HORIZONTAL_BRIGHTNESS_RATIO)) {
-        let diagonal = mul(add(add(add(divide(delta(g, c), DOUBLE_DIAGONAL_DISTANCE), divide(delta(b, d), DIAGONAL_DISTANCE)), divide(delta(i, k), DIAGONAL_DISTANCE)), divide(delta(j, f), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
-        let other = mul(add(add(add(divide(delta(b, f), DIAGONAL_DISTANCE), divide(delta(a, i), DOUBLE_DIAGONAL_DISTANCE)), divide(delta(g, k), DIAGONAL_DISTANCE)), divide(delta(d, l), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
+    if n == 0u && (vertical<precise_multiply(horizontal, HORIZONTAL_DOMINANCE_RATIO) || vertical<precise_multiply(centers, HORIZONTAL_BRIGHTNESS_RATIO)) {
+        let diagonal = precise_multiply(precise_add(precise_add(precise_add(precise_divide_by_reciprocal(delta(g, c), DOUBLE_DIAGONAL_DISTANCE), precise_divide_by_reciprocal(delta(b, d), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(i, k), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(j, f), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
+        let other = precise_multiply(precise_add(precise_add(precise_add(precise_divide_by_reciprocal(delta(b, f), DIAGONAL_DISTANCE), precise_divide_by_reciprocal(delta(a, i), DOUBLE_DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(g, k), DIAGONAL_DISTANCE)), precise_divide_by_reciprocal(delta(d, l), DOUBLE_DIAGONAL_DISTANCE)), 0.25);
         // Preserve the instruction-level sum order above. Near-equal gradients
         // can select different diagonals when the four terms are reordered.
         if min(vertical, diagonal) <= other {
             if vertical <= diagonal {
-                return vec2<f32>(divide(add(k, mul(b, 2.0)), 3.0), divide(add(b, mul(k, 2.0)), 3.0));
+                return vec2<f32>(precise_divide_by_reciprocal(precise_add(k, precise_multiply(b, 2.0)), 3.0), precise_divide_by_reciprocal(precise_add(b, precise_multiply(k, 2.0)), 3.0));
             }
-            return vec2<f32>(mul(add(c, g), 0.5), mul(add(f, j), 0.5));
+            return vec2<f32>(precise_multiply(precise_add(c, g), 0.5), precise_multiply(precise_add(f, j), 0.5));
         }
-        return vec2<f32>(mul(add(a, i), 0.5), mul(add(d, l), 0.5));
+        return vec2<f32>(precise_multiply(precise_add(a, i), 0.5), precise_multiply(precise_add(d, l), 0.5));
     }
     if n >= 4u {
-        return vec2<f32>(mul(e, gain.x), mul(h, gain.y));
+        return vec2<f32>(precise_multiply(e, gain.x), precise_multiply(h, gain.y));
     }
     let offsets = array<vec2<i32>, 10>(vec2<i32>(-1, -1), vec2<i32>(0, -1), vec2<i32>(1, -1), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(-1, 1), vec2<i32>(1, 1), vec2<i32>(-1, 2), vec2<i32>(0, 2), vec2<i32>(1, 2));
     var best = 3.4028234663852886e38;
@@ -94,8 +81,8 @@ fn pair(center: vec2<i32>, gain: vec2<f32>) -> vec2<f32> {
             var score = 0.0;
             for(var t = 0u;t<10u;t++) {
                 let offset = offsets[t];
-                let difference = add(at(candidate+offset), -at(center+offset));
-                let square = mul(difference, difference);
+                let difference = precise_add(at(candidate+offset), -at(center+offset));
+                let square = precise_multiply(difference, difference);
                 score = fma(square, f32(1i-i32(bad(center+offset))), score);
             }
             if score<best {
@@ -116,7 +103,7 @@ fn fppd(@builtin(global_invocation_id) id: vec3<u32>) {
     if p.shape.z == 0u {
         let channels = select(3u, 2u, p.shape.w != 0u);
         for(var channel = 0u;channel<channels;channel++) {
-            output[position*3u+channel] = mul(source[position*3u+channel], gains[channel*p.count.x+id.x]);
+            output[position*3u+channel] = precise_multiply(source[position*3u+channel], gains[channel*p.count.x+id.x]);
         }
     }
     else {

@@ -19,18 +19,9 @@ struct Params {
 // Paired Float32 controls defer integer truncation until after interpolation.
 // GPU arithmetic can differ from the reference double path at integer boundaries.
 fn ds(v: f32) -> vec2<f32> { return vec2(v,0.); }
-fn add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let hi=a.x+b.x; let v=hi-a.x;
-    let lo=((b.x-v)+(a.x-(hi-v)))+a.y+b.y;
-    let result=hi+lo; return vec2(result,lo-(result-hi));
-}
-fn sub(a: vec2<f32>,b: vec2<f32>) -> vec2<f32> { return add(a,-b); }
-fn mul(a: vec2<f32>,b: vec2<f32>) -> vec2<f32> {
-    let hi=a.x*b.x; let lo=fma(a.x,b.x,-hi)+a.x*b.y+a.y*b.x;
-    let result=hi+lo; return vec2(result,lo-(result-hi));
-}
+fn sub(a: vec2<f32>,b: vec2<f32>) -> vec2<f32> { return precise_pair_add_plain(a,-b); }
 fn div_pair(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let q=a.x/b.x; return add(ds(q),ds(sub(a,mul(ds(q),b)).x/b.x));
+    let q=a.x/b.x; return precise_pair_add_plain(ds(q),ds(sub(a,precise_pair_multiply_plain(ds(q),b)).x/b.x));
 }
 fn trunc_pair(a: vec2<f32>) -> i32 {
     let hi=i32(a.x); let remainder=(a.x-f32(hi))+a.y;
@@ -70,7 +61,7 @@ fn shield_line(rect: vec4<u32>, c: u32)  ->  vec4<f32> {
     let count=f32((rect.z-rect.x)*(rect.w-rect.y));
     for(var y=rect.y; y<rect.w; y++) {
         for(var x=rect.x; x<rect.z; x++) {
-            sum=add(sum, ds(input_pixels[(y*params.source.x+x)*3u+c]));
+            sum=precise_pair_add_plain(sum, ds(input_pixels[(y*params.source.x+x)*3u+c]));
         }
     }
     let mean=div_pair(sum, ds(count));
@@ -78,10 +69,10 @@ fn shield_line(rect: vec4<u32>, c: u32)  ->  vec4<f32> {
     let center=i32((rect.x+rect.z)/2u);
     for(var y=rect.y; y<rect.w; y++) {
         for(var x=rect.x; x<rect.z; x++) {
-            covariance=add(covariance, mul(sub(ds(input_pixels[(y*params.source.x+x)*3u+c]), mean), ds(f32(i32(x)-center))));
+            covariance=precise_pair_add_plain(covariance, precise_pair_multiply_plain(sub(ds(input_pixels[(y*params.source.x+x)*3u+c]), mean), ds(f32(i32(x)-center))));
         }
     }
-    let slope=mul(div_pair(ds(12.), ds(count)), div_pair(covariance, ds(f32(params.source.x))));
+    let slope=precise_pair_multiply_plain(div_pair(ds(12.), ds(count)), div_pair(covariance, ds(f32(params.source.x))));
     return vec4(slope, mean);
 }
 // Scratch layout in 32-bit words: a 40-word prefix stores RGB flare, twelve
@@ -106,12 +97,12 @@ fn store_row(y: u32, c: u32, second: bool, v: vec2<f32>) {
 fn interpolated_drift(index: u32, y: u32) -> vec2<f32> {
     let a=measured_drift(index);
     let b=measured_drift(index+6u);
-    return add(a, mul(sub(b, a), ds(f32(y)/f32(params.source.y-1u))));
+    return precise_pair_add_plain(a, precise_pair_multiply_plain(sub(b, a), ds(f32(y)/f32(params.source.y-1u))));
 }
 
 fn estimate_row(y: u32, c: u32) -> vec4<f32> {
-    let mean=trunc_pair(mul(interpolated_drift(c+3u, y), ds(2048.)));
-    let slope=trunc_pair(mul(interpolated_drift(c, y), ds(1024.)));
+    let mean=trunc_pair(precise_pair_multiply_plain(interpolated_drift(c+3u, y), ds(2048.)));
+    let slope=trunc_pair(precise_pair_multiply_plain(interpolated_drift(c, y), ds(1024.)));
     var estimates: array<vec2<f32>, 2>;
     for(var side=0u; side<2u; side++) {
         let start=params.row_spans[side*2u];
@@ -126,7 +117,7 @@ fn estimate_row(y: u32, c: u32) -> vec4<f32> {
             let sample=i32(input_pixels[at]);
             let previous=i32(input_pixels[at-3u]);
             let value=sample*2048+(sample-previous)*q-mean+select(-slope, slope, side==0u);
-            sum=add(sum, ds(f32(value)));
+            sum=precise_pair_add_plain(sum, ds(f32(value)));
             least=min(least, value);
             greatest=max(greatest, value);
         }
@@ -153,7 +144,7 @@ fn estimate_rows() {
         for(var c=0u; c<3u; c++) {
             var value=ds(0.);
             if left_valid && right_valid {
-                value=mul(add(sides[c].xy, mul(sides[c].zw, ds(3.))), ds(0.25));
+                value=precise_pair_multiply_plain(precise_pair_add_plain(sides[c].xy, precise_pair_multiply_plain(sides[c].zw, ds(3.))), ds(0.25));
             }
             else if left_valid {
                 value=sides[c].xy;
@@ -200,37 +191,37 @@ fn estimate_rows() {
             previous=center;
             center=following;
         }
-        store_row(height-1u, c, true, mul(add(previous, center), ds(0.5)));
-        store_row(0u, c, true, mul(add(row_value(1u, c, true), row_value(3u, c, true)), ds(0.5)));
+        store_row(height-1u, c, true, precise_pair_multiply_plain(precise_pair_add_plain(previous, center), ds(0.5)));
+        store_row(0u, c, true, precise_pair_multiply_plain(precise_pair_add_plain(row_value(1u, c, true), row_value(3u, c, true)), ds(0.5)));
         var state=row_value(0u, c, true);
         var sum=ds(0.);
         for(var y=0u; y<height; y++) {
-            state=add(state, mul(sub(row_value(y, c, true), state), alpha));
+            state=precise_pair_add_plain(state, precise_pair_multiply_plain(sub(row_value(y, c, true), state), alpha));
             store_row(y, c, true, state);
-            sum=add(sum, state);
+            sum=precise_pair_add_plain(sum, state);
         }
         let mean=div_pair(sum, ds(f32(height)));
         for(var i=0u; i<height; i++) {
             let y=height-1u-i;
-            state=add(state, mul(sub(sub(row_value(y, c, true), mean), state), alpha));
-            store_row(y, c, true, mul(state, scale));
+            state=precise_pair_add_plain(state, precise_pair_multiply_plain(sub(sub(row_value(y, c, true), mean), state), alpha));
+            store_row(y, c, true, precise_pair_multiply_plain(state, scale));
         }
     }
     if (params.controls.y & 4u)!=0u {
         var denominator=ds(0.);
         var numerators=array<vec2<f32>, 3>(ds(0.), ds(0.), ds(0.));
         for(var y=0u; y<height; y++) {
-            let weight=mul(add(add(row_value(y, 0u, true), mul(row_value(y, 1u, true), ds(2.))), row_value(y, 2u, true)), ds(0.25));
+            let weight=precise_pair_multiply_plain(precise_pair_add_plain(precise_pair_add_plain(row_value(y, 0u, true), precise_pair_multiply_plain(row_value(y, 1u, true), ds(2.))), row_value(y, 2u, true)), ds(0.25));
             store_row(y, 0u, false, weight);
-            denominator=add(denominator, mul(weight, weight));
+            denominator=precise_pair_add_plain(denominator, precise_pair_multiply_plain(weight, weight));
             for(var c=0u; c<3u; c++) {
-                numerators[c]=add(numerators[c], mul(row_value(y, c, true), weight));
+                numerators[c]=precise_pair_add_plain(numerators[c], precise_pair_multiply_plain(row_value(y, c, true), weight));
             }
         }
         for(var c=0u; c<3u; c++) {
             let factor=div_pair(numerators[c], denominator);
             for(var y=0u; y<height; y++) {
-                store_row(y, c, true, mul(row_value(y, 0u, false), factor));
+                store_row(y, c, true, precise_pair_multiply_plain(row_value(y, 0u, false), factor));
             }
         }
     }
@@ -240,7 +231,7 @@ fn estimate_rows() {
             // image mean, without using the already truncated integer flare word.
             // Flare pairs occupy the fixed scratch prefix.
             let flare=vec2(bitcast<f32>(measured_offsets[27u+c]), bitcast<f32>(measured_offsets[30u+c]));
-            measured_offsets[40u+y*9u+6u+c]=trunc_pair(mul(add(flare, row_value(y, c, true)), ds(16384.)));
+            measured_offsets[40u+y*9u+6u+c]=trunc_pair(precise_pair_multiply_plain(precise_pair_add_plain(flare, row_value(y, c, true)), ds(16384.)));
         }
     }
 }
@@ -254,7 +245,7 @@ fn scale(@builtin(global_invocation_id) id: vec3<u32>) {
         var value=i32(input_pixels[base+c]);
         if params.source.w!=0u {
             if (params.controls.y & 1u)!=0u {
-                value-=trunc_pair(mul(add(load_drift(c+3u),load_drift(c+9u)),ds(0.5)));
+                value-=trunc_pair(precise_pair_multiply_plain(precise_pair_add_plain(load_drift(c+3u),load_drift(c+9u)),ds(0.5)));
             }
             value=signed16(i32((bitcast<u32>(value)*params.source.w)>>14u));
         }
@@ -333,14 +324,14 @@ fn statistics(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id)
         if fraction<=-1. || (integral>0 && fraction<0.) {adjustment=-1;}
         measured_offsets[c]=integral+adjustment;
         if (params.controls.y & 1u)!=0u {
-            let extra=mul(ds(average),ds(params.flare[c]));
+            let extra=precise_pair_multiply_plain(ds(average),ds(params.flare[c]));
             measured_offsets[27u+c]=bitcast<i32>(extra.x);measured_offsets[30u+c]=bitcast<i32>(extra.y);
             for(var y=0u;y<params.source.y;y++) {
                 let at=40u+y*9u;
-                let slope=trunc_pair(mul(div_pair(interpolated_drift(c,y),ds(f32(params.source.x))),ds(16384.)));
-                measured_offsets[at+c]=trunc_pair(mul(interpolated_drift(c+3u,y),ds(16384.)))-i32(params.source.x/2u)*slope;
+                let slope=trunc_pair(precise_pair_multiply_plain(div_pair(interpolated_drift(c,y),ds(f32(params.source.x))),ds(16384.)));
+                measured_offsets[at+c]=trunc_pair(precise_pair_multiply_plain(interpolated_drift(c+3u,y),ds(16384.)))-i32(params.source.x/2u)*slope;
                 measured_offsets[at+3u+c]=slope;
-                measured_offsets[at+6u+c]=trunc_pair(mul(extra,ds(16384.)));
+                measured_offsets[at+6u+c]=trunc_pair(precise_pair_multiply_plain(extra,ds(16384.)));
             }
 
         }
@@ -355,7 +346,7 @@ fn segments() {
     var segment=0u;var start=0u;var boundary=ds(spacing);
     for(var x=0u;x<width;x++){
         if f32(x)>boundary.x || (f32(x)==boundary.x && boundary.y<=0.) {
-            segment++;start=x;boundary=add(boundary,ds(spacing));
+            segment++;start=x;boundary=precise_pair_add_plain(boundary,ds(spacing));
         }
         column_segments[x]=vec2(segment,x-start);
     }

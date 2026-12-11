@@ -6,24 +6,12 @@ struct Params {
 @group(0) @binding(2) var<storage, read_write> output: array<f32>;
 @group(0) @binding(3) var<storage, read_write> unowned: atomic<u32>;
 
-fn plus(a: f32, b: f32)->f32 {
-    return fma(1., a, b);
-}
-
-fn minus(a: f32, b: f32)->f32 {
-    return fma(-1., b, a);
-}
-
-fn product(a: f32, b: f32)->f32 {
-    return fma(a, b, 0.);
-}
-
 fn at(x: i32, y: i32)->f32 {
     return source[u32(y)*params.shape.x+u32(x)];
 }
 
 fn sigma(v: f32)->f32 {
-    return sqrt(fma(product(v, v), params.noise.z, fma(abs(v), params.noise.y, params.noise.x)));
+    return sqrt(fma(precise_multiply(v, v), params.noise.z, fma(abs(v), params.noise.y, params.noise.x)));
 }
 
 fn sort3(v: vec3<f32>)->vec3<f32> {
@@ -61,7 +49,7 @@ fn seventh(block: array<f32, 9>)->f32 {
 }
 
 fn curvature(a: f32, b: f32, c: f32)->f32 {
-    return minus(fma(a, 2., -b), c);
+    return precise_subtract(fma(a, 2., -b), c);
 }
 
 fn dark_pair(p: vec2<u32>) {
@@ -85,9 +73,9 @@ fn dark_pair(p: vec2<u32>) {
     }
     let sa = sigma(a);
     let sb = sigma(b);
-    let da = minus(low, a);
-    let db = minus(low, b);
-    if !(da>product(sa, params.controls.x) && da>params.controls.y && db>params.controls.y && db>product(sb, params.controls.x) && abs(minus(a, b))<product(sa, 3.)) {
+    let da = precise_subtract(low, a);
+    let db = precise_subtract(low, b);
+    if !(da>precise_multiply(sa, params.controls.x) && da>params.controls.y && db>params.controls.y && db>precise_multiply(sb, params.controls.x) && abs(precise_subtract(a, b))<precise_multiply(sa, 3.)) {
         return;
     }
     if x>4 && y>4 && p.y+5u <= height && p.x+5u <= width {
@@ -125,7 +113,7 @@ fn dark_pair(p: vec2<u32>) {
                 }
             }
         }
-        if !(minus(first.y, a)>product(sa, params.controls.x) && minus(second.y, b)>product(sb, params.controls.x)) {
+        if !(precise_subtract(first.y, a)>precise_multiply(sa, params.controls.x) && precise_subtract(second.y, b)>precise_multiply(sb, params.controls.x)) {
             return;
         }
     }
@@ -139,13 +127,13 @@ fn dark_pair(p: vec2<u32>) {
             k++;
         }
     }
-    let horizontal = abs(plus(curvature(at(x, y+2), at(x-1, y+2), at(x+1, y+2)), curvature(at(x, y-2), at(x-1, y-2), at(x+1, y-2))));
-    let vertical = abs(plus(curvature(at(x-2, y), at(x-2, y-1), at(x-2, y+1)), curvature(at(x+2, y), at(x+2, y-1), at(x+2, y+1))));
-    var aa = product(plus(at(x, y-2), at(x, y+2)), .5);
-    var bb = product(plus(at(x, y-1), at(x, y+3)), .5);
+    let horizontal = abs(precise_add(curvature(at(x, y+2), at(x-1, y+2), at(x+1, y+2)), curvature(at(x, y-2), at(x-1, y-2), at(x+1, y-2))));
+    let vertical = abs(precise_add(curvature(at(x-2, y), at(x-2, y-1), at(x-2, y+1)), curvature(at(x+2, y), at(x+2, y-1), at(x+2, y+1))));
+    var aa = precise_multiply(precise_add(at(x, y-2), at(x, y+2)), .5);
+    var bb = precise_multiply(precise_add(at(x, y-1), at(x, y+3)), .5);
     if horizontal<vertical {
-        aa = product(plus(at(x-2, y), at(x+2, y)), .5);
-        bb = product(plus(at(x-2, y+1), at(x+2, y+1)), .5);
+        aa = precise_multiply(precise_add(at(x-2, y), at(x+2, y)), .5);
+        bb = precise_multiply(precise_add(at(x-2, y+1), at(x+2, y+1)), .5);
     }
     output[p.y*width+p.x] = min(seventh(qa), aa);
     output[(p.y+1u)*width+p.x] = min(seventh(qb), bb);
@@ -243,16 +231,16 @@ fn general(p: vec2<u32>) {
         boundary = low;
     }
     if center>high || center<low {
-        let a = product(center, product(boundary, params.noise.z));
-        let b = product(boundary, params.noise.y);
-        variance = plus(params.noise.x, max(0., plus(a, b)));
+        let a = precise_multiply(center, precise_multiply(boundary, params.noise.z));
+        let b = precise_multiply(boundary, params.noise.y);
+        variance = precise_add(params.noise.x, max(0., precise_add(a, b)));
     }
-    let limit = product(params.controls.x, sqrt(variance));
+    let limit = precise_multiply(params.controls.x, sqrt(variance));
     var value = center;
-    if minus(low, center)>limit {
+    if precise_subtract(low, center)>limit {
         value = low;
     }
-    if minus(value, high)>limit {
+    if precise_subtract(value, high)>limit {
         value = high;
     }
     output[p.y*params.shape.x+p.x] = value;
@@ -278,11 +266,11 @@ fn neighbor_range(p: vec2<u32>) {
         }
     }
     let v = max(center,0.);
-    let variance = plus(plus(params.noise.x, product(v,params.noise.y)), product(product(v,v),params.noise.z));
-    let limit = product(params.controls.x,sqrt(variance));
+    let variance = precise_add(precise_add(params.noise.x, precise_multiply(v,params.noise.y)), precise_multiply(precise_multiply(v,v),params.noise.z));
+    let limit = precise_multiply(params.controls.x,sqrt(variance));
     var result = center;
-    if minus(center,high) > limit { result = high; }
-    if minus(low,result) > limit { result = low; }
+    if precise_subtract(center,high) > limit { result = high; }
+    if precise_subtract(low,result) > limit { result = low; }
     output[p.y*params.shape.x+p.x] = result;
 }
 

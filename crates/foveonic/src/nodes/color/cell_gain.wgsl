@@ -9,11 +9,6 @@ struct Params {
 @group(0) @binding(4) var<storage, read> segments: array<vec4<u32>>;
 @group(0) @binding(5) var<storage, read_write> destination: array<f32>;
 
-fn divide(a: f32, b: f32) -> f32 {
-    let q = a / b;
-    return fma(1.0, q, fma(-q, b, a) / b);
-}
-
 @compute @workgroup_size(8, 8)
 fn cell_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     let shape = params.shape;
@@ -30,7 +25,7 @@ fn cell_gain(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = grid[row.y * shape.z + knot + 1u];
     var gain = fma(fraction, fma(-1.0, a, b), a);
     let second = fma(fraction, fma(-1.0, c, d), c);
-    let slope = divide(fma(-1.0, gain, second), bitcast<f32>(params.spacing.x));
+    let slope = precise_divide(fma(-1.0, gain, second), bitcast<f32>(params.spacing.x));
     let scale = params.spacing.y;
     for (var x = segment.x;x<segment.y;x++) {
         let base = (id.y * scale * shape.x * scale + x * scale);

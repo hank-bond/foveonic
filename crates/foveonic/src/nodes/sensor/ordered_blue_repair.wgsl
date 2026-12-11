@@ -11,26 +11,6 @@ struct Params {
 @group(0) @binding(4) var<storage, read_write> defects: array<atomic<u32>>;
 const NEIGHBORS: array<vec2<i32>, 8 >= array<vec2<i32>, 8>(vec2(-1, -1), vec2(0, -1), vec2(1, -1), vec2(-1, 0), vec2(1, 0), vec2(-1, 1), vec2(0, 1), vec2(1, 1));
 
-fn plus(a: f32, b: f32)->f32 {
-    return fma(1., a, b);
-}
-
-fn minus(a: f32, b: f32)->f32 {
-    return fma(-1., b, a);
-}
-
-fn product(a: f32, b: f32)->f32 {
-    return fma(a, b, 0.);
-}
-
-fn divide(a: f32, b: f32)->f32 {
-    let q = a/b;
-    if a == 0. || b == 0. || q != q || abs(q)>3.402823e38 {
-        return q;
-    }
-    return plus(q, fma(-q, b, a)/b);
-}
-
 fn index(p: vec2<i32>)->u32 {
     return u32(p.y)*params.shape.x+u32(p.x);
 }
@@ -73,12 +53,12 @@ fn search(p: vec2<i32>, values: array<f32, 8>, valid: array<bool, 8>, fused: boo
         }
         var score = 0.;
         for (var k = 0u;k<8u;k++) {
-            let d = minus(sample(candidate+NEIGHBORS[k]), values[k]);
+            let d = precise_subtract(sample(candidate+NEIGHBORS[k]), values[k]);
             if valid[k] {
                 if fused {
                     score = fma(d, d, score);
                 } else {
-                    score = plus(score, product(d, d));
+                    score = precise_add(score, precise_multiply(d, d));
                 }
             }
         }
@@ -121,23 +101,23 @@ fn directional(p: vec2<i32>, lane: u32) {
     let g = values[5];
     let h = values[6];
     let i = values[7];
-    let first = plus(plus(plus(abs(minus(d, a)), abs(minus(d, g))), abs(minus(f, c))), abs(minus(f, i)));
-    let second = plus(plus(plus(abs(minus(b, a)), abs(minus(b, c))), abs(minus(h, g))), abs(minus(h, i)));
-    var result = product(plus(d, f), .5);
+    let first = precise_add(precise_add(precise_add(abs(precise_subtract(d, a)), abs(precise_subtract(d, g))), abs(precise_subtract(f, c))), abs(precise_subtract(f, i)));
+    let second = precise_add(precise_add(precise_add(abs(precise_subtract(b, a)), abs(precise_subtract(b, c))), abs(precise_subtract(h, g))), abs(precise_subtract(h, i)));
+    var result = precise_multiply(precise_add(d, f), .5);
     if first <= second {
-        result = product(plus(b, h), .5);
+        result = precise_multiply(precise_add(b, h), .5);
     }
     var total = 0.;
     for (var k = 0u;k<8u;k++) {
-        total = plus(total, values[k]);
+        total = precise_add(total, values[k]);
     }
-    let mean = product(total, .125);
+    let mean = precise_multiply(total, .125);
     let order = array<u32, 8>(7, 6, 5, 4, 3, 2, 0, 1);
     var deviation = 0.;
     for (var k = 0u;k<8u;k++) {
-        deviation = plus(deviation, abs(minus(mean, values[order[k]])));
+        deviation = precise_add(deviation, abs(precise_subtract(mean, values[order[k]])));
     }
-    if lane == 0u { search_needed = u32(mean == 0. || divide(product(deviation, .125), mean)>.05); }
+    if lane == 0u { search_needed = u32(mean == 0. || precise_divide_guarded(precise_multiply(deviation, .125), mean)>.05); }
     if workgroupUniformLoad(&search_needed) != 0u {
         result = search(p, values, valid, true, lane);
     }
@@ -181,7 +161,7 @@ fn general(p: vec2<i32>, lane: u32) {
         values[k] = sample(p+offset);
         valid[k] = state(p+eligibility) != 2u;
         if valid[k] {
-            total = plus(total, values[k]);
+            total = precise_add(total, values[k]);
             count++;
             low = min(low, values[k]);
             high = max(high, values[k]);
@@ -192,18 +172,18 @@ fn general(p: vec2<i32>, lane: u32) {
     if workgroupUniformLoad(&search_needed) != 0u {
         return;
     }
-    let mean = divide(total, f32(count));
+    let mean = precise_divide_guarded(total, f32(count));
     var result = mean;
     if count>2u {
-        result = divide(minus(total, plus(low, high)), f32(count-2u));
+        result = precise_divide_guarded(precise_subtract(total, precise_add(low, high)), f32(count-2u));
     }
     var deviation = 0.;
     for (var k = 0u;k<8u;k++) {
         if valid[k] {
-            deviation = plus(deviation, abs(minus(mean, values[k])));
+            deviation = precise_add(deviation, abs(precise_subtract(mean, values[k])));
         }
     }
-    if lane == 0u { search_needed = u32(mean == 0. || divide(divide(deviation, f32(count)), mean)>.025); }
+    if lane == 0u { search_needed = u32(mean == 0. || precise_divide_guarded(precise_divide_guarded(deviation, f32(count)), mean)>.025); }
     if workgroupUniformLoad(&search_needed) != 0u {
         result = search(p, values, valid, false, lane);
     }

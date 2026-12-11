@@ -2,21 +2,13 @@ struct Params { shape:vec4<u32>, matrix:array<vec4<f32>,6> }
 @group(0) @binding(1) var<uniform> params:Params;
 @group(0) @binding(2) var<storage,read_write> destination:array<f32>;
 
-fn product(a:f32,b:f32)->vec2<f32>{let h=fma(a,b,0.);return vec2<f32>(h,fma(a,b,-h));}
-fn add(a:vec2<f32>,b:vec2<f32>)->vec2<f32>{
- let s=fma(1.,a.x,b.x);let v=fma(-1.,a.x,s);
- let e=fma(1.,fma(-1.,fma(-1.,v,s),a.x),fma(-1.,v,b.x));
- let t=fma(1.,e,fma(1.,a.y,b.y));let h=fma(1.,s,t);
- return vec2<f32>(h,fma(-1.,fma(-1.,s,h),t));
-}
-fn multiply(a:vec2<f32>,b:f32)->vec2<f32>{return add(product(a.x,b),product(a.y,b));}
 fn transform(v:vec3<f32>)->vec3<f32>{
  var out:vec3<f32>;
  for(var r=0u;r<3u;r++){
   let hi=params.matrix[r*2u];let lo=params.matrix[r*2u+1u];
-  var value=multiply(vec2<f32>(hi.y,lo.y),v.y);
-  value=add(value,multiply(vec2<f32>(hi.x,lo.x),v.x));
-  value=add(value,multiply(vec2<f32>(hi.z,lo.z),v.z));
+  var value=precise_pair_scale(vec2<f32>(hi.y,lo.y),v.y);
+  value=precise_pair_add(value,precise_pair_scale(vec2<f32>(hi.x,lo.x),v.x));
+  value=precise_pair_add(value,precise_pair_scale(vec2<f32>(hi.z,lo.z),v.z));
   out[r]=fma(1.,value.x,value.y);
  }
  return out;

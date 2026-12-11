@@ -25,40 +25,6 @@ const CELL_MEAN_WEIGHT: f32 = .25;
 @group(0) @binding(8) var<storage, read_write> rgb: array<f32>;
 @group(0) @binding(9) var<storage, read_write> residual: array<f32>;
 
-fn plus(a: f32, b: f32)->f32 {
-    return fma(1., a, b);
-}
-
-fn times(a: f32, b: f32)->f32 {
-    return fma(a, b, 0.);
-}
-
-fn divide(a: f32, b: f32)->f32 {
-    let q = a/b;
-    if a == 0. || b == 0. || q != q || abs(q)>3.402823e38 {
-        return q;
-    }
-    return plus(q, fma(-q, b, a)/b);
-}
-
-fn product(a: f32, b: f32)->vec2<f32> {
-    let high = times(a, b);
-    return vec2(high, fma(a, b, -high));
-}
-
-fn add(a: vec2<f32>, b: vec2<f32>)->vec2<f32> {
-    let sum = plus(a.x, b.x);
-    let virtual_b = fma(-1., a.x, sum);
-    let rem_a = fma(-1., fma(-1., virtual_b, sum), a.x);
-    let rem_b = fma(-1., virtual_b, b.x);
-    let error = plus(plus(rem_a, rem_b), plus(a.y, b.y));
-    let high = plus(sum, error);
-    return vec2(high, fma(-1., fma(-1., sum, high), error));
-}
-
-fn multiply(a: vec2<f32>, b: f32)->vec2<f32> {
-    return add(product(a.x, b), product(a.y, b));
-}
 // The selected twofold Catmull-Rom phases are dyadic, with exact coefficients.
 
 fn weights(coordinate: u32)->vec4<f32> {
@@ -86,7 +52,7 @@ fn blue_guide_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = vec2(0.);
         for (var k = 0u;k<4u;k++) {
             let y = u32(clamp(first+i32(k), 0, i32(params.shape.y)-1));
-            sum = add(sum, product(source[(y*params.shape.x+id.x)*3u+c], weights[k]));
+            sum = precise_pair_add(sum, precise_product(source[(y*params.shape.x+id.x)*3u+c], weights[k]));
         }
         vertical[(id.y*params.shape.x+id.x)*3u+c] = sum;
     }
@@ -105,7 +71,7 @@ fn blue_guide_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = vec2(0.);
         for (var k = 0u;k<4u;k++) {
             let x = u32(clamp(first+i32(k), 0, i32(params.shape.x)-1));
-            sum = add(sum, multiply(vertical[(id.y*params.shape.x+x)*3u+c], weights[k]));
+            sum = precise_pair_add(sum, precise_pair_scale(vertical[(id.y*params.shape.x+x)*3u+c], weights[k]));
         }
         // Pair comparison retains the truncation boundary when the high word rounds to an integer.
         var value = clamp(sum.x, 0., 32767.);
@@ -119,9 +85,9 @@ fn blue_guide_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
         channels[c] = value;
     }
     let i = id.y*params.shape.z+id.x;
-    let gain = divide(plus(max(0., blue[i]), BLUE_RATIO_OFFSET), plus(max(0., channels.z), BLUE_RATIO_OFFSET));
+    let gain = precise_divide_guarded(precise_add(max(0., blue[i]), BLUE_RATIO_OFFSET), precise_add(max(0., channels.z), BLUE_RATIO_OFFSET));
     for (var c = 0u;c<3u;c++) {
-        signed_guide[i*3u+c] = signed16(plus(times(gain, channels[c]), .5));
+        signed_guide[i*3u+c] = signed16(precise_add(precise_multiply(gain, channels[c]), .5));
     }
 }
 
@@ -148,11 +114,11 @@ fn blue_outliers(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let extreme = clamp(center, low, high);
         let constant = vec2(params.noise.x, params.noise_low.x);
-        let linear = multiply(vec2(params.noise.y, params.noise_low.y), abs(center));
-        let quadratic = multiply(multiply(vec2(params.noise.z, params.noise_low.z), center), center);
-        let variance = add(add(constant, linear), quadratic);
-        let deviation = sqrt(plus(variance.x, variance.y));
-        if abs(plus(center, -extreme))>deviation {
+        let linear = precise_pair_scale(vec2(params.noise.y, params.noise_low.y), abs(center));
+        let quadratic = precise_pair_scale(precise_pair_scale(vec2(params.noise.z, params.noise_low.z), center), center);
+        let variance = precise_pair_add(precise_pair_add(constant, linear), quadratic);
+        let deviation = sqrt(precise_add(variance.x, variance.y));
+        if abs(precise_add(center, -extreme))>deviation {
             candidate = extreme;
         }
     }
@@ -179,14 +145,14 @@ fn blue_guided_restore(@builtin(global_invocation_id) id: vec3<u32>) {
     let maximum = max(center.x, max(center.y, center.z));
     var range_scale = 25.;
     if maximum>1000. {
-        range_scale = divide(times(maximum, 25.), 1000.);
+        range_scale = precise_divide_guarded(precise_multiply(maximum, 25.), 1000.);
     }
     var spatial_scale = 1.;
     if params.controls.y != 0. {
-        let amount = clamp(divide(plus(maximum, -ADAPTIVE_RANGE_LOW), ADAPTIVE_RANGE_HIGH - ADAPTIVE_RANGE_LOW), 0., 1.);
-        let other = plus(1., -amount);
+        let amount = clamp(precise_divide_guarded(precise_add(maximum, -ADAPTIVE_RANGE_LOW), ADAPTIVE_RANGE_HIGH - ADAPTIVE_RANGE_LOW), 0., 1.);
+        let other = precise_add(1., -amount);
         spatial_scale = fma(amount, ADAPTIVE_SPATIAL_MAX, other);
-        range_scale = fma(amount, ADAPTIVE_RANGE_MAX, times(other, 25.));
+        range_scale = fma(amount, ADAPTIVE_RANGE_MAX, precise_multiply(other, 25.));
     }
     let x0 = i32(id.x/2u)-2;
     let y0 = i32(id.y/2u)-2;
@@ -199,41 +165,41 @@ fn blue_guided_restore(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var dx = 0;dx<5;dx++) {
             let p = (u32(y0+dy)*params.shape.x+u32(x0+dx))*3u;
             let g = vec3(source[p], source[p+1u], source[p+2u]);
-            let distance = plus(plus(abs(plus(g.x, -center.x)), abs(plus(g.y, -center.y))), abs(plus(g.z, -center.z)));
+            let distance = precise_add(precise_add(abs(precise_add(g.x, -center.x)), abs(precise_add(g.y, -center.y))), abs(precise_add(g.z, -center.z)));
             var spatial_weight = spatial[parity+j].y;
-            if params.controls.y != 0. { spatial_weight = exp(-times(spatial[parity+j].x, spatial_scale)); }
-            let weight = times(divide(1., plus(divide(distance, range_scale), 1.)), spatial_weight);
-            total = plus(total, weight);
+            if params.controls.y != 0. { spatial_weight = exp(-precise_multiply(spatial[parity+j].x, spatial_scale)); }
+            let weight = precise_multiply(precise_divide_guarded(1., precise_add(precise_divide_guarded(distance, range_scale), 1.)), spatial_weight);
+            total = precise_add(total, weight);
             weighted_blue = fma(g.z, weight, weighted_blue);
-            channels = vec3(plus(channels.x, times(color[p], weight)), plus(channels.y, times(color[p+1u], weight)), plus(channels.z, times(color[p+2u], weight)));
+            channels = vec3(precise_add(channels.x, precise_multiply(color[p], weight)), precise_add(channels.y, precise_multiply(color[p+1u], weight)), precise_add(channels.z, precise_multiply(color[p+2u], weight)));
             j++;
         }
     }
-    let mean_blue = divide(weighted_blue, total);
+    let mean_blue = precise_divide_guarded(weighted_blue, total);
     var ratio = 1.;
     let b = blue[i];
     if mean_blue>0. {
-        ratio = divide(plus(max(0., b), BLUE_RATIO_OFFSET), plus(mean_blue, BLUE_RATIO_OFFSET));
+        ratio = precise_divide_guarded(precise_add(max(0., b), BLUE_RATIO_OFFSET), precise_add(mean_blue, BLUE_RATIO_OFFSET));
         if b >= HIGHLIGHT_FADE_START && ratio<1. {
-            let fade = clamp(divide(plus(b, -HIGHLIGHT_FADE_START), HIGHLIGHT_FADE_SPAN), 0., 1.);
-            ratio = fma(plus(ratio, -1.), plus(1., -fade), 1.);
+            let fade = clamp(precise_divide_guarded(precise_add(b, -HIGHLIGHT_FADE_START), HIGHLIGHT_FADE_SPAN), 0., 1.);
+            ratio = fma(precise_add(ratio, -1.), precise_add(1., -fade), 1.);
         }
     }
     let nearest = ((id.y/2u)*params.shape.x+id.x/2u)*3u;
     let red = source[nearest];
     let green = source[nearest+1u];
     let bguide = source[nearest+2u];
-    let chroma = divide(fma(bguide, -2., plus(red, green)), max(.0001, bguide));
-    let gate = plus(1., -divide(params.controls.x, plus(exp(fma(chroma, -4., 7.)), 1.)));
+    let chroma = precise_divide_guarded(fma(bguide, -2., precise_add(red, green)), max(.0001, bguide));
+    let gate = precise_add(1., -precise_divide_guarded(params.controls.x, precise_add(exp(fma(chroma, -4., 7.)), 1.)));
     if ratio >= 1. {
-        ratio = fma(gate, plus(ratio, -1.), 1.);
+        ratio = fma(gate, precise_add(ratio, -1.), 1.);
     }
     else {
-        ratio = divide(1., fma(gate, plus(divide(1., ratio), -1.), 1.));
+        ratio = precise_divide_guarded(1., fma(gate, precise_add(precise_divide_guarded(1., ratio), -1.), 1.));
     }
     residual[i] = clamp(ratio, MIN_RESIDUAL_GAIN, MAX_RESIDUAL_GAIN);
     for (var c = 0u;c<3u;c++) {
-        rgb[i*3u+c] = trunc(clamp(plus(divide(channels[c], total), .5), 0., RGB_CODE_MAX));
+        rgb[i*3u+c] = trunc(clamp(precise_add(precise_divide_guarded(channels[c], total), .5), 0., RGB_CODE_MAX));
     }
 }
 
