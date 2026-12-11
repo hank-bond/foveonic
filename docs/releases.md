@@ -54,7 +54,7 @@ CI imports the identity into a temporary keychain and removes it and temporary c
 
    Packaging does not install or launch the app. `cargo xtask run -- path/to/photo.x3f` builds and launches it for interactive review. Both build commands accept `--offline` after dependencies are cached. Local debug builds use `--debug` instead of `--tag`.
 
-4. Confirm the command line still matches the app for every change since the last release: controls offered, their defaults and ranges, and export behaviour. Flags, ranges and help are generated from the engine's control table, but which controls it lists, per-family ranges and help sentences are kept by hand ([one export path](../plans/one-export-path.md#command-line-from-control-descriptions)).
+4. Confirm the command line still matches the app for every change since the last release: the controls it offers, their ranges and defaults, and export behaviour. [One export path](../plans/one-export-path.md#command-line-from-control-descriptions) lists which parts are kept by hand.
 5. Review and commit any remaining changes before creating a tag. Push the reviewed commit to GitHub.
 
 Builds show the first seven characters of their source commit beside the version in support logs, so test builds can be told apart. Builds without a known revision, such as source snapshots, show only the version.
