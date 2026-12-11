@@ -213,5 +213,13 @@ Owner design, 2026-12-10. The recycler is a cache of spare GPU buffers inside th
 
 - **The fixed 512 MiB cap on active spare is gone.** Spare may fill the room up to the target. Trimming to the target already frees spare first, whatever of it does not fit beside what is retained, and beside a discrete GPU the GPU target is the GPU limit, so spare stays under the limit too. While jobs run, spare still never lifts held storage above their own high-water mark.
 - **The 192 MiB idle cap stays on unified memory only** (`MAX_IDLE_UNIFIED_SPARE_BYTES`), where the 2 GiB combined target already keeps spare small. The recycler takes the device's `unified` flag when the device is made. Beside a discrete GPU it keeps no idle cap: the render thread's trim after each render bounds idle spare by the target.
-- Tests: `spare_is_bounded_by_the_jobs_high_water_mark_and_on_unified_memory_by_the_idle_limit` keeps 640 MiB of active spare (the old cap kept 512) and checks the idle rule of each kind of device. The random recycling model runs for both kinds. The tests that check the idle cap build a unified recycler, so they pass on a discrete host.
+- Tests: `spare_outgrows_the_old_cap_and_idles_by_device_kind` keeps 640 MiB of active spare (the old cap kept 512) and checks the idle rule of each kind of device. The random recycling model runs for both kinds. The tests that check the idle cap build a unified recycler, so they pass on a discrete host.
 
+
+Independent review (2026-12-10) found two gaps that removing the cap exposes beside a discrete GPU. Both are open for the owner, unmeasured, and no profiling has run:
+
+- [ ] **The target trim does not see memory the engine does not count.** Beside a discrete GPU, spare may fill `gpu_limit − retained` (`MemoryTarget::gpu_room`), which leaves out the display, GUI textures, driver memory and memory in flight. The limit's margin (a tenth, at least 256 MiB) is meant for those, but nothing now bounds spare by the device's live usage, as the 512 MiB cap did in effect. A fix would also keep spare within `limit − used` from `Gpu::memory_now` in `trim_kept_for_reuse`: a second bound, so a new rule.
+- [ ] **A request no spare buffer fits allocates before spare is trimmed.** `Context::allocate_storage` creates the fresh buffer, then `Recycler::hold` trims spare to the high-water mark. Admission counts spare as free, so a device near full could refuse an admitted job's allocation while spare it could release is still held, and the job takes the out-of-memory retry. Spare here was at most 512 MiB before. A fix would trim before creating the buffer: a change of order in the allocator.
+- [ ] Batch export leaves spare between its photos until the render thread trims when the export ends.
+
+The media-box stress run at the discrete default would show whether either gap causes refusals in practice.

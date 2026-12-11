@@ -323,15 +323,19 @@ impl Trimmed {
     }
 }
 
+/// The most spare kept while no job runs on a device of this kind.
+fn idle_limit(unified: bool) -> u64 {
+    if unified {
+        MAX_IDLE_UNIFIED_SPARE_BYTES
+    } else {
+        u64::MAX
+    }
+}
+
 impl Recycler {
     pub(super) fn new(unified: bool) -> Self {
-        let idle_limit = if unified {
-            MAX_IDLE_UNIFIED_SPARE_BYTES
-        } else {
-            u64::MAX
-        };
         Self(Mutex::new(State {
-            idle_limit,
+            idle_limit: idle_limit(unified),
             ..State::default()
         }))
     }

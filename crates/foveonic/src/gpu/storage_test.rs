@@ -11,7 +11,7 @@ fn reused(gpu: &Gpu) -> u64 {
 }
 
 /// A device whose spare follows the idle rule of unified memory or of a
-/// discrete GPU, whichever the host has.
+/// discrete GPU, as `unified` says, whatever the host has.
 fn gpu_with_spare_for(unified: bool) -> Gpu {
     let mut gpu = Gpu::new().unwrap();
     gpu.recycler = Arc::new(Recycler::new(unified));
@@ -163,11 +163,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
         .flat_map(|seed| [(seed, true), (seed, false)])
     {
         let gpu = gpu_with_spare_for(unified);
-        let idle_limit = if unified {
-            MAX_IDLE_UNIFIED_SPARE_BYTES
-        } else {
-            u64::MAX
-        };
+        let idle_limit = idle_limit(unified);
         let mut state = seed;
         let mut random = |bound: usize| {
             // A fixed linear congruential sequence keeps failures reproducible.
@@ -403,7 +399,7 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn spare_is_bounded_by_the_jobs_high_water_mark_and_on_unified_memory_by_the_idle_limit() {
+fn spare_outgrows_the_old_cap_and_idles_by_device_kind() {
     // More than the 512 MiB that once capped active spare.
     let chunk = 128 * MIB;
     let chunks = 5;
