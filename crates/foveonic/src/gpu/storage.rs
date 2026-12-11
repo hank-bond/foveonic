@@ -2,6 +2,7 @@
 //! recycles released storage within active renders and across consecutive renders.
 
 use super::attribution::{Charge, Owner};
+use super::MemoryPool;
 use crate::platform::sync::Mutex;
 use std::any::Any;
 use std::collections::VecDeque;
@@ -25,13 +26,13 @@ const MIN_RECYCLED_BYTES: u64 = 1 << 20;
 fn fits(capacity: u64, size: u64) -> bool {
     capacity >= size && capacity * 2 <= size * 3
 }
-/// Spare is resident memory. More than this gained little in measured renders.
-const MAX_SPARE_BYTES: u64 = 512 << 20;
-/// Bounded warm spare kept between consecutive renders so repeated interactive
-/// edits recycle large output buffers (including Half-scale Merrill and Quattro
-/// working buffers) without fresh VM allocation or zero-faulting. Trimming
-/// memory frees whatever of it does not fit the target.
-const MAX_IDLE_SPARE_BYTES: u64 = 192 << 20;
+/// Warm spare kept between consecutive renders on unified memory, so repeated
+/// interactive edits recycle large output buffers (including Half-scale
+/// Merrill and Quattro working buffers) without fresh VM allocation or
+/// zero-faulting. Unified memory is shared with the system, so idle spare
+/// stays small there. Beside a discrete GPU, trimming memory to the target
+/// is the only bound.
+const MAX_IDLE_UNIFIED_SPARE_BYTES: u64 = 192 << 20;
 /// Bounded cache of small immutable GPU lookup tables (tone curves, code response
 /// tables, resize phase weights) reused across consecutive edits. Freed when
 /// memory is trimmed.
@@ -168,10 +169,10 @@ impl UploadCache {
 /// Why spare storage was freed, which diagnostics record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpareRelease {
-    /// Larger than spare may hold: not kept as it was released, or freed
-    /// when the last job ended and the limit dropped to `MAX_IDLE_SPARE_BYTES`.
+    /// Larger than idle spare may hold on unified memory: not kept as it was
+    /// released, or freed when the last job ended.
     Oversized,
-    /// Over the spare limit, or over the running jobs' high-water mark.
+    /// Over the idle limit, or over the running jobs' high-water mark.
     Limit,
     /// Retained memory left it no room under the target.
     Target,
@@ -243,7 +244,6 @@ pub(super) fn take_freed() -> Vec<(SpareRelease, u64)> {
 
 /// Storage released by completed or ongoing renders, kept for later requests. One
 /// recycler serves every executor of a device, so the spare limits are app-wide.
-#[derive(Default)]
 pub(super) struct Recycler(Mutex<State>);
 
 /// A spare buffer, charged to [`Owner::Spare`] while it waits.
@@ -262,25 +262,26 @@ struct State {
     /// Peak `live` (plus any warm idle spare carried in) since the first running job began.
     high: u64,
     jobs: usize,
+    /// The most spare kept while no job runs.
+    idle_limit: u64,
 }
 
-/// Active renders may retain up to `MAX_SPARE_BYTES` within their high-water
-/// mark. When the last scope drops, spare trims to `MAX_IDLE_SPARE_BYTES` so
-/// consecutive edits can still reuse warm storage.
+/// Active renders keep spare within their high-water mark. When the last
+/// scope drops, spare trims to the idle limit. Trimming memory to the target
+/// bounds both.
 pub(crate) struct ReuseScope(Arc<Recycler>);
 
 impl State {
     fn spare_limit(&self) -> u64 {
         if self.jobs > 0 {
-            MAX_SPARE_BYTES
+            u64::MAX
         } else {
-            MAX_IDLE_SPARE_BYTES
+            self.idle_limit
         }
     }
 
-    /// Active jobs cap spare at `MAX_SPARE_BYTES` and never lift held storage
-    /// above their own high-water mark. Between jobs, spare stays within
-    /// `MAX_IDLE_SPARE_BYTES`.
+    /// Active jobs never lift held storage above their own high-water mark.
+    /// Between jobs, spare stays within the idle limit.
     fn trim(&mut self) -> Trimmed {
         let limit = self.spare_limit();
         let mut trimmed = Trimmed::default();
@@ -323,7 +324,22 @@ impl Trimmed {
     }
 }
 
+/// The most spare kept while no job runs on a device of this kind.
+fn idle_limit(pool: MemoryPool) -> u64 {
+    match pool {
+        MemoryPool::Shared => MAX_IDLE_UNIFIED_SPARE_BYTES,
+        MemoryPool::Separate => u64::MAX,
+    }
+}
+
 impl Recycler {
+    pub(super) fn new(pool: MemoryPool) -> Self {
+        Self(Mutex::new(State {
+            idle_limit: idle_limit(pool),
+            ..State::default()
+        }))
+    }
+
     // Guards release storage while unwinding, so a poisoned lock must not panic again.
     fn state(&self) -> crate::platform::sync::MutexGuard<'_, State> {
         self.0
@@ -353,11 +369,27 @@ impl Recycler {
             .min_by_key(|(_, spare)| spare.buffer.size())
             .map(|(index, _)| index)?;
         let taken = spare.buffers.remove(index)?;
-        spare.bytes -= taken.buffer.size();
+        let capacity = taken.buffer.size();
+        spare.bytes -= capacity;
+        spare.live += capacity;
+        spare.high = spare.high.max(spare.live);
         Some((taken.buffer, taken.charge))
     }
 
-    fn hold(&self, capacity: u64) {
+    /// Allocate a new buffer of `capacity` that `ReadGuard::recyclable` will
+    /// hold. Spare is released first: the capacity counts as held before the
+    /// device is asked for it, so spare the running jobs' high-water mark no
+    /// longer leaves room for is freed before the new buffer exists. A failed
+    /// allocation leaves the high-water mark raised, as a retry asks for the
+    /// same size.
+    pub(super) fn hold_new<T, E>(
+        &self,
+        capacity: u64,
+        allocate: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !Self::recycles(capacity) {
+            return allocate();
+        }
         let freed = {
             let mut spare = self.state();
             spare.live += capacity;
@@ -365,6 +397,7 @@ impl Recycler {
             spare.trim()
         };
         freed.record();
+        allocate().inspect_err(|_| self.state().live -= capacity)
     }
 
     fn release(&self, buffer: wgpu::Buffer, charge: Charge) {
@@ -491,7 +524,9 @@ impl ReadGuard {
         let size = buffer.size();
         Self::with_size(buffer, size, None, charge, label)
     }
-    /// Storage that returns to `recycler` when its last owner drops it.
+    /// Storage that returns to `recycler` when its last owner drops it. The
+    /// recycler already counts it as held: it came from `Recycler::take` or
+    /// `Recycler::hold_new`.
     pub(super) fn recyclable(
         buffer: wgpu::Buffer,
         size: u64,
@@ -499,10 +534,7 @@ impl ReadGuard {
         charge: Charge,
         label: &str,
     ) -> Self {
-        let recycler = Recycler::recycles(buffer.size()).then(|| {
-            recycler.hold(buffer.size());
-            recycler.clone()
-        });
+        let recycler = Recycler::recycles(buffer.size()).then(|| recycler.clone());
         Self::with_size(buffer, size, recycler, charge, label)
     }
     fn with_size(

@@ -1,7 +1,7 @@
 //! Inventories shared processing owners and trims retained memory back to one caller-set target.
 
 use super::{working_set::Trimmed, Engine, PhotoKey, WorkingSet};
-use crate::gpu::SpareRelease;
+use crate::gpu::{MemoryPool, SpareRelease};
 use crate::recipe::RetainedBytes;
 use std::sync::Arc;
 
@@ -112,9 +112,8 @@ pub struct MemoryResources {
     pub total_bytes: u64,
 }
 
-/// The unified-memory target when the owner sets none: what the memory
-/// cache preference has defaulted to.
-pub const DEFAULT_COMBINED_TARGET_BYTES: u64 = 2 << 30;
+/// The unified-memory target when the owner sets none.
+pub const DEFAULT_COMBINED_TARGET_BYTES: u64 = 4 << 30;
 /// The system-memory target beside a discrete GPU when the owner sets none.
 pub const DEFAULT_CPU_TARGET_BYTES: u64 = 4 << 30;
 
@@ -176,7 +175,7 @@ impl MemoryTarget {
         let ceiling = capabilities.cpu_memory_bytes;
         let automatic_cpu = ceiling.unwrap_or(DEFAULT_CPU_TARGET_BYTES);
         match gpu {
-            Some(gpu) if !gpu.unified => Self::Split {
+            Some(gpu) if gpu.pool == MemoryPool::Separate => Self::Split {
                 cpu_bytes: preference
                     .unwrap_or(automatic_cpu)
                     .min(ceiling.unwrap_or(u64::MAX)),
@@ -277,7 +276,7 @@ impl MemoryTarget {
 /// beside a discrete GPU by a preference below it.
 pub fn gpu_limit(preference: Option<u64>, gpu: crate::gpu::GpuMemoryNow) -> u64 {
     match preference {
-        Some(bytes) if !gpu.unified => bytes.min(gpu.limit_bytes),
+        Some(bytes) if gpu.pool == MemoryPool::Separate => bytes.min(gpu.limit_bytes),
         _ => gpu.limit_bytes,
     }
 }

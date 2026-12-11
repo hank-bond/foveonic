@@ -16,11 +16,23 @@ pub struct DeviceMemory {
     pub budget_bytes: Option<u64>,
     /// What this process uses now.
     pub usage_bytes: Option<u64>,
-    /// CPU and GPU memory count as one total: they share one memory, as
-    /// everywhere but beside a discrete GPU, and the build has no separate heap.
-    pub unified: bool,
+    /// Whether CPU and GPU memory count as one total or two.
+    pub pool: MemoryPool,
     /// The build's GPU limit, used where the device reports no memory.
     pub fixed_limit_bytes: Option<u64>,
+}
+
+/// How the engine counts CPU and GPU memory on a device, decided once when
+/// the device is made. Memory policy reads only this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub enum MemoryPool {
+    /// CPU and GPU share one memory, counted as one total: everywhere but
+    /// beside a discrete GPU, where the build has no CPU ceiling of its own.
+    Shared,
+    /// CPU and GPU memory count as two totals: beside a discrete GPU, or in
+    /// a build whose CPU ceiling stands apart from the GPU's memory.
+    #[default]
+    Separate,
 }
 
 /// Kept clear of the engine's work on the device: the display, the GUI's
@@ -71,8 +83,13 @@ fn with_build(
     DeviceMemory {
         // A build with its own CPU ceiling, such as a browser's module heap,
         // counts GPU memory apart from it whatever the hardware shares.
-        unified: device_type != wgpu::DeviceType::DiscreteGpu
-            && capabilities.cpu_memory_bytes.is_none(),
+        pool: if device_type != wgpu::DeviceType::DiscreteGpu
+            && capabilities.cpu_memory_bytes.is_none()
+        {
+            MemoryPool::Shared
+        } else {
+            MemoryPool::Separate
+        },
         fixed_limit_bytes: capabilities.gpu_memory_bytes,
         ..memory
     }

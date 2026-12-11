@@ -155,7 +155,8 @@ pub const DEFAULT_MULTI_EDIT_LIMIT: usize = 8;
 pub const MIB: u64 = 1024 * 1024;
 /// The target has no upper bound, so large machines can raise it freely.
 pub const MIN_MEMORY_CACHE_BYTES: u64 = 64 * MIB;
-pub const DEFAULT_THUMBNAIL_BYTES: u64 = foveonic::render::DEFAULT_COMBINED_TARGET_BYTES / 4;
+/// Thumbnails' share of memory while the memory cache is Automatic.
+pub const DEFAULT_THUMBNAIL_BYTES: u64 = 512 * MIB;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -824,6 +825,17 @@ mod tests {
         assert_eq!(store.load().last_folder_mode, FolderMode::Browse);
     }
 
+    /// Only the step from the unversioned settings file reads a saved 2 GiB
+    /// as Automatic, so a 2 GiB chosen now stays a choice.
+    #[test]
+    fn a_saved_2_gib_memory_cache_stays_a_choice() {
+        let mut storage = Storage::default();
+        storage.save(&Preferences {
+            memory_cache_bytes: Some(2048 * MIB),
+            ..Default::default()
+        });
+        assert_eq!(storage.load().memory_cache_bytes, Some(2048 * MIB));
+    }
     #[test]
     fn editing_target_limit_defaults_and_persists_separately_from_memory_settings() {
         let mut store = Storage::holding(r#"{"organizer":"List"}"#);
