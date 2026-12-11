@@ -120,24 +120,20 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         let color_opened = fitted_settings(&color.metadata.record, |_, _| {})
             .unwrap()
             .0;
-        let mono_on_color = {
-            let mut pasted = color_opened.clone();
-            EditScope::All.apply(&switched, &mut pasted, family_id);
-            family.normalize(&mut pasted);
+        // Paste replaces the recipe, then fits it to the photo it lands on.
+        let paste = |recipe: &Settings, target: &Source, current: &Settings| {
+            let mut pasted = recipe.clone();
+            fit_to_photo(&target.metadata.record, &mut pasted, current);
             pasted
         };
+        let mono_on_color = paste(&switched, &color, &color_opened);
         renders(
             &engine,
             &color,
             &mono_on_color,
             &format!("{mono_name} pasted to {color_name}"),
         );
-        let color_on_mono = {
-            let mut pasted = opened.clone();
-            EditScope::All.apply(&color_opened, &mut pasted, family_id);
-            family.normalize(&mut pasted);
-            pasted
-        };
+        let color_on_mono = paste(&color_opened, &mono, &opened);
         assert_eq!(color_on_mono.rendering, Rendering::Color);
         renders(
             &engine,
