@@ -277,15 +277,10 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
     })
 }
 /// With several photographs, offer only options every one of them has.
-pub fn camera_choice_available(ctx: &egui::Context, white_balance: bool, option: &str) -> bool {
+pub fn camera_choice_available(ctx: &egui::Context, choice: CameraChoice, option: &str) -> bool {
     if !active(ctx) {
         return true;
     }
-    let choice = if white_balance {
-        CameraChoice::WhiteBalance
-    } else {
-        CameraChoice::ColorMode
-    };
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
         s.metadata
             .iter()
