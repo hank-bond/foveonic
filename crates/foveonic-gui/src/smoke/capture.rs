@@ -31,6 +31,7 @@ impl Smoke {
             ("perceptual", PERCEPTUAL_TARGETS),
             ("comparison", COMPARISON_TARGETS),
             ("multi-edit", multi_edit::TARGETS),
+            ("keys", keys::TARGETS),
             ("workflow", WORKFLOW_TARGETS),
             ("display", DISPLAY_COLOR_TARGETS),
             ("browser", BROWSER_TARGETS),

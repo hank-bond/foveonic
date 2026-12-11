@@ -183,6 +183,15 @@ def combined_coverage(reports):
     return {'coverage': coverage, 'coverage_complete': coverage['complete_for_observed_controls'] is True}
 
 
+def smoke_binary(job, binary):
+    """The app build a smoke job runs. A job that names a build, such as the key drive's, runs
+    that build of the app, which sits beside the ordinary one with the build's name appended."""
+    binary = Path(binary)
+    if 'binary' not in job:
+        return binary
+    return binary.with_name(binary.stem + '-' + job['binary'] + binary.suffix)
+
+
 def command(job, args, out):
     driver = job['driver']
     def require(*names):
@@ -196,6 +205,7 @@ def command(job, args, out):
         raise ValueError('scenario integration is pending')
     if driver == 'smoke':
         require('binary')
+        binary = smoke_binary(job, args.binary)
         if PLATFORM not in job.get('platforms', [PLATFORM]):
             raise ValueError('runs on %s only' % ', '.join(job['platforms']))
         if len(args.source) < job['minimum']:
@@ -208,6 +218,8 @@ def command(job, args, out):
         elif job.get('source_requirement') == 'dehaze':
             require('dehaze_source')
             sources = [Path(args.dehaze_source).resolve(strict=True)]
+        if not binary.is_file():
+            raise ValueError('missing app build: %s' % binary)
         if len(set(sources)) != len(sources) or any(not s.is_file() for s in sources):
             raise ValueError('sources must be distinct files')
         out.mkdir()
@@ -230,12 +242,12 @@ def command(job, args, out):
         if not args.foreground:
             env['FOVEONIC_GUI_SCENARIO_BACKGROUND'] = '1'
         (out / 'launch.json').write_text(json.dumps({
-            'job':job['id'], 'binary':str(Path(args.binary).resolve()),
-            'binary_sha256':digest(args.binary), 'inputs':inputs,
+            'job':job['id'], 'binary':str(binary.resolve()),
+            'binary_sha256':digest(binary), 'inputs':inputs,
             'home':str(home), 'cache_namespace':env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'],
             'disk_cache_bytes':budget, 'window_mode':'foreground' if args.foreground else 'background',
         }, indent=2) + '\n')
-        return [str(Path(args.binary).resolve()), inputs[0]['staged_source']], env, evidence / (job['terminal'] + '.png')
+        return [str(binary.resolve()), inputs[0]['staged_source']], env, evidence / (job['terminal'] + '.png')
     if driver == 'scenario':
         case_input = 'choice_cases' if job['scenario'] == 'choice-journey' else 'cases'
         require('binary', case_input)

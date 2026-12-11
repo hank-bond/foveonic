@@ -198,6 +198,12 @@ class CatalogJobTests(unittest.TestCase):
                          ['app-build', 'inputs', 'test-build', 'plan'])
         self.assertEqual(stage_order([JOBS['rust-x3f']]), [])
 
+    def test_a_job_naming_a_build_runs_after_that_build_keeps_its_app(self):
+        self.assertEqual(stage_order([JOBS['smoke-keys']]), ['app-build', 'key-drive-build', 'inputs'])
+        steps = STAGES['key-drive-build'].steps(DESKTOPS.hosts[0])
+        self.assertEqual([step.name for step in steps], ['build-key-drive', 'keep-key-drive', 'restore-app'])
+        self.assertEqual(tuple(steps[1].argv[-2:]), ('keep-build', 'key-drive'))
+
     def test_shards_are_stripes_of_the_slider_matrix_and_the_groups(self):
         mac = REGISTRY.host('mac')
         slider = JOBS['slider-matrix']

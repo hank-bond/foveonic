@@ -4,6 +4,7 @@ import json
 import copy
 import sys
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -251,6 +252,25 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(env['FOVEONIC_GUI_SMOKE_DISK_CACHE_BYTES'],'0')
             self.assertEqual(launch['cache_namespace'],env['FOVEONIC_DIAGNOSTICS_CACHE_NAMESPACE'])
             self.assertIn('binary_sha256',launch)
+
+    def test_a_smoke_job_naming_a_build_runs_the_app_kept_under_that_name(self):
+        job = {'id': 'smoke-keys', 'binary': 'key-drive'}
+        self.assertEqual(acceptance.smoke_binary(job, Path('release/foveonic-gui.exe')),
+                         Path('release/foveonic-gui-key-drive.exe'))
+        self.assertEqual(acceptance.smoke_binary({'id': 'smoke-browser'}, Path('release/foveonic-gui')),
+                         Path('release/foveonic-gui'))
+
+    def test_a_smoke_job_without_an_app_file_names_the_missing_build(self):
+        class Args:
+            foreground = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); args = Args(); args.binary = root
+            args.source = [root/f'{index}.x3f' for index in range(3)]
+            for source in args.source: source.write_bytes(b'fixture')
+            for job_id, app in (('smoke-browser', root), ('smoke-keys', root.with_name(root.name + '-key-drive'))):
+                job = next(j for j in self.catalog['jobs'] if j['id'] == job_id)
+                with self.assertRaisesRegex(ValueError, 'missing app build: ' + re.escape(str(app))):
+                    acceptance.command(job, args, root/'out')
 
     def test_the_x11_smoke_hides_the_wayland_session_and_runs_on_linux_only(self):
         class Args:

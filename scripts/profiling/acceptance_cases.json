@@ -18,6 +18,16 @@
       "evidence": "Asserts browser layout changes retain the current image revision; screenshots capture layouts."
     },
     {
+      "id": "smoke-keys",
+      "domain": "browser",
+      "driver": "smoke",
+      "flag": "KEYS",
+      "terminal": "keys",
+      "minimum": 3,
+      "binary": "key-drive",
+      "evidence": "Sends each key binding's press through egui-winit in the running app, with no text field focused and with the browser search focused, and asserts the shortcut ran or left the workspace alone; copies settings with Mod+Shift+C and pastes them onto another photo with Mod+Shift+V. Needs the key-drive build."
+    },
+    {
       "id": "smoke-multi",
       "domain": "selection",
       "driver": "smoke",
@@ -572,7 +582,8 @@
       "domain": "browser",
       "path": "Search, filter, sort and picks",
       "jobs": [
-        "scenario-browser-journey"
+        "scenario-browser-journey",
+        "smoke-keys"
       ],
       "gaps": [
         "Rating-filter dropdown and rating persistence across restart."
@@ -667,13 +678,15 @@
       "domain": "editor",
       "path": "Copy and paste settings",
       "jobs": [
-        "scenario-lifecycle-journey"
+        "scenario-lifecycle-journey",
+        "smoke-keys"
       ],
       "gaps": [
-        "Native OS clipboard round-trip is not exercised."
+        "Operating system keyboard and clipboard delivery into winit is not exercised."
       ],
       "checks": [
-        "Native journey result and declared checks; integration requires a build and scenario runner supporting this name."
+        "Native journey result and declared checks; integration requires a build and scenario runner supporting this name.",
+        "Key drive presses and their before/after state in keys.json."
       ]
     },
     {
@@ -921,7 +934,8 @@
       "capture-save-exit": {},
       "scenario-collection-journey": {},
       "shutdown-pending": {},
-      "scenario-choice-journey": {}
+      "scenario-choice-journey": {},
+      "smoke-keys": {}
     }
   },
   "build_comparison": {

@@ -20,10 +20,6 @@ pub enum Edit {
 impl App {
     pub fn capture_actions(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.actions.clear();
-        if crate::photo_tools::menu_open(ctx) {
-            self.browser.set_actions(Vec::new());
-            return;
-        }
         let mut browser = Vec::new();
         let viewport_hovered = input
             .events
