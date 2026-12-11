@@ -197,6 +197,33 @@ fn dated_names_and_percent_encoded_links_keep_their_meanings() {
 }
 
 #[test]
+fn vendored_crates_contribute_only_their_patch_notes() {
+    let fixture = FixtureDirectory::create();
+    let root = fixture.path();
+    for file in [
+        "docs/guide.md",
+        "vendor/winit/FOVEONIC.md",
+        "vendor/winit/FEATURES.md",
+        "vendor/winit/src/changelog/v0.30.md",
+        "vendor/winit/src/FOVEONIC.md",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# Title\n").unwrap();
+    }
+    let mut paths = Vec::new();
+    collect_markdown_files(root, &mut paths).unwrap();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            root.join("docs/guide.md"),
+            root.join("vendor/winit/FOVEONIC.md")
+        ]
+    );
+}
+
+#[test]
 fn source_names_sort_consistently_without_locale_rules() {
     let fixture = FixtureDirectory::create();
     let filenames = [

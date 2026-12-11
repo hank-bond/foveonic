@@ -545,13 +545,38 @@ fn collect_source_index_directories(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(directories)
 }
 
-fn collect_markdown_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+/// A vendored crate's own markdown is upstream's, so only its patch note is ours.
+const VENDOR_DIRECTORY: &str = "vendor";
+const VENDOR_PATCH_NOTE: &str = "FOVEONIC.md";
+
+fn collect_markdown_files(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    let vendor = root.join(VENDOR_DIRECTORY);
+    for path in list_directory_paths(root)? {
+        if path == vendor {
+            for vendored in list_directory_paths(&path)? {
+                let note = vendored.join(VENDOR_PATCH_NOTE);
+                if note.is_file() {
+                    files.push(note);
+                }
+            }
+        } else if should_skip_directory(&path) {
+            continue;
+        } else if path.is_dir() {
+            collect_markdown_files_in(&path, files)?;
+        } else if path.is_file() && file_name(&path).ends_with(".md") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn collect_markdown_files_in(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for path in list_directory_paths(directory)? {
         if should_skip_directory(&path) {
             continue;
         }
         if path.is_dir() {
-            collect_markdown_files(&path, files)?;
+            collect_markdown_files_in(&path, files)?;
         } else if path.is_file() && file_name(&path).ends_with(".md") {
             files.push(path);
         }
