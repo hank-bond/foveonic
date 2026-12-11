@@ -101,17 +101,6 @@ impl Prepared {
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params).join(self.lut.key())
     }
-
-    /// RGB is needed internally for every repair. Without the blue output,
-    /// execution stops before the later blue-only processing without changing
-    /// the feature model.
-    fn last_phase(&self, blue_requested: bool) -> Phase {
-        if blue_requested && !self.rgb_only() {
-            Phase::SmoothResidual
-        } else {
-            Phase::DirectionalClamp
-        }
-    }
 }
 
 pub(crate) struct Output {
@@ -153,13 +142,21 @@ pub(crate) fn apply(
     let mut output_rgb = gpu.storage("Sparse repaired RGB", n * 12)?;
     let blue_bytes = if prepared.rgb_only() { 4 } else { n * 16 };
     let mut work_blue = gpu.storage("Sparse repaired blue before smoothing", blue_bytes)?;
-    let last_phase = prepared.last_phase(blue_requested);
     let complete_blue = !prepared.rgb_only() && blue_requested;
+    // RGB needs every phase up to the clamp; the rest only finish blue.
+    let last_phase = if complete_blue {
+        Phase::SmoothResidual
+    } else {
+        Phase::DirectionalClamp
+    };
     let mut final_blue = gpu.storage(
         "Sparse repaired blue",
         if complete_blue { blue_bytes } else { 4 },
     )?;
-    let mut defects = gpu.storage("Sparse defect mask", grid_bytes(prepared, height))?;
+    // Hot-pixel and mask words for each cell of the 16 x 4 sampling grid, the
+    // only pixels repair flags.
+    let grid_cells = u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4));
+    let mut defects = gpu.storage("Sparse defect mask", grid_cells * 2 * 4)?;
     let mut scratch = gpu.storage(
         "Sparse repair phase snapshots and density",
         if !prepared.rgb_only() && !blue_requested {
@@ -229,12 +226,6 @@ pub(crate) fn apply(
             Some(final_blue)
         },
     })
-}
-
-/// Hot-pixel and mask words, one each for every cell of the 16 x 4 sampling
-/// grid, the only pixels repair flags.
-fn grid_bytes(prepared: &Prepared, height: u32) -> u64 {
-    2 * u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4)) * 4
 }
 
 #[cfg(test)]
