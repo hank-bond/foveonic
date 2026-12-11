@@ -137,7 +137,8 @@ pub const DEFAULT_THUMBNAIL_BYTES: u64 = 512 * MIB;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// `FORMAT_VERSION` once loaded. A file that lacks it reads as 0.
+    /// `FORMAT_VERSION` once loaded. The field's own default, 0, overrides
+    /// the struct's, so a file that lacks it reads as from before it.
     #[serde(default)]
     pub format_version: u32,
     pub last_folder: Option<std::path::PathBuf>,
@@ -754,10 +755,12 @@ mod tests {
         assert_eq!(store.load().last_folder_mode, FolderMode::Browse);
     }
 
-    /// A 2 GiB memory cache saved now was chosen, so it survives a restart.
-    /// An earlier file's 2 GiB loads as Automatic and stays so once saved.
+    /// Versions before Automatic saved their 2 GiB default as a number, so
+    /// in a file from before the format version 2 GiB loads as Automatic and
+    /// stays so once saved. Any other number there, and any number saved
+    /// since, 2 GiB included, was chosen and stays.
     #[test]
-    fn a_chosen_2_gib_memory_cache_survives_restart() {
+    fn a_saved_2_gib_is_automatic_only_in_files_from_before_the_format_version() {
         let mut storage = Storage::default();
         storage.save(&Preferences {
             memory_cache_bytes: Some(2048 * MIB),
@@ -770,6 +773,8 @@ mod tests {
         assert_eq!(migrated.memory_cache_bytes, None);
         earlier.save(&migrated);
         assert_eq!(earlier.load().memory_cache_bytes, None);
+        let chosen = Storage::holding(r#"{"memory_cache_bytes":1073741824}"#);
+        assert_eq!(chosen.load().memory_cache_bytes, Some(1024 * MIB));
     }
     #[test]
     fn editing_target_limit_defaults_and_persists_separately_from_memory_settings() {
@@ -1050,21 +1055,6 @@ mod tests {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    /// Earlier versions saved their 2 GiB default as a number. It loads as
-    /// Automatic, so nobody gets a GPU cap they never chose. Any other saved
-    /// number was chosen and stays.
-    #[test]
-    fn a_saved_earlier_default_loads_as_automatic() {
-        let load = |bytes: u64| {
-            let mut loaded: Preferences =
-                serde_json::from_value(serde_json::json!({ "memory_cache_bytes": bytes })).unwrap();
-            loaded.normalize();
-            loaded.memory_cache_bytes
-        };
-        assert_eq!(load(2048 * MIB), None);
-        assert_eq!(load(1024 * MIB), Some(1024 * MIB));
-        assert_eq!(load(6144 * MIB), Some(6144 * MIB));
-    }
     #[test]
     fn master_memory_defaults_round_trips_and_bounds_thumbnail_share() {
         let old: Preferences = serde_json::from_str("{}").unwrap();

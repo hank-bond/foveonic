@@ -470,6 +470,6 @@ fn memory_help(capabilities: &foveonic::platform::Capabilities) -> String {
             gigabytes(cpu),
             gigabytes(gpu),
         ),
-        _ => "Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 2 GB in all on shared memory. Temporary processing uses additional memory.".into(),
+        _ => "Target for retained image and browser caches. With a separate graphics card it governs system memory and can lower the graphics card's limit. Automatic keeps 4 GB of system memory and uses the graphics card's memory less a margin, or 4 GB in all on shared memory. Temporary processing uses additional memory.".into(),
     }
 }

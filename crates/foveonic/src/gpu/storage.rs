@@ -2,6 +2,7 @@
 //! recycles released storage within active renders and across consecutive renders.
 
 use super::attribution::{Charge, Owner};
+use super::MemoryPool;
 use crate::platform::sync::Mutex;
 use std::any::Any;
 use std::collections::VecDeque;
@@ -324,15 +325,15 @@ impl Trimmed {
 }
 
 /// The most spare kept while no job runs on a device of this kind.
-fn idle_limit(pool: super::MemoryPool) -> u64 {
+fn idle_limit(pool: MemoryPool) -> u64 {
     match pool {
-        super::MemoryPool::Shared => MAX_IDLE_UNIFIED_SPARE_BYTES,
-        super::MemoryPool::Separate => u64::MAX,
+        MemoryPool::Shared => MAX_IDLE_UNIFIED_SPARE_BYTES,
+        MemoryPool::Separate => u64::MAX,
     }
 }
 
 impl Recycler {
-    pub(super) fn new(pool: super::MemoryPool) -> Self {
+    pub(super) fn new(pool: MemoryPool) -> Self {
         Self(Mutex::new(State {
             idle_limit: idle_limit(pool),
             ..State::default()
