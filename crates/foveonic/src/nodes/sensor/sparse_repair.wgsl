@@ -8,6 +8,9 @@ struct Feature { value: array<f32,6> }
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage,read_write> rgb: array<f32>;
 @group(0) @binding(4) var<storage,read_write> blue: array<f32>;
+// Hot-pixel bits, then mask bits, one word for each cell of the 16 x 4 sampling
+// grid. Repair flags nothing off the grid, so `hot` and `mask_bits` return zero
+// there without a word to read.
 @group(0) @binding(5) var<storage,read_write> defects: array<u32>;
 struct Scratch { eligible: atomic<u32>, values: array<f32> }
 @group(0) @binding(6) var<storage,read_write> scratch: Scratch;
@@ -26,10 +29,14 @@ fn divide(a:f32,b:f32)->f32 {
 }
 fn point(x:u32,y:u32)->u32 { return y*params.shape.x+x; }
 fn rgb_only()->bool { return params.controls.w!=0.; }
-fn classification_base()->u32 { return select(params.offsets.x*4u, 0u, rgb_only()); }
 fn feature_count()->u32 { return select(6u, 3u, rgb_only()); }
 fn phase_position(p:vec2<u32>,phase:u32)->u32 { return (p.y*2u+phase/2u)*params.shape.x*2u+p.x*2u+phase%2u; }
-fn selected(p:vec2<u32>)->bool { return p.x>=16u && p.x+1u<params.shape.x && p.y>=4u && p.x%16u==0u && p.y%4u==0u; }
+fn on_grid(p:vec2<u32>)->bool { return p.x%16u==0u && p.y%4u==0u; }
+fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=16u && p.x+1u<params.shape.x && p.y>=4u; }
+fn grid_cell(p:vec2<u32>)->u32 { return (p.y/4u)*params.offsets.w+p.x/16u; }
+fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+3u)/4u); }
+fn hot(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cell(p)]; }
+fn mask_bits(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cells()+grid_cell(p)]; }
 fn interior(p:vec2<u32>)->bool { return p.x>0u && p.y>0u && p.x+1u<params.shape.x && p.y+1u<params.shape.y; }
 fn current_rgb(i:u32)->vec3<f32> { return vec3(rgb[i*3u],rgb[i*3u+1u],rgb[i*3u+2u]); }
 fn store_rgb(i:u32,v:vec3<f32>) { rgb[i*3u]=v.x;rgb[i*3u+1u]=v.y;rgb[i*3u+2u]=v.z; }
@@ -79,7 +86,7 @@ fn hot_pixel(p:vec2<u32>) {
     }}
     let original=vec2(input_rgb[i*3u],input_rgb[i*3u+1u]);var values:vec4<f32>;var peaks=0u;
     for(var k=0u;k<4u;k++) { values[k]=input_blue[phase_position(p,k)];peaks+=u32(values[k]>high_blue[k]); }
-    scratch.values[params.offsets.x*4u+i]=f32(u32(all(original>high_rg) && peaks>=3u));
+    defects[grid_cell(p)]=u32(all(original>high_rg) && peaks>=3u);
     var corrected:vec4<f32>;
     for(var k=0u;k<4u;k++) { corrected[k]=range_clamp(values[k],low_blue[k],high_blue[k],sigma(values[k],params.noise_blue,true)); }
     let saturated=area(p);
@@ -101,7 +108,7 @@ fn hot_rgb(p:vec2<u32>) {
         low=min(low,value);high=max(high,value);
     }}
     let original=vec3(input_rgb[i*3u],input_rgb[i*3u+1u],input_rgb[i*3u+2u]);
-    scratch.values[classification_base()+i]=f32(u32(all(original>high)));
+    defects[grid_cell(p)]=u32(all(original>high));
     var corrected=original;
     for(var c=0u;c<3u;c++) {corrected[c]=range_clamp(original[c],low[c],high[c],sigma(original[c],params.noise_rgb[c],true));}
     let saturated=area(p);
@@ -109,19 +116,20 @@ fn hot_rgb(p:vec2<u32>) {
     if params.shape.w!=0u||!saturated {store_rgb(i,corrected);}
 }
 fn fill_mask(p:vec2<u32>) {
-    let n=params.offsets.x;let i=point(p.x,p.y);var mask=u32(scratch.values[classification_base()+i]);
+    if !on_grid(p) {return;}
+    var mask=hot(p);
     if p.y>=4u && p.y+4u<params.shape.y && p.x>0u && p.x+1u<params.shape.x && selected(p) {
         var count=0u;
         for(var dy=-16;dy<=16;dy+=4) { for(var dx=-16;dx<=16;dx+=16) {
             // The source casts to unsigned before clamping negative coordinates.
             let q=min(vec2<u32>(vec2<i32>(p)+vec2(dx,dy)),params.shape.xy-vec2(1u));
-            count+=u32(scratch.values[classification_base()+point(q.x,q.y)])&1u;
+            count+=hot(q)&1u;
         }}
         if count>=2u { mask|=4u; }if count>=7u { mask|=2u; }
     }
-    defects[i]=mask;
+    defects[grid_cells()+grid_cell(p)]=mask;
 }
-fn is_defect(p:vec2<u32>)->bool { return selected(p) && (defects[point(p.x,p.y)]&3u)!=0u; }
+fn is_defect(p:vec2<u32>)->bool { return selected(p) && (mask_bits(p)&3u)!=0u; }
 fn distance(a:Feature,b:Feature)->f32 {
     var delta:array<f32,6>;for(var k=0u;k<feature_count();k++) {delta[k]=minus(a.value[k],b.value[k]);}
     var sum=fma(delta[0],delta[0],product(delta[1],delta[1]));
@@ -200,7 +208,7 @@ fn clears_density_bit(p:vec2<u32>)->bool {
     return c.y%4u==0u && p.y+4u>=c.y && p.y<=c.y+4u;
 }
 fn original_density_bit(p:vec2<u32>,event:vec2<u32>)->u32 {
-    let original=u32(scratch.values[params.offsets.x*4u+point(p.x,p.y)]);
+    let original=mask_bits(p);
     let already_processed=p.y<event.y || (p.y==event.y && p.x<event.x);
     if already_processed && clears_density_bit(p) {return 0u;}
     return (original>>1u)&1u;
@@ -240,12 +248,13 @@ fn phase_pattern(p:vec2<u32>) {
     for(var k=1u;k<4u;k++) {let value=blocks[k][4];let scaled=divide(product(means[0],value),plus(means[k],.00001));let corrected=fma(weight,scaled,product(value,minus(1.,weight)));let i=phase_position(p,k);blue[i]=fma(other,blue[i],product(alpha,corrected));}
 }
 fn median_blue(p:vec2<u32>) {
-    if !interior(p) {return;}var block:array<f32,9>;
+    // The smoothing pass reads the border as zero.
+    if !interior(p) {scratch.values[params.offsets.x*4u+point(p.x,p.y)]=0.;return;}var block:array<f32,9>;
     for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));var value=0.;for(var k=0u;k<4u;k++) {value=plus(value,product(blue[phase_position(q,k)],.25));}block[u32((dy+1)*3+dx+1)]=value;}}
-    scratch.values[params.offsets.x*5u+point(p.x,p.y)]=sorted(block)[4];
+    scratch.values[params.offsets.x*4u+point(p.x,p.y)]=sorted(block)[4];
 }
 fn smooth_blue(p:vec2<u32>) {
-    var alpha=0.;if interior(p) {var block:array<f32,9>;for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*5u+point(q.x,q.y)];}}alpha=min(1.,divide(abs(high_pass(block)),200.));}
+    var alpha=0.;if interior(p) {var block:array<f32,9>;for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];}}alpha=min(1.,divide(abs(high_pass(block)),200.));}
     let other=minus(1.,alpha);for(var k=0u;k<4u;k++) {let i=phase_position(p,k);if interior(p) {final_blue[i]=fma(other,blue[i],product(alpha,scratch.values[k*params.offsets.x+point(p.x,p.y)]));}else {final_blue[i]=blue[i];}}
 }
 @compute @workgroup_size(8,8)
@@ -253,12 +262,12 @@ fn sparse_repair(@builtin(global_invocation_id) id:vec3<u32>) {
     let phase=params.shape.z;
     if phase==7u {density_bucket(id.x,id.y);return;}
     if any(id.xy>=params.shape.xy) {return;}let p=id.xy;let i=point(p.x,p.y);let n=params.offsets.x;
-    if phase==0u {if i==0u {atomicStore(&scratch.eligible,0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}scratch.values[classification_base()+i]=0.;if !rgb_only(){scratch.values[n*5u+i]=0.;}defects[i]=0u;}
+    if phase==0u {if i==0u {atomicStore(&scratch.eligible,0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}if on_grid(p) {defects[grid_cell(p)]=0u;defects[grid_cells()+grid_cell(p)]=0u;}}
     else if phase==1u {hot_pixel(p);}
     else if phase==2u {fill_mask(p);}
     else if phase==3u {count_eligible(p);}
     else if phase==4u {ghost_interpolate(p);}
-    else if phase==5u || phase==8u {if !rgb_only(){for(var k=0u;k<4u;k++) {scratch.values[k*n+i]=blue[phase_position(p,k)];}}if phase==5u {scratch.values[classification_base()+i]=f32(defects[i]);}}
+    else if phase==5u || phase==8u {if !rgb_only(){for(var k=0u;k<4u;k++) {scratch.values[k*n+i]=blue[phase_position(p,k)];}}}
     else if phase==6u {directional_clamp(p);}
     else if phase==9u {phase_pattern(p);}
     else if phase==10u {median_blue(p);}

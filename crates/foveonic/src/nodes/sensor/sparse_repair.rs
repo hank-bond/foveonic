@@ -43,7 +43,7 @@ impl Prepared {
             return Err("sparse repair geometry exceeds shader indexing".into());
         }
         let buckets = u64::from(width.div_ceil(16)) * u64::from(height);
-        let scratch_words = cells * 6 + buckets * 4 + 4;
+        let scratch_words = cells * 5 + buckets * 4 + 4;
         if width < 64
             || height < 20
             || scratch_words > u64::from(u32::MAX)
@@ -54,7 +54,7 @@ impl Prepared {
             return Err("invalid sparse repair controls or geometry".into());
         }
         let n = cells as u32;
-        let density = n * 6;
+        let density = n * 5;
         let gate = density + buckets as u32 * 4;
         let lut: Vec<f32> = (0..1024)
             .map(|i| (1. + (f64::from((i as f32 / 1023.) * 3.) * -2.).tanh()) as f32)
@@ -87,7 +87,8 @@ impl Prepared {
     /// blue output must not change its six-component repair features.
     pub(crate) fn with_rgb_only(mut self) -> Self {
         self.params.controls[3] = 1.;
-        self.scratch_words = self.params.offsets[0] * 2 + 4;
+        // No snapshots, median or density; the binding still needs one value.
+        self.scratch_words = 1;
         self
     }
     pub(crate) fn rgb_only(&self) -> bool {
@@ -158,13 +159,13 @@ pub(crate) fn apply(
         "Sparse repaired blue",
         if complete_blue { blue_bytes } else { 4 },
     )?;
-    let mut defects = gpu.storage("Sparse defect mask", n * 4)?;
+    let mut defects = gpu.storage("Sparse defect mask", grid_bytes(prepared, height))?;
     let mut scratch = gpu.storage(
         "Sparse repair phase snapshots and density",
         if !prepared.rgb_only() && !blue_requested {
-            // The first four phase snapshots and classification plane are the
-            // complete RGB dependency. Density and the median guide are later.
-            n * 5 * 4 + 4
+            // The first four phase snapshots are the complete RGB dependency.
+            // Density and the median guide are later.
+            n * 4 * 4 + 4
         } else {
             u64::from(prepared.scratch_words) * 4 + 4
         },
@@ -177,7 +178,8 @@ pub(crate) fn apply(
         rgb.clone()
     };
     // The sparse grid separates interpolation stores from neighboring reads.
-    // Density reconstructs the ordered mask bits from an immutable snapshot.
+    // Density reconstructs the ordered mask bits from the mask, which nothing
+    // changes after it is filled.
     let phases = [
         Phase::Initialize,
         Phase::HotPixels,
@@ -227,6 +229,12 @@ pub(crate) fn apply(
             Some(final_blue)
         },
     })
+}
+
+/// Hot-pixel and mask words, one each for every cell of the 16 x 4 sampling
+/// grid, the only pixels repair flags.
+fn grid_bytes(prepared: &Prepared, height: u32) -> u64 {
+    2 * u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4)) * 4
 }
 
 #[cfg(test)]
