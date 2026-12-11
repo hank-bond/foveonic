@@ -6,13 +6,19 @@ use crate::{
     source::Result,
 };
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug)]
 pub struct Prepared {
     source: [u32; 2],
     rect: [u32; 4],
-    components: u32,
-    reserved: u32,
+    layout: Layout,
+}
+/// How the source stores a pixel.
+#[derive(Clone, Copy, Debug)]
+enum Layout {
+    /// This many 32-bit floats.
+    Floats(u32),
+    /// One byte of a byte mask (`byte_mask.rs`).
+    ByteMask,
 }
 impl Prepared {
     pub(crate) fn new(source: [u32; 2], rect: [u32; 4], components: u32) -> Result<Self> {
@@ -29,8 +35,18 @@ impl Prepared {
         Ok(Self {
             source,
             rect,
-            components,
-            reserved: 0,
+            layout: Layout::Floats(components),
+        })
+    }
+    /// A region of a byte mask. Rows are copied as whole words, so the region
+    /// starts on a word.
+    pub(crate) fn byte_mask(source: [u32; 2], rect: [u32; 4]) -> Result<Self> {
+        if !rect[0].is_multiple_of(crate::nodes::sensor::byte_mask::PIXELS_PER_WORD) {
+            return Err("byte mask region must start on a word".into());
+        }
+        Ok(Self {
+            layout: Layout::ByteMask,
+            ..Self::new(source, rect, 1)?
         })
     }
     pub(crate) fn input_bounds(&self, output: Option<[u32; 4]>) -> Result<[u32; 4]> {
@@ -53,18 +69,23 @@ impl Prepared {
         {
             return Err("numerical extraction exceeds its available input".into());
         }
-        Self::new(
-            [bounds[2] - bounds[0], bounds[3] - bounds[1]],
-            std::array::from_fn(|i| self.rect[i] - bounds[i % 2]),
-            self.components,
-        )
+        let source = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        let rect = std::array::from_fn(|i| self.rect[i] - bounds[i % 2]);
+        match self.layout {
+            Layout::Floats(components) => Self::new(source, rect, components),
+            Layout::ByteMask => Self::byte_mask(source, rect),
+        }
     }
 
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]]
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(self)
+        let key = Key::pod(&self.source).with(&self.rect);
+        match self.layout {
+            Layout::Floats(components) => key.with(&components),
+            Layout::ByteMask => key,
+        }
     }
 }
 /// A compact RGB result keeps its bounds in the unchanged input image domain.
@@ -135,12 +156,27 @@ pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate:
 }
 
 pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    let pixel_bytes = u64::from(prepared.components) * std::mem::size_of::<f32>() as u64;
-    if input.size() != u64::from(prepared.source[0]) * u64::from(prepared.source[1]) * pixel_bytes {
+    use crate::nodes::sensor::byte_mask;
+    let [width, height] = prepared.extent();
+    // Row strides and the region's first byte in a source row.
+    let (source_row, row_bytes, left) = match prepared.layout {
+        Layout::Floats(components) => {
+            let pixel_bytes = u64::from(components) * std::mem::size_of::<f32>() as u64;
+            (
+                u64::from(prepared.source[0]) * pixel_bytes,
+                u64::from(width) * pixel_bytes,
+                u64::from(prepared.rect[0]) * pixel_bytes,
+            )
+        }
+        Layout::ByteMask => (
+            byte_mask::row_bytes(prepared.source[0]),
+            byte_mask::row_bytes(width),
+            u64::from(prepared.rect[0]),
+        ),
+    };
+    if input.size() != source_row * u64::from(prepared.source[1]) {
         return Err("numerical region input geometry mismatch".into());
     }
-    let [width, height] = prepared.extent();
-    let row_bytes = u64::from(width) * pixel_bytes;
     let mut output =
         gpu.output_storage("Regional numerical signal", row_bytes * u64::from(height))?;
     gpu.copy_ranges(
@@ -148,9 +184,7 @@ pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Re
         output.write(),
         (0..height).map(|y| {
             [
-                (u64::from(y + prepared.rect[1]) * u64::from(prepared.source[0])
-                    + u64::from(prepared.rect[0]))
-                    * pixel_bytes,
+                u64::from(y + prepared.rect[1]) * source_row + left,
                 u64::from(y) * row_bytes,
                 row_bytes,
             ]
@@ -191,6 +225,42 @@ mod tests {
         let compact = full.with_input_bounds([96, 64, 192, 144]).unwrap();
         assert_eq!(compact.input_bounds(None).unwrap(), [4, 16, 84, 76]);
         assert!(full.with_input_bounds([101, 64, 192, 144]).is_err());
+    }
+
+    #[test]
+    fn a_byte_mask_region_stays_a_byte_mask_when_rebased() {
+        let region = Prepared::byte_mask([64, 20], [8, 2, 40, 10]).unwrap();
+        let floats = Prepared::new([64, 20], [8, 2, 40, 10], 1).unwrap();
+        assert_ne!(region.key(), floats.key());
+        let rebased = region.with_input_bounds([4, 0, 48, 12]).unwrap();
+        assert_eq!(
+            rebased.key(),
+            Prepared::byte_mask([44, 12], [4, 2, 36, 10]).unwrap().key()
+        );
+        assert!(region.with_input_bounds([2, 0, 48, 12]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires GPU"]
+    fn a_byte_mask_region_keeps_each_pixels_value() {
+        use crate::nodes::sensor::byte_mask;
+        let gpu = Context::test();
+        let source = [13, 5];
+        let values: Vec<u32> = (0..13 * 5).map(|i| i * 37 % 256).collect();
+        let input = gpu
+            .upload("Byte mask", &byte_mask::pack(&values, source))
+            .unwrap();
+        let region = Prepared::byte_mask(source, [4, 1, 13, 4]).unwrap();
+        let output = apply(&gpu, &input, &region).unwrap();
+        let expected: Vec<u32> = (1..4)
+            .flat_map(|y| (4..13).map(move |x| y * 13 + x))
+            .map(|i| values[i as usize])
+            .collect();
+        assert_eq!(
+            byte_mask::unpack(&gpu.readback(&output).unwrap(), [9, 3]),
+            expected
+        );
+        assert!(Prepared::byte_mask(source, [2, 1, 13, 4]).is_err());
     }
 
     #[test]

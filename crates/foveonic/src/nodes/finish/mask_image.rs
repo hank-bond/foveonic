@@ -1,4 +1,4 @@
-//! Converts integer processing flags into a binary floating image for inspection.
+//! Converts a byte mask into a binary floating image for inspection.
 
 use crate::{
     gpu::{
@@ -43,12 +43,14 @@ pub(crate) fn apply(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [width, height] = params.extent();
-    let bytes = u64::from(width) * u64::from(height) * size_of::<u32>() as u64;
-    if input.size() != bytes {
+    if input.size() != crate::nodes::sensor::byte_mask::bytes([width, height]) {
         return Err("mask image geometry mismatch".into());
     }
     let uniform = gpu.uniform(params)?;
-    let mut output = gpu.storage("Binary mask image", bytes)?;
+    let mut output = gpu.storage(
+        "Binary mask image",
+        u64::from(width) * u64::from(height) * size_of::<f32>() as u64,
+    )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
         Kernel::MaskImage,
@@ -62,4 +64,34 @@ pub(crate) fn apply(
     );
     gpu.finish_trace(&trace, profile)?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nodes::sensor::byte_mask;
+
+    #[test]
+    #[ignore = "requires GPU"]
+    fn each_pixel_shows_whether_its_own_byte_is_set() {
+        let gpu = Context::test();
+        // A width that is not a whole number of words.
+        let extent = [13, 5];
+        let values: Vec<u32> = (0..13 * 5).map(|i| (i % 3) * 7).collect();
+        let input = gpu
+            .upload("Byte mask", &byte_mask::pack(&values, extent))
+            .unwrap();
+        let output = apply(
+            &gpu,
+            &input,
+            &Params::new(extent).unwrap(),
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let expected: Vec<f32> = values.iter().map(|v| f32::from(*v != 0)).collect();
+        assert_eq!(
+            gpu.readback(&output).unwrap(),
+            bytemuck::cast_slice::<f32, u8>(&expected)
+        );
+    }
 }

@@ -64,7 +64,6 @@ pub enum Operation {
     },
     RawColorBlend(std::sync::Arc<crate::nodes::color::raw_color_blend::Prepared>),
     SectorColor(std::sync::Arc<crate::nodes::color::sector_color::Prepared>),
-    ByteMaskDouble(crate::nodes::color::byte_mask_double::Params),
     MaskImage {
         params: crate::nodes::finish::mask_image::Params,
         output: &'static str,
@@ -78,17 +77,16 @@ pub enum Operation {
     Source,
     SourcePhaseCells,
     CodeCrop(std::sync::Arc<crate::nodes::finish::code_crop::Prepared>),
-    EmptyDefectFlags([u32; 2]),
     TwoScaleNoise(std::sync::Arc<crate::nodes::color::two_scale_noise::Prepared>),
     PhaseExtraction(crate::nodes::sensor::phase_extraction::Params),
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
-    /// Directional blue repair. It also returns the mask that general repair continues.
+    /// Directional blue repair. It also returns the packed defect map that general repair continues.
     DirectionalBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     /// Dark-offset blue repair.
     DarkOffsetBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
-    /// General blue repair, continuing the directional mask.
+    /// General blue repair, continuing the directional defect map.
     GeneralBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     BlueMismatch(std::sync::Arc<crate::nodes::sensor::blue_mismatch::Prepared>),
     HighlightRestoration(std::sync::Arc<crate::nodes::sensor::highlight_restoration::Prepared>),
@@ -477,13 +475,11 @@ impl Operation {
             | Self::SpatialColorGain { .. }
             | Self::RawColorBlend(_)
             | Self::SectorColor(_)
-            | Self::ByteMaskDouble(_)
             | Self::MaskImage { .. }
             | Self::ResidualRgb { .. }
             | Self::ResidualDetail(_)
             | Self::Source
             | Self::SourcePhaseCells
-            | Self::EmptyDefectFlags(_)
             | Self::TwoScaleNoise(_)
             | Self::PhaseExtraction(_)
             | Self::PhaseGain(_)
@@ -674,7 +670,6 @@ impl Operation {
             | Self::SpatialColorGain { .. }
             | Self::RawColorBlend(_)
             | Self::SectorColor(_)
-            | Self::ByteMaskDouble(_)
             | Self::MaskImage { .. }
             | Self::BlueGuidedReconstruct(_)
             | Self::ResidualRgb { .. }
@@ -682,7 +677,6 @@ impl Operation {
             | Self::Source
             | Self::SourcePhaseCells
             | Self::CodeCrop(_)
-            | Self::EmptyDefectFlags(_)
             | Self::TwoScaleNoise(_)
             | Self::PhaseExtraction(_)
             | Self::PhaseGain(_)
@@ -802,14 +796,12 @@ impl Operation {
             Self::ColorSharpen(p) => p.key(),
             Self::ProportionalSharpen(p) => p.key(),
             Self::CellGain(prepared) => prepared.key(),
-            Self::EmptyDefectFlags(extent) => Key::pod(extent),
             Self::CodeCrop(p) => p.key(),
             Self::SpatialColorGain { prepared, .. } => prepared.key(),
             Self::RawColorBlend(prepared) => prepared.key(),
             Self::SectorColor(prepared) => prepared.key(),
             Self::Source | Self::SourcePhaseCells | Self::RenderedInput { .. } => Key::default(),
             Self::SharpSignal { scale, .. } => Key::pod(scale),
-            Self::ByteMaskDouble(p) => p.key(),
             Self::MaskImage { params, .. } => params.key(),
             Self::BlueGuidedReconstruct(p) => p.key(),
             Self::ResidualRgb { params, .. } => params.rgb_key(),
@@ -986,7 +978,6 @@ impl Operation {
             Self::SpatialColorGain { .. } => "SpatialColorGain",
             Self::RawColorBlend(_) => "RawColorBlend",
             Self::SectorColor(_) => "SectorColor",
-            Self::ByteMaskDouble(_) => "ByteMaskDouble",
             Self::MaskImage { .. } => "MaskImage",
             Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
             Self::ResidualRgb { .. } => "ResidualRgb",
@@ -994,7 +985,6 @@ impl Operation {
             Self::Source => "Source",
             Self::SourcePhaseCells => "SourcePhaseCells",
             Self::CodeCrop(_) => "CodeCrop",
-            Self::EmptyDefectFlags(_) => "EmptyDefectFlags",
             Self::TwoScaleNoise(_) => "TwoScaleNoise",
             Self::PhaseExtraction(_) => "PhaseExtraction",
             Self::PhaseGain(_) => "PhaseGain",
@@ -1120,15 +1110,13 @@ impl Operation {
             Self::SectorColor(_) => "apply chroma-sector matrices",
             Self::Source => "upload sensor",
             Self::SourcePhaseCells => "upload sensor phase cells",
-            Self::EmptyDefectFlags(_) => "initialize empty defect flags",
             Self::ImageRegion { .. } => "copy numerical viewport region",
             Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
             Self::PhaseExtraction(_) => "extract sensor phases",
             Self::PhaseGain(_) => "apply sensor phase gain maps",
             Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
             Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-            Self::ByteMaskDouble(_) => "double highlight byte mask",
-            Self::MaskImage { .. } => "display integer mask",
+            Self::MaskImage { .. } => "display byte mask",
             Self::BlueGuidedReconstruct(p) => {
                 if p.output_extent() == p.extent() {
                     "reconstruct same-resolution color"
@@ -1261,7 +1249,6 @@ impl Operation {
                 },
                 CorrectedSensorRgb,
             ),
-            Self::ByteMaskDouble(_) => (vec![HighlightMask], HighlightMask),
             Self::MaskImage { .. } => (vec![HighlightMask], SensorMask),
             Self::BlueGuidedReconstruct(_) => (
                 vec![
@@ -1306,7 +1293,6 @@ impl Operation {
                 (vec![data], data)
             }
             Self::SourcePhaseCells => (vec![], PhaseCells),
-            Self::EmptyDefectFlags(_) => (vec![], DefectFlags),
             Self::CodeCrop(_) => (vec![UnsignedCodeRgb], UnsignedCodeRgb),
             Self::LinearCodeBase => (vec![UnsignedCodeRgb], LinearCodeRgb),
             Self::BlueMismatch(_)
@@ -1316,7 +1302,7 @@ impl Operation {
             | Self::DirectionalBlueRepair(_)
             | Self::DarkOffsetBlueRepair(_) => (vec![CorrectedSensorBlue], CorrectedSensorBlue),
             Self::GeneralBlueRepair(_) => {
-                (vec![CorrectedSensorBlue, DefectFlags], CorrectedSensorBlue)
+                (vec![CorrectedSensorBlue, DefectMap], CorrectedSensorBlue)
             }
             Self::HighlightRestoration(p) if p.requires_evidence() => (
                 vec![CorrectedSensorRgb, HighlightEvidence, CorrectedSensorRgb],
@@ -1325,11 +1311,8 @@ impl Operation {
             Self::HighlightRestoration(_) | Self::TwoScaleNoise(_) => {
                 (vec![CorrectedSensorRgb], CorrectedSensorRgb)
             }
-            Self::RgbDespeckle(_) | Self::ChromaClusters(_) => {
-                (vec![CorrectedSensorRgb, DefectFlags], CorrectedSensorRgb)
-            }
-            Self::ChromaRepair { .. } => {
-                (vec![CorrectedSensorRgb, DefectFlags], CorrectedSensorRgb)
+            Self::RgbDespeckle(_) | Self::ChromaClusters(_) | Self::ChromaRepair { .. } => {
+                (vec![CorrectedSensorRgb], CorrectedSensorRgb)
             }
             Self::BlueRefresh(_) | Self::HlpCalibration(_) | Self::SparseRepair(_) => (
                 vec![CorrectedSensorRgb, CorrectedSensorBlue],
@@ -1533,11 +1516,8 @@ impl Operation {
                 }
                 outputs
             }
-            Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectFlags)],
-            Self::SparseRepair(_) => vec![
-                ("hlp-repair.blue", CorrectedSensorBlue),
-                ("hlp-repair.defects", DefectFlags),
-            ],
+            Self::DirectionalBlueRepair(_) => vec![("luma-repair.defects", DefectMap)],
+            Self::SparseRepair(_) => vec![("hlp-repair.blue", CorrectedSensorBlue)],
             Self::HlpCalibration(_) => vec![
                 ("hlp.blue", CorrectedSensorBlue),
                 ("hlp.scratch", CorrectedSensorRgb),
@@ -1620,7 +1600,6 @@ impl Operation {
             Self::SectorColor(_) => "sector-color.rgb",
             Self::Source => "sensor.layers",
             Self::SourcePhaseCells => "sensor.phase-cells",
-            Self::EmptyDefectFlags(_) => "repair.empty-defects",
             Self::CodeCrop(_) => "crop.rgb",
             Self::LinearCodeBase => "base.linear-codes",
             Self::LinearCodeRgb { .. } => "linear.codes",
@@ -1628,7 +1607,6 @@ impl Operation {
             Self::PhaseGain(_) => "phase-gain.blue",
             Self::BlueRefresh(_) => "blue-refresh.rgb",
             Self::HlpCalibration(_) => "hlp.rgb",
-            Self::ByteMaskDouble(_) => "reconstruction.mask",
             Self::MaskImage { output, .. } => output,
             Self::BlueGuidedReconstruct(_) => "reconstruction.rgb",
             Self::ResidualRgb { .. } => "residual.rgb",

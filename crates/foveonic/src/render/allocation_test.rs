@@ -74,7 +74,6 @@ fn overflow_and_upload_padding_fail_closed() {
 #[test]
 fn generic_estimate_reserves_outputs_and_temporaries() {
     assert_eq!(generic(1024), GpuAllocation::new(1024, 3072));
-    assert_eq!(undescribed_bytes([4, 2]), Some(128));
     assert_eq!(generic(u64::MAX), None);
 }
 

@@ -10,13 +10,19 @@ pub(crate) use regions::Demand;
 #[cfg(test)]
 pub(crate) use regions::{input_demand, lcm};
 
+/// Outputs with no layout of their own, such as evidence tables, are planned
+/// at the widest image layout: RGBA32 float.
+const UNDESCRIBED_BYTES_PER_PIXEL: u64 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataType {
     /// Six original codes per cell: R, G and four spatial blue phases.
     PhaseCells,
-    /// Integer defect flags retained for later repair operations, not display samples.
-    DefectFlags,
-    /// Integer processing flags. Inspection requires explicit floating conversion.
+    /// Packed two-bit defect states for later repair operations, not display
+    /// samples.
+    DefectMap,
+    /// A byte mask of graded coverage or recovery flags, not display samples.
+    /// Inspection converts it to floats.
     HighlightMask,
     /// Working-cell clipping peaks, native detector coverage and pointwise correction.
     HighlightEvidence,
@@ -69,7 +75,7 @@ impl DataType {
         use crate::image::{Description, Space};
         let space = match self {
             Self::PhaseCells
-            | Self::DefectFlags
+            | Self::DefectMap
             | Self::HighlightMask
             | Self::HighlightEvidence
             | Self::PackedLabCodes => return None,
@@ -105,6 +111,21 @@ impl DataType {
             | Self::RatioTiles => return None,
         };
         Some(Description::new(extent, space))
+    }
+
+    /// Bytes the planner reserves for an output of this type at `extent`.
+    pub(crate) fn planned_bytes(self, extent: [u32; 2]) -> Option<u64> {
+        use crate::nodes::sensor::{byte_mask, defect_set};
+        if let Some(description) = self.image_description(extent) {
+            return Some(description.byte_len());
+        }
+        match self {
+            Self::DefectMap => Some(defect_set::map_bytes(extent)),
+            Self::HighlightMask => Some(byte_mask::bytes(extent)),
+            _ => u64::from(extent[0])
+                .checked_mul(u64::from(extent[1]))?
+                .checked_mul(UNDESCRIBED_BYTES_PER_PIXEL),
+        }
     }
 }
 

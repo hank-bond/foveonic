@@ -15,6 +15,7 @@ Update implemented descriptions only when code changes. Discuss and record names
 <!-- Generated from document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
 
 - **[concepts](./concepts.md)** _(reference)._ Shared vocabulary distinguishes requested edits, render coordination, processing reuse and display without prescribing Rust types prematurely.
+- **[flags-and-masks](./flags-and-masks.md)** _(reference)._ Nodes that mark pixels choose a sorted set, a packed map, a grid-indexed buffer, a value computed where it is read, or a byte mask from what they know before dispatch and how they read, and declare its size to the planner. _Read before adding or changing a node output or scratch buffer that marks pixels, such as defects, flags or masks._
 - **[open-questions](./open-questions.md)** _(reference)._ Open architecture decisions are reviewed in implementation order instead of becoming a speculative type system.
 - **[principles](./principles.md)** _(reference)._ Architecture changes put one owner and one path per concern first, then responsive culling and one reviewable conceptual improvement at a time.
 

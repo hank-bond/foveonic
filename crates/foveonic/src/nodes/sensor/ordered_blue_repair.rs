@@ -1,5 +1,6 @@
 //! Groups ordered mono defect records into independent GPU batches without changing their dependencies.
 
+use super::defect_set::{self, DefectSet};
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -9,7 +10,6 @@ use crate::{
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -32,14 +32,14 @@ struct Params {
 pub struct Prepared {
     params: Params,
     jobs: Shared<[u32; 4]>,
-    marks: Shared<[u32; 2]>,
+    marks: DefectSet,
     batches: Shared<[u32; 2]>,
 }
 
 impl Prepared {
     /// Records contain row, column and original packed flags. Overrides and crop
     /// translation belong to preparation. General repair requires the directional
-    /// mask and a nonempty eligible neighborhood for each selected record.
+    /// map and a nonempty eligible neighborhood for each selected record.
     pub(crate) fn new(
         extent: [u32; 2],
         records: Vec<[u32; 3]>,
@@ -55,16 +55,16 @@ impl Prepared {
         {
             return Err("invalid ordered blue repair parameters".into());
         }
-        let mut marks = BTreeMap::new();
+        let mut marks = Vec::new();
         let mut selected = Vec::new();
         for [y, x, flags] in records {
             let valid = y > 1 && y < height - 2 && x > 1 && x < width - 1;
             match stage {
                 Stage::Directional if valid => {
-                    marks.insert(y * width + x, ((flags >> 13) ^ 255) & 2);
+                    marks.push((y * width + x, ((flags >> 13) ^ 255) & 2));
                 }
                 Stage::DarkOffsets if valid && flags & 0x4000 == 0 => {
-                    marks.insert(y * width + x, 1);
+                    marks.push((y * width + x, 1));
                 }
                 _ => {}
             }
@@ -150,21 +150,16 @@ impl Prepared {
         if jobs.is_empty() {
             jobs.push([0; 4]);
         }
-        // Sorted by position, since dark offsets search them in the shader.
-        let mut marks: Vec<_> = marks.into_iter().map(|(i, v)| [i, v]).collect();
-        let mark_count = u32::try_from(marks.len())?;
-        if marks.is_empty() {
-            marks.push([0; 2]);
-        }
+        let marks = DefectSet::new(extent, marks)?;
         Ok(Self {
             params: Params {
                 shape: [width, height, stage as u32, threshold],
-                counts: [count, mark_count, 0, 0],
+                counts: [count, marks.len(), 0, 0],
                 controls: [0; 4],
                 gains: [blue_gain, 0., 0., 0.],
             },
             jobs: jobs.into(),
-            marks: marks.into(),
+            marks,
             batches: batches.into(),
         })
     }
@@ -194,55 +189,56 @@ impl Prepared {
 
 pub(crate) struct Directional {
     pub(crate) blue: ReadGuard,
-    pub(crate) mask: ReadGuard,
+    pub(crate) map: ReadGuard,
 }
 
-/// Repairs the directional records and returns the blue plane with the mask
-/// that general repair continues from.
+/// Repairs the directional records and returns the blue plane with the packed
+/// defect map that general repair continues from.
 pub(crate) fn directional(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<Directional> {
-    let [width, height] = prepared.extent();
-    let mut mask = gpu.storage("Blue repair mask", u64::from(width) * u64::from(height) * 4)?;
-    let blue = repair(gpu, input, &mut mask, prepared, profile)?;
-    Ok(Directional { blue, mask })
+    let mut trace = gpu.trace(profile.mode.gpu(), 1);
+    let mut map = prepared.marks.expand(gpu, &mut trace)?;
+    gpu.finish_trace(&trace, profile)?;
+    let blue = repair(gpu, input, &mut map, prepared, profile)?;
+    Ok(Directional { blue, map })
 }
 
-/// Offsets dark records. Their neighborhood test reads the sorted marks, so
-/// this stage needs no full-size mask.
+/// Offsets dark records. Their neighborhood test searches the sorted marks,
+/// so this stage needs no map.
 pub(crate) fn dark_offsets(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let mut unused = gpu.storage("Unused blue repair mask", 4)?;
+    let mut unused = gpu.storage("Unused blue defect map", 4)?;
     repair(gpu, input, &mut unused, prepared, profile)
 }
 
-/// Repairs the general records, continuing the directional mask in place
+/// Repairs the general records, continuing the directional map in place
 /// when nothing else holds it.
 pub(crate) fn general(
     gpu: &Context,
     input: &ReadGuard,
-    directional_mask: ReadGuard,
+    directional_map: ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    if directional_mask.size() != input.size() {
-        return Err("general blue repair mask does not match its input".into());
+    if directional_map.size() != defect_set::map_bytes(prepared.extent()) {
+        return Err("general blue repair map does not match its extent".into());
     }
-    let mut mask = gpu.own_or_copy(directional_mask, "Blue repair mask")?;
-    repair(gpu, input, &mut mask, prepared, profile)
+    let mut map = gpu.own_or_copy(directional_map, "Packed defect map")?;
+    repair(gpu, input, &mut map, prepared, profile)
 }
 
 fn repair(
     gpu: &Context,
     input: &ReadGuard,
-    mask: &mut ReadGuard,
+    map: &mut ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
@@ -252,26 +248,25 @@ fn repair(
         return Err("ordered blue repair input does not match its extent".into());
     }
     let jobs = gpu.upload("Ordered blue repair jobs", &prepared.jobs)?;
-    let marks = gpu.upload("Blue defect marks", &prepared.marks)?;
+    let stage = prepared.stage();
+    // Only dark offsets search the marks. The others read the map.
+    let marks = if stage == Stage::DarkOffsets {
+        prepared.marks.upload(gpu)?
+    } else {
+        gpu.storage("Unused blue defect set", 8)?
+    };
     let mut blue = gpu.output_storage("Repaired blue codes", input.size())?;
     gpu.copy(input, blue.write(), input.size());
-    let stage = prepared.stage();
-    let mut trace = gpu.trace(profile.mode.gpu(), prepared.batches.len() as u32 + 1);
-    // Only directional repair writes its marks into the mask. Dark offsets
-    // search the marks themselves.
-    let marking = (stage == Stage::Directional).then_some((0, 0, prepared.params.counts[1]));
-    for (phase, start, count) in marking
-        .into_iter()
-        .chain(prepared.batches.iter().map(|b| (1, b[0], b[1])))
-    {
+    let mut trace = gpu.trace(profile.mode.gpu(), prepared.batches.len() as u32);
+    for &[start, count] in prepared.batches.iter() {
         if count == 0 {
             continue;
         }
         let mut params = prepared.params;
-        params.controls = [phase, start, count, 0];
+        params.controls = [start, count, 0, 0];
         // Repair candidates cooperate within one workgroup per ordered job.
-        // Mask marking and dark offsets assign one item to each lane.
-        let groups = if phase == 1 && stage != Stage::DarkOffsets {
+        // Dark offsets assign one job to each lane.
+        let groups = if stage != Stage::DarkOffsets {
             count
         } else {
             count.div_ceil(64)
@@ -286,7 +281,7 @@ fn repair(
                 (1, Read(&jobs)),
                 (2, Read(&marks)),
                 (3, Write(blue.write())),
-                (4, Write(mask.write())),
+                (4, Write(map.write())),
             ],
             [groups_x, groups.div_ceil(groups_x)],
             &mut trace,

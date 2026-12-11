@@ -55,6 +55,9 @@ use std::sync::Arc;
 // The reference color route leaves optional sparse HP correction disabled.
 // Photographic highlight reconstruction remains a separate operation.
 const COLOR_HP_CORRECTION: bool = false;
+/// Keys the cached luma phase correction apart from the chroma one, which
+/// holds the default key for the same preparation type.
+const LUMA_FPPD_KEY: u32 = 1;
 /// Camera component grids share one numerical scale without changing metadata.
 pub(super) use crate::render::Scale as WorkingGrid;
 
@@ -456,17 +459,13 @@ fn compose(
         finish!(sparse);
         (sparse, blue)
     };
-    // Factory chroma repair receives a separate initially empty mask. Sparse
-    // repair writes another surface. Sharing those flags skips valid repairs.
-    let mask = graph.add(Operation::EmptyDefectFlags([width, height]), &[])?;
-    graph.set_view(mask, color_view);
     let prepared = defects::prepare(engine, metadata, profile)?;
     let single = graph.add(
         Operation::ChromaRepair {
             prepared: prepared.clone(),
             stage: crate::nodes::sensor::chroma_repair::Stage::Single,
         },
-        &[sparse, mask],
+        &[sparse],
     )?;
     finish!(single);
     let general = graph.add(
@@ -474,12 +473,12 @@ fn compose(
             prepared,
             stage: crate::nodes::sensor::chroma_repair::Stage::General,
         },
-        &[single, mask],
+        &[single],
     )?;
     finish!(general);
     let despeckled = graph.add(
         Operation::RgbDespeckle(std::sync::Arc::new(defects::prepare_despeckle(metadata)?)),
-        &[general, mask],
+        &[general],
     )?;
     finish!(despeckled);
     let cluster_controls = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
@@ -487,7 +486,7 @@ fn compose(
     })?;
     let chroma = graph.add(
         Operation::ChromaClusters(cluster_controls.clone()),
-        &[despeckled, mask],
+        &[despeckled],
     )?;
     finish!(chroma);
     use crate::nodes::sensor::{
@@ -497,11 +496,18 @@ fn compose(
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
         let corrected = graph.add(
-            Operation::fppd(std::sync::Arc::new(if is_tiger {
-                tiger::luma(metadata)?
-            } else {
-                sd::luma(metadata)?
-            })),
+            Operation::fppd(engine.prepared(
+                metadata,
+                Key::pod(&LUMA_FPPD_KEY),
+                Keep::ForPhoto,
+                || {
+                    if is_tiger {
+                        tiger::luma(metadata)
+                    } else {
+                        sd::luma(metadata)
+                    }
+                },
+            )?),
             &[sparse_blue],
         )?;
         finish!(corrected);
@@ -536,7 +542,7 @@ fn compose(
             &[blue],
         )?;
         finish!(directional);
-        let directional_mask = graph.named_output(directional, "luma-repair.defects")?;
+        let directional_map = graph.named_output(directional, "luma-repair.defects")?;
         // The selected reference SuperBlue worker has no reachable pixel writes.
         let offsets = graph.add(
             Operation::ordered_blue_repair(luma_repair::prepare_records(
@@ -563,7 +569,7 @@ fn compose(
                 Repair::General,
                 profile,
             )?),
-            &[dark_filtered, directional_mask],
+            &[dark_filtered, directional_map],
         )?;
         finish!(repaired);
         let filtered = graph.add(
@@ -668,7 +674,6 @@ fn compose(
             grid,
             preview::NativeRepairs {
                 rgb: general,
-                defects: mask,
                 clusters: cluster_controls,
                 optical: optical_controls,
             },

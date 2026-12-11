@@ -56,28 +56,33 @@ impl Prepared {
         let high = metadata.record.extent.stored;
         let low = high.map(|v| v / 2);
         let rect = self.physical.map(|v| v / 2);
-        let mut extract = |input: usize,
-                           source: [u32; 2],
-                           rect: [u32; 4],
-                           components: u32,
-                           output: &'static str| {
+        let mut extract = |input: usize, prepared, output: &'static str| {
             // The immediate whole-frame continuation can restart here instead
             // of repeating calibration, repair and global color preparation.
             graph.retain_for_session(input);
             graph.add(
                 Operation::ImageRegion {
-                    prepared: image_region::Prepared::new(source, rect, components)?,
+                    prepared,
                     data: graph.outputs[input].data,
                     output,
                 },
                 &[input],
             )
         };
-        let filtered = extract(signals.filtered, low, rect, 3, "region.filtered")?;
-        let calibrated = extract(signals.calibrated, low, rect, 3, "region.calibrated")?;
-        let processed = extract(signals.processed, low, rect, 3, "region.processed")?;
-        let blue = extract(signals.blue, high, self.physical, 1, "region.blue")?;
-        let mask = extract(mask, low, rect, 1, "region.mask")?;
+        let rgb = || image_region::Prepared::new(low, rect, 3);
+        let filtered = extract(signals.filtered, rgb()?, "region.filtered")?;
+        let calibrated = extract(signals.calibrated, rgb()?, "region.calibrated")?;
+        let processed = extract(signals.processed, rgb()?, "region.processed")?;
+        let blue = extract(
+            signals.blue,
+            image_region::Prepared::new(high, self.physical, 1)?,
+            "region.blue",
+        )?;
+        let mask = extract(
+            mask,
+            image_region::Prepared::byte_mask(low, rect)?,
+            "region.mask",
+        )?;
         Ok((
             Signals {
                 filtered,

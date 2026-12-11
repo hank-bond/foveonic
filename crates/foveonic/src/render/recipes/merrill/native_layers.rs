@@ -6,9 +6,11 @@ use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
     nodes::sensor::{
-        banding, calibration, color_field, despeckle, highlight, multiscale, row_guard,
+        banding, calibrated_defects, calibration, color_field, despeckle, highlight, multiscale,
+        row_guard,
     },
     profile::Profile,
+    recipe::Key,
     render::{Keep, Settings},
     source::{Metadata, Result},
 };
@@ -210,17 +212,32 @@ pub(super) fn build(
     let calibration_params = calibration.params;
     let mut working_multiscale = None;
     let mut working_rows = None;
-    let defect_map = engine
+    let defects = match engine
         .noise_calibration
         .as_ref()
         .filter(|_| settings.parameters.processing_sections.noise && settings.despeckle)
-        .and_then(|profile| profile.matching_defects(metadata))
-        .filter(|map| !map.points.is_empty());
-    let working = if let Some(map) = defect_map {
+    {
+        Some(profile) => (*engine.prepared(
+            metadata,
+            Key::default().slice(profile.signature().as_bytes()),
+            Keep::Recent,
+            || {
+                profile
+                    .matching_defects(metadata)
+                    .filter(|map| !map.points.is_empty())
+                    .map(calibrated_defects::defects)
+                    .transpose()
+            },
+        )?)
+        .clone(),
+        None => None,
+    };
+    let working = if let Some(defects) = &defects {
         let repaired = graph.add(
-            Operation::CalibratedDefects(Arc::new(
-                crate::nodes::sensor::calibrated_defects::Prepared::new(map, false),
-            )),
+            Operation::CalibratedDefects(Arc::new(calibrated_defects::Prepared::new(
+                defects.clone(),
+                false,
+            ))),
             &[input],
         )?;
         finish!();
@@ -288,11 +305,11 @@ pub(super) fn build(
     };
     // The filter preserves original clipped triplets. Check mapped outliers in
     // those triplets again without weakening the immutable clipping evidence.
-    let corrected = if let Some(map) = defect_map.filter(|_| policy.multiscale && grid.is_none()) {
+    let corrected = if let Some(defects) = defects.filter(|_| policy.multiscale && grid.is_none()) {
         let repaired = graph.add(
-            Operation::CalibratedDefects(Arc::new(
-                crate::nodes::sensor::calibrated_defects::Prepared::new(map, true),
-            )),
+            Operation::CalibratedDefects(Arc::new(calibrated_defects::Prepared::new(
+                defects, true,
+            ))),
             &[corrected],
         )?;
         finish!();

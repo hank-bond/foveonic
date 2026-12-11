@@ -5,7 +5,8 @@ struct Params {
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> original: array<f32>;
-@group(0) @binding(7) var<storage, read> records: array<u32>;
+// The defect set's entries: pixel and channel mask (defect_search.wgsl).
+@group(0) @binding(7) var<storage, read> defect_entries: array<vec2<u32>>;
 @group(0) @binding(8) var<storage, read_write> repaired: array<f32>;
 
 const LAYERS: u32 = 3u;
@@ -21,24 +22,12 @@ fn reflect(value: i32, extent: u32) -> u32 {
     let folded = i32(u32(abs(value)) % u32(period));
     return u32(min(folded, period - folded));
 }
-fn defect_mask(pixel: u32) -> u32 {
-    var low = 0u;
-    var high = p.source.z;
-    loop {
-        if low >= high { break; }
-        let middle = low + (high - low) / 2u;
-        if records[middle * 4u] < pixel { low = middle + 1u; }
-        else { high = middle; }
-    }
-    if low < p.source.z && records[low * 4u] == pixel { return records[low * 4u + 1u]; }
-    return 0u;
-}
 
 @compute @workgroup_size(64)
 fn calibrated_defect_repair(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.source.z { return; }
-    let pixel = records[id.x * 4u];
-    let mask = records[id.x * 4u + 1u];
+    let pixel = defect_entries[id.x].x;
+    let mask = defect_entries[id.x].y;
     let triplet = vec3(original[pixel * LAYERS], original[pixel * LAYERS + 1u], original[pixel * LAYERS + 2u]);
     if p.source.w != 0u && !any(triplet >= vec3(CLIPPED_CODE)) { return; }
     let point = vec2(pixel % p.source.x, pixel / p.source.x);
@@ -52,7 +41,7 @@ fn calibrated_defect_repair(@builtin(global_invocation_id) id: vec3<u32>) {
                 let x = reflect(i32(point.x) + dx, p.source.x);
                 let y = reflect(i32(point.y) + dy, p.source.y);
                 let neighbor = y * p.source.x + x;
-                if (defect_mask(neighbor) & (1u << c)) != 0u { continue; }
+                if (defect_state(neighbor, p.source.z) & (1u << c)) != 0u { continue; }
                 let value = original[neighbor * LAYERS + c];
                 var j = n;
                 loop {

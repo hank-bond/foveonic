@@ -37,6 +37,34 @@ fn luma(c: vec3<f32>, factor: f32)->f32 {
     return times(fma(c.z, .114, fma(c.x, .299, times(c.y, .587))), factor);
 }
 
+fn doubling_weights(coordinate: u32)->vec4<i32> {
+    return select(vec4(-3, 29, 111, -9), vec4(-9, 111, 29, -3), (coordinate%2u) != 0u);
+}
+
+// A half-size mask is doubled where it is read, so no full-size copy is stored.
+// Each phase coefficient is an exact integer divided by 128, so the separable
+// cubic has this exact numerator, bounded below 6 million for byte inputs.
+// Clamping before the integer division preserves the reference's truncation.
+fn mask_value(x: u32, y: u32)->u32 {
+    if params.shape.w == 0u {
+        return byte_value(mask[byte_word(x, y, params.shape.x)], x);
+    }
+    let size = params.shape.xy/2u;
+    let wx = doubling_weights(x);
+    let wy = doubling_weights(y);
+    let left = i32((x+1u)/2u)-2;
+    let top = i32((y+1u)/2u)-2;
+    var sum = 0;
+    for (var dy = 0u;dy<4u;dy++) {
+        let sy = u32(clamp(top+i32(dy), 0, i32(size.y)-1));
+        for (var dx = 0u;dx<4u;dx++) {
+            let sx = u32(clamp(left+i32(dx), 0, i32(size.x)-1));
+            sum += i32(byte_value(mask[byte_word(sx, sy, size.x)], sx))*wx[dx]*wy[dy];
+        }
+    }
+    return u32(clamp(sum, 0, 255*16384)/16384);
+}
+
 @compute @workgroup_size(8, 8)
 
 fn residual_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -76,9 +104,10 @@ fn residual_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     result = clamp(result, -limit, limit);
     result = clamp(result, -32760., 32760.);
     var sharp = signed16(plus(times(result, 4.), .5));
-    if mask[i] != 0u {
+    let damping = mask_value(id.x, id.y);
+    if damping != 0u {
         let base = fma(params.controls.w, .25, 1.25);
-        let delta = times(base, times(f32(mask[i]), -.0039));
+        let delta = times(base, times(f32(damping), -.0039));
         // Native widens delta before adding one and multiplying signed detail.
         // The sum/product pair keeps an integer truncation boundary without Float64.
         let term = times(delta, sharp);

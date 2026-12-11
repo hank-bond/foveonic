@@ -13,7 +13,6 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 ### Source files
 
 - **[blue_guided_reconstruct.rs](./blue_guided_reconstruct.rs)** Reconstructs code RGB from color histories and blue at matching or doubled output resolution.
-- **[byte_mask_double.rs](./byte_mask_double.rs)** Doubles byte-valued masks with the selected cubic phases and exact integer accumulation.
 - **[cell_gain.rs](./cell_gain.rs)** Applies a spatial gain per pixel or two-by-two cell with Float32 horizontal recurrence.
 - **[channel_noise.rs](./channel_noise.rs)** Composes blue-speckle repair, channel-ratio correction and neighborhood filtering without changing its source.
 - **[chroma.rs](./chroma.rs)** Applies signed-code chroma smoothing with caller-selected support and tapered correction tables.
@@ -37,7 +36,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[range_reconstruction.rs](./range_reconstruction.rs)** Reconstructs linear RGB with range filtering, guided means, and deterministic residual diffusion.
 - **[raw_color_blend.rs](./raw_color_blend.rs)** Applies highlight neutralization, adaptive camera-color response and chroma outlier protection.
 - **[reconstruction.rs](./reconstruction.rs)** Filters camera noise, conditions brightness, and projects processing tiles on GPU.
-- **[residual_finish.rs](./residual_finish.rs)** Applies residual gains and derives signed detail from reconstructed unsigned code RGB.
+- **[residual_finish.rs](./residual_finish.rs)** Applies residual gains and derives signed detail from reconstructed unsigned code RGB, damped by a highlight mask it can double where it reads it.
 - **[rgb_prefilter.rs](./rgb_prefilter.rs)** Composes white balance, UV classification and fixed-radius range filtering in camera RGB codes.
 - **[scalar_bilateral.rs](./scalar_bilateral.rs)** Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 - **[sector_color.rs](./sector_color.rs)** Applies prepared chroma-sector matrices without selecting a camera or color mode.

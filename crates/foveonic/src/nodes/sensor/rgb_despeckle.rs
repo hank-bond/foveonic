@@ -1,4 +1,4 @@
-//! Removes isolated RGB excursions using immutable masked five-by-five neighborhoods.
+//! Removes isolated RGB excursions using immutable five-by-five neighborhoods.
 
 use crate::{
     gpu::{
@@ -84,13 +84,12 @@ impl Prepared {
 pub(crate) fn apply(
     gpu: &Context,
     input: &ReadGuard,
-    mask: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 || mask.size() != cells * 4 {
+    if input.size() != cells * 12 {
         return Err("RGB despeckle input geometry mismatch".into());
     }
     let mut output = gpu.storage("RGB despeckle", input.size())?;
@@ -102,11 +101,10 @@ pub(crate) fn apply(
         Kernel::RgbDespeckle,
         &mut [
             (0, Read(input)),
-            (1, Read(mask)),
-            (2, Read(&params)),
-            (3, Read(&noise)),
-            (4, Read(&matrix)),
-            (5, Write(output.write())),
+            (1, Read(&params)),
+            (2, Read(&noise)),
+            (3, Read(&matrix)),
+            (4, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
         &mut trace,

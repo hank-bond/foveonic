@@ -10,15 +10,18 @@ const HORIZONTAL_DOMINANCE_RATIO: f32 = 0.5;
 const HORIZONTAL_BRIGHTNESS_RATIO: f32 = 0.1;
 const PATCH_SEARCH_RADIUS: i32 = 10;
 @group(0) @binding(0) var<storage, read> source: array<f32>;
-@group(0) @binding(1) var<storage, read> mask: array<u32>;
+@group(0) @binding(1) var<storage, read> defects: array<u32>;
 @group(0) @binding(2) var<uniform> p: Params;
 @group(0) @binding(3) var<storage, read> gains: array<f32>;
 @group(0) @binding(4) var<storage, read_write> output: array<f32>;
 fn at(point: vec2<i32>) -> f32 {
     return source[u32(point.y) * p.shape.x + u32(point.x)];
 }
+// Positions hold state 1, so each read is exactly 0 or 1 and the reads can be
+// summed. The grid border keeps every read inside its row (fppd.rs).
 fn bad(point: vec2<i32>) -> u32 {
-    return mask[u32(point.y) * p.shape.x + u32(point.x)];
+    let x = u32(point.x);
+    return (defects[defect_word(x, u32(point.y), p.shape.x)] >> defect_shift(x)) & 1u;
 }
 // Explicit FMA calls retain Float32 rounding between native arithmetic steps.
 fn add(a: f32, b: f32) -> f32 {

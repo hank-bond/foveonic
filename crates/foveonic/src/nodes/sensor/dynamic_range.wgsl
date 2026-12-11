@@ -17,7 +17,7 @@ const GB_SLOPE_MAX=2.9696;
 const ORIGINAL_CELL=1.;
 const PROPAGATED_CELL=2.;
 @group(0) @binding(4) var<storage, read_write> grid: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read_write> recovery_mask: array<u32>;
+@group(0) @binding(6) var<storage, read_write> recovery_mask: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> coefficients: array<f32>;
 
 
@@ -73,7 +73,7 @@ fn dynamic_range_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    green_mask[n]=u32(ceil(min(total*255., 255.)));if p.controls.x!=0u{green_mask[n]=select(0u,u32(evidence[n*2u+1u].w),evidence_valid(n));}
+    store_green_mask(id.x, id.y, n, total);
 }
 @compute @workgroup_size(8, 8)
 fn dynamic_range_cells(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -251,7 +251,9 @@ fn dynamic_range_apply(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     store_rgb(0u, n, result);
-    recovery_mask[n]=mask;
+    if mask!=0u {
+        atomicOr(&recovery_mask[byte_word(id.x, id.y, p.shape.x)], mask<<byte_shift(id.x));
+    }
     let converted=color(result, 0u);
     let minimum=min(converted.x, min(converted.y, converted.z));
     work[p.shape.z*LOW_CAMERA_MARKER+n]=f32(f32(i32(minimum))<p.thresholds.z);

@@ -81,13 +81,9 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
     .unwrap();
     let gpu = Context::test();
     let input = gpu.upload("Directional tie patch", &values).unwrap();
-    let mask = gpu
-        .upload("Directional tie mask", &vec![0_u32; 144])
-        .unwrap();
     let output = apply(
         &gpu,
         input.clone(),
-        &mask,
         &prepared,
         Stage::Single,
         &mut Default::default(),
@@ -130,9 +126,6 @@ fn parallel_batches_match_serial_record_order_exactly() {
     let input = gpu
         .upload("Ordered chroma dependency input", &values)
         .unwrap();
-    let mask = gpu
-        .upload("Ordered chroma dependency mask", &vec![0u32; 1600])
-        .unwrap();
     for stage in [Stage::Single, Stage::General] {
         let bits = if matches!(stage, Stage::Single) {
             255
@@ -168,7 +161,6 @@ fn parallel_batches_match_serial_record_order_exactly() {
             let output = apply(
                 &gpu,
                 input.clone(),
-                &mask,
                 prepared,
                 stage,
                 &mut Default::default(),

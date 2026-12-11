@@ -1,5 +1,6 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::nodes::sensor::byte_mask;
 #[test]
 fn singular_source_inverse_is_rejected() {
     assert!(reference_inverse([0.; 9]).is_err());
@@ -192,9 +193,8 @@ fn repaired_speckles_do_not_regain_original_highlight_damage() {
             "mode{mode}"
         );
         let bytes = gpu.readback(&output.mask).unwrap();
-        assert!(bytemuck::cast_slice::<u8, u32>(&bytes)
-            .iter()
-            .all(|v| *v == 0));
+        assert_eq!(bytes.len() as u64, byte_mask::bytes([w, h]));
+        assert!(bytes.iter().all(|v| *v == 0));
     }
 }
 
@@ -226,7 +226,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         .storage("Native detector work", u64::from(cells) * 13 * 4)
         .unwrap();
     let mut mask = gpu
-        .storage("Native green detection", u64::from(cells) * 4)
+        .storage("Native green detection", byte_mask::bytes(extent))
         .unwrap();
     let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
@@ -257,8 +257,8 @@ fn pooled_detector_coverage_matches_native_classification() {
     );
     let bytes = gpu.readback(&work).unwrap();
     let work: &[f32] = bytemuck::cast_slice(&bytes);
-    let bytes = gpu.readback(&mask).unwrap();
-    let mask: &[u32] = bytemuck::cast_slice(&bytes);
+    let mask = byte_mask::unpack(&gpu.readback(&mask).unwrap(), extent);
+    assert!(mask.iter().any(|v| *v != 0), "the fixture detects green");
     for divisor in [2, 4, 8, 64] {
         let logical = extent.map(|v| v.div_ceil(divisor));
         let output_extent = logical.map(|v| v.div_ceil(8) * 8);
@@ -465,8 +465,10 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
         &mut Profile::default(),
     )
     .unwrap();
-    let flags = gpu.readback(&output.recovery_mask.unwrap()).unwrap();
-    let flags: &[u32] = bytemuck::cast_slice(&flags);
+    let flags = byte_mask::unpack(
+        &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+        [w, h],
+    );
     assert_eq!(
         flags[center], 4,
         "the average must not erase original blue clipping"
@@ -513,8 +515,10 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
         .with_channel_limits([14000.; 3], 13000., true)
         .unwrap();
         let output = apply(&gpu, &input, None, &prepared, &mut Default::default()).unwrap();
-        let bytes = gpu.readback(&output.recovery_mask.unwrap()).unwrap();
-        let masks: &[u32] = bytemuck::cast_slice(&bytes);
+        let masks = byte_mask::unpack(
+            &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+            [width as u32, height as u32],
+        );
         for y in 0..height {
             for x in 0..width {
                 assert_eq!(masks[y * width + x], if x == width - 1 { 4 } else { 0 });

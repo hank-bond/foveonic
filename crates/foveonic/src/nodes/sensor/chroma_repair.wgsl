@@ -1,10 +1,9 @@
 struct Params {shape:vec4<u32>,controls:vec4<u32>}
 @group(0) @binding(0) var<storage,read_write> pixels:array<f32>;
-@group(0) @binding(1) var<storage,read> mask:array<u32>;
-@group(0) @binding(2) var<uniform> p:Params;
-@group(0) @binding(3) var<storage,read> records:array<vec4<u32>>;
-@group(0) @binding(4) var<storage,read> noise:array<f32>;
-@group(0) @binding(5) var<storage,read> matrix:array<vec2<f32>>;
+@group(0) @binding(1) var<uniform> p:Params;
+@group(0) @binding(2) var<storage,read> records:array<vec4<u32>>;
+@group(0) @binding(3) var<storage,read> noise:array<f32>;
+@group(0) @binding(4) var<storage,read> matrix:array<vec2<f32>>;
 const OFFSETS=array<vec2<i32>,8>(vec2(-1,-1),vec2(0,-1),vec2(1,-1),vec2(-1,0),vec2(1,0),vec2(-1,1),vec2(0,1),vec2(1,1));
 fn load(x:u32,y:u32)->vec3<f32>{let i=(y*p.shape.x+x)*3u;return vec3(pixels[i],pixels[i+1u],pixels[i+2u]);}
 fn store(x:u32,y:u32,v:vec3<f32>){let i=(y*p.shape.x+x)*3u;pixels[i]=v.x;pixels[i+1u]=v.y;pixels[i+2u]=v.z;}
@@ -22,7 +21,7 @@ fn chroma_single(@builtin(global_invocation_id) id:vec3<u32>){
     if offset>=p.controls.w{return;}
     let r=p.controls.z+offset;
         let record=records[r];let y=record.x;let x=record.y;let flags=record.z;let bits=flags&255u;
-        if y<=1u||y>=p.shape.y-1u||x<=1u||x>=p.shape.x-1u||bits!=255u||mask[y*p.shape.x+x]!=0u{return;}
+        if y<=1u||y>=p.shape.y-1u||x<=1u||x>=p.shape.x-1u||bits!=255u{return;}
         if p.controls.y!=0u&&p.shape.w>((flags>>8u)&15u){return;}
         let n=neighbors(x,y);var vertical=0.;var horizontal=0.;
         var vertical_channels:vec3<f32>;var horizontal_channels:vec3<f32>;
@@ -52,7 +51,7 @@ fn chroma_general(@builtin(global_invocation_id) id:vec3<u32>){
     if offset>=p.controls.w{return;}
     let r=p.controls.z+offset;
         let record=records[r];let y=record.x;let x=record.y;let flags=record.z;let bits=flags&255u;
-        if y<=1u||y>=p.shape.y-1u||x<=1u||x>=p.shape.x-1u||bits==0u||bits==255u||((flags>>8u)&15u)<p.shape.w||mask[y*p.shape.x+x]!=0u{return;}
+        if y<=1u||y>=p.shape.y-1u||x<=1u||x>=p.shape.x-1u||bits==0u||bits==255u||((flags>>8u)&15u)<p.shape.w{return;}
         let n=neighbors(x,y);var sums=vec3(0.);var minimum=vec3(3.402823466e38);var maximum=-minimum;var count=0.;
         for(var i=0u;i<8u;i++){if (bits&(1u<<i))!=0u{sums=sums+n[i];minimum=select(min(minimum,n[i]),n[i],all(minimum==vec3(0.)));maximum=select(max(maximum,n[i]),n[i],all(maximum==vec3(0.)));count=count+1.;}}
         if count>2.{sums=sums-(minimum+maximum);count=count-2.;}

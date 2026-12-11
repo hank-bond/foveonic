@@ -2,12 +2,11 @@
 const CANDIDATE_LANES=256u;
 struct Region{rect:vec4<u32>,ranges:vec4<u32>,weights:vec4<u32>}
 @group(0) @binding(0) var<storage,read_write> pixels:array<f32>;
-@group(0) @binding(1) var<storage,read> mask:array<u32>;
-@group(0) @binding(2) var<uniform> p:vec4<u32>;
-@group(0) @binding(3) var<storage,read> regions:array<Region>;
-@group(0) @binding(4) var<storage,read> points:array<vec2<u32>>;
-@group(0) @binding(5) var<storage,read> candidates:array<vec2<u32>>;
-@group(0) @binding(6) var<storage,read_write> weights:array<u32>;
+@group(0) @binding(1) var<uniform> p:vec4<u32>;
+@group(0) @binding(2) var<storage,read> regions:array<Region>;
+@group(0) @binding(3) var<storage,read> points:array<vec2<u32>>;
+@group(0) @binding(4) var<storage,read> candidates:array<vec2<u32>>;
+@group(0) @binding(5) var<storage,read_write> weights:array<u32>;
 const ORIENTATIONS=array<vec4<i32>,6>(vec4(1,0,0,1),vec4(0,-1,1,0),vec4(1,0,0,-1),vec4(0,1,-1,0),vec4(-1,0,0,1),vec4(-1,0,0,-1));
 fn load(x:u32,y:u32)->vec3<f32>{let i=(y*p.x+x)*3u;return vec3(pixels[i],pixels[i+1u],pixels[i+2u]);}
 var<workgroup> score_minimum:array<f32,CANDIDATE_LANES>;
@@ -18,7 +17,7 @@ fn chroma_clusters(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_
   let r=regions[region_index];let width=r.rect.z;
   for(var point_index=0u;point_index<r.ranges.y;point_index++){
    let repair_point=points[r.ranges.x+point_index];let absolute=r.rect.xy+repair_point;
-   if repair_point.x==0u||repair_point.y==0u||repair_point.x>=r.rect.z-1u||repair_point.y>=r.rect.w-1u||absolute.x>=p.x-1u||absolute.y>=p.y-1u||mask[absolute.y*p.x+absolute.x]!=0u{continue;}
+   if repair_point.x==0u||repair_point.y==0u||repair_point.x>=r.rect.z-1u||repair_point.y>=r.rect.w-1u||absolute.x>=p.x-1u||absolute.y>=p.y-1u{continue;}
    var best=3.402823466e38;var best_index=4294967295u;
    for(var candidate_index=lane;candidate_index<r.ranges.w;candidate_index+=CANDIDATE_LANES){
     let candidate=candidates[r.ranges.z+candidate_index];var minimum=3.402823466e38;

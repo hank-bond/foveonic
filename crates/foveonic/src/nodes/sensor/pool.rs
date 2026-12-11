@@ -17,6 +17,12 @@ pub(crate) enum Signal {
     Mask,
     Flags,
 }
+impl Signal {
+    /// Masks and flags are byte masks (`byte_mask.rs`); means are 32-bit floats.
+    pub(crate) fn is_byte_mask(self) -> bool {
+        matches!(self, Self::Mask | Self::Flags)
+    }
+}
 
 /// Independent-noise sigma after a complete d×d area mean. Edge cells can
 /// contain fewer native samples. Native correction correlations are excluded.
@@ -166,6 +172,17 @@ impl Prepared {
             _ => Signal::Blue,
         }
     }
+    /// Bytes in an input or output buffer of `extent` for this signal.
+    fn buffer_bytes(&self, extent: [u32; 2]) -> u64 {
+        if self.signal().is_byte_mask() {
+            super::byte_mask::bytes(extent)
+        } else {
+            u64::from(extent[0])
+                * u64::from(extent[1])
+                * u64::from(self.controls[1])
+                * size_of::<f32>() as u64
+        }
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(self)
     }
@@ -176,12 +193,9 @@ pub(crate) fn apply(
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let pixel_bytes = u64::from(prepared.controls[1]) * 4;
     let [width, height] = prepared.extent();
     let [out_width, out_height] = prepared.output_extent();
-    if input.size() != u64::from(width) * u64::from(height) * pixel_bytes
-        || !prepared.valid_output_geometry()
-    {
+    if input.size() != prepared.buffer_bytes([width, height]) || !prepared.valid_output_geometry() {
         return Err("corrected-signal pooling input or origin geometry mismatch".into());
     }
     if prepared.controls[0] == 1
@@ -194,12 +208,16 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(prepared)?;
     let mut output = gpu.storage(
         "Pooled working signal",
-        u64::from(out_width) * u64::from(out_height) * pixel_bytes,
+        prepared.buffer_bytes([out_width, out_height]),
     )?;
     let [logical_width, logical_height] = prepared.logical_extent();
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
-        Kernel::PoolSignal,
+        if prepared.signal().is_byte_mask() {
+            Kernel::PoolMask
+        } else {
+            Kernel::PoolSignal
+        },
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

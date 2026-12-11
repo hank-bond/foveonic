@@ -323,7 +323,6 @@ pub(super) fn build(
     view: crate::image::View,
     wait_for_reconstruction: bool,
 ) -> Result<(usize, usize)> {
-    let color_extent = prepared.reconstruct.extent();
     let double_mask = prepared.reconstruct.doubles_output();
     let reconstructed = graph.add(
         Operation::BlueGuidedReconstruct(std::sync::Arc::new(prepared.reconstruct)),
@@ -341,21 +340,14 @@ pub(super) fn build(
         graph.set_view(id, view);
     }
     let residual = graph.named_output(reconstructed, "reconstruction.residual")?;
-    let mask = if double_mask {
-        let mask = graph.add(
-            Operation::ByteMaskDouble(crate::nodes::color::byte_mask_double::Params::new(
-                color_extent,
-            )?),
-            &[highlight_mask],
-        )?;
-        graph.set_view(mask, view);
-        mask
+    let detail_params = if double_mask {
+        prepared.finish.with_half_size_mask()
     } else {
-        highlight_mask
+        prepared.finish
     };
     let detail = graph.add(
-        Operation::ResidualDetail(prepared.finish),
-        &[reconstructed, residual, mask],
+        Operation::ResidualDetail(detail_params),
+        &[reconstructed, residual, highlight_mask],
     )?;
     let rgb = graph.add(
         Operation::ResidualRgb {

@@ -167,9 +167,9 @@ fn input_extent(
         .unwrap_or_else(|| context.extent())
 }
 
-/// The byte length the plan gives a node's output in `slot`, from its image
-/// description or the widest layout without one, and the extent it passes
-/// on. Like a run's values, only a described output passes one on.
+/// The byte length the plan gives a node's output in `slot`, as its data type
+/// sizes it, and the extent it passes on. Like a run's values, only a
+/// described output passes one on.
 fn planned_output(
     graph: &Graph,
     node: &crate::graph::Node,
@@ -177,13 +177,11 @@ fn planned_output(
     input_extent: [u32; 2],
 ) -> Option<(Option<[u32; 2]>, u64)> {
     let extent = node.operation.output_extent(slot, input_extent);
-    match graph.outputs[node.outputs[slot]]
-        .data
+    let data = graph.outputs[node.outputs[slot]].data;
+    let described = data
         .image_description(extent)
-    {
-        Some(description) => Some((Some(description.extent), description.byte_len())),
-        None => Some((None, super::allocation::undescribed_bytes(extent)?)),
-    }
+        .map(|description| description.extent);
+    Some((described, data.planned_bytes(extent)?))
 }
 
 #[derive(Clone, Copy)]
@@ -1039,17 +1037,6 @@ impl Traversal {
                 Operation::ImageRegion { prepared, .. } => Some(
                     crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
                 ),
-                Operation::EmptyDefectFlags([width, height]) => {
-                    if *width == 0 || *height == 0 {
-                        return Err("empty defect flags require nonzero geometry".into());
-                    }
-                    // Fresh WebGPU buffers are zero initialized. These flags
-                    // belong to factory repair, independently of sparse-grid flags.
-                    Some(gpu.storage(
-                        "empty factory defect flags",
-                        u64::from(*width) * u64::from(*height) * 4,
-                    )?)
-                }
                 Operation::Source | Operation::SourcePhaseCells => {
                     let Input::Source(source) = &context else {
                         return Err("sensor input context required".into());
@@ -1096,7 +1083,7 @@ impl Traversal {
                                 working_scale,
                                 view_baked,
                                 view,
-                                buffer: output.mask,
+                                buffer: output.map,
                                 description: None,
                             });
                         }
@@ -1118,13 +1105,13 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("ordered blue repair extent does not match its input".into());
                     }
-                    let mask = last_read_or_share(values, consumers, node.inputs[1]);
+                    let map = last_read_or_share(values, consumers, node.inputs[1]);
                     let blue = &values[node.inputs[0]]
                         .as_ref()
                         .expect("validated input is live")
                         .buffer;
                     Some(crate::nodes::sensor::ordered_blue_repair::general(
-                        gpu, blue, mask, prepared, profile,
+                        gpu, blue, map, prepared, profile,
                     )?)
                 }
                 Operation::BlueDespeckle(prepared) => {
@@ -1512,14 +1499,6 @@ impl Traversal {
                         },
                     )?)
                 }
-                Operation::ByteMaskDouble(params) => {
-                    Some(crate::nodes::color::byte_mask_double::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
                 Operation::MaskImage { params, .. } => {
                     if inherited != params.extent() {
                         return Err("mask inspection extent mismatch".into());
@@ -1599,7 +1578,6 @@ impl Traversal {
                     Some(crate::nodes::sensor::rgb_despeckle::apply(
                         gpu,
                         &input(0).buffer,
-                        &input(1).buffer,
                         prepared,
                         profile,
                     )?)
@@ -1608,7 +1586,6 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("RGB cluster extent does not match its input".into());
                     }
-                    let mask = input(1).buffer.clone();
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1619,7 +1596,7 @@ impl Traversal {
                         node.inputs[0],
                         |source, profile| {
                             crate::nodes::sensor::chroma_clusters::apply(
-                                gpu, source, &mask, prepared, profile,
+                                gpu, source, prepared, profile,
                             )
                         },
                     )?)
@@ -1628,7 +1605,6 @@ impl Traversal {
                     if inherited != prepared.extent() {
                         return Err("chroma repair extent does not match its input".into());
                     }
-                    let mask = input(1).buffer.clone();
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1639,7 +1615,7 @@ impl Traversal {
                         node.inputs[0],
                         |source, profile| {
                             crate::nodes::sensor::chroma_repair::apply(
-                                gpu, source, &mask, prepared, *stage, profile,
+                                gpu, source, prepared, *stage, profile,
                             )
                         },
                     )?)
@@ -1652,28 +1628,23 @@ impl Traversal {
                             "sparse repair input extents do not match its sampling grid".into()
                         );
                     }
+                    let side = node.outputs[1];
                     let output = crate::nodes::sensor::sparse_repair::apply(
                         gpu,
                         &input(0).buffer,
                         &input(1).buffer,
                         prepared,
-                        crate::nodes::sensor::sparse_repair::Requested {
-                            blue: required[node.outputs[1]],
-                            defects: required[node.outputs[2]],
-                        },
+                        required[side],
                         profile,
                     )?;
-                    for (slot, buffer) in [(1, output.blue), (2, output.defects)] {
-                        let side = node.outputs[slot];
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: buffer.ok_or("missing requested sparse repair output")?,
-                                description: side_description(slot),
-                            });
-                        }
+                    if let Some(blue) = output.blue {
+                        values[side] = Some(Value {
+                            working_scale,
+                            view_baked,
+                            view,
+                            buffer: blue,
+                            description: side_description(1),
+                        });
                     }
                     required[index].then_some(output.rgb)
                 }
@@ -2907,32 +2878,12 @@ mod observation_tests {
     }
 
     fn fixture_at(engine: &Engine, extent: [u32; 2]) -> (RenderedImage, Graph, usize) {
-        let image = RenderedImage {
-            buffer: engine
-                .gpu
-                .test_context()
-                .upload(
-                    "resumable signed codes",
-                    &[100_f32, -200., 13000.].repeat((extent[0] * extent[1]) as usize),
-                )
-                .unwrap(),
-            description: Description::new(extent, Space::NormalizedCodeRgb),
-            view: View {
-                sampling: None,
-                crop: [0, 0, extent[0], extent[1]],
-                rotation: 0,
-                extent,
-            },
-            metadata: Arc::new(Metadata::synthetic(
-                crate::source::ProcessingFamily::Merrill,
-                extent,
-                Default::default(),
-            )),
-            settings: Settings::new("Sunlight", "Standard"),
-            owner: engine.owner.clone(),
-            regional: None,
-            dehaze_basis: None,
-        };
+        let image = rendered(
+            engine,
+            extent,
+            Space::NormalizedCodeRgb,
+            &[100_f32, -200., 13000.],
+        );
         let mut graph = Graph::default();
         let input = graph
             .add(
@@ -2961,6 +2912,36 @@ mod observation_tests {
             )
             .unwrap();
         (image, graph, target)
+    }
+
+    /// A root input of `space` that repeats `pixel` over `extent`.
+    fn rendered(engine: &Engine, extent: [u32; 2], space: Space, pixel: &[f32]) -> RenderedImage {
+        RenderedImage {
+            buffer: engine
+                .gpu
+                .test_context()
+                .upload(
+                    "rendered test input",
+                    &pixel.repeat((extent[0] * extent[1]) as usize),
+                )
+                .unwrap(),
+            description: Description::new(extent, space),
+            view: View {
+                sampling: None,
+                crop: [0, 0, extent[0], extent[1]],
+                rotation: 0,
+                extent,
+            },
+            metadata: Arc::new(Metadata::synthetic(
+                crate::source::ProcessingFamily::Merrill,
+                extent,
+                Default::default(),
+            )),
+            settings: Settings::new("Sunlight", "Standard"),
+            owner: engine.owner.clone(),
+            regional: None,
+            dehaze_basis: None,
+        }
     }
 
     #[test]
@@ -3020,6 +3001,105 @@ mod observation_tests {
             scaled.allocation,
             super::super::allocation::GpuAllocation::new(4 * output_bytes, 4 * scratch).unwrap()
         );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn highlight_restorations_first_estimate_is_what_it_takes() {
+        use crate::nodes::sensor::highlight_restoration::Prepared;
+        let extent = [96, 64];
+        // Directional only, channel limits without extension, and extension.
+        let prepared = |mode: Option<bool>| {
+            let prepared = Prepared::new(
+                extent,
+                [1, 1, extent[0] - 1, extent[1] - 1],
+                1.,
+                [1.; 3],
+                [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            )
+            .unwrap();
+            match mode {
+                Some(extend) => prepared
+                    .with_channel_limits([14000.; 3], 13000., extend)
+                    .unwrap(),
+                None => prepared,
+            }
+        };
+        for mode in [None, Some(false), Some(true)] {
+            let recovery = mode.is_some();
+            // A fresh device, so nothing has been learned.
+            let engine = Engine::new().unwrap();
+            let image = rendered(
+                &engine,
+                extent,
+                Space::CorrectedSensorRgb,
+                &[1000., 15000., 3000.],
+            );
+            let mut graph = Graph::default();
+            let input = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let restored = graph
+                .add(
+                    Operation::HighlightRestoration(Arc::new(prepared(mode))),
+                    &[input],
+                )
+                .unwrap();
+            let mut targets = vec![
+                restored,
+                graph
+                    .named_output(restored, "highlight-restoration.mask")
+                    .unwrap(),
+            ];
+            if recovery {
+                targets.push(
+                    graph
+                        .named_output(restored, "highlight-restoration.recovery-flags")
+                        .unwrap(),
+                );
+            }
+            let traversal = engine
+                .start_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                    None,
+                )
+                .unwrap();
+            let seed = traversal
+                .allocation_plan(&engine.gpu, &graph, Input::Rendered(&image))
+                .unwrap()[graph.outputs[restored].producer];
+            drop(traversal);
+            let window = engine.gpu_memory_window();
+            let values = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let measured = window
+                .report()
+                .node("HighlightRestoration")
+                .unwrap()
+                .peak_bytes;
+            drop(values);
+            assert_eq!(seed.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(
+                seed.allocation.output_bytes + seed.allocation.temporary_bytes,
+                measured,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]

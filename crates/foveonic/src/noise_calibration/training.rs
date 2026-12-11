@@ -462,10 +462,11 @@ mod tests {
             extent,
             points,
         };
+        let defects = calibrated_defects::defects(&map).unwrap();
         let fixed = calibrated_defects::apply(
             &gpu,
             &original,
-            &calibrated_defects::Prepared::new(&map, false),
+            &calibrated_defects::Prepared::new(defects.clone(), false),
         )
         .unwrap();
         let result = floats(gpu.readback(&fixed).unwrap());
@@ -491,7 +492,7 @@ mod tests {
         let quiet_fixed = calibrated_defects::apply(
             &gpu,
             &quiet_input,
-            &calibrated_defects::Prepared::new(&map, false),
+            &calibrated_defects::Prepared::new(defects.clone(), false),
         )
         .unwrap();
         assert_eq!(
@@ -506,7 +507,7 @@ mod tests {
         let clipped_fixed = calibrated_defects::apply(
             &gpu,
             &original,
-            &calibrated_defects::Prepared::new(&map, true),
+            &calibrated_defects::Prepared::new(defects, true),
         )
         .unwrap();
         let result = floats(gpu.readback(&clipped_fixed).unwrap());

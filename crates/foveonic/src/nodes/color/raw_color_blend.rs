@@ -210,7 +210,9 @@ pub(crate) fn apply(
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("raw-color input does not match its extent".into());
     }
-    if prepared.requires_highlight_mask() && mask.is_none_or(|m| m.size() != input.size() / 3) {
+    if prepared.requires_highlight_mask()
+        && mask.is_none_or(|m| m.size() != crate::nodes::sensor::byte_mask::bytes(extent))
+    {
         return Err("mask-aware raw color requires a matching recovery mask".into());
     }
     let uniform = gpu.uniform(&prepared.params)?;

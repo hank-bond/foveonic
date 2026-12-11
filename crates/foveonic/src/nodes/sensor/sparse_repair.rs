@@ -43,7 +43,7 @@ impl Prepared {
             return Err("sparse repair geometry exceeds shader indexing".into());
         }
         let buckets = u64::from(width.div_ceil(16)) * u64::from(height);
-        let scratch_words = cells * 6 + buckets * 4 + 4;
+        let scratch_words = cells * 5 + buckets * 4 + 4;
         if width < 64
             || height < 20
             || scratch_words > u64::from(u32::MAX)
@@ -54,7 +54,7 @@ impl Prepared {
             return Err("invalid sparse repair controls or geometry".into());
         }
         let n = cells as u32;
-        let density = n * 6;
+        let density = n * 5;
         let gate = density + buckets as u32 * 4;
         let lut: Vec<f32> = (0..1024)
             .map(|i| (1. + (f64::from((i as f32 / 1023.) * 3.) * -2.).tanh()) as f32)
@@ -63,8 +63,8 @@ impl Prepared {
             params: Params {
                 shape: [width, height, 0, u32::from(preserve)],
                 offsets: [n, density, gate, width.div_ceil(16)],
-                // Ghost-pattern strength and its second tanh table's endpoint.
-                controls: [scale, 0.75, (1. + (-3_f64).tanh()) as f32, 0.],
+                // Threshold divisor, ghost-pattern blend, unused, RGB-only flag.
+                controls: [scale, 0.75, 0., 0.],
                 noise_rgb: std::array::from_fn(|i| {
                     [
                         noise_rgb[i * 3],
@@ -87,7 +87,8 @@ impl Prepared {
     /// blue output must not change its six-component repair features.
     pub(crate) fn with_rgb_only(mut self) -> Self {
         self.params.controls[3] = 1.;
-        self.scratch_words = self.params.offsets[0] * 2 + 4;
+        // No snapshots, median or density; the binding still needs one value.
+        self.scratch_words = 1;
         self
     }
     pub(crate) fn rgb_only(&self) -> bool {
@@ -100,33 +101,12 @@ impl Prepared {
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params).join(self.lut.key())
     }
-
-    fn last_phase(&self, requested: Requested) -> Phase {
-        if self.rgb_only() {
-            Phase::DirectionalClamp
-        } else if requested.blue {
-            Phase::SmoothResidual
-        } else if requested.defects {
-            Phase::Density
-        } else {
-            Phase::DirectionalClamp
-        }
-    }
-}
-
-/// RGB is needed internally for every repair. Side outputs can stop execution
-/// before the later blue-only processing without changing the feature model.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Requested {
-    pub blue: bool,
-    pub defects: bool,
 }
 
 pub(crate) struct Output {
     pub(crate) rgb: ReadGuard,
+    /// Present only when requested.
     pub(crate) blue: Option<ReadGuard>,
-    /// One unsigned byte-valued word per RGB pixel.
-    pub(crate) defects: Option<ReadGuard>,
 }
 
 #[derive(Clone, Copy)]
@@ -150,7 +130,7 @@ pub(crate) fn apply(
     rgb: &ReadGuard,
     blue: &ReadGuard,
     prepared: &Prepared,
-    requested: Requested,
+    blue_requested: bool,
     profile: &mut Profile,
 ) -> Result<Output> {
     let [width, height] = prepared.extent();
@@ -162,19 +142,31 @@ pub(crate) fn apply(
     let mut output_rgb = gpu.storage("Sparse repaired RGB", n * 12)?;
     let blue_bytes = if prepared.rgb_only() { 4 } else { n * 16 };
     let mut work_blue = gpu.storage("Sparse repaired blue before smoothing", blue_bytes)?;
-    let last_phase = prepared.last_phase(requested);
-    let complete_blue = !prepared.rgb_only() && requested.blue;
+    let complete_blue = !prepared.rgb_only() && blue_requested;
+    // RGB needs every phase up to the clamp; the rest only finish blue.
+    let last_phase = if complete_blue {
+        Phase::SmoothResidual
+    } else {
+        Phase::DirectionalClamp
+    };
     let mut final_blue = gpu.storage(
         "Sparse repaired blue",
         if complete_blue { blue_bytes } else { 4 },
     )?;
-    let mut defects = gpu.storage("Sparse defect mask", n * 4)?;
+    // Hot-pixel and mask words for each cell of the 16 x 4 sampling grid, the
+    // only pixels repair flags.
+    const WORDS_PER_CELL: u64 = 2;
+    let grid_cells = u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4));
+    let mut defects = gpu.storage(
+        "Sparse defect mask",
+        grid_cells * WORDS_PER_CELL * size_of::<u32>() as u64,
+    )?;
     let mut scratch = gpu.storage(
         "Sparse repair phase snapshots and density",
-        if !prepared.rgb_only() && !requested.blue && !requested.defects {
-            // The first four phase snapshots and classification plane are the
-            // complete RGB dependency. Density and the median guide are later.
-            n * 5 * 4 + 4
+        if !prepared.rgb_only() && !blue_requested {
+            // The first four phase snapshots are the complete RGB dependency.
+            // Density and the median guide are later.
+            n * 4 * 4 + 4
         } else {
             u64::from(prepared.scratch_words) * 4 + 4
         },
@@ -187,7 +179,8 @@ pub(crate) fn apply(
         rgb.clone()
     };
     // The sparse grid separates interpolation stores from neighboring reads.
-    // Density reconstructs the ordered mask bits from an immutable snapshot.
+    // Density reconstructs the ordered mask bits from the mask, which nothing
+    // changes after it is filled.
     let phases = [
         Phase::Initialize,
         Phase::HotPixels,
@@ -229,14 +222,13 @@ pub(crate) fn apply(
     gpu.finish_trace(&trace, profile)?;
     Ok(Output {
         rgb: output_rgb,
-        blue: if !requested.blue {
+        blue: if !blue_requested {
             None
         } else if prepared.rgb_only() {
             Some(blue.clone())
         } else {
             Some(final_blue)
         },
-        defects: requested.defects.then_some(defects),
     })
 }
 

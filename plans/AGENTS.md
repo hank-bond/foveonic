@@ -26,6 +26,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[complete-reference-algorithms](./complete-reference-algorithms.md)** Track remaining reference-algorithm follow-ups and the completed default photographic output resizer.
 - **[cross-scale-reuse](./cross-scale-reuse.md)** Serve a requested buffer from the same buffer cached at a finer scale, as an engine capability enabled in Speed first and compared node by node.
 - **[damaged-originals](./damaged-originals.md)** Three donated SD1 Merrill files: one healthy, two damaged; follow-ups for reporting, batch continuation and rescuing the embedded JPEG.
+- **[defect-sets](./defect-sets.md)** Replace the dense per-pixel defect-flag maps with sparse structures chosen from an inventory of their producers and readers, then record when future nodes should use each pattern.
 - **[disk-warm-cache](./disk-warm-cache.md)** Deferred idea: use the disk cache as a warm tier of processing checkpoints under the memory cache, with the measurements that motivate it.
 - **[display-color-management](./display-color-management.md)** Integrate ICC-derived display limits, managed macOS presentation and gamut-preserving previews.
 - **[dng-export](./dng-export.md)** Implement uncompressed uint16 DNG export through the existing TIFF writer, with baked technical corrections and one embedded appearance; evaluate compression later.

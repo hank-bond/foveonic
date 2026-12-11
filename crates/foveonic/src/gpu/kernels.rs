@@ -83,7 +83,7 @@ pub enum Kernel {
     DirectionalBandingApply,
     PurpleFringe,
     Fppd,
-    FppdMask,
+    ExpandDefects,
     BluePattern,
     PhaseExtraction,
     PhaseGain,
@@ -93,6 +93,7 @@ pub enum Kernel {
     UvConvert,
     UvClassify,
     PoolSignal,
+    PoolMask,
     PyramidResample,
     RgbPrefilterGain,
     RgbPrefilterBlend,
@@ -147,7 +148,6 @@ pub enum Kernel {
     DwtGain,
     DwtInverse,
     DwtCopyback,
-    ByteMaskDouble,
     MaskImage,
     CellGain,
     CodeCrop,
@@ -429,7 +429,7 @@ impl Kernel {
             Self::DirectionalBandingApply => "apply weighted native directional bands",
             Self::PurpleFringe => "correct spatial purple fringes",
             Self::Fppd => "correct sparse phase gains",
-            Self::FppdMask => "mark sparse phase defects",
+            Self::ExpandDefects => "expand defect sets into packed maps",
             Self::BluePattern => "correct directional blue patterns",
             Self::PhaseExtraction => "extract sensor phases",
             Self::PhaseGain => "apply phase gain maps",
@@ -439,6 +439,7 @@ impl Kernel {
             Self::UvConvert => "convert camera components",
             Self::UvClassify => "classify chroma neighborhoods",
             Self::PoolSignal => "pool working signal blocks",
+            Self::PoolMask => "pool working byte masks",
             Self::PyramidResample => "resample RGB pyramid",
             Self::RgbPrefilterGain => "scale RGB prefilter components",
             Self::RgbPrefilterBlend => "blend repaired RGB components",
@@ -504,8 +505,7 @@ impl Kernel {
             Self::DwtGain => "adjust contrast wavelet bands",
             Self::DwtInverse => "reconstruct contrast wavelets",
             Self::DwtCopyback => "restore bounded contrast lightness",
-            Self::ByteMaskDouble => "double a byte mask with cubic weights",
-            Self::MaskImage => "display integer mask",
+            Self::MaskImage => "display byte mask",
             Self::CellGain => "apply per-cell spatial gain",
             Self::CodeCrop => "crop and resample unsigned RGB codes",
             Self::Histogram => "black histogram",
@@ -939,6 +939,43 @@ fn kernel_sources() -> Vec<KernelSource> {
         "{sensor_pair}\n{}",
         include_str!("../nodes/sensor/chroma_repair.wgsl")
     );
+    let byte_mask = include_str!("../nodes/sensor/byte_mask.wgsl");
+    let pool_cell = include_str!("../nodes/sensor/pool_cell.wgsl");
+    let pool = format!("{pool_cell}\n{}", include_str!("../nodes/sensor/pool.wgsl"));
+    let pool_mask = format!(
+        "{byte_mask}\n{pool_cell}\n{}",
+        include_str!("../nodes/sensor/pool_mask.wgsl")
+    );
+    let raw_color_neutralize = format!(
+        "{byte_mask}\n{}",
+        include_str!("../nodes/color/raw_color_blend_neutralize.wgsl")
+    );
+    let residual_finish = format!(
+        "{byte_mask}\n{}",
+        include_str!("../nodes/color/residual_finish.wgsl")
+    );
+    let mask_image = format!(
+        "{byte_mask}\n{}",
+        include_str!("../nodes/finish/mask_image.wgsl")
+    );
+    let defect_map = include_str!("../nodes/sensor/defect_map.wgsl");
+    let fppd = format!(
+        "{defect_map}\n{}",
+        include_str!("../nodes/sensor/fppd.wgsl")
+    );
+    let defect_set = format!(
+        "{defect_map}\n{}",
+        include_str!("../nodes/sensor/defect_set.wgsl")
+    );
+    let defect_search = include_str!("../nodes/sensor/defect_search.wgsl");
+    let ordered_blue_repair = format!(
+        "{defect_map}\n{defect_search}\n{}",
+        include_str!("../nodes/sensor/ordered_blue_repair.wgsl")
+    );
+    let calibrated_defects = format!(
+        "{defect_search}\n{}",
+        include_str!("../nodes/sensor/calibrated_defects.wgsl")
+    );
     let rgb_despeckle = format!(
         "{sensor_pair}\n{}",
         include_str!("../nodes/sensor/rgb_despeckle.wgsl")
@@ -1132,10 +1169,7 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../noise_calibration/training.wgsl"),
             "cap_defects",
         ),
-        (
-            include_str!("../nodes/sensor/calibrated_defects.wgsl"),
-            "calibrated_defect_repair",
-        ),
+        (calibrated_defects.as_str(), "calibrated_defect_repair"),
         (
             concat!(
                 include_str!("../nodes/boundary.wgsl"),
@@ -1285,8 +1319,8 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/color/purple_fringe.wgsl"),
             "purple_fringe",
         ),
-        (include_str!("../nodes/sensor/fppd.wgsl"), "fppd"),
-        (include_str!("../nodes/sensor/fppd_mask.wgsl"), "fppd_mask"),
+        (fppd.as_str(), "fppd"),
+        (defect_set.as_str(), "expand_defects"),
         (
             include_str!("../nodes/sensor/blue_pattern.wgsl"),
             "blue_pattern",
@@ -1319,7 +1353,8 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/color/uv_repair_classify.wgsl"),
             "uv_classify",
         ),
-        (include_str!("../nodes/sensor/pool.wgsl"), "pool_signal"),
+        (pool.as_str(), "pool_signal"),
+        (pool_mask.as_str(), "pool_mask"),
         (
             include_str!("../nodes/color/pyramid_resample.wgsl"),
             "pyramid_resample",
@@ -1362,14 +1397,8 @@ fn kernel_sources() -> Vec<KernelSource> {
         ),
         (chroma_repair.as_str(), "chroma_single"),
         (chroma_repair.as_str(), "chroma_general"),
-        (
-            include_str!("../nodes/sensor/ordered_blue_repair.wgsl"),
-            "ordered_blue_repair",
-        ),
-        (
-            include_str!("../nodes/color/raw_color_blend_neutralize.wgsl"),
-            "raw_color_neutralize",
-        ),
+        (ordered_blue_repair.as_str(), "ordered_blue_repair"),
+        (raw_color_neutralize.as_str(), "raw_color_neutralize"),
         (
             include_str!("../nodes/color/raw_color_blend_response.wgsl"),
             "raw_color_response",
@@ -1480,18 +1509,9 @@ fn kernel_sources() -> Vec<KernelSource> {
             "reduced_restore",
         ),
         (include_str!("../nodes/color/packed_lab.wgsl"), "packed_lab"),
-        (
-            include_str!("../nodes/color/residual_finish.wgsl"),
-            "residual_sharp",
-        ),
-        (
-            include_str!("../nodes/color/residual_finish.wgsl"),
-            "residual_finish",
-        ),
-        (
-            include_str!("../nodes/color/residual_finish.wgsl"),
-            "residual_finish_in_place",
-        ),
+        (residual_finish.as_str(), "residual_sharp"),
+        (residual_finish.as_str(), "residual_finish"),
+        (residual_finish.as_str(), "residual_finish_in_place"),
         (
             include_str!("../nodes/finish/color_sharpen.wgsl"),
             "color_sharpen",
@@ -1524,14 +1544,7 @@ fn kernel_sources() -> Vec<KernelSource> {
             include_str!("../nodes/finish/wavelet_contrast.wgsl"),
             "dwt_copyback",
         ),
-        (
-            include_str!("../nodes/color/byte_mask_double.wgsl"),
-            "byte_mask_double",
-        ),
-        (
-            include_str!("../nodes/finish/mask_image.wgsl"),
-            "mask_image",
-        ),
+        (mask_image.as_str(), "mask_image"),
         (include_str!("../nodes/color/cell_gain.wgsl"), "cell_gain"),
         (include_str!("../nodes/finish/code_crop.wgsl"), "code_crop"),
         (black, "histogram_pass"),
@@ -1918,7 +1931,8 @@ fn grouped_code(index: usize, code: &str) -> String {
         .contains(&index)
     {
         format!(
-            "{}\n{code}",
+            "{}\n{}\n{code}",
+            include_str!("../nodes/sensor/byte_mask.wgsl"),
             include_str!("../nodes/sensor/highlight_common.wgsl")
         )
     } else if camera_repair {

@@ -58,3 +58,63 @@ fn spatial_batches_match_serial_dependency_oracle() {
         }
     }
 }
+
+/// Jobs 13 pixels apart on a row run in one batch and share packed map words,
+/// so their atomic state writes must match one job per batch.
+#[test]
+#[ignore = "requires a GPU"]
+fn batched_jobs_sharing_map_words_match_serial_repair() {
+    let gpu = Context::test();
+    let extent = [96_u32, 64];
+    let values: Vec<f32> = (0..extent[0] * extent[1])
+        .map(|i| 100. + ((i * 73 + i * i * 7) % 4093) as f32 * 0.125)
+        .collect();
+    let input = gpu.upload("Blue repair fixture", &values).unwrap();
+    let sites = [
+        [20, 20],
+        [20, 33],
+        [20, 46],
+        [20, 59],
+        [21, 72],
+        [40, 25],
+        [40, 38],
+        [52, 30],
+    ];
+    // Severity 255 selects directional jobs and 1 general ones, three rows
+    // below, beside the pixels directional repair marked.
+    let records = |flags, dy| sites.map(|[y, x]| [y + dy, x, flags]).to_vec();
+    let serial = |mut prepared: Prepared| {
+        prepared.batches = (0..prepared.jobs.len() as u32)
+            .map(|i| [i, 1])
+            .collect::<Vec<_>>()
+            .into();
+        prepared
+    };
+    let directional = Prepared::new(extent, records(0x07ff, 0), 0, 1., Stage::Directional).unwrap();
+    let first_batch = &directional.jobs[..directional.batches[0][1] as usize];
+    for x in [33, 46] {
+        assert!(first_batch.iter().any(|job| job[0] == 20 && job[1] == x));
+    }
+    let general = Prepared::new(extent, records(0x0701, 3), 0, 1., Stage::General).unwrap();
+    let run = |directional_stage: &Prepared, general_stage: &Prepared| {
+        let first =
+            super::directional(&gpu, &input, directional_stage, &mut Default::default()).unwrap();
+        let map = gpu.readback(&first.map).unwrap();
+        let blue = super::general(
+            &gpu,
+            &first.blue,
+            first.map,
+            general_stage,
+            &mut Default::default(),
+        )
+        .unwrap();
+        (
+            gpu.readback(&first.blue).unwrap(),
+            map,
+            gpu.readback(&blue).unwrap(),
+        )
+    };
+    let batched = run(&directional, &general);
+    assert_ne!(batched.0, bytemuck::cast_slice::<f32, u8>(&values));
+    assert_eq!(batched, run(&serial(directional.clone()), &serial(general)));
+}
