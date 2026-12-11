@@ -223,7 +223,28 @@ fn saved_color_mode(
 }
 
 /// The header mark bit a capture shot in the camera's monochrome mode sets.
-pub(crate) const MONOCHROME_MARK: u32 = 2;
+const MONOCHROME_MARK: u32 = 2;
+
+/// A saved color-mode code outside the camera's named modes.
+const UNNAMED_COLOR_MODE_CODE: &str = "0";
+
+/// Write the header mark and saved color-mode code of a capture shot in the
+/// camera's monochrome mode, for checks no tracked original was shot for. The
+/// code a camera actually saves is unknown until a tracked capture records it.
+pub(crate) fn mark_monochrome_capture(properties: &mut std::collections::BTreeMap<String, String>) {
+    properties.insert(
+        "X3F_ADJUSTMENT_COLOR_MODE".into(),
+        UNNAMED_COLOR_MODE_CODE.into(),
+    );
+    let marks = properties
+        .get("X3F_MARK_BITS")
+        .and_then(|marks| marks.parse::<u32>().ok())
+        .unwrap_or(0);
+    properties.insert(
+        "X3F_MARK_BITS".into(),
+        (marks | MONOCHROME_MARK).to_string(),
+    );
+}
 
 /// Header mark interpretation belongs beside the family's saved adjustments.
 fn recorded_monochrome(

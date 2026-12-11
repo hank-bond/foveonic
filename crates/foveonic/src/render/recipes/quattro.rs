@@ -3,8 +3,8 @@
 mod appearance;
 mod controls;
 mod dng;
+pub(crate) use controls::mark_monochrome_capture;
 pub(in crate::render) use controls::validate_photographic;
-pub(crate) use controls::MONOCHROME_MARK;
 use controls::{captured_noise_controls, smooth_crisp_level};
 mod highlights;
 

@@ -1019,9 +1019,6 @@ pub fn read_as_monochrome_captures(paths: &[PathBuf]) {
     );
 }
 
-/// A saved Quattro color-mode code outside the camera's named modes.
-const UNNAMED_QUATTRO_COLOR_MODE_CODE: &str = "0";
-
 /// Write the marks a monochrome capture records into a listed original's
 /// properties, then describe it again as any file is described. Classic
 /// files carry no monochrome mark and are read as recorded.
@@ -1036,25 +1033,10 @@ pub(crate) fn mark_monochrome_capture(path: &Path, metadata: &mut Metadata) {
         }
     }
     let properties = &mut metadata.record.properties;
-    // Merrill records the mode as its color-mode label. Quattro also sets a
-    // header mark and saves a color-mode code its table does not name; the
-    // actual code is unknown until a tracked capture records it.
+    // Merrill records the mode as its color-mode label; Quattro also marks it.
     match metadata.record.family {
         ProcessingFamily::Merrill => {}
-        ProcessingFamily::Quattro => {
-            properties.insert(
-                "X3F_ADJUSTMENT_COLOR_MODE".into(),
-                UNNAMED_QUATTRO_COLOR_MODE_CODE.into(),
-            );
-            let marks = properties
-                .get("X3F_MARK_BITS")
-                .and_then(|marks| marks.parse::<u32>().ok())
-                .unwrap_or(0);
-            properties.insert(
-                "X3F_MARK_BITS".into(),
-                (marks | crate::render::QUATTRO_MONOCHROME_MARK).to_string(),
-            );
-        }
+        ProcessingFamily::Quattro => crate::render::mark_quattro_monochrome_capture(properties),
         ProcessingFamily::Classic => return,
     }
     properties.insert("CM_DESC".into(), "Monochrome".into());

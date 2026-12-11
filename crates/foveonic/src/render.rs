@@ -31,7 +31,7 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
-pub(crate) use recipes::quattro::MONOCHROME_MARK as QUATTRO_MONOCHROME_MARK;
+pub(crate) use recipes::quattro::mark_monochrome_capture as mark_quattro_monochrome_capture;
 mod reduced;
 mod scale;
 mod scheduler;
