@@ -215,19 +215,20 @@ pub(crate) struct RunBytes {
 /// One node run's owner. Its peak is kept while the handle lives.
 pub(crate) struct Run {
     attribution: Arc<Attribution>,
-    owner: Owner,
+    kind: &'static str,
+    run: u64,
 }
 
 impl Run {
     pub(crate) fn owner(&self) -> Owner {
-        self.owner
+        Owner::Node {
+            kind: self.kind,
+            run: self.run,
+        }
     }
 
     pub(crate) fn kind(&self) -> &'static str {
-        let Owner::Node { kind, .. } = self.owner else {
-            unreachable!("a run's owner is a node")
-        };
-        kind
+        self.kind
     }
 
     /// Learn from this run, which returned `output_bytes` of its own
@@ -235,7 +236,7 @@ impl Run {
     /// `pixels`.
     pub(crate) fn learn(&self, declared_bytes: u64, pixels: u64, output_bytes: u64) -> RunBytes {
         let mut books = self.attribution.books();
-        let peak = books.runs.get(&self.owner).copied().unwrap_or(0);
+        let peak = books.runs.get(&self.owner()).copied().unwrap_or(0);
         let bytes = RunBytes {
             output_bytes,
             scratch_bytes: peak.saturating_sub(output_bytes),
@@ -255,7 +256,7 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.attribution.books().runs.remove(&self.owner);
+        self.attribution.books().runs.remove(&self.owner());
     }
 }
 
@@ -532,15 +533,13 @@ impl Attribution {
     pub(super) fn begin_run(self: &Arc<Self>, kind: &'static str) -> Run {
         let mut books = self.books();
         books.next_id += 1;
-        let owner = Owner::Node {
+        let run = Run {
+            attribution: self.clone(),
             kind,
             run: books.next_id,
         };
-        books.runs.insert(owner, 0);
-        Run {
-            attribution: self.clone(),
-            owner,
-        }
+        books.runs.insert(run.owner(), 0);
+        run
     }
 
     /// What node kind `kind` took, once one of its runs has been learned.
