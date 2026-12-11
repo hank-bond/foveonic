@@ -56,12 +56,13 @@ def report_left_behind(result, registry):
 def combine_coverage(repository, revision, result):
     """Give each split acceptance job whose stripes all passed one coverage from their reports, as
     the tested revision's acceptance.py combines them, so it reads as a whole run would. Without
-    exactly one report from each shard the job gets a `coverage_error` instead.
+    exactly one report from each shard the job gets a `coverage_error` instead. Split jobs whose
+    shards bring back no reports, such as test groups, have no coverage to combine.
     """
     evidence = {}
     for report in result['hosts'].values():
         for job in report['jobs']:
-            if job['shard_of'] and job['outcome'] == 'passed':
+            if job['shard_of'] and job['outcome'] == 'passed' and job['evidence']:
                 evidence.setdefault(job['shard_of'], {}).setdefault(job['id'], []).extend(job['evidence'])
     for job in result['jobs']:
         reports = evidence.get(job['job'])
