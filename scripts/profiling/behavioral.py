@@ -108,31 +108,40 @@ def selected_runs(fixtures, cases, stripe_of=None):
     return stripe(jobs, *stripe_of) if stripe_of else jobs
 
 
+def _record_coverage(result, tested, observed, passed):
+    key = (result['fixture'], result['theme'], result.get('processing_quality'))
+    if result.get('passed'):
+        tested.add((*key, result['pointer']))
+        passed.add((result['fixture'], result['family'], result.get('processing_quality')))
+    artifact = Path(result['directory'])/'trial-00/evidence/slider-drag.json'
+    observation = Path(result['directory'])/'trial-00/evidence/slider-observation.json'
+    if artifact.exists():
+        inventory = json.loads(artifact.read_text()).get('inventory', [])
+    elif observation.exists():
+        inventory = (json.loads(observation.read_text()) or {}).get('controls', [])
+    else:
+        return
+    for control in inventory:
+        if control.get('pointer'):
+            observed.setdefault((*key, control['pointer']), []).append(
+                {'label':control['label'], 'enabled':control['enabled'], 'visible':control['visible']})
+
+
+def _build_coverage_facts(fixtures, tested, observed, passed):
+    return {'fixtures':[{'name':fixture['name'], 'family':fixture['family']} for fixture in fixtures],
+            'tested':sorted(tested),
+            'observed':[{'key':list(key), 'controls':controls} for key, controls in sorted(observed.items())],
+            'passed':sorted(passed)}
+
+
 def coverage_facts(fixtures, results):
     """What coverage is judged from: the fixtures, the controls each passed run tested, the controls
     each run's evidence observed, and the passed runs. Facts from several partial runs combine.
     """
-    tested, observed = set(), {}
+    tested, observed, passed = set(), {}, set()
     for result in results:
-        key = (result['fixture'], result['theme'], result.get('processing_quality'))
-        if result.get('passed'):
-            tested.add((*key, result['pointer']))
-        artifact = Path(result['directory'])/'trial-00/evidence/slider-drag.json'
-        observation = Path(result['directory'])/'trial-00/evidence/slider-observation.json'
-        if artifact.exists():
-            inventory = json.loads(artifact.read_text()).get('inventory', [])
-        elif observation.exists():
-            inventory = (json.loads(observation.read_text()) or {}).get('controls', [])
-        else:
-            continue
-        for control in inventory:
-            if control.get('pointer'):
-                observed.setdefault((*key, control['pointer']), []).append(
-                    {'label':control['label'], 'enabled':control['enabled'], 'visible':control['visible']})
-    return {'fixtures':[{'name':fixture['name'], 'family':fixture['family']} for fixture in fixtures],
-            'tested':sorted(tested),
-            'observed':[{'key':list(key), 'controls':controls} for key, controls in sorted(observed.items())],
-            'passed':sorted({(row['fixture'], row['family'], row.get('processing_quality')) for row in results if row.get('passed')})}
+        _record_coverage(result, tested, observed, passed)
+    return _build_coverage_facts(fixtures, tested, observed, passed)
 
 
 def judge_coverage(facts):
@@ -279,24 +288,31 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
             returncode = run_scenario(cmd, log)
         return name, out, *case_outcome(out, returncode)
 
+    tested_coverage, observed_coverage, passed_coverage = set(), {}, set()
+
+    def update_coverage():
+        report['coverage'] = judge_coverage(
+            _build_coverage_facts(fixtures, tested_coverage, observed_coverage, passed_coverage))
+
     def write_report():
-        report['coverage'] = report_coverage(fixtures, report['results'])
         (directory/'behavioral-report.json').write_text(json.dumps(report, indent=2)+'\n')
 
     def append_result(fixture, case, theme, name, out, passed, failure, unverified=False):
-        report['results'].append({'fixture':fixture['name'], 'family':fixture['family'],
-            'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
-            'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':passed,
-            'failure':failure})
-        row = report['results'][-1]
+        row = {'fixture':fixture['name'], 'family':fixture['family'],
+               'raw_size':fixture.get('raw_size','unspecified'), 'case':case['name'], 'theme':theme,
+               'pointer':case['pointer'], 'processing_quality':case['processing_quality'], 'directory':str(out), 'passed':passed,
+               'failure':failure}
         if unverified:
             row['outcome'] = 'unrun'
+        report['results'].append(row)
+        _record_coverage(row, tested_coverage, observed_coverage, passed_coverage)
         if row['passed'] and prune_verified_images:
             receipt = out/'sample-retention.json'
             row['sample_retention'] = {'path': str(receipt), 'sha256': digest(receipt)}
         if not clean_start:
             row['session'] = native_result(out).get('session')
             report['results'].sort(key=lambda r: case_order[(r['fixture'], r['case'], r['theme'], r['processing_quality'])])
+        update_coverage()
         print(name+': '+('passed' if row['passed'] else 'FAILED'),flush=True)
         write_report()
 
@@ -376,6 +392,7 @@ def run(binary, fixtures, cases, directory, mode='off', trace_processor=None, di
                             and all(row['passed'] for row in report['results'])
                             and (clean_start or all(group['passed'] for group in report['session_groups'])))
     finally:
+        update_coverage()
         write_report()
     return report
 

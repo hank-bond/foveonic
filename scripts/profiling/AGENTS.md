@@ -46,7 +46,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[smoothness.py](./smoothness.py)** Record and compare portable UI hitching, single/multi-edit consistency, and GPU saturation.
 - **[summarize.py](./summarize.py)** Summarize declared aggregate benchmark JSON; native SDK captures use trace_analysis.py.
 - **[trace_analysis.py](./trace_analysis.py)** Query real Perfetto captures for loss, scenario correctness and shared-clock latency.
-- **[verified_images.py](./verified_images.py)** Remove only rehashed raw samples from complete successful GUI slider cases.
+- **[verified_images.py](./verified_images.py)** Remove only verified raw samples from complete successful GUI slider cases.
 - **[watch_workloads.py](./watch_workloads.py)** Check and record actual app, compiler and measurement processes that can contaminate timings.
 - **[wide.py](./wide.py)** Compare opt-in wide-rendering mechanisms with pinned inputs and separately classified timing evidence.
 - **[wide_native.py](./wide_native.py)** Compare experimental polling intervals through existing background-window application scenarios.

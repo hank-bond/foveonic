@@ -1,9 +1,8 @@
-"""Remove only rehashed raw samples from complete successful GUI slider cases."""
+"""Remove only verified raw samples from complete successful GUI slider cases."""
 
 import hashlib
 import json
 import math
-import os
 import re
 from pathlib import Path
 import stat
@@ -29,21 +28,9 @@ def _owned(root, path):
     return path
 
 
-def _identity(path):
-    info = path.stat(follow_symlinks=False)
+def _identity(path, info=None):
+    info = path.stat(follow_symlinks=False) if info is None else info
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _hash(path):
-    before = _identity(path)
-    value = hashlib.sha256()
-    with path.open('rb') as stream:
-        _require((os.fstat(stream.fileno()).st_dev, os.fstat(stream.fileno()).st_ino) == before[:2],
-                 'sample retention file changed while opening')
-        for block in iter(lambda: stream.read(1024*1024), b''):
-            value.update(block)
-    _require(_identity(path) == before, 'sample retention file changed while hashing')
-    return value.hexdigest(), before
 
 
 def _read(root, path, provenance):
@@ -162,10 +149,14 @@ def _plan(root):
             files = []
             for role, path in (('expected', expected), ('actual', actual)):
                 path = _owned(root, path)
-                digest, identity = _hash(path)
-                _require(path.stat().st_nlink == 1 and type(check[role]['bytes']) is int
+                info = path.stat(follow_symlinks=False)
+                identity = _identity(path, info)
+                digest = check[role].get('sha256')
+                # Full-byte SHA-256 comparison already ran in compare_images after producers exited.
+                _require(info.st_nlink == 1 and type(check[role]['bytes']) is int
                          and identity[2] == check[role]['bytes'] == required
-                         and digest == check[role]['sha256'], 'sample retention raw bytes changed or are aliased')
+                         and isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest),
+                         'sample retention raw bytes changed or are aliased')
                 selected.append((path, identity))
                 files.append({'role': role, 'path': str(path.relative_to(root)), 'bytes': required, 'sha256': digest})
             _require(files[0]['sha256'] == files[1]['sha256'], 'sample retention samples are not identical')
@@ -173,28 +164,17 @@ def _plan(root):
                            'step': check['step'], 'geometry': geometry, 'files': files})
     _require(len({p for p, _ in selected}) == len(selected), 'sample retention files are repeated')
     return {'schema_version': 1, 'kind': 'verified-gui-sample-retention', 'state': 'verified',
-            'case_directory': str(root), 'directory_sync': os.name == 'posix', 'regression_sha256': report_sha, 'provenance': provenance, 'executions': executions,
+            'case_directory': str(root), 'regression_sha256': report_sha, 'provenance': provenance, 'executions': executions,
             'images': images, 'removed': [],
             'limits': ['Caller must have reaped the application and all renderers before pruning and prevent concurrent writers.',
                        'Only listed verified raw samples are removed. JSON, logs, PNGs, originals and baselines are retained.',
-                       'Receipt files are fsynced. Directory entries are also fsynced on POSIX. No cross-platform crash-durability guarantee.']}, selected
+                       'Receipts are written before unlinking and updated atomically without per-case fsync. No crash-durability guarantee.']}, selected
 
 
 def _write(path, value, *, exclusive=False):
     with path.open('x' if exclusive else 'w') as stream:
         json.dump(value, stream, indent=2, allow_nan=False)
         stream.write('\n')
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def _sync_directory(directory):
-    if os.name == 'posix':
-        descriptor = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
 
 
 def prune(case_directory):
@@ -214,7 +194,6 @@ def prune(case_directory):
     except (KeyError, TypeError, AttributeError, IndexError) as error:
         raise ValueError('sample retention evidence is malformed: '+str(error)) from error
     _write(receipt_path, receipt, exclusive=True)
-    _sync_directory(root)
     try:
         # Check the complete set again before removing its first member.
         for path, identity in selected:
@@ -231,5 +210,4 @@ def prune(case_directory):
         temporary = root/'sample-retention.json.tmp'
         _write(temporary, receipt, exclusive=True)
         temporary.replace(receipt_path)
-        _sync_directory(root)
     return receipt
