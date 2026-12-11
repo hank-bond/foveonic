@@ -1102,7 +1102,8 @@
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
         "rendering::worker::tests::a_patch_that_waits_for_its_original_logs_its_queue_time_once",
         "batch::tests::a_finished_export_leaves_nothing_kept_for_reuse_over_the_target",
-        "rendering::worker::tests::an_export_after_editing_makes_room_on_a_full_device"
+        "rendering::worker::tests::an_export_after_editing_makes_room_on_a_full_device",
+        "rendering::worker::tests::a_cancelled_export_is_answered_while_held_back"
       ]
     },
     {
