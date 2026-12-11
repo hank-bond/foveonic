@@ -764,15 +764,21 @@ impl<J: Job> Scheduler<J> {
             // it, only against the GPU limit.
             let bounds = self.bounds(true);
             let held = self.with_cached_images(retained);
-            let needed = self.needed(&held, Some(&execution));
-            let shortfall = Shortfall {
-                target: self.result_shortfall(&held, &execution, bounds.target),
-                over_gpu_limit_bytes: needed
-                    .map_or(0, |needed| bounds.over_gpu_limit(needed.future_bytes)),
-                future_bytes: needed.map(|needed| needed.future_bytes),
-                gpu: bounds.gpu,
-            };
             // A job without an estimate runs alone.
+            let shortfall =
+                self.needed(&held, Some(&execution))
+                    .map_or_else(Shortfall::default, |needed| {
+                        let delivered = Needed {
+                            future_bytes: execution.delivery_bytes().unwrap_or(0),
+                            ..needed
+                        };
+                        Shortfall {
+                            target: bounds.target.shortfall(&delivered.at_peak()),
+                            over_gpu_limit_bytes: bounds.over_gpu_limit(needed.future_bytes),
+                            future_bytes: Some(needed.future_bytes),
+                            gpu: bounds.gpu,
+                        }
+                    });
             if shortfall.lacks_nothing() {
                 Ok(())
             } else {
@@ -947,27 +953,6 @@ impl<J: Job> Scheduler<J> {
                 .execution_memory_resources(&self.working, retained, &executions),
             future_bytes,
         })
-    }
-
-    /// What the target lacks for retained memory plus the execution's
-    /// delivered image. A job without an estimate lacks nothing: it runs alone.
-    fn result_shortfall(
-        &self,
-        retained: &MemoryReservation,
-        execution: &RenderExecution,
-        target: MemoryTarget,
-    ) -> SideBytes {
-        let Some(delivery) = execution.delivery_bytes() else {
-            return SideBytes::default();
-        };
-        let held = self
-            .engine
-            .execution_memory_resources(&self.working, retained, &[execution]);
-        let delivered = Needed {
-            held,
-            future_bytes: delivery,
-        };
-        target.shortfall(&delivered.at_peak())
     }
 
     /// Return the latest-submitted jobs to the queue while the admitted set no
