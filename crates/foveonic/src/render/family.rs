@@ -3,7 +3,7 @@
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
-/// The camera's normal color look, which every family's catalogue names.
+/// The camera's normal color look.
 pub(crate) const STANDARD_COLOR_MODE: &str = "Standard";
 
 /// What a camera family offers the editor, how it fits a recipe and how its
@@ -58,7 +58,7 @@ pub trait Family {
         }
         Ok(recorded
             .ok()
-            .filter(|mode| metadata.record.offers.color_modes.contains(mode))
+            .filter(|mode| CameraChoice::ColorMode.offered(&metadata.record, mode))
             .map_or_else(|| STANDARD_COLOR_MODE.into(), Clone::clone))
     }
 
@@ -173,21 +173,20 @@ impl CameraChoice {
     /// The options a photo's camera offers for this field, in camera order,
     /// with As Shot first.
     pub fn options(self, record: &MetadataSummary) -> Vec<&str> {
-        let offered = match self {
-            Self::WhiteBalance => &record.offers.white_balances,
-            Self::ColorMode => &record.offers.color_modes,
-        };
         std::iter::once(AS_SHOT)
-            .chain(offered.iter().map(String::as_str))
+            .chain(self.offered_names(record).iter().map(String::as_str))
             .collect()
     }
 
-    fn offered(self, record: &MetadataSummary, option: &str) -> bool {
-        let offered = match self {
+    pub(crate) fn offered(self, record: &MetadataSummary, option: &str) -> bool {
+        option == AS_SHOT || self.offered_names(record).iter().any(|name| name == option)
+    }
+
+    fn offered_names(self, record: &MetadataSummary) -> &[String] {
+        match self {
             Self::WhiteBalance => &record.offers.white_balances,
             Self::ColorMode => &record.offers.color_modes,
-        };
-        option == AS_SHOT || offered.iter().any(|name| name == option)
+        }
     }
 
     fn active(self, settings: &Settings, family: &dyn Family) -> bool {
