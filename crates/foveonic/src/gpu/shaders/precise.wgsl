@@ -1,6 +1,6 @@
 // Precise arithmetic, prepended to every kernel that calls a `precise_` function.
-// Products that feed a sum are written as fma: with plain operators the backend
-// may fuse them and lose the residual terms. A pair (high, low) is
+// Steps whose rounding error is kept are written as fma: with plain operators
+// the backend may fuse them and lose the residual terms. A pair (high, low) is
 // an unevaluated sum carrying about twice the precision of one f32.
 
 fn precise_add(a: f32, b: f32) -> f32 {
@@ -34,8 +34,8 @@ fn precise_pair_scale(a: vec2<f32>, b: f32) -> vec2<f32> {
     return precise_pair_add(precise_two_product(a.x, b), precise_two_product(a.y, b));
 }
 
-// A row of three pairs times a vector. Changing the summing order changes
-// rounding, so y, x, z stays as the callers relied on.
+// A row of three pairs times a vector, summed y, x, z: callers' outputs were
+// fixed with that order, and another order rounds differently.
 fn precise_pair_dot(x: vec2<f32>, y: vec2<f32>, z: vec2<f32>, v: vec3<f32>) -> vec2<f32> {
     return precise_pair_add(precise_pair_add(precise_pair_scale(y, v.y), precise_pair_scale(x, v.x)), precise_pair_scale(z, v.z));
 }
@@ -44,14 +44,14 @@ fn precise_pair_multiply(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return precise_pair_add(precise_two_product(a.x, b.x), vec2(fma(a.x, b.y, a.y * b.x), a.y * b.y));
 }
 
-const LARGEST_CORRECTED_QUOTIENT: f32 = 3.402823e38;
+const PRECISE_LARGEST_CORRECTED_QUOTIENT: f32 = 3.402823e38;
 
 // Metal's division may be off by one ulp. One correction step from the
 // remainder restores the rounded quotient. Zero operands, NaN and overflow
 // return the plain quotient, keeping signed zeros and nonfinite results.
 fn precise_divide(a: f32, b: f32) -> f32 {
     let q = a / b;
-    if a == 0. || b == 0. || q != q || abs(q) > LARGEST_CORRECTED_QUOTIENT {
+    if a == 0. || b == 0. || q != q || abs(q) > PRECISE_LARGEST_CORRECTED_QUOTIENT {
         return q;
     }
     return precise_add(q, fma(-q, b, a) / b);

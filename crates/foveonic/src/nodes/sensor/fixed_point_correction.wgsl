@@ -19,8 +19,8 @@ struct Params {
 // Paired Float32 controls defer integer truncation until after interpolation.
 // GPU arithmetic can differ from the reference double path at integer boundaries.
 fn ds(v: f32) -> vec2<f32> { return vec2(v,0.); }
-// Plain operators, unlike precise.wgsl's fma pair forms, which moved some
-// truncated offsets by one code.
+// These pair forms use plain operators, unlike precise.wgsl's fma pair forms,
+// which moved some truncated offsets by one code.
 fn add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let hi=a.x+b.x; let v=hi-a.x;
     let lo=((b.x-v)+(a.x-(hi-v)))+a.y+b.y;
