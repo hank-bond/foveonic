@@ -1593,55 +1593,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "excluded: timing, not correctness; needs a GPU and FOVEONIC_FIXTURE_DIR"]
-    fn slider_feedback_benchmark() {
-        let path = std::env::var_os("FOVEONIC_SLIDER_X3F")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| foveonic::test_originals().join("blue-parking-sign.x3f"));
-        let worker = TestWorker::new(
-            foveonic::render::Engine::new().unwrap(),
-            eframe::egui::Context::default(),
-        );
-        let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-        settings.reconstruction = Some(Default::default());
-        settings.sharpen_amount = Some(0.75);
-        for revision in 0..10 {
-            let control = if revision < 5 {
-                settings.exposure = revision as f32 * 0.1;
-                "exposure"
-            } else if revision < 8 {
-                settings.saturation = 1. + (revision - 5) as f32 * 0.1;
-                "saturation"
-            } else {
-                settings.sharpen_amount = Some(0.8 + (revision - 8) as f32 * 0.1);
-                "sharpen"
-            };
-            let start = web_time::Instant::now();
-            worker.submit(super::RenderRequest {
-                detail: false,
-                framing_preview: false,
-                calibration: None,
-                rendition: Default::default(),
-                preview_scale: Scale::NATIVE,
-                processing_quality: ProcessingQuality::Quality,
-                id: RequestId(revision),
-                path: path.clone(),
-                settings: settings.clone(),
-                output: "final".into(),
-                comparison: false,
-            });
-            let reply = receive(&worker);
-            assert_eq!(reply.request.id, RequestId(revision));
-            let frame = reply.result.unwrap_rendered();
-            eprintln!(
-                "SLIDER revision={revision} control={control} completed_ms={:.3} worker_ms={:.3}",
-                start.elapsed().as_secs_f64() * 1000.,
-                frame.milliseconds
-            );
-        }
-    }
-
-    #[test]
     #[ignore = "gpu originals"]
     fn continuous_drag_makes_progress_then_settles_with_matching_scopes() {
         // Opt-in diagnostics run this test alone, keeping GPU waits out of normal checks.
