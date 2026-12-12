@@ -154,9 +154,9 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertTrue(result['behavior_valid'])
         self.assertEqual(result['steps'][0]['background_overlap']['active_batch_photos'],1)
         # A batch photo recorded as an elapsed interval spans the edit only if it began before it.
-        rows[-1]=(2,'batch.photo',{'interval_kind':'elapsed_cpu_clock','start_ns':10_001_500_000,'end_ns':10_002_000_000,'duration_ns':500_000})
+        rows[-1]=(2,'batch.photo',{'interval_kind':'elapsed_cpu_clock','duration_ns':500_000})
         self.assertFalse(analyze_tables(tables(rows),{'complete':True})['behavior_valid'])
-        rows[-1]=(2,'batch.photo',{'interval_kind':'elapsed_cpu_clock','start_ns':10_000_000_000,'end_ns':10_002_000_000,'duration_ns':2_000_000})
+        rows[-1]=(2,'batch.photo',{'interval_kind':'elapsed_cpu_clock','duration_ns':2_000_000})
         self.assertTrue(analyze_tables(tables(rows),{'complete':True})['behavior_valid'])
 
     def test_rebuild_needs_proof_and_target_dispatch(self):
