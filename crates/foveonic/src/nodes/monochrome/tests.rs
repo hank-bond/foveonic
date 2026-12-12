@@ -31,7 +31,7 @@ fn mixing_controls_validate_and_keep_pure_layers() {
     );
 }
 
-pub(super) fn prepared(width: u32, height: u32) -> Prepared {
+pub(crate) fn prepared(width: u32, height: u32) -> Prepared {
     Prepared {
         params: Parameters {
             source: [width, height, 15, 1],
