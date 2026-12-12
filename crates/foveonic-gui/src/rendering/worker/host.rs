@@ -1252,6 +1252,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         let mut render = match work {
             Work::Render(render) => render,
             Work::Export(export) => {
+                // The app's batch times its exports itself and keeps no render profile.
                 let finished =
                     export
                         .export

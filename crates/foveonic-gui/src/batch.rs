@@ -78,6 +78,16 @@ pub struct Output {
     pub formats: Vec<Format>,
     pub options: export::OutputOptions,
 }
+impl Output {
+    /// The file this batch writes at `path` in `format`.
+    fn file(&self, path: PathBuf, format: Format) -> export::Output {
+        export::Output {
+            path,
+            format,
+            options: self.options,
+        }
+    }
+}
 pub enum Operation {
     Browse,
     Import { decisions: Vec<Decision> },
@@ -792,16 +802,7 @@ fn export_photo(
             )?;
             reserved.insert(&path);
             phase = "write-output";
-            write_export(
-                renderer,
-                &source,
-                photo,
-                &export::Output {
-                    path: path.clone(),
-                    format,
-                    options: output.options,
-                },
-            )?;
+            write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
             published.push(path.clone());
             record(&path);
         }
@@ -908,16 +909,7 @@ fn import_photo(
             source_loaded(&photo.path, &source, Some(&original));
             for (&format, path) in formats.iter().zip(rendered) {
                 phase = "write-output";
-                write_export(
-                    renderer,
-                    &source,
-                    photo,
-                    &export::Output {
-                        path: path.clone(),
-                        format,
-                        options: output.options,
-                    },
-                )?;
+                write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
                 published.push(path);
             }
         }
