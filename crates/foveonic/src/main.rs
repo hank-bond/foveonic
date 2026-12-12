@@ -157,18 +157,50 @@ fn plan_export(
     export::Export::plan(&settings, &metadata, input, &output)
 }
 
-/// Print an export's profile when profiling.
-fn report_export(mode: Mode, input: &Path, export: &export::Export, profile: &Profile) {
-    if mode.enabled() {
-        eprintln!(
-            "{}",
-            profile::report(
-                "export",
-                mode,
-                serde_json::json!({"source":input,"destination":export.output().path,"profile":profile})
-            )
-        );
+/// Export every input to the path `output` chooses for it, as one batch,
+/// and report each input's result by its index as it finishes. Every
+/// output name is reserved before any photo renders, so photos that share
+/// a stem get distinct outputs whatever order they finish in. Returns the
+/// GPU's name.
+fn export_all(
+    inputs: &[PathBuf],
+    output: impl Fn(&Path, &foveonic::importing::Reserved) -> Result<PathBuf>,
+    (format, options): (Format, ExportOptions),
+    control_args: &[OsString],
+    profiling: Mode,
+    mut report: impl FnMut(usize, Result<PathBuf>),
+) -> Result<String> {
+    // Fail on bad encoder choices once, before any photo opens.
+    options.encoding.validate(format)?;
+    let mut exporter = export::Exporter::new(session_engine(profiling)?);
+    let mut reserved = foveonic::importing::Reserved::default();
+    let mut planned = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let export = output(input, &reserved).and_then(|path| {
+            reserved.insert(&path);
+            plan_export(input, control_args, (&path, format), options)
+        });
+        match export {
+            Ok(export) => planned.push((index, export)),
+            Err(error) => report(index, Err(error)),
+        }
     }
+    let (indices, exports): (Vec<_>, Vec<_>) = planned.into_iter().unzip();
+    exporter.run(&exports, profiling, open_original, |planned, result, profile| {
+        let (index, export) = (indices[planned], &exports[planned]);
+        if profiling.enabled() {
+            eprintln!(
+                "{}",
+                profile::report(
+                    "export",
+                    profiling,
+                    serde_json::json!({"source":inputs[index],"destination":export.output().path,"profile":profile})
+                )
+            );
+        }
+        report(index, result.map(|()| export.output().path.clone()));
+    });
+    Ok(exporter.engine().adapter_name().to_owned())
 }
 
 /// Open the original an export names, as its job starts.
@@ -239,8 +271,6 @@ fn run() -> Result<()> {
             {
                 return Err("format does not match output extension".into());
             }
-            // Fail on bad encoder choices once, before any photo opens.
-            export_options.encoding.validate(format)?;
             let (_settings, extra, profiling) = options::parse_args(control_args.iter().cloned())?;
             if !extra.is_empty() {
                 return Err(USAGE.into());
@@ -249,29 +279,20 @@ fn run() -> Result<()> {
                 "command",
                 serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.encoding,"conflict":export_options.conflict}),
             );
-            let input = Path::new(&path);
-            let planned = [plan_export(
-                input,
-                &control_args,
-                (&destination, format),
-                export_options,
-            )?];
-            let mut exporter = export::Exporter::new(session_engine(profiling)?);
             let mut result = Ok(());
-            exporter.run(
-                &planned,
+            let adapter = export_all(
+                &[PathBuf::from(&path)],
+                |_, _| Ok(destination.clone()),
+                (format, export_options),
+                &control_args,
                 profiling,
-                open_original,
-                |_, finished, profile| {
-                    report_export(profiling, input, &planned[0], &profile);
-                    result = finished;
-                },
-            );
+                |_, finished| result = finished.map(drop),
+            )?;
             result?;
             eprintln!(
                 "Saved {} using {}: {}",
                 format.label(),
-                exporter.engine().adapter_name(),
+                adapter,
                 destination.display()
             );
         }
@@ -279,7 +300,6 @@ fn run() -> Result<()> {
             let destination = PathBuf::from(path);
             let (export_options, control_args) = parse_export_options(args)?;
             let format = export_options.format.unwrap_or(Format::Tiff);
-            export_options.encoding.validate(format)?;
             let (_settings, inputs, profiling) = options::parse_args(control_args.iter().cloned())?;
             if inputs.is_empty() {
                 return Err(USAGE.into());
@@ -288,51 +308,31 @@ fn run() -> Result<()> {
                 return Err("batch destination is not a directory".into());
             }
             let inputs = batch_inputs(&inputs)?;
-            let mut exporter = export::Exporter::new(session_engine(profiling)?);
             std::fs::create_dir_all(&destination)?;
             let count = |index: usize| format!("[{}/{}]", index + 1, inputs.len());
-            // Every name is reserved before any photo renders, so photos that
-            // share a stem get distinct outputs whatever order they finish in.
-            let mut reserved = foveonic::importing::Reserved::default();
             let mut failed = 0;
-            let mut planned = Vec::new();
-            for (index, input) in inputs.iter().enumerate() {
-                let export = export::output_path(
-                    input,
-                    &destination,
-                    format,
-                    export_options.conflict,
-                    &reserved,
-                )
-                .and_then(|output| {
-                    reserved.insert(&output);
-                    plan_export(input, &control_args, (&output, format), export_options)
-                });
-                match export {
-                    Ok(export) => planned.push((index, export)),
+            export_all(
+                &inputs,
+                |input, reserved| {
+                    export::output_path(
+                        input,
+                        &destination,
+                        format,
+                        export_options.conflict,
+                        reserved,
+                    )
+                },
+                (format, export_options),
+                &control_args,
+                profiling,
+                |index, result| match result {
+                    Ok(output) => eprintln!("{} {}", count(index), output.display()),
                     Err(error) => {
                         failed += 1;
-                        eprintln!("{} {}: {error}", count(index), input.display());
-                    }
-                }
-            }
-            let (indices, exports): (Vec<_>, Vec<_>) = planned.into_iter().unzip();
-            exporter.run(
-                &exports,
-                profiling,
-                open_original,
-                |planned, result, profile| {
-                    let (index, export) = (indices[planned], &exports[planned]);
-                    report_export(profiling, &inputs[index], export, &profile);
-                    match result {
-                        Ok(()) => eprintln!("{} {}", count(index), export.output().path.display()),
-                        Err(error) => {
-                            failed += 1;
-                            eprintln!("{} {}: {error}", count(index), inputs[index].display());
-                        }
+                        eprintln!("{} {}: {error}", count(index), inputs[index].display());
                     }
                 },
-            );
+            )?;
             if failed > 0 {
                 return Err(format!("{failed} of {} photos failed", inputs.len()).into());
             }
