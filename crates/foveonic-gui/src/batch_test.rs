@@ -612,3 +612,93 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
         foveonic::platform::thread::yield_now();
     }
 }
+
+/// A batch told to stop while it plans reads no further photos, so quitting
+/// during the planning of a large card does not wait for every header.
+#[test]
+fn a_stopped_batch_plans_no_further_photos() {
+    let folder = tempfile::tempdir().unwrap();
+    let photos = (0..3)
+        .map(|index| {
+            let path = folder.path().join(format!("{index}.x3f"));
+            std::fs::write(&path, b"not an original").unwrap();
+            Photo {
+                identity: Identity::read(&path).unwrap(),
+                path,
+                settings: Settings::default(),
+                rating: Default::default(),
+            }
+        })
+        .collect();
+    let batch = Batch {
+        calibration: None,
+        destination: folder.path().join("exports"),
+        photos,
+        operation: Operation::Browse,
+        output: Output {
+            formats: vec![Format::Jpeg],
+            options: Default::default(),
+        },
+    };
+    let progress = Mutex::new(Progress::default());
+
+    run_batch(
+        &crate::rendering::worker::Exports::disconnected(),
+        batch,
+        &progress,
+        &egui::Context::default(),
+        || true,
+    );
+
+    let progress = progress.into_inner().unwrap();
+    assert_eq!(progress.errors, Vec::<String>::new());
+    assert_eq!(progress.completed, 0);
+}
+
+/// Quitting during a batch stops it: dropping the worker cancels the
+/// exports it submitted, waits for its thread and publishes nothing more.
+#[test]
+#[ignore = "gpu originals"]
+fn quitting_mid_batch_cancels_its_exports_and_ends() {
+    const PHOTOS: usize = 6;
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+    let destination = tempfile::tempdir().unwrap();
+    let engine = foveonic::render::Engine::new().unwrap();
+    let render = crate::rendering::worker::Worker::new(
+        engine.executor(foveonic::priority::Priority::Viewport),
+        egui::Context::default(),
+    );
+    let worker = Worker::new(
+        render.exports(),
+        render.cache.clone(),
+        egui::Context::default(),
+    );
+    let photo = Photo {
+        rating: Default::default(),
+        identity: Identity::read(&path).unwrap(),
+        path,
+        settings: Settings::new("Sunlight", "Standard"),
+    };
+    assert!(worker.submit(Batch {
+        calibration: None,
+        destination: destination.path().to_owned(),
+        photos: vec![photo; PHOTOS],
+        operation: Operation::Browse,
+        output: Output {
+            formats: vec![Format::Jpeg],
+            options: Default::default(),
+        },
+    }));
+    while worker.summary().completed == 0 {
+        assert!(worker.summary().running, "{:?}", worker.progress().errors);
+        foveonic::platform::thread::yield_now();
+    }
+
+    drop(worker);
+
+    let written = || std::fs::read_dir(destination.path()).unwrap().count();
+    let after_quit = written();
+    assert!(after_quit < PHOTOS, "every export finished before the quit");
+    drop(render);
+    assert_eq!(written(), after_quit);
+}

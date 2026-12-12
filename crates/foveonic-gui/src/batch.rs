@@ -689,6 +689,10 @@ fn run_batch(
             batch.photos.iter().map(|photo| &photo.path).collect();
         let mut photos = Vec::new();
         for photo in &batch.photos {
+            // Each plan reads the photo's header, which adds up on a card.
+            if stop() {
+                break;
+            }
             let mut planned = PhotoExport::new(photo, &batch.destination, &batch.output, import);
             if planned.plan(&mut reserved) {
                 photos.push(planned);
