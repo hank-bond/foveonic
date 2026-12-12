@@ -135,7 +135,11 @@ impl BackgroundEdit {
                         progress.errors
                     ));
                 }
-                if progress.decisions_saved {
+                // The batch opens its photo once it has planned the batch,
+                // so the edit waits for the copied original that opening
+                // starts with: the photo's export is then under way.
+                let copied = destination.join("x3f").join(paths[0].file_name().unwrap());
+                if progress.decisions_saved && copied.exists() {
                     let observation = crate::automation::snapshot()
                         .ok_or("background edit control observation is missing")?;
                     let exposure = observation
