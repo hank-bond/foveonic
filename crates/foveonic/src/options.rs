@@ -9,8 +9,8 @@ use std::{ffi::OsString, path::PathBuf};
 
 /// Apply command-line options on top of `settings`. Each option is a control
 /// from the engine's table, which checks its value. Camera choices are checked
-/// against the camera in `parse_settings_for_camera`. `noise_defaults` fills
-/// the noise controls a flag edits when `settings` has none.
+/// when the export is planned. `noise_defaults` fills the noise controls a
+/// flag edits when `settings` has none.
 pub(crate) fn parse_settings(
     args: &[OsString],
     mut settings: Settings,
@@ -71,14 +71,11 @@ pub(crate) fn parse_settings_for_camera(
     let noise = family.default_noise_controls_for_metadata(metadata)?;
     // Options may choose the rendering, which selects the camera's defaults.
     let (chosen, _, _) = parse_settings(args, camera_settings(&metadata.record, None)?, noise)?;
-    let parsed = parse_settings(
+    parse_settings(
         args,
         camera_settings(&metadata.record, Some(chosen.rendering))?,
         noise,
-    )?;
-    // Reject a choice this camera cannot render before any rendering starts.
-    parsed.0.validate_for_camera(metadata)?;
-    Ok(parsed)
+    )
 }
 
 /// Parse onto default settings, before any photograph's camera is known.
@@ -95,19 +92,12 @@ mod tests {
         ColorFieldApproach, HighlightMode, MerrillBandingMethod, MerrillNoiseMethod, Rendering,
     };
 
-    /// Made-up metadata of a camera offering Sunlight and Shade, and Standard
-    /// and Vivid, which recorded Sunlight and `mode`.
+    /// Made-up metadata of a camera that recorded Sunlight and `mode`.
     fn camera(
         family: foveonic::source::ProcessingFamily,
         model: &str,
         mode: &str,
     ) -> foveonic::source::Metadata {
-        let list = |names: [&str; 2]| {
-            foveonic::source::PropertyList::new(
-                names.map(|name| (name.into(), name.into())).to_vec(),
-            )
-            .unwrap()
-        };
         foveonic::source::Metadata::synthetic(
             family,
             [1, 1],
@@ -118,14 +108,6 @@ mod tests {
             ]
             .into(),
         )
-        .calibrated(foveonic::source::Calibration {
-            lists: [
-                ("WhiteBalanceGains".into(), list(["Sunlight", "Shade"])),
-                ("ColorModeCompensations".into(), list(["Standard", "Vivid"])),
-            ]
-            .into(),
-            ..Default::default()
-        })
     }
 
     #[test]
@@ -188,26 +170,6 @@ mod tests {
                     .unwrap()
             }
         );
-    }
-
-    /// A choice the camera does not offer would fail partway through the
-    /// render, so the command line refuses it first, naming the field and camera.
-    #[test]
-    fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
-        let metadata = camera(
-            foveonic::source::ProcessingFamily::Merrill,
-            "SIGMA DP2 Merrill",
-            "Standard",
-        );
-        let parse = |args: &[&str]| {
-            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            parse_settings_for_camera(&args, &metadata).map(|parsed| parsed.0)
-        };
-        assert_eq!(
-            parse(&["--wb", "AutoLSP"]).unwrap_err().to_string(),
-            "white balance AutoLSP is not available on the SIGMA DP2 Merrill"
-        );
-        assert_eq!(parse(&["--wb", "Shade"]).unwrap().white_balance, "Shade");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Checks batch output naming under both conflict policies.
+//! Checks batch output naming under both conflict policies and the checks an export plan makes before rendering.
 
 use super::*;
 
@@ -87,4 +87,46 @@ fn sources_that_differ_only_by_case_get_distinct_names() {
     .unwrap();
     assert_eq!(first, folder.path().join("IMG.tiff"));
     assert_eq!(second, folder.path().join("img-1.tiff"));
+}
+
+/// A choice the camera does not offer would fail partway through the render,
+/// so planning refuses it, naming the field and camera. The app and the
+/// command line both plan before rendering.
+#[test]
+fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
+    let metadata = Metadata::synthetic(
+        crate::source::ProcessingFamily::Merrill,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ));
+    let source = Arc::new(Source {
+        origin: Default::default(),
+        metadata: Arc::new(metadata),
+        pixels: vec![0.; 3].into(),
+        storage: crate::source::SourceStorage::InterleavedRgb,
+        camf: vec![],
+        timings: vec![],
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let output = Output {
+        path: folder.path().join("photo.jpg"),
+        format: Format::Jpeg,
+        encoding: Default::default(),
+        tiff_color_space: None,
+        conflict: ConflictPolicy::Rename,
+        sections: Default::default(),
+    };
+    let plan = |white_balance: &str| {
+        let recipe = Settings::new(white_balance, "Standard");
+        Export::plan(&recipe, source.clone(), Path::new("photo.x3f"), &output)
+    };
+    assert_eq!(
+        plan("AutoLSP").err().unwrap().to_string(),
+        "white balance AutoLSP is not available on the SIGMA DP2 Merrill"
+    );
+    plan("Shade").unwrap();
 }

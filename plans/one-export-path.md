@@ -168,7 +168,7 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 
 - **One command, not two.** `export-dng` goes and `render` takes the format from the extension, because the core path already chooses by format and a second command was the duplicate.
 - **Default conflict policy on the command line is Rename.** The CLI never overwrote before, and Rename keeps that while giving the app's `-1` suffixes. Overwrite is one flag away. The app keeps Overwrite as its default, as the import workflow specifies.
-- **The command line keeps camera defaults as its starting recipe.** It does not read sidecars, the app's default recipe or presets, so it never depends on the app being installed, as the scheduler decisions already say for memory. A `--recipe FILE` option can come later if wanted.
+- **The command line keeps camera defaults as its starting recipe.** It does not read sidecars, the app's default recipe, presets or the app's User noise calibration profile, so it never depends on the app being installed, as the scheduler decisions already say for memory. Its exports render with the Provided profile, which supplies no camera-specific defect locations. The app's export carries the calibration its batch froze. A `--recipe FILE` option can come later if wanted.
 - **Batch continues past failures**, as the app does, and exits with failure.
 - **Case-insensitive reservation in the one naming rule**, carried over from the CLI, because two sources that differ only by case would otherwise overwrite each other on macOS volumes under Overwrite.
 - **Low-risk slices first, the scheduler last.** Slices 1–3 change no rendering. Slice 4 changes scheduling for every export and needs a build comparison on a timing host.
