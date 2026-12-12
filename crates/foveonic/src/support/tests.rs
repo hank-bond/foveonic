@@ -338,23 +338,30 @@ fn child_panic_before_ui_is_visible_after_restart() {
         panic!("early child failure");
     }
     let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    // Capture the child's output: its expected panic and libtest's FAILED summary would
+    // otherwise read as this test failing in the parent's log.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "support::tests::child_panic_before_ui_is_visible_after_restart",
             "--nocapture",
         ])
         .env(CHILD, dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(!status.success());
+    let child = format!(
+        "child output:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{child}");
     let mut guard = store::start(config(dir.path()));
     let text = guard.snapshot().copy_report(VisibleSelection::All);
-    assert!(text.contains("early child failure"), "{text}");
-    assert!(text.contains("panic hook"), "{text}");
+    assert!(text.contains("early child failure"), "{text}\n{child}");
+    assert!(text.contains("panic hook"), "{text}\n{child}");
     assert!(
         text.contains("pending"),
-        "initial launch context missing: {text}"
+        "initial launch context missing: {text}\n{child}"
     );
     assert_eq!(
         guard.shutdown(Duration::from_secs(3)),
