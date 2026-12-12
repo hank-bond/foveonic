@@ -434,8 +434,7 @@ impl LifecycleJourney {
                         .record(path)
                         .ok_or("paste needs read photos")?
                         .family;
-                    // A photo takes each copied entry its family offers; a
-                    // photo of another family keeps the rest of its recipe.
+                    // Each photo holds every copied entry its family offers.
                     let differing = |settings: &Settings| {
                         foveonic::render::controls::entries(settings, family)
                             .into_iter()
@@ -447,6 +446,7 @@ impl LifecycleJourney {
                     };
                     let loaded = app.multi_edit.settings(path).map(differing);
                     let recorded = app.sidecars.requested_settings(path).map(differing);
+                    // An unloaded photo's paste reaches only its recorded recipe.
                     photos.push(json!({"source":path,
                         "took":loaded.as_ref().is_none_or(Vec::is_empty)
                             && recorded.as_ref().is_some_and(Vec::is_empty),
