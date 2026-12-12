@@ -1,7 +1,7 @@
 //! Checks what each photo receives from a menu reset, preset or default.
 
 use super::*;
-use foveonic::render::Settings;
+use foveonic::render::{camera_settings, Settings};
 use foveonic::source::{MetadataSummary, ProcessingFamily};
 use std::sync::Arc;
 
@@ -194,4 +194,40 @@ fn defaults_merge_a_section_and_replace_for_the_whole_editor() {
     set_default(&mut defaults, Scope::All, &settings, family);
     assert_eq!(defaults["/exposure"], 0.);
     assert!(!defaults.contains_key("/crop"));
+}
+
+/// A reset under defaults that choose a rendering starts from the camera
+/// values of that rendering, as a photo opening with those defaults does.
+#[test]
+fn a_reset_to_defaults_starts_from_the_rendering_they_choose() {
+    // The prefix core reads recorded camera adjustments under.
+    let prefix = "X3F_ADJUSTMENT_";
+    let metadata = crate::metadata::test_metadata(
+        [
+            ("CAMMODEL".into(), "SIGMA sd Quattro H".into()),
+            (format!("{prefix}CONTRAST"), "0.5".into()),
+            (format!("{prefix}MONO_CONTRAST"), "-0.5".into()),
+        ]
+        .into(),
+    );
+    let record = metadata.record.clone();
+    let settings = camera_settings(&record, None).unwrap();
+    let path = PathBuf::from("a.x3f");
+    let runtime = Runtime::rendered([(
+        path.clone(),
+        settings.clone(),
+        settings,
+        Some(Arc::new(metadata)),
+    )]);
+    let mut defaults = Defaults::default();
+    defaults.0.insert(
+        record.family,
+        [("/rendering".into(), "monochrome".into())].into(),
+    );
+    let opened = defaults.for_record(&record).unwrap();
+    assert_eq!(opened.tone.contrast, -0.5);
+
+    let baselines = reset_baselines(&runtime, Some(&defaults), &[path], Scope::All).unwrap();
+
+    assert_eq!(baselines, [Scope::All.entries(&opened, record.family)]);
 }

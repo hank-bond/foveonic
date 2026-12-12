@@ -6,7 +6,7 @@ use crate::{
     multi_edit_runtime::{Change, Runtime},
     App,
 };
-use foveonic::render::{camera_settings, controls::Entries};
+use foveonic::render::{camera_settings_with, controls::Entries};
 use std::path::PathBuf;
 
 impl App {
@@ -158,15 +158,13 @@ fn reset_baselines(
             return Ok(Vec::new());
         };
         let record = &metadata.record;
-        let rendering = (scope != Scope::All).then_some(settings.rendering);
-        let camera = camera_settings(record, rendering)?;
-        let baseline = match defaults {
-            Some(defaults) => {
-                foveonic::render::controls::apply(defaults.entries(record.family), &camera, record)
-                    .0
-            }
-            None => camera,
-        };
+        let mut entries = defaults.map_or_else(Entries::new, |defaults| {
+            defaults.entries(record.family).clone()
+        });
+        if scope != Scope::All {
+            entries.insert("/rendering".into(), serde_json::json!(settings.rendering));
+        }
+        let (baseline, _) = camera_settings_with(&entries, record)?;
         baselines.push(scope.entries(&baseline, record.family));
     }
     Ok(baselines)
