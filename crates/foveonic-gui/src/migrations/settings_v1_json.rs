@@ -294,11 +294,11 @@ fn entries(recipe: &Value, family: &str, scope: &Value) -> Option<Map<String, Va
 
 /// This format's library with each preset and family default as entries.
 /// Presets of one name and scope from several families become one preset
-/// where their entries agree. One of another scope, or whose entries
-/// disagree with those already under its name, keeps its own, under its
-/// name with its family and scope.
+/// where their entries agree. One whose scope or entries differ from the
+/// first preset of its name keeps its own, under its name with its family
+/// and scope. A preset saved without a scope covered the whole editor.
 fn library(library: Value) -> Value {
-    let mut presets: Vec<(String, Value, Map<String, Value>)> = Vec::new();
+    let mut presets: Vec<(String, &str, Map<String, Value>)> = Vec::new();
     for preset in library
         .get("presets")
         .and_then(Value::as_array)
@@ -312,23 +312,21 @@ fn library(library: Value) -> Value {
         ) else {
             continue;
         };
-        let scope = preset.get("scope").cloned().unwrap_or(Value::Null);
-        let Some(entries) = entries(recipe, family, &scope) else {
+        let scope = preset.get("scope").unwrap_or(&Value::Null);
+        let Some(entries) = entries(recipe, family, scope) else {
             continue;
         };
-        let agrees = |held_scope: &Value, held: &Map<String, Value>| {
-            *held_scope == scope
+        let section = scope.get("Tool").and_then(Value::as_str).unwrap_or("All");
+        let agrees = |held_section: &str, held: &Map<String, Value>| {
+            held_section == section
                 && entries
                     .iter()
                     .all(|(id, value)| held.get(id).is_none_or(|held| held == value))
         };
         match presets.iter_mut().find(|(held, ..)| held == name) {
-            Some((_, held_scope, held)) if agrees(held_scope, held) => held.extend(entries),
-            Some(_) => {
-                let section = scope.get("Tool").and_then(Value::as_str).unwrap_or("All");
-                presets.push((format!("{name} ({family} {section})"), scope, entries));
-            }
-            None => presets.push((name.to_owned(), scope, entries)),
+            Some((_, held_section, held)) if agrees(held_section, held) => held.extend(entries),
+            Some(_) => presets.push((format!("{name} ({family} {section})"), section, entries)),
+            None => presets.push((name.to_owned(), section, entries)),
         }
     }
     let mut defaults = Map::new();

@@ -589,7 +589,9 @@ fn main() -> Result<()> {
             }
             base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !controls.paths.is_empty() {
-                return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
+                return Err(
+                    "render options must contain only photographic controls, not paths".into(),
+                );
             }
             prepare_edit_base(&mut base, &run.edit);
             base.parameters.working_scale = if run.thumb {

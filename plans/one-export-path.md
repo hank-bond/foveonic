@@ -277,6 +277,8 @@ Conversion recipes (2026-12-12), taken overnight while the owner was away:
 Final review round (2026-12-12), taken overnight while the owner was away:
 
 - **Quattro offers its noise and detail switches without showing them.** The panel coverage test now checks each family in both directions and found that Quattro's table entries `/reconstruction/noise_enabled`, `/reconstruction/detail_enabled` and `/monochrome/detail_enabled` have no Quattro panel. They stay offered, so presets and pastes between Quattro photos carry them, and the test lists them as not shown. Alternative: stop offering them on Quattro, which changes what a Quattro preset holds and what validation accepts.
+- **A converted preset merges only into the first preset of its name.** Merrill "Look" over the whole editor, then Quattro and Classic "Look" over Tone, become "Look", "Look (Quattro Tone)" and "Look (Classic Tone)", though the two Tone presets agree. Merging the second into the first suffixed one would give it a name that names one family. Alternative: merge into any preset of the name and scope, under a name without the family.
+- **`profile_pipeline` takes `--profile` with `--settings-snapshot`.** `--profile` moved from the shared editing parser to the example's own options, so a snapshot run can now be profiled, where before it was refused as a render option.
 - **`write_for_test` names its export's photo by the destination.** Several test sources are built in memory and have no file, and the name only groups jobs on the test's own exporter.
 
 ## Progress and findings

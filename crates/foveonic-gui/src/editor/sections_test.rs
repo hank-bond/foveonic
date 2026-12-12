@@ -34,8 +34,8 @@ fn every_section_control_sits_in_one_section_and_family_choices_in_none() {
 }
 
 /// Merrill shows speckle, row, banding and shadow controls with noise, and
-/// detail restoration in its own section. The other families keep despeckle
-/// and row correction under Corrections.
+/// detail restoration in its own section. Classic keeps despeckle under
+/// Corrections, and Quattro offers neither.
 #[test]
 fn the_noise_and_corrections_split_follows_the_family() {
     for id in [
@@ -49,10 +49,10 @@ fn the_noise_and_corrections_split_follows_the_family() {
     ] {
         assert!(holds(Section::Noise, id, Merrill), "{id}");
     }
-    for family in [Classic, Quattro] {
-        for id in ["/despeckle", "/row_correction"] {
-            assert_eq!(Section::of(id, family), Some(Section::Corrections), "{id}");
-        }
+    assert!(holds(Section::Corrections, "/despeckle", Classic));
+    assert!(!Scope::All.holds("/row_correction", Classic));
+    for id in ["/despeckle", "/row_correction"] {
+        assert!(!Scope::All.holds(id, Quattro), "{id}");
     }
     assert!(holds(
         Section::Detail,

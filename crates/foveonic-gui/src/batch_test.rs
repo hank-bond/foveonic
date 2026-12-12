@@ -660,7 +660,8 @@ fn a_stopped_batch_plans_no_further_photos() {
 #[test]
 #[ignore = "gpu originals"]
 fn quitting_mid_batch_cancels_its_exports_and_ends() {
-    const PHOTOS: usize = 6;
+    // Enough that the batch cannot finish between its first export and the quit.
+    const PHOTOS: usize = 16;
     let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let destination = tempfile::tempdir().unwrap();
     let engine = foveonic::render::Engine::new().unwrap();
