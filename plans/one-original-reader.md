@@ -117,8 +117,8 @@ Progress on `work/no-embedded-preview`:
 
 - [x] Specification: [browser previews](../docs/specs/browser-previews.md), [disk cache](../docs/specs/disk-cache.md) and the Quick Look framing reference.
 - [x] Remove the preparation, storage and completeness check.
-- [ ] Tock and independent review.
-- [ ] Checks and comparison with main.
+- [x] Tock and independent review.
+- [x] Checks and comparison with main (2026-12-12): fmt, native and browser Clippy, docs index. media-box: Python suites, `gui_correctness-standard`, 31 native smoke jobs, the warm-disk scenario and the lifecycle journey, and the disk-cache and GUI preview ignored tests. windows-box: workspace tests. broken-screen-macbook-pro: `gui_correctness-standard-macos`. On windows-box `gui_correctness-standard` failed only `continuous_drag_makes_progress_then_settles_with_matching_scopes`, a known Intel UHD 630 failure. Against main on broken-screen-macbook-pro with memory: `latency-warm-disk-8` peak memory fell from 2169 to 1638 MiB (−24.5%); its time and `latency-initial-1`, `latency-initial-8` and `latency-cached-switch-8` were within noise.
 
 Discoveries:
 
