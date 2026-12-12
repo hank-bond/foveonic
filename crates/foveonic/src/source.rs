@@ -1285,7 +1285,13 @@ fn family(model: Option<&str>) -> Option<ProcessingFamily> {
 fn is_merrill(model: Option<&str>) -> bool {
     matches!(
         model,
-        Some("SIGMA DP1 Merrill" | "SIGMA DP2 Merrill" | "SIGMA DP3 Merrill" | "SIGMA SD1 Merrill")
+        Some(
+            "SIGMA DP1 Merrill"
+                | "SIGMA DP2 Merrill"
+                | "SIGMA DP3 Merrill"
+                | "SIGMA SD1 Merrill"
+                | "SIGMA SD1"
+        )
     )
 }
 
