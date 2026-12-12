@@ -2,7 +2,6 @@
 
 use crate::priority::{Gate, Priority};
 mod lru;
-mod window;
 use lru::prune;
 mod previews;
 mod selection;
@@ -13,9 +12,7 @@ use crate::source::{FileIdentity as Identity, LoadStage, Result, Source};
 pub use previews::MAX_SIDE as PREVIEW_MAX_SIDE;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::collections::VecDeque;
 use std::fs::File;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -27,8 +24,6 @@ use std::time::SystemTime;
 
 const NAMESPACE: &str = "foveonic-disk-cache-v1";
 pub const DEFAULT_BUDGET: u64 = 10_000_000_000;
-const DEFAULT_PREFETCH_BEHIND: usize = 3;
-const DEFAULT_PREFETCH_AHEAD: usize = 7;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Recency is best effort. A readable cache entry remains useful if it cannot be updated.
@@ -39,23 +34,19 @@ fn mark_used(path: &Path) {
         .and_then(|file| file.set_modified(SystemTime::now()));
 }
 
+/// Saved fields this version no longer has, such as the read-ahead counts,
+/// are ignored when loading.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
     pub max_bytes: u64,
-    /// Browser neighbors whose selection records and embedded previews are read
-    /// ahead around the current photo. Nothing is decoded ahead.
-    pub prefetch_behind: usize,
-    pub prefetch_ahead: usize,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: available(),
             max_bytes: DEFAULT_BUDGET,
-            prefetch_behind: DEFAULT_PREFETCH_BEHIND,
-            prefetch_ahead: DEFAULT_PREFETCH_AHEAD,
         }
     }
 }
@@ -82,7 +73,6 @@ pub struct Status {
     pub bytes: u64,
     pub entries: usize,
     pub writing: bool,
-    pub reading_ahead: bool,
 }
 
 /// The status and whoever wants to hear that it changed.
@@ -116,29 +106,10 @@ struct Control {
     photo_defaults: crate::render::RecipeDefaults,
     noise_calibration: Option<String>,
     clear: bool,
-    watched: Vec<PathBuf>,
-    selected: Option<PathBuf>,
-    nearby: Vec<PathBuf>,
-    queue: VecDeque<PathBuf>,
-    generation: u64,
     preview: Option<previews::PendingPreview>,
+    /// Each photo's identity at its last check, while the cache is active.
     identities: HashMap<PathBuf, Identity>,
     summaries: HashMap<PathBuf, (Identity, crate::source::MetadataSummary)>,
-    /// Saved recipes not yet written into their records.
-    recipe_updates: BTreeMap<PathBuf, crate::render::Settings>,
-}
-impl Control {
-    fn restart_prefetch(&mut self) {
-        self.nearby = window::around(
-            &self.watched,
-            self.selected.as_deref(),
-            self.settings.prefetch_behind,
-            self.settings.prefetch_ahead,
-        );
-        // The display decodes the selected photo, which also writes its entry.
-        self.queue = self.nearby.iter().skip(1).cloned().collect();
-        self.generation += 1;
-    }
 }
 enum Command {
     Maintain,
@@ -197,15 +168,9 @@ impl Cache {
                 ..Settings::default()
             },
             clear: false,
-            watched: Vec::new(),
-            selected: None,
-            nearby: Vec::new(),
-            queue: VecDeque::new(),
-            generation: 0,
             preview: None,
             identities: HashMap::new(),
             summaries: HashMap::new(),
-            recipe_updates: BTreeMap::new(),
         }));
         let status = Arc::new(Watched::default());
         let writer = worker::start(root.clone(), control.clone(), status.clone(), gate.clone());
@@ -221,20 +186,13 @@ impl Cache {
         let mut state = self.control.lock().unwrap();
         state.settings = settings;
         state.identities.clear();
-        state.restart_prefetch();
-        self.gate.interrupt_speculative();
         drop(state);
         let _ = self.writer.try_send(Command::Maintain);
     }
     pub fn clear(&self) {
         let mut state = self.control.lock().unwrap();
         state.clear = true;
-        state.identities.clear();
-        state.recipe_updates.clear();
         state.preview = None;
-        state.queue.clear();
-        state.generation += 1;
-        self.gate.interrupt_speculative();
         drop(state);
         let _ = self.writer.try_send(Command::Maintain);
     }
@@ -255,35 +213,29 @@ impl Cache {
         control.preview = None;
     }
 
-    /// Keep the capture summaries of the opened folder's photos, hidden ones
-    /// included, and drop the rest.
+    /// Keep the capture summaries and identities of the opened folder's photos,
+    /// hidden ones included, and drop the rest.
     pub fn folder_opened(&self, in_folder: impl Fn(&Path) -> bool) {
-        self.control
-            .lock()
-            .unwrap()
-            .summaries
-            .retain(|path, _| in_folder(path));
+        let mut control = self.control.lock().unwrap();
+        control.summaries.retain(|path, _| in_folder(path));
+        control.identities.retain(|path, _| in_folder(path));
     }
 
-    /// Replace speculative work with a bounded neighborhood of the selected photo.
-    /// Paths follow visible browser order and may include an active concealed photo.
-    /// Repeating the same request must not restart a completed or cleared pass.
-    pub fn prefetch_window(&self, paths: Vec<PathBuf>, selected: Option<PathBuf>) {
-        let mut state = self.control.lock().unwrap();
-        if state.watched == paths && state.selected == selected {
-            return;
+    /// Read the original's identity now, a metadata check that reads none of
+    /// its contents. Every use of an entry starts here. While the cache is
+    /// active the result becomes the photo's `source_origin`.
+    fn check(&self, path: &Path) -> Option<Identity> {
+        let identity = Identity::read(path).ok();
+        let mut control = self.control.lock().unwrap();
+        match &identity {
+            Some(identity) if control.settings.active() => {
+                control.identities.insert(path.to_owned(), identity.clone());
+            }
+            _ => {
+                control.identities.remove(path);
+            }
         }
-        state.watched = paths;
-        state.selected = selected;
-        state.restart_prefetch();
-        // Only the neighbourhood is re-checked, so only it keeps trusted identities.
-        let Control {
-            identities, nearby, ..
-        } = &mut *state;
-        identities.retain(|path, _| nearby.contains(path));
-        self.gate.interrupt_speculative();
-        drop(state);
-        let _ = self.writer.try_send(Command::Maintain);
+        identity
     }
     /// The app-wide priority gate shared by decoding, file I/O and rendering.
     pub fn priority(&self) -> &Arc<Gate> {
@@ -315,7 +267,8 @@ impl Cache {
         &self.root
     }
 
-    /// The already verified source snapshot; this never probes the original file.
+    /// The identity the photo's original had at its last check; this never
+    /// probes the original file.
     pub fn source_origin(&self, path: &Path) -> Option<crate::source::SourceOrigin> {
         self.control
             .lock()
@@ -326,31 +279,29 @@ impl Cache {
             .map(crate::source::SourceOrigin::File)
     }
 
-    /// A photograph's metadata summary, from its verified selection record
-    /// when present, so selection and editing defaults do not seek through the card again.
+    /// A photograph's metadata summary, from its selection record when present,
+    /// so selection and editing defaults do not seek through the card again.
     pub fn metadata_summary(&self, path: &Path) -> Result<crate::source::MetadataSummary> {
-        let identity = self
-            .control
-            .lock()
-            .unwrap()
-            .identities
-            .get(path)
-            .cloned()
-            .or_else(|| Identity::read(path).ok());
-        if let Some(identity) = identity.as_ref() {
-            if let Some(cached) = self.memoized_summary(path, identity) {
-                return Ok(cached);
-            }
+        match self.check(path) {
+            Some(identity) => self.summary_for(path, &identity),
+            None => crate::render::read_summary(path),
         }
-        let cached = self.selection(path).map(|selection| selection.record);
-        let summary = match (cached, identity.as_ref()) {
-            (Some(summary), _) => summary,
-            (None, Some(identity)) => self.refresh_summary(path, identity)?,
-            (None, None) => crate::render::read_summary(path)?,
+    }
+
+    /// The summary of the original with this just-checked identity.
+    fn summary_for(
+        &self,
+        path: &Path,
+        identity: &Identity,
+    ) -> Result<crate::source::MetadataSummary> {
+        if let Some(cached) = self.memoized_summary(path, identity) {
+            return Ok(cached);
+        }
+        let summary = match self.entry(identity) {
+            Some(selection) => selection.record,
+            None => self.refresh_summary(path, identity)?,
         };
-        if let Some(identity) = identity {
-            self.remember_summary(path, identity, &summary);
-        }
+        self.remember_summary(path, identity.clone(), &summary);
         Ok(summary)
     }
 
@@ -386,47 +337,28 @@ impl Cache {
         path: &Path,
         identity: &Identity,
     ) -> Result<crate::source::MetadataSummary> {
-        if Identity::read(path)? != *identity {
-            return Err("source changed before reading capture metadata".into());
-        }
         let summary = crate::render::read_summary(path)?;
         if Identity::read(path)? != *identity {
             return Err("source changed while reading capture metadata".into());
         }
-        self.remember_summary(path, identity.clone(), &summary);
         Ok(summary)
     }
 
-    /// Decode a photograph from its original. Where the cache is active and
-    /// holds no trusted entry for it, its selection record and embedded
-    /// previews are written in the background. Reading ahead skips the
-    /// selected photo, so this is how the photo on display gets its entry.
+    /// Decode a photograph from its original. Where the cache is active, the
+    /// writer adds the photo's selection record and embedded previews in the
+    /// background unless they are already there. This is the only way
+    /// entries from originals are written.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
-        let identity = Identity::read(path).ok();
-        {
-            // A replaced or unreadable original must not keep serving its old entry.
-            let mut control = self.control.lock().unwrap();
-            if control.identities.get(path) != identity.as_ref() {
-                control.identities.remove(path);
-            }
-        }
-        let source = Source::open_with_progress(path, progress)?;
-        let source = Arc::new(source);
-        let Some(identity) = identity else {
-            return Ok(source);
-        };
-        let mut control = self.control.lock().unwrap();
-        if control.settings.active() && control.identities.get(path) != Some(&identity) {
-            let store = Command::Store {
-                path: path.to_owned(),
-                identity,
-                record: Box::new(source.metadata.record.clone()),
-            };
-            if self.writer.try_send(store).is_err() {
-                // The writer is busy, so read the shown photo's entry like a neighbour's.
-                if control.nearby.iter().any(|near| near == path) {
-                    control.queue.push_front(path.to_owned());
-                }
+        let identity = self.check(path);
+        let source = Arc::new(Source::open_with_progress(path, progress)?);
+        if let Some(identity) = identity {
+            if self.control.lock().unwrap().settings.active() {
+                // A busy writer drops the entry, never the image.
+                let _ = self.writer.try_send(Command::Store {
+                    path: path.to_owned(),
+                    identity,
+                    record: Box::new(source.metadata.record.clone()),
+                });
             }
         }
         Ok(source)

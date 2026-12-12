@@ -132,7 +132,7 @@ impl Browser {
         if self.excluded != excluded {
             self.excluded = excluded;
             self.invalidate_organizer();
-            self.invalidate_prefetch();
+            self.invalidate_selection();
         }
         self.highlighted
             .retain(|path| !self.excluded.contains(path));

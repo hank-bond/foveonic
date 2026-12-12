@@ -483,7 +483,8 @@ def value_hash(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 # The per-family cache toggles are left out: their saved shape differs between application versions.
-COMPARED_DISK_CACHE_FIELDS = ('enabled', 'max_bytes', 'prefetch_behind', 'prefetch_ahead')
+# So are the read-ahead counts, which earlier versions save and later ones do not have.
+COMPARED_DISK_CACHE_FIELDS = ('enabled', 'max_bytes')
 
 
 def matched_workload(manifest, native_result):

@@ -2332,9 +2332,9 @@ pub(crate) mod tests {
         assert_eq!(worker.checks.yielded.0.lock().unwrap().len(), 1);
     }
 
-    /// Browsing reads capture details and previews of nearby photos ahead,
-    /// and selection changes move that neighborhood, but only the photos the
-    /// view shows are decoded, once each, with no decoded copy kept on disk.
+    /// Only the photos the view shows are decoded, once each, and opening them
+    /// writes their cache entries, with no decoded copy kept on disk. Nothing
+    /// reads the other photos ahead.
     #[test]
     #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
     fn browsing_and_selection_changes_decode_only_displayed_photos() {
@@ -2386,28 +2386,24 @@ pub(crate) mod tests {
                 }
             }
         };
-        worker
-            .cache
-            .prefetch_window(paths.clone(), Some(paths[0].clone()));
         show(1, &paths[0], 0.);
         // An edit of the shown photo reuses its working photo.
         show(2, &paths[0], 0.5);
-        worker
-            .cache
-            .prefetch_window(paths.clone(), Some(paths[1].clone()));
         show(3, &paths[1], 0.);
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
-        while !paths
+        while !paths[..2]
             .iter()
             .all(|path| worker.cache.selection(path).is_some())
-            || worker.cache.status().reading_ahead
         {
             assert!(
                 web_time::Instant::now() < deadline,
-                "reading ahead did not finish"
+                "opening did not write the shown photos' entries"
             );
             foveonic::platform::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(paths[2..]
+            .iter()
+            .all(|path| worker.cache.selection(path).is_none()));
         let decodes: Vec<_> = paths.iter().map(|p| foveonic::source::decodes(p)).collect();
         assert_eq!(
             decodes,

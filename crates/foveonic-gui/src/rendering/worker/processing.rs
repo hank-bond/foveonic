@@ -934,8 +934,8 @@ mod tests {
             .is_some());
         assert!(photos.working.contains(key(a_id, Resolution::Reduced)));
         let preserved = engine.readback_image(&saved[0]).unwrap();
-        // Publish a fresh verified identity through the same cache boundary used
-        // by the worker, then request the replaced photograph through its owner.
+        // A use of the replaced photo checks its identity through the cache the
+        // worker asks, then the replaced photograph is requested through its owner.
         std::fs::copy(root.join("merrill-hazy-coast.x3f"), &a).unwrap();
         let replacement = Source::open(&a).unwrap();
         let replacement_origin = replacement.origin().clone();
@@ -943,16 +943,8 @@ mod tests {
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
         verified.configure(foveonic::disk_cache::Settings::default());
-        // Reading ahead skips the selected photo, so `a` is verified as a neighbour.
-        verified.prefetch_window(vec![b.clone(), a.clone()], Some(b.clone()));
-        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
-        while verified.source_origin(&a).as_ref() != Some(&replacement_origin) {
-            assert!(
-                web_time::Instant::now() < deadline,
-                "replacement identity was not verified"
-            );
-            foveonic::platform::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        assert!(verified.selection(&a).is_none());
+        assert_eq!(verified.source_origin(&a), Some(replacement_origin.clone()));
         let mut replacement_acquisitions = 0;
         assert!(photos
             .load_native(&a, 3, &verified, &engine, Purpose::Edit, &mut |path, _| {

@@ -46,11 +46,17 @@ pub(super) static STEP: super::Step = super::Step {
     // 2 GiB of cache memory becomes Automatic.
     #[cfg(test)]
     changes: || {
-        vec![super::arrival_tests::Change::Converted {
-            path: "/memory_cache_bytes",
-            from: FORMER_DEFAULT_CACHE_MEMORY.into(),
-            to: Value::Null,
-        }]
+        use super::arrival_tests::Change;
+        vec![
+            Change::Converted {
+                path: "/memory_cache_bytes",
+                from: FORMER_DEFAULT_CACHE_MEMORY.into(),
+                to: Value::Null,
+            },
+            // The read-ahead counts, which went with read-ahead after 0.11.
+            Change::Dropped("/disk_cache/prefetch_behind"),
+            Change::Dropped("/disk_cache/prefetch_ahead"),
+        ]
     },
 };
 

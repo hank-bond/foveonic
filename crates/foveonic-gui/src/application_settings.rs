@@ -125,25 +125,6 @@ pub fn show(
                             settings.max_bytes = (gb * BYTES_PER_GB).round() as u64;
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Look behind");
-                        ui.add(
-                            crate::widgets::drag_value(&mut settings.prefetch_behind)
-                                .range(0..=usize::MAX)
-                                .speed(1.),
-                        );
-                        ui.label("Look ahead");
-                        ui.add(
-                            crate::widgets::drag_value(&mut settings.prefetch_ahead)
-                                .range(0..=usize::MAX)
-                                .speed(1.),
-                        );
-                    })
-                    .response
-                    .on_hover_text(concat!(
-                        "Read capture details and previews of these nearby photos ahead, ",
-                        "following the visible browser order. Zero disables reading ahead in that direction.",
-                    ));
                 });
                 ui.separator();
                 let status = cache.status();
@@ -152,13 +133,7 @@ pub fn show(
                 } else {
                     "photographs"
                 };
-                let activity = if status.reading_ahead {
-                    " · reading neighbors"
-                } else if status.writing {
-                    " · writing"
-                } else {
-                    ""
-                };
+                let activity = if status.writing { " · writing" } else { "" };
                 ui.label(format!(
                     "{:.2} GB · {} {noun}{activity}",
                     status.bytes as f64 / BYTES_PER_GB,
@@ -170,7 +145,6 @@ pub fn show(
                 ui.weak("Temporary storage only. Entries expire after reboot.")
                     .on_hover_text(cache.directory().display().to_string());
                 ui.weak("Capture details and display previews share this space limit.");
-                ui.weak("Nearby photos' capture details and previews are read ahead in the background.");
             }
             // Only macOS has the Finder preview extension that reads these.
             if cfg!(macos) {

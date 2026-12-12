@@ -28,7 +28,7 @@ Foveonic focuses on fast browsing, culling, previews, and conversion for further
 
 ## Interaction
 
-Both opening actions use the [recursive grouped browser](./gui-workspace.md). Counts, picks, cache prefetch, history matching, and batch submission must include descendant photographs with their full source paths. Export destination layouts remain as specified below, including numeric collision suffixes for repeated filenames across source folders.
+Both opening actions use the [recursive grouped browser](./gui-workspace.md). Counts, picks, history matching, and batch submission must include descendant photographs with their full source paths. Export destination layouts remain as specified below, including numeric collision suffixes for repeated filenames across source folders.
 
 Highlight selection and import checkboxes are separate. Clicking a photograph selects it for viewing. Command/Ctrl-click toggles its highlight and Shift-click extends a range. Command/Ctrl+A highlights all visible photographs. Space checks the highlighted eligible photographs when any are unchecked, or unchecks them when all are checked. Space, Delete/Backspace, Command/Ctrl+A, arrows, and Shift-arrow range selection must work across the workspace without requiring browser focus, following the [workspace keyboard policy](./gui-workspace.md). Focused text and numeric inputs retain their editing keys, and open menus and modal dialogs retain keyboard input. When the highlight set is empty, picking and hiding must use the current visible photograph. Commands must not also activate a focused control. Checkbox and eye clicks must not select a different photo or trigger a render.
 

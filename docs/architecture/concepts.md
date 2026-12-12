@@ -38,7 +38,7 @@ The owner agreed these names on 2026-11-17 and 2026-11-18. They replace the sepa
 | Target | The photo and requested view that a job serves. Replacement and cancellation use it. | Unchanged |
 | Priority | The single ordered set of tiers: Viewport, Auxiliary, Thumbnail, Summary, Export, Speculative. It governs the queue and the shared cross-thread gate. | `TaskPriority`, core gate `Priority` |
 | Auxiliary | The tier for navigator images and scopes. The name may be revisited. | Navigator/scope priority |
-| Speculative | Run-ahead work nobody has asked for yet: reading neighbors' capture details and previews, and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. | Prefetch, idle, decode and background tiers |
+| Speculative | Run-ahead work nobody has asked for yet: writing opened photos' disk cache entries, and full-image completion after a zoomed region. Nothing decodes or prepares a photo ahead of use. | Prefetch, idle, decode and background tiers |
 | Working set | Everything the Scheduler keeps in memory for rendering: working photos and cached images. Trimming returns it to the user's memory target. | `ProcessingWorkingSet`, GUI frontend memory inventory |
 | Working photo | One photo's working memory at one resolution: its sensor data and checkpoints. A dropped working photo is rebuilt from the file. The name follows the operating-system working set. | Session, `RenderSession`, `ReducedSession` |
 | Native, Reduced | The two working-photo resolutions. Native keeps full-resolution sensor data. Reduced keeps sensor data downsampled to its working scale. | `SessionKind` |

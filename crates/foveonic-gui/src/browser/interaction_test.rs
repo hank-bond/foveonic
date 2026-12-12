@@ -139,7 +139,7 @@ fn clicking_stars_rates_the_highlighted_set_without_reopening_or_import_picking(
 }
 
 #[test]
-fn query_order_is_shared_by_processing_navigation_and_prefetch_without_reopening_the_view() {
+fn query_order_is_shared_by_processing_and_navigation_without_reopening_the_view() {
     let mut fixture = Fixture::new(Organizer::Icons);
     fixture.browser.import_mode = true;
     fixture.select_first();
@@ -161,8 +161,6 @@ fn query_order_is_shared_by_processing_navigation_and_prefetch_without_reopening
         .browser
         .processing_selection(Some(&active))
         .is_empty());
-    let order = fixture.browser.take_prefetch_order(Some(&active)).unwrap();
-    assert_eq!(order, [second.clone(), active]);
     fixture.key(egui::Key::ArrowRight, false);
     assert_eq!(fixture.selected.as_ref(), Some(&second));
     assert_eq!(
@@ -1257,35 +1255,6 @@ fn folder_groups_keep_one_selection_and_keyboard_range_across_directory_boundari
         let frame = fixture.frame(vec![]);
         assert!(!frame.labels.iter().any(|label| label == "DCIM/101SIGMA"));
     }
-}
-
-#[test]
-fn prefetch_order_tracks_visibility_and_keeps_a_concealed_active_photo() {
-    let mut browser = Browser::new(egui::Context::default());
-    browser.import_mode = true;
-    browser.files = ["a.x3f", "b.x3f", "c.x3f", "d.x3f"]
-        .map(PathBuf::from)
-        .to_vec();
-    let files = browser.files.clone();
-    browser
-        .recorded_marks
-        .insert(files[1].clone(), Mark::Imported);
-    browser.marks.insert(files[2].clone(), Mark::Hidden);
-    browser.refresh_filter();
-    assert_eq!(
-        browser.take_prefetch_order(Some(&files[1])).unwrap(),
-        [files[0].clone(), files[1].clone(), files[3].clone()]
-    );
-    browser.refresh_filter();
-    assert!(browser.take_prefetch_order(Some(&files[1])).is_none());
-    browser.invalidate_prefetch();
-    assert_eq!(
-        browser.take_prefetch_order(Some(&files[3])).unwrap(),
-        [files[0].clone(), files[3].clone()]
-    );
-    browser.hide_reviewed = false;
-    browser.refresh_filter();
-    assert_eq!(browser.take_prefetch_order(Some(&files[3])).unwrap(), files);
 }
 
 #[test]

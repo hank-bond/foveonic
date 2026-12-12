@@ -1169,14 +1169,20 @@ mod preview_tests {
             disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
-                prefetch_behind: 2,
-                prefetch_ahead: 5,
             },
             ..Default::default()
         };
         let encoded = serde_json::to_vec(&prefs).unwrap();
         assert_eq!(
             serde_json::from_slice::<Preferences>(&encoded).unwrap(),
+            prefs
+        );
+        // Earlier versions saved read-ahead counts; they load and are dropped.
+        let mut earlier = serde_json::to_value(&prefs).unwrap();
+        earlier["disk_cache"]["prefetch_behind"] = 2.into();
+        earlier["disk_cache"]["prefetch_ahead"] = 5.into();
+        assert_eq!(
+            serde_json::from_value::<Preferences>(earlier).unwrap(),
             prefs
         );
         let settings = foveonic::render::Settings::new("Sunlight", "Standard");

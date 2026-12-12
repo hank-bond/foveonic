@@ -31,7 +31,7 @@ const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
 const PREVIEW_CACHE_ENTRIES: usize = 8;
 // Texture uploads must leave time for input and the selected image every frame.
 const REPLIES_PER_FRAME: usize = 4;
-// A miss may become ready after background rendering or folder prefetch.
+// A miss may become ready after background rendering or a cache write.
 const PREVIEW_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(test)]
 const GRID_TILE_HEIGHT: f32 = 176.;
@@ -120,7 +120,6 @@ pub struct Browser {
     review_clicked: bool,
     focus_requested: bool,
     advance_hidden: bool,
-    prefetch_dirty: bool,
     selection_generation: u64,
     thumbnail_worker: Loader,
     preview_worker: Loader,
@@ -243,7 +242,6 @@ impl Browser {
             review_clicked: false,
             focus_requested: false,
             advance_hidden: false,
-            prefetch_dirty: true,
             selection_generation: 0,
             thumbnail_worker,
             preview_worker,
@@ -306,7 +304,7 @@ impl Browser {
         self.rating_errors.clear();
         self.query_dirty = true;
         self.invalidate_organizer();
-        self.invalidate_prefetch();
+        self.invalidate_selection();
         self.root = Some(dir);
         self.marks.clear();
         self.recorded_marks.clear();
@@ -377,8 +375,7 @@ impl Browser {
         self.organizer_revision = self.organizer_revision.wrapping_add(1);
         self.organizer_view = None;
     }
-    pub fn invalidate_prefetch(&mut self) {
-        self.prefetch_dirty = true;
+    pub fn invalidate_selection(&mut self) {
         self.selection_generation = self.selection_generation.wrapping_add(1);
     }
     /// Highlight exactly these photos, as scenarios do instead of clicking.
@@ -389,17 +386,6 @@ impl Browser {
     /// Ordered viewport paths need rebuilding only after a browser input changes.
     pub fn selection_generation(&self) -> u64 {
         self.selection_generation
-    }
-    /// Publish order changes once. Selection changes also invalidate this snapshot.
-    /// A photo concealed by a history update may remain active in the viewport.
-    pub fn take_prefetch_order(&mut self, selected: Option<&Path>) -> Option<Vec<PathBuf>> {
-        std::mem::take(&mut self.prefetch_dirty).then(|| {
-            self.files
-                .iter()
-                .filter(|path| !self.excluded.contains(*path) || selected == Some(path.as_path()))
-                .cloned()
-                .collect()
-        })
     }
     pub fn receive(&mut self, ctx: &egui::Context) {
         self.receive_metadata(ctx);
@@ -1569,7 +1555,7 @@ mod selection_generation_tests {
         let selected = browser.selection_generation();
         assert_eq!(browser.processing_selection(None), files[..1]);
         assert_eq!(browser.selection_generation(), selected);
-        browser.invalidate_prefetch();
+        browser.invalidate_selection();
         assert!(browser.selection_generation() > selected);
     }
 

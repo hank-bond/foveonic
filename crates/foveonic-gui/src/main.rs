@@ -543,7 +543,7 @@ impl App {
     }
     fn clear_selection(&mut self) {
         self.before = Default::default();
-        self.browser.invalidate_prefetch();
+        self.browser.invalidate_selection();
         self.view_images.issue_request_id();
         self.selected = None;
         self.edit_selection
@@ -605,7 +605,7 @@ impl App {
         if !self.edit_selection.contains(&path) {
             self.before.active = editor::Rendition::Current;
         }
-        self.browser.invalidate_prefetch();
+        self.browser.invalidate_selection();
         timing::selected(self.view_images.issue_request_id().0, &path);
         let began = web_time::Instant::now();
         self.opening = Some(Opening {
@@ -2043,11 +2043,6 @@ impl eframe::App for App {
         }
         self.update_display_motion(ctx);
         self.submit_photos();
-        if let Some(paths) = self.browser.take_prefetch_order(self.selected.as_deref()) {
-            self.worker
-                .cache
-                .prefetch_window(paths, self.selected.clone());
-        }
         self.editor_ui
             .dialog(ctx, &mut self.preferences.value.shared.editor);
         let support_photo = (self.selected.clone(), self.view_images.last_request_id());

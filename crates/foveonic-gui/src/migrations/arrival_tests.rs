@@ -20,6 +20,8 @@ pub(super) enum Change {
         from: Value,
         to: Value,
     },
+    /// Today's settings no longer have the value at `path`, whatever it was.
+    Dropped(&'static str),
 }
 impl Change {
     /// Change `settings` as the step does. Returns whether this change applied.
@@ -41,6 +43,7 @@ impl Change {
                     None => false,
                 }
             }
+            Change::Dropped(path) => take(settings, path).is_some(),
         }
     }
 }
