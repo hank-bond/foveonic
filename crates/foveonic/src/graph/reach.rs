@@ -289,6 +289,8 @@ impl Operation {
                 main(match stage {
                     Stage::Mix | Stage::Expand => vec![whole(Pointwise)],
                     Stage::Directional => vec![whole(halo(prepared.directional_support()))],
+                    // The frame is laid out on its own grid.
+                    Stage::Border => vec![whole(Global)],
                     // Each column's histogram slides along its whole strip of
                     // rows, summing in order, so a sample's rounding depends on
                     // every row of its strip before it. A moved patch filters
@@ -307,7 +309,7 @@ impl Operation {
                                     }))
                                 }),
                             },
-                            ..main(vec![whole(Global), whole(Pointwise)])
+                            ..main(global(2))
                         }
                     }
                     Stage::Despeckle => {
