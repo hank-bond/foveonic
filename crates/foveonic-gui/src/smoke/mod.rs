@@ -3178,9 +3178,12 @@ impl App {
                             "import-open" => {
                                 !self.folder_loader.loading() && self.browser.import_mode
                             }
-                            "import-review" | "import-render-options" => {
-                                self.import.smoke_ready(false)
-                            }
+                            // Exports yield to the photo view, so a batch can
+                            // outlast the frames that show it starting.
+                            "browse-processed"
+                            | "browse-processed-again"
+                            | "import-review"
+                            | "import-render-options" => self.import.smoke_ready(false),
                             "import-copied" => self.import.smoke_ready(true),
                             _ => true,
                         });

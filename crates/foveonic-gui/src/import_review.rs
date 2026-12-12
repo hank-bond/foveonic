@@ -422,15 +422,13 @@ impl Review {
         }
         self.rescan(browser, Some(destination));
     }
+    /// Whether a smoke step may go on: no scan or batch is running, and with
+    /// `copied` the batch imported its one photo.
     pub fn smoke_ready(&self, copied: bool) -> bool {
-        if self.scanning {
-            return false;
-        }
-        if !copied {
-            return true;
-        }
         let progress = self.worker.progress();
-        !progress.running && progress.imported.len() == 1 && progress.errors.is_empty()
+        !self.scanning
+            && !progress.running
+            && (!copied || progress.imported.len() == 1 && progress.errors.is_empty())
     }
 }
 
