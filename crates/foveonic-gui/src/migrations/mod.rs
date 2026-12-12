@@ -13,6 +13,7 @@
 //! after changing settings, adds only what is missing.
 
 mod offer;
+mod settings_v1_json;
 mod unversioned_app_ron;
 mod unversioned_settings_json;
 
@@ -54,7 +55,11 @@ struct Step {
 
 /// Every format the app no longer reads, oldest first. Each step brings its
 /// format into the next one's, and the last into the current settings.
-static STEPS: [&Step; 2] = [&unversioned_app_ron::STEP, &unversioned_settings_json::STEP];
+static STEPS: [&Step; 3] = [
+    &unversioned_app_ron::STEP,
+    &unversioned_settings_json::STEP,
+    &settings_v1_json::STEP,
+];
 
 /// Settings an earlier format holds, found when the app started.
 #[derive(Clone, Copy)]
@@ -139,8 +144,8 @@ pub fn clean_up() {
 
 /// Add the presets and family defaults of `from` that `into` lacks. Presets
 /// are the same when their name, family and scope are, and family defaults
-/// go by family. Every library saved so far has this shape. A step whose
-/// format changes the library merges it its own way.
+/// go by family. Every library saved up to `settings.v1.json` has this
+/// shape. A step whose format changes the library merges it its own way.
 fn merge_library(into: &mut Value, from: Value) {
     let into = object(into);
     let same = |a: &Value, b: &Value| {

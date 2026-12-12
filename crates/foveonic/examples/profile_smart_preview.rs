@@ -258,14 +258,12 @@ fn main() -> Result<()> {
     } else if controls.is_empty() {
         fixed_choice_settings(&source)?
     } else {
-        let noise = foveonic::render::family_of(&source.metadata)?
-            .default_noise_controls_for_metadata(&source.metadata)?;
-        let (settings, paths, mode) =
-            options::parse_settings(controls, fixed_choice_settings(&source)?, noise)?;
-        if !paths.is_empty() || mode != Mode::Off {
+        let controls = options::parse(controls)?;
+        if !controls.paths.is_empty() || controls.profiling != Mode::Off {
             return Err("Smart controls must not include paths or a profile mode".into());
         }
-        settings
+        let base = fixed_choice_settings(&source)?;
+        foveonic::render::controls::apply(&controls.entries, &base, &source.metadata.record).0
     };
     if full_edit.is_none() && !direct_only && settings.parameters.output_size.is_some() {
         return Err("regional comparisons require native output size".into());

@@ -980,7 +980,9 @@ const FAMILY_ORIGINALS: [&str; 3] = ["blue-parking-sign", "dp1", "dp2-quattro"];
 /// dehaze, adaptive tone and the resize, shifted by `exposure`.
 fn edited_for_display(source: &Source, exposure: f32) -> Settings {
     let record = &source.metadata.record;
-    crate::render::fitted_settings(record, |settings, _| {
+    let mut settings = crate::render::camera_settings(record, None).unwrap();
+    {
+        let settings = &mut settings;
         settings.exposure = exposure;
         settings.tone.contrast = 0.25;
         settings.tone.shadows = 0.1;
@@ -999,9 +1001,8 @@ fn edited_for_display(source: &Source, exposure: f32) -> Settings {
         } else {
             [1200, 800]
         });
-    })
-    .unwrap()
-    .0
+    }
+    settings
 }
 
 /// Outputs that every pixel is written to are taken from the pool without

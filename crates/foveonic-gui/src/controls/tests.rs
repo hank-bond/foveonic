@@ -5594,11 +5594,11 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
     }
 }
 
-/// Every field a panel edits is a command-line control, or the engine's table
-/// says why it is not offered. A new panel control fails here until it is added.
+/// Every field a panel edits is a control of the engine's table, which
+/// presets, pastes, defaults and the command line share. A new panel control
+/// fails here until the table has it.
 #[test]
-fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
-    use foveonic::render::controls::{CONTROLS, NOT_OFFERED};
+fn every_field_a_panel_edits_is_a_control_of_the_engines_table() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
@@ -5609,8 +5609,6 @@ fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
         })
         .collect();
     files.push(source.join("multi_edit_controls.rs"));
-    let under =
-        |pointer: &str, field: &str| pointer == field || pointer.starts_with(&format!("{field}/"));
     let mut checked = 0;
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -5621,24 +5619,14 @@ fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
                 continue;
             }
             checked += 1;
-            // A formatted pointer, such as one band of several, or a group a
-            // helper extends, is covered by the entries below it. Any other
-            // pointer needs a control of its own.
-            let base = literal.split('{').next().unwrap();
-            let listed = CONTROLS
-                .iter()
-                .map(|control| control.pointer)
-                .chain(NOT_OFFERED.iter().map(|(field, _)| *field))
-                .filter(|pointer| !pointer.is_empty());
-            let covered = CONTROLS.iter().any(|control| control.pointer == literal)
-                || listed
-                    .into_iter()
-                    .any(|pointer| pointer != base && pointer.starts_with(base));
-            // A field the app edits as a whole, such as the crop, also covers its parts.
-            let excluded = NOT_OFFERED.iter().any(|(field, _)| under(literal, field));
+            // A formatted pointer, such as one band of several, stands for
+            // the part before its first placeholder.
+            let base = literal.split('{').next().unwrap().trim_end_matches('/');
             assert!(
-                covered || excluded,
-                "{} edits {literal}, which the command line neither offers nor lists in NOT_OFFERED",
+                foveonic::source::ProcessingFamily::ALL
+                    .into_iter()
+                    .any(|family| foveonic::render::controls::offers(family, base)),
+                "{} edits {literal}, which is no control in the engine's table",
                 file.display()
             );
         }

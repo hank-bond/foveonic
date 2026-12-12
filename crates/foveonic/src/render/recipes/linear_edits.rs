@@ -1067,7 +1067,7 @@ fn color_guide(
     // Standard where the camera offers it, otherwise the recorded mode.
     let standard = crate::render::family::STANDARD_COLOR_MODE;
     color.color_mode =
-        if crate::render::CameraChoice::ColorMode.offered(&source.metadata().record, standard) {
+        if crate::render::family::offers_color_mode(&source.metadata().record, standard) {
             standard.into()
         } else {
             crate::render::AS_SHOT.into()

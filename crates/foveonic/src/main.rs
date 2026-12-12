@@ -5,9 +5,7 @@ use foveonic::export;
 use foveonic::importing::ConflictPolicy;
 use foveonic::output::Format;
 use foveonic::profile::{self, Mode, Profile};
-use foveonic::render::Engine;
-#[cfg(test)]
-use foveonic::render::RepairThreshold;
+use foveonic::render::{controls, Engine};
 use foveonic::source::{Result, Source};
 use std::ffi::OsString;
 use std::io::Write;
@@ -26,7 +24,8 @@ A batch continues past a photo that fails and reports each failure. Outputs are
 published only once complete.
 
 Each photograph starts from its camera's defaults, as in the app, and the
-options below change them. Classic uses its camera mixture for monochrome.
+editing options below change them. A photo takes the options its camera
+offers and skips the rest, which --verbose lists.
 
 Output options:
   --format FORMAT           Batch format: tiff (default), jpeg, png, jxl or dng
@@ -38,7 +37,14 @@ Output options:
   --jxl-quality N           Lossy quality 1..100, default 90
   --jxl-effort N            Compression effort 1..11, default 7. 11 is extremely slow
   --tiff-compression NAME   none (default), lzw or zip. All preserve RGB16
+  --tiff-color-space NAME   TIFF, PNG and JPEG colors: camera (default), srgb,
+                            adobe-rgb or prophoto-rgb
+  --size WIDTHxHEIGHT       Exact final dimensions
+  --adaptive-black-limit N, --adaptive-shadow-limit N,
+  --adaptive-highlight-limit N, --adaptive-white-limit N
+                            Adaptive tone caps for both profiles, each 0..1
   --profile MODE            off (default), wall, or synchronized gpu diagnostics
+  --verbose                 Say which options a photo's camera did not take
   --help                    Show this help
 
 Editing options:";
@@ -73,23 +79,32 @@ fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Output choices are job preferences, separate from the shared photographic settings parser.
+/// The command's options that are not editing controls: where and how
+/// outputs are written, how they render and what is reported.
 #[derive(Clone, Copy)]
 struct ExportOptions {
     format: Option<Format>,
     output: export::OutputOptions,
+    /// Final dimensions after orientation.
+    size: Option<[u32; 2]>,
+    adaptive_tone_tuning: foveonic::render::AdaptiveToneTuning,
+    verbose: bool,
 }
 
 fn parse_export_options(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(ExportOptions, Vec<OsString>)> {
     use foveonic::output::{BitDepth, TiffCompression};
+    use foveonic::render::TiffColorSpace;
     let mut options = ExportOptions {
         format: None,
         output: export::OutputOptions {
             conflict: ConflictPolicy::Rename,
             ..Default::default()
         },
+        size: None,
+        adaptive_tone_tuning: Default::default(),
+        verbose: false,
     };
     let mut rest = Vec::new();
     let mut args = args;
@@ -101,9 +116,27 @@ fn parse_export_options(
                 .into_string()
                 .map_err(|_| "export option must be text".into())
         };
+        let tuning = &mut options.adaptive_tone_tuning;
+        let limit: Option<fn(&mut foveonic::render::AdaptiveToneLimits) -> &mut f32> = match flag {
+            "--adaptive-black-limit" => Some(|limits| &mut limits.blacks),
+            "--adaptive-shadow-limit" => Some(|limits| &mut limits.shadows),
+            "--adaptive-highlight-limit" => Some(|limits| &mut limits.highlights),
+            "--adaptive-white-limit" => Some(|limits| &mut limits.whites),
+            _ => None,
+        };
+        if let Some(limit) = limit {
+            let amount: f32 = next_value()?.parse()?;
+            *limit(&mut tuning.natural) = amount;
+            *limit(&mut tuning.strong) = amount;
+            tuning
+                .validate()
+                .map_err(|error| format!("{flag}: {error}"))?;
+            continue;
+        }
         match flag {
             "--jxl-lossless" => options.output.encoding.jxl_lossless = true,
             "--jxl-lossy" => options.output.encoding.jxl_lossless = false,
+            "--verbose" => options.verbose = true,
             "--format" => options.format = Some(Format::from_name(&next_value()?)?),
             "--conflict" => {
                 options.output.conflict = match next_value()?.as_str() {
@@ -130,32 +163,71 @@ fn parse_export_options(
                     _ => return Err("TIFF compression must be none, lzw or zip".into()),
                 }
             }
+            "--tiff-color-space" => {
+                options.output.tiff_color_space = match next_value()?.as_str() {
+                    "camera" => None,
+                    "srgb" => Some(TiffColorSpace::Srgb),
+                    "adobe-rgb" => Some(TiffColorSpace::AdobeRgb),
+                    "prophoto-rgb" => Some(TiffColorSpace::ProPhotoRgb),
+                    _ => {
+                        return Err(
+                            "TIFF color space must be camera, srgb, adobe-rgb or prophoto-rgb"
+                                .into(),
+                        )
+                    }
+                }
+            }
+            "--size" => {
+                let size = next_value()?;
+                let (width, height) = size.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
+                let size = [width.parse()?, height.parse()?];
+                if size.contains(&0) {
+                    return Err("output dimensions must be nonzero".into());
+                }
+                options.size = Some(size);
+            }
             _ => rest.push(arg),
         }
     }
     Ok((options, rest))
 }
 
-/// Read one original's metadata, start from its camera defaults plus the
-/// options, and plan its export to `path`.
+/// Read one original's metadata, start from its camera defaults with the
+/// entries applied, and plan its export to `path`. Returns the entries its
+/// camera did not take as well.
 fn plan_export(
     input: &Path,
-    control_args: &[OsString],
+    entries: &controls::Entries,
     (path, format): (&Path, Format),
     options: ExportOptions,
-) -> Result<export::Export> {
+) -> Result<(export::Export, Vec<controls::Skipped>)> {
     let metadata = foveonic::render::read_metadata(input)?;
-    let (settings, _, _) = options::parse_settings_for_camera(control_args, &metadata)?;
+    let (mut settings, skipped) =
+        foveonic::render::camera_settings_with(entries, &metadata.record)?;
+    settings.parameters.output_size = options.size;
+    settings.parameters.adaptive_tone_tuning = options.adaptive_tone_tuning;
     let output = export::Output {
         path: path.to_owned(),
         format,
-        options: export::OutputOptions {
-            // The TIFF space is an output preference, as in the app.
-            tiff_color_space: settings.parameters.tiff_color_space,
-            ..options.output
-        },
+        options: options.output,
     };
-    export::Export::plan(&settings, &metadata, input, &output)
+    Ok((
+        export::Export::plan(&settings, &metadata, input, &output)?,
+        skipped,
+    ))
+}
+
+/// Say which entries a photo did not take.
+fn report_skipped(input: &Path, skipped: &[controls::Skipped]) {
+    for entry in skipped {
+        eprintln!(
+            "{}: kept the camera's {}: {} {}",
+            input.display(),
+            entry.label(),
+            entry.value,
+            entry.why
+        );
+    }
 }
 
 /// Export every input to the path `output` chooses for it, as one batch,
@@ -167,7 +239,7 @@ fn export_all(
     inputs: &[PathBuf],
     output: impl Fn(&Path, &foveonic::importing::Reserved) -> Result<PathBuf>,
     (format, options): (Format, ExportOptions),
-    control_args: &[OsString],
+    entries: &controls::Entries,
     profiling: Mode,
     mut report: impl FnMut(usize, Result<PathBuf>),
 ) -> Result<String> {
@@ -178,9 +250,12 @@ fn export_all(
     let mut planned = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
         let export = output(input, &reserved)
-            .and_then(|path| plan_export(input, control_args, (&path, format), options));
+            .and_then(|path| plan_export(input, entries, (&path, format), options));
         match export {
-            Ok(export) => {
+            Ok((export, skipped)) => {
+                if options.verbose {
+                    report_skipped(input, &skipped);
+                }
                 // A photo that failed planning writes nothing, so its name stays free.
                 reserved.insert(&export.output().path);
                 planned.push((index, export));
@@ -274,8 +349,8 @@ fn run() -> Result<()> {
             {
                 return Err("format does not match output extension".into());
             }
-            let (_settings, extra, profiling) = options::parse_args(control_args.iter().cloned())?;
-            if !extra.is_empty() {
+            let editing = options::parse(&control_args)?;
+            if !editing.paths.is_empty() {
                 return Err(USAGE.into());
             }
             foveonic::support::update_context(
@@ -287,8 +362,8 @@ fn run() -> Result<()> {
                 &[PathBuf::from(&path)],
                 |_, _| Ok(destination.clone()),
                 (format, export_options),
-                &control_args,
-                profiling,
+                &editing.entries,
+                editing.profiling,
                 |_, finished| result = finished.map(drop),
             )?;
             result?;
@@ -303,14 +378,14 @@ fn run() -> Result<()> {
             let destination = PathBuf::from(path);
             let (export_options, control_args) = parse_export_options(args)?;
             let format = export_options.format.unwrap_or(Format::Tiff);
-            let (_settings, inputs, profiling) = options::parse_args(control_args.iter().cloned())?;
-            if inputs.is_empty() {
+            let editing = options::parse(&control_args)?;
+            if editing.paths.is_empty() {
                 return Err(USAGE.into());
             }
             if destination.exists() && !destination.is_dir() {
                 return Err("batch destination is not a directory".into());
             }
-            let inputs = batch_inputs(&inputs)?;
+            let inputs = batch_inputs(&editing.paths)?;
             std::fs::create_dir_all(&destination)?;
             let count = |index: usize| format!("[{}/{}]", index + 1, inputs.len());
             let mut failed = 0;
@@ -326,8 +401,8 @@ fn run() -> Result<()> {
                     )
                 },
                 (format, export_options),
-                &control_args,
-                profiling,
+                &editing.entries,
+                editing.profiling,
                 |index, result| match result {
                     Ok(output) => eprintln!("{} {}", count(index), output.display()),
                     Err(error) => {
@@ -376,259 +451,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monochrome_cli_resolves_actual_layer_proportions_without_a_color_mode() {
-        let parse = |args: &str| options::parse_args(args.split_whitespace().map(Into::into));
-        let s = parse("--wb Sunlight --mono-mix 0,0,1 --mono-noise 0 --mono-banding 4")
-            .unwrap()
-            .0;
-        assert!(s.is_monochrome());
-        assert_eq!(s.monochrome.mix, [0., 0., 1.]);
-        assert_eq!(s.monochrome.noise, 0);
-        assert_eq!(s.monochrome.banding, 4);
-        assert_eq!(
-            parse("--wb Sunlight --mono-mix 2,1,1")
-                .unwrap()
-                .0
-                .monochrome
-                .mix,
-            [0.5, 0.25, 0.25]
-        );
-        for bad in [
-            "--mono-mix 0,0,0",
-            "--mono-mix 1,1",
-            "--mono-mix -1,1,1",
-            "--mono-mix NaN,1,1",
-            "--mono-noise 5",
-            "--mono-banding 5",
-            "--rendering invalid",
-        ] {
-            assert!(parse(&format!("--wb Sunlight {bad}")).is_err(), "{bad}");
-        }
-        // An omitted color mode stays As Shot; the photograph supplies it at render.
-        assert_eq!(
-            parse("--wb Sunlight --rendering color")
-                .unwrap()
-                .0
-                .color_mode,
-            foveonic::render::AS_SHOT
-        );
-    }
-
-    #[test]
-    fn controls_are_shared_and_defaults_enable_independent_corrections() {
-        let parse = |args: &str| options::parse_args(args.split_whitespace().map(OsString::from));
-        let (neutral, paths, profiling) = parse("--wb Sunlight --mode Standard").unwrap();
-        assert_eq!(profiling, Mode::Off);
-        assert_eq!(
-            parse("--profile wall --wb Sunlight --mode Standard")
-                .unwrap()
-                .2,
-            Mode::Wall
-        );
-        assert_eq!(
-            parse("--profile gpu --wb Sunlight --mode Standard")
-                .unwrap()
-                .2,
-            Mode::Gpu
-        );
-        assert!(parse("--profile invalid --wb Sunlight --mode Standard").is_err());
-        assert!(paths.is_empty());
-        assert_eq!(neutral.exposure, 0.);
-        assert_eq!(neutral.saturation, 1.);
-        assert_eq!(neutral.color_dq_gain, None);
-        assert_eq!(neutral.highlight_threshold_ev, None);
-        assert_eq!(neutral.sharpen_amount, None);
-        assert_eq!(neutral.repair, Some(RepairThreshold::Camera));
-        assert!(neutral.despeckle && neutral.highlight_restoration && neutral.row_correction);
-        let rows_off = parse("--wb Sunlight --mode Standard --no-row-correction")
-            .unwrap()
-            .0;
-        assert!(
-            !rows_off.row_correction
-                && rows_off.despeckle
-                && rows_off.highlight_restoration
-                && rows_off.repair.is_some()
-        );
-        assert!(
-            parse("--wb Sunlight --mode Standard --no-row-correction --row-correction")
-                .unwrap()
-                .0
-                .row_correction
-        );
-        let off = parse("--wb Sunlight --mode Standard --no-highlight-restoration")
-            .unwrap()
-            .0;
-        assert!(!off.highlight_restoration && off.repair.is_some() && off.despeckle);
-        assert!(
-            parse(
-                "--wb Sunlight --mode Standard --no-highlight-restoration --highlight-restoration"
-            )
-            .unwrap()
-            .0
-            .highlight_restoration
-        );
-        for ev in [-2., -1., 0., 1., 2.] {
-            let manual = parse(&format!(
-                "--wb Sunlight --mode Standard --highlight-threshold {ev}"
-            ))
-            .unwrap()
-            .0;
-            assert_eq!(manual.highlight_threshold_ev, Some(ev));
-            assert!(manual.highlight_restoration);
-            assert_eq!(manual.tone, neutral.tone);
-        }
-        let off = parse(
-            "--wb Sunlight --mode Standard --highlight-threshold 1 --no-highlight-restoration",
-        )
-        .unwrap()
-        .0;
-        assert_eq!(off.highlight_threshold_ev, Some(1.));
-        assert!(!off.highlight_restoration);
-        assert_eq!(
-            parse(
-                "--wb Sunlight --mode Standard --highlight-threshold 1 --highlight-threshold auto"
-            )
-            .unwrap()
-            .0,
-            neutral
-        );
-        assert!(parse("--wb Sunlight --mode Standard --highlight-threshold").is_err());
-        let disabled = parse("--wb Sunlight --mode Standard --no-repair --no-despeckle")
-            .unwrap()
-            .0;
-        assert!(disabled.repair.is_none() && !disabled.despeckle);
-        let restored =
-            parse("--wb Sunlight --mode Standard --no-repair --repair --no-despeckle --despeckle")
-                .unwrap()
-                .0;
-        assert_eq!(restored.repair, Some(RepairThreshold::Camera));
-        assert!(restored.despeckle);
-        assert!(neutral.reconstruction.is_none());
-        assert_eq!(
-            parse("--wb Sunlight --mode Standard --repair")
-                .unwrap()
-                .0
-                .repair,
-            Some(RepairThreshold::Camera)
-        );
-        assert_eq!(
-            parse("--wb Sunlight --mode Standard --repair-badness 2")
-                .unwrap()
-                .0
-                .repair,
-            Some(RepairThreshold::Manual(2))
-        );
-        assert_eq!(
-            parse("--wb Sunlight --mode Standard --reconstruction")
-                .unwrap()
-                .0
-                .reconstruction,
-            Some(Default::default())
-        );
-        assert_eq!(
-            parse(
-                "--wb Sunlight --mode Standard --chroma-noise 1 --luma-noise 4 --smooth-crisp 0.75"
-            )
-            .unwrap()
-            .0
-            .reconstruction,
-            Some(foveonic::noise::Controls {
-                chroma: 1,
-                luminance: 4,
-                detail: 0.75,
-                ..Default::default()
-            })
-        );
-        for banding in 0..=4 {
-            let settings = parse(&format!(
-                "--wb Sunlight --mode Standard --banding-noise {banding}"
-            ))
-            .unwrap()
-            .0;
-            assert_eq!(settings.reconstruction.unwrap().banding, banding);
-            assert!(settings.row_correction);
-        }
-        assert!(neutral.parameters.output_size.is_none());
-        let (settings, paths, _) = parse("a.x3f --wb Auto --mode Vivid --contrast 0.5 --shadows -1 --highlights 1 --saturation 1.2 --color-dq-gain 1.5 --repair-badness 8 --sharpen 0.5 --size 600x400 b.x3f").unwrap();
-        assert_eq!(paths, [PathBuf::from("a.x3f"), PathBuf::from("b.x3f")]);
-        assert_eq!(settings.tone.contrast, 0.5);
-        assert_eq!(settings.tone.shadows, -1.);
-        assert_eq!(settings.tone.highlights, 1.);
-        assert_eq!(settings.parameters.output_size, Some([600, 400]));
-        assert_eq!(settings.color_dq_gain, Some(1.5));
-        assert_eq!(
-            parse("--wb Sunlight --mode Standard --color-dq-gain 0")
-                .unwrap()
-                .0
-                .color_dq_gain,
-            Some(0.)
-        );
-        for (option, amount) in [("auto", None), ("off", Some(0.)), ("0.75", Some(0.75))] {
-            let settings = parse(&format!("--wb Sunlight --mode Standard --sharpen {option}"))
-                .unwrap()
-                .0;
-            assert_eq!(settings.sharpen_amount, amount);
-        }
-        for (option, destination) in [
-            ("camera", None),
-            ("srgb", Some(foveonic::render::TiffColorSpace::Srgb)),
-            (
-                "adobe-rgb",
-                Some(foveonic::render::TiffColorSpace::AdobeRgb),
-            ),
-            (
-                "prophoto-rgb",
-                Some(foveonic::render::TiffColorSpace::ProPhotoRgb),
-            ),
-        ] {
-            let settings = parse(&format!(
-                "--wb Sunlight --mode Standard --tiff-color-space {option}"
-            ))
-            .unwrap()
-            .0;
-            assert_eq!(settings.parameters.tiff_color_space, destination);
-        }
-        for invalid in [
-            "--sharpen invalid",
-            "--tiff-color-space invalid",
-            "--highlight-threshold NaN",
-            "--highlight-threshold inf",
-            "--highlight-threshold -inf",
-            "--highlight-threshold -2.01",
-            "--highlight-threshold 2.01",
-            "--highlight-threshold unknown",
-            "--contrast NaN",
-            "--shadows 3",
-            "--channel-gains 1,1,1", // retired CLI option
-            "--sensor-gain 1",
-            "--processing-quality speed", // exports always render at Quality
-            "--saturation -1",
-            "--color-dq-gain -1",
-            "--color-dq-gain NaN",
-            "--color-dq-gain inf",
-            "--repair-badness 16",
-            "--banding-noise 5",
-            "--banding-noise -1",
-            "--banding-noise 1.5",
-            "--sharpen NaN",
-            "--size 0x400",
-            "--chroma-noise 5",
-            "--luma-noise 5",
-            "--smooth-crisp -1",
-            "--smooth-crisp NaN",
-        ] {
-            assert!(
-                parse(&format!("--wb Sunlight --mode Standard {invalid}")).is_err(),
-                "{invalid}"
-            );
-        }
-        assert_eq!(
-            parse("").unwrap().0.white_balance,
-            foveonic::render::AS_SHOT
-        );
-    }
-
-    #[test]
     fn batch_scans_one_level_in_name_order() {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("input");
@@ -645,82 +467,268 @@ mod tests {
         assert!(batch_inputs(&[root.path().join("missing")]).is_err());
         assert!(batch_inputs(&[input.join("nested").join("none")]).is_err());
     }
+
+    #[test]
+    fn output_and_render_options_leave_editing_options_and_inputs_intact() {
+        let args = [
+            "--format",
+            "jxl",
+            "--wb",
+            "Sunlight",
+            "photo.x3f",
+            "--jxl-lossy",
+            "--jxl-quality",
+            "92",
+            "--jxl-effort",
+            "9",
+            "--exposure",
+            "-0.5",
+            "--tiff-color-space",
+            "adobe-rgb",
+            "--size",
+            "600x400",
+            "--adaptive-white-limit",
+            "0.4",
+            "--verbose",
+        ];
+        let (options, rest) = parse_export_options(args.into_iter().map(OsString::from)).unwrap();
+        let encoding = options.output.encoding;
+        assert_eq!(options.format, Some(foveonic::output::Format::Jxl));
+        assert_eq!(options.output.conflict, ConflictPolicy::Rename);
+        assert_eq!(encoding.jxl_quality, 92);
+        assert_eq!(encoding.jxl_effort, 9);
+        assert!(!encoding.jxl_lossless);
+        assert_eq!(
+            options.output.tiff_color_space,
+            Some(foveonic::render::TiffColorSpace::AdobeRgb)
+        );
+        assert_eq!(options.size, Some([600, 400]));
+        let tuning = options.adaptive_tone_tuning;
+        assert_eq!((tuning.natural.whites, tuning.strong.whites), (0.4, 0.4));
+        assert!(options.verbose);
+        assert_eq!(
+            rest,
+            ["--wb", "Sunlight", "photo.x3f", "--exposure", "-0.5"].map(OsString::from)
+        );
+        encoding.validate(options.format.unwrap()).unwrap();
+        let (options, _) = parse_export_options(
+            ["--format", "dng", "--conflict", "overwrite"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(options.format, Some(foveonic::output::Format::Dng));
+        assert_eq!(options.output.conflict, ConflictPolicy::Overwrite);
+        for args in [
+            vec!["--format", "avif"],
+            vec!["--png-depth", "10"],
+            vec!["--jpeg-quality"],
+            vec!["--tiff-compression", "jpeg"],
+            vec!["--conflict", "keep"],
+            vec!["--tiff-color-space", "invalid"],
+            vec!["--size", "0x400"],
+            vec!["--size", "600"],
+            vec!["--adaptive-black-limit", "NaN"],
+        ] {
+            assert!(
+                parse_export_options(args.iter().map(OsString::from)).is_err(),
+                "{args:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
-#[test]
-fn color_sensitivity_cli_preserves_the_selected_rendering() {
-    let args = [
-        "--wb",
-        "Sunlight",
-        "--mode",
-        "Standard",
-        "--color-sensitivity",
-        "0.2,0.1,0,-0.3,0,0,0.05,0.1",
-    ]
-    .into_iter()
-    .map(OsString::from);
-    let (settings, _, _) = options::parse_args(args).unwrap();
-    assert_eq!(settings.rendering, foveonic::render::Rendering::Color);
-    assert_eq!(
-        settings.photographic.color_editor,
-        foveonic::render::ColorEditorControls::from_lightness([
-            0.2,
-            (0.2 + 0.) * 0.5,
-            0.,
-            -0.3,
-            0.,
-            0.,
-            (0. + 0.1) * 0.5,
-            0.1
-        ])
-    );
-}
+mod script_command_lines {
+    //! The command lines the profiling cases and help examples pass. They are
+    //! the parsers' acceptance tests: a build comparison runs main's cases
+    //! against both builds, so a flag they use must keep its name and meaning.
 
-#[cfg(test)]
-#[test]
-fn encoding_flags_leave_photographic_options_and_inputs_intact() {
-    let args = [
-        "--format",
-        "jxl",
-        "--wb",
-        "Sunlight",
-        "photo.x3f",
-        "--jxl-lossy",
-        "--jxl-quality",
-        "92",
-        "--jxl-effort",
-        "9",
-        "--exposure",
-        "-0.5",
+    /// Every case and example file that holds command-line options.
+    const SOURCES: [(&str, &str); 8] = [
+        (
+            "test_inputs.json",
+            include_str!("../../../scripts/profiling/test_inputs.json"),
+        ),
+        (
+            "dehaze.json",
+            include_str!("../../../scripts/help-examples/dehaze.json"),
+        ),
+        (
+            "saturation-clipping.json",
+            include_str!("../../../scripts/help-examples/saturation-clipping.json"),
+        ),
+        (
+            "adaptive-exposure.json",
+            include_str!("../../../scripts/help-examples/adaptive-exposure.json"),
+        ),
+        (
+            "bad-pixels",
+            include_str!("../../foveonic-gui/assets/help/bad-pixels/comparison.json"),
+        ),
+        (
+            "row-banding",
+            include_str!("../../foveonic-gui/assets/help/row-banding/comparison.json"),
+        ),
+        (
+            "speckles",
+            include_str!("../../foveonic-gui/assets/help/speckles/comparison.json"),
+        ),
+        (
+            "highlight-correction",
+            include_str!("../../foveonic-gui/assets/help/highlight-correction/comparison.json"),
+        ),
     ];
-    let (options, rest) = parse_export_options(args.into_iter().map(OsString::from)).unwrap();
-    let encoding = options.output.encoding;
-    assert_eq!(options.format, Some(foveonic::output::Format::Jxl));
-    assert_eq!(options.output.conflict, ConflictPolicy::Rename);
-    assert_eq!(encoding.jxl_quality, 92);
-    assert_eq!(encoding.jxl_effort, 9);
-    assert!(!encoding.jxl_lossless);
-    assert_eq!(
-        rest,
-        ["--wb", "Sunlight", "photo.x3f", "--exposure", "-0.5"].map(OsString::from)
-    );
-    encoding.validate(options.format.unwrap()).unwrap();
-    let (options, _) = parse_export_options(
-        ["--format", "dng", "--conflict", "overwrite"]
-            .into_iter()
-            .map(OsString::from),
-    )
-    .unwrap();
-    assert_eq!(options.format, Some(foveonic::output::Format::Dng));
-    assert_eq!(options.output.conflict, ConflictPolicy::Overwrite);
-    for args in [
-        vec!["--format", "avif"],
-        vec!["--png-depth", "10"],
-        vec!["--jpeg-quality"],
-        vec!["--tiff-compression", "jpeg"],
-        vec!["--conflict", "keep"],
-    ] {
-        assert!(parse_export_options(args.into_iter().map(OsString::from)).is_err());
+
+    fn strings(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Each case's `options`, and each example's `base_args` followed by each
+    /// variant's `args`, labelled by where they came from.
+    fn all() -> Vec<(String, Vec<String>)> {
+        fn walk(label: &str, value: &serde_json::Value, found: &mut Vec<(String, Vec<String>)>) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    if let Some(options) = object.get("options") {
+                        found.push((label.into(), strings(options)));
+                    }
+                    if let Some(base) = object.get("base_args") {
+                        let base = strings(base);
+                        found.push((label.into(), base.clone()));
+                        for variant in object
+                            .get("variants")
+                            .and_then(|variants| variants.as_array())
+                            .into_iter()
+                            .flatten()
+                        {
+                            let mut args = base.clone();
+                            args.extend(strings(&variant["args"]));
+                            found.push((label.into(), args));
+                        }
+                    }
+                    for child in object.values() {
+                        walk(label, child, found);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        walk(label, item, found);
+                    }
+                }
+                _ => (),
+            }
+        }
+        let mut found = Vec::new();
+        for (label, text) in SOURCES {
+            walk(label, &serde_json::from_str(text).unwrap(), &mut found);
+        }
+        found
+    }
+
+    /// One use of every flag the command line had before it was generated
+    /// from the control table, each with an ordinary value.
+    const EVERY_FLAG: &[&[&str]] = &[
+        &["--auto-exposure"],
+        &["--prevent-color-clipping"],
+        &["--no-prevent-color-clipping"],
+        &["--reconstruction"],
+        &["--repair"],
+        &["--no-repair"],
+        &["--despeckle"],
+        &["--no-despeckle"],
+        &["--highlight-restoration"],
+        &["--no-highlight-restoration"],
+        &["--row-correction"],
+        &["--no-row-correction"],
+        &["--wb", "Shade"],
+        &["--mode", "Vivid"],
+        &["--rendering", "monochrome"],
+        &["--mono-mix", "1,1,2"],
+        &["--mono-noise", "3"],
+        &["--mono-banding", "1"],
+        &["--exposure", "0.5"],
+        &["--auto-exposure-compensation", "dial"],
+        &["--blacks", "0.2"],
+        &["--hdr-shadows", "0.3"],
+        &["--hdr-highlights", "-0.3"],
+        &["--whites", "-0.2"],
+        &["--tone-method", "universal"],
+        &["--base-response", "natural"],
+        &["--saturation-method", "universal"],
+        &["--universal-saturation", "1.5"],
+        &["--saturation-contrast", "0.5"],
+        &["--saturation-shadows", "0.5"],
+        &["--saturation-midtones", "-0.5"],
+        &["--saturation-highlights", "1"],
+        &["--adaptive-black-limit", "0.4"],
+        &["--adaptive-shadow-limit", "0.4"],
+        &["--adaptive-highlight-limit", "0.4"],
+        &["--adaptive-white-limit", "0.4"],
+        &["--sharpen-method", "universal"],
+        &["--universal-sharpen", "2"],
+        &["--sharpen-radius", "1.5"],
+        &["--sharpen-threshold", "0.05"],
+        &["--halo-suppression", "0.7"],
+        &["--local-contrast", "0.4"],
+        &["--dehaze", "40"],
+        &["--haze-color", "auto"],
+        &["--haze-color", "0.1,0.2,0.3"],
+        &["--color-sensitivity", "0.2,0.1,0,-0.3,0,0,0.05,0.1"],
+        &["--contrast", "0.5"],
+        &["--shadows", "-1"],
+        &["--highlights", "1"],
+        &["--highlight-amount", "0.5"],
+        &["--highlight-threshold", "1"],
+        &["--highlight-threshold", "auto"],
+        &["--highlight-mode", "classic"],
+        &["--highlight-mode", "color-field-local"],
+        &["--highlight-mode", "color-field-global"],
+        &["--color-field-selectivity", "0.5"],
+        &["--saturation", "1.2"],
+        &["--color-dq-gain", "1.5"],
+        &["--repair-badness", "8"],
+        &["--fine-detail", "3"],
+        &["--coarse-detail", "0.5"],
+        &["--fine-size", "1.5"],
+        &["--coarse-size", "0.5"],
+        &["--merrill-banding-method", "directional"],
+        &["--merrill-noise-method", "rows-columns"],
+        &["--chroma-noise", "1"],
+        &["--luma-noise", "4"],
+        &["--banding-noise", "3"],
+        &["--mono-smoothness", "0.25"],
+        &["--smooth-crisp", "0.75"],
+        &["--sharpen", "auto"],
+        &["--sharpen", "off"],
+        &["--sharpen", "0.75"],
+        &["--tiff-color-space", "adobe-rgb"],
+        &["--size", "600x400"],
+    ];
+
+    #[test]
+    fn every_script_command_line_parses() {
+        let lines = all();
+        assert!(lines.len() > 40, "found {} command lines", lines.len());
+        let flags = EVERY_FLAG.iter().map(|flag| {
+            (
+                "flag".to_string(),
+                flag.iter().map(|s| s.to_string()).collect(),
+            )
+        });
+        for (label, args) in lines.into_iter().chain(flags) {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            super::parse_export_options(args.iter().cloned())
+                .and_then(|(_, editing)| super::options::parse(&editing))
+                .unwrap_or_else(|error| panic!("{label} {args:?}: {error}"));
+        }
     }
 }

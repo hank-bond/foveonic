@@ -31,11 +31,8 @@ fn protected_samples(input: &[f32], candidates: &[f32], white: f32) -> Vec<f32> 
 }
 
 #[test]
-fn dehaze_settings_validate_roundtrip_and_follow_corrections_scope() {
-    use crate::{
-        render::{EditScope, EditSection, Settings},
-        source::ProcessingFamily,
-    };
+fn dehaze_settings_validate_and_roundtrip() {
+    use crate::{render::Settings, source::ProcessingFamily};
     let mut settings = Settings::default();
     assert_eq!(settings.dehaze, Controls::default());
     assert!(!settings.dehaze_auto());
@@ -48,15 +45,7 @@ fn dehaze_settings_validate_roundtrip_and_follow_corrections_scope() {
     let saved = serde_json::to_string(&settings).unwrap();
     let restored: Settings = serde_json::from_str(&saved).unwrap();
     assert_eq!(settings, restored);
-    let mut target = Settings::default();
-    EditScope::Tool(EditSection::Tone).apply(&settings, &mut target, ProcessingFamily::Merrill);
-    assert_eq!(target.dehaze, Controls::default());
-    EditScope::Tool(EditSection::Corrections).apply(
-        &settings,
-        &mut target,
-        ProcessingFamily::Merrill,
-    );
-    assert_eq!(target.dehaze, settings.dehaze);
+    let mut target = settings.clone();
     let mut next = settings.clone();
     next.dehaze.amount = 50.;
     assert_eq!(settings.changed_parameters(&next), vec!["dehaze-amount"]);

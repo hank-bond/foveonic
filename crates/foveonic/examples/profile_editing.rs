@@ -577,13 +577,14 @@ fn main() -> Result<()> {
             } else {
                 foveonic::render::camera_settings(&source.metadata.record, None)?
             };
-            let (mut base, paths, control_mode) = options::parse_settings(
-                &run.controls,
-                initial,
-                family.default_noise_controls_for_metadata(&source.metadata)?,
-            )?;
+            let controls = options::parse(&run.controls)?;
+            let (mut base, _) = foveonic::render::controls::apply(
+                &controls.entries,
+                &initial,
+                &source.metadata.record,
+            );
             base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
-            if !paths.is_empty() || control_mode != Mode::Off {
+            if !controls.paths.is_empty() || controls.profiling != Mode::Off {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
             }
             prepare_edit_base(&mut base, &run.edit);

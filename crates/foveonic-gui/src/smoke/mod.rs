@@ -880,12 +880,34 @@ impl App {
             crate::rendering::matching::same_authored_edits(requested, settings)
         })
     }
+    /// Give photos a whole recipe as their own family's entries, as a paste
+    /// does.
+    pub(crate) fn smoke_paste(&mut self, paths: &[std::path::PathBuf], settings: &Settings) {
+        for path in paths {
+            let family = self
+                .browser
+                .record(path)
+                .expect("scenarios paste onto read photos")
+                .family;
+            let entries = foveonic::render::controls::entries(settings, family);
+            self.multi_edit.apply(
+                std::slice::from_ref(path),
+                &entries,
+                &|path| self.browser.record(path),
+                &mut self.sidecars,
+            );
+        }
+    }
     /// Author a scenario's change to the selected photo's recipe through the
     /// editing store, as a person editing would.
     pub(crate) fn smoke_edit(&mut self, change: impl FnOnce(&mut Settings)) {
         let mut recipe = self.smoke_recipe().clone();
         change(&mut recipe);
-        self.edit_selected(crate::multi_edit_runtime::Change::Replace(Box::new(recipe)));
+        let family = self.selected_family().expect("scenarios edit a read photo");
+        self.edit_selected(crate::multi_edit_runtime::Change::Apply {
+            entries: foveonic::render::controls::entries(&recipe, family),
+            within: None,
+        });
     }
     pub(crate) fn attach_smoke_observations(
         &mut self,
@@ -2005,12 +2027,13 @@ impl App {
                         // Restore a distinct saved amount, so this reset must render an actual change.
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.dehaze.amount = 35.;
-                        self.preferences
-                            .value
-                            .shared
-                            .editor
-                            .defaults
-                            .set(family, scope, &defaults);
+                        let saved = &mut self.preferences.value.shared.editor.defaults;
+                        crate::editor::set_default(
+                            saved.0.entry(family).or_default(),
+                            scope,
+                            &defaults,
+                            family,
+                        );
                         self.smoke_edit(|recipe| recipe.dehaze.shadow = None);
                         self.editor_ui
                             .actions
@@ -2521,10 +2544,13 @@ impl App {
                     "workflow-defaults" => {
                         let mut defaults = self.smoke_recipe().clone();
                         defaults.exposure = 0.2;
-                        self.preferences.value.shared.editor.defaults.set(
-                            foveonic::source::ProcessingFamily::Merrill,
+                        let family = foveonic::source::ProcessingFamily::Merrill;
+                        let saved = &mut self.preferences.value.shared.editor.defaults;
+                        crate::editor::set_default(
+                            saved.0.entry(family).or_default(),
                             crate::editor::Scope::Tool(crate::editor::Section::Tone),
                             &defaults,
+                            family,
                         );
                         self.toggle_before(crate::editor::Rendition::Defaults);
                     }

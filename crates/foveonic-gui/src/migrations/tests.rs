@@ -4,7 +4,6 @@ use super::*;
 use crate::preferences::{AppSettings, Preferences, MIB};
 use crate::DiscardTextures as _;
 use eframe::egui;
-use foveonic::render::{EditScope, EditSection};
 use foveonic::source::ProcessingFamily::{self, Classic, Merrill, Quattro};
 use serde_json::json;
 use std::collections::HashMap;
@@ -60,30 +59,26 @@ fn preferences(value: serde_json::Value) -> Preferences {
     serde_json::from_value(value).expect("today's settings read what was brought over")
 }
 
-fn preset<'a>(
-    preferences: &'a Preferences,
-    name: &str,
-    family: ProcessingFamily,
-    scope: EditScope,
-) -> &'a foveonic::render::Settings {
+/// The value a preset holds for a control.
+fn preset<'a>(preferences: &'a Preferences, name: &str, id: &str) -> &'a serde_json::Value {
     let presets = &preferences.shared.editor.presets;
-    &presets
+    let preset = presets
         .iter()
-        .find(|p| p.name == name && p.family == family && p.scope == scope)
-        .unwrap_or_else(|| panic!("{name} for {family:?} is missing"))
-        .settings
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name} is missing"));
+    preset
+        .entries
+        .get(id)
+        .unwrap_or_else(|| panic!("{name} holds no {id}"))
 }
 
-/// The settings a family default gives a photograph whose camera settings are all defaults.
-fn family_default(
-    preferences: &Preferences,
+/// The value a family default gives a control, if any.
+fn family_default<'a>(
+    preferences: &'a Preferences,
     family: ProcessingFamily,
-) -> foveonic::render::Settings {
-    preferences
-        .shared
-        .editor
-        .defaults
-        .apply(family, &Default::default())
+    id: &str,
+) -> Option<&'a serde_json::Value> {
+    preferences.shared.editor.defaults.entries(family).get(id)
 }
 
 #[test]
@@ -93,11 +88,17 @@ fn family_defaults_from_app_ron_apply_as_they_did_and_nothing_else_comes() {
     let brought = preferences(found.bring_over(&found.sources(), None).unwrap());
 
     for family in [Merrill, Quattro, Classic] {
-        assert_eq!(family_default(&brought, family).saturation, 0.3);
+        assert_eq!(
+            family_default(&brought, family, "/saturation"),
+            Some(&json!(0.3))
+        );
     }
     // Only Merrill's family default covers the whole editor.
-    assert_eq!(family_default(&brought, Merrill).exposure, 0.7);
-    assert_eq!(family_default(&brought, Quattro).exposure, 0.);
+    assert_eq!(
+        family_default(&brought, Merrill, "/exposure"),
+        Some(&json!(0.7))
+    );
+    assert_eq!(family_default(&brought, Quattro, "/exposure"), None);
     // Settings kept beside the presets in app.ron are not brought over.
     assert_eq!(
         brought.multi_edit_limit,
@@ -126,11 +127,20 @@ fn settings_json_keeps_its_own_presets_and_defaults_when_app_ron_ones_join_it() 
         9,
         "the same key is kept once"
     );
-    let tone = EditScope::Tool(EditSection::Tone);
-    assert_eq!(preset(&brought, "Shared tone", Merrill, tone).exposure, -1.);
-    assert_eq!(preset(&brought, "Shared tone", Quattro, tone).exposure, 0.7);
-    assert_eq!(family_default(&brought, Merrill).exposure, -1.);
-    assert_eq!(family_default(&brought, Classic).saturation, 0.3);
+    // Merrill's own Shared tone disagrees with the others of that name.
+    assert_eq!(preset(&brought, "Shared tone", "/exposure"), &json!(-1.0));
+    assert_eq!(
+        preset(&brought, "Shared tone (Quattro Tone)", "/exposure"),
+        &json!(0.7)
+    );
+    assert_eq!(
+        family_default(&brought, Merrill, "/exposure"),
+        Some(&json!(-1.0))
+    );
+    assert_eq!(
+        family_default(&brought, Classic, "/saturation"),
+        Some(&json!(0.3))
+    );
 }
 
 #[test]
@@ -150,7 +160,7 @@ fn bringing_settings_over_into_current_ones_adds_only_what_is_missing() {
     current
         .shared
         .editor
-        .save(Merrill, EditScope::All, "Mine", &Default::default())
+        .save("Mine", |_| true, [("/exposure".into(), json!(0.0))].into())
         .unwrap();
     let (found, _directory) = earlier(&Storage::default(), Some(settings_json));
     let current_value = serde_json::to_value(&current).unwrap();
@@ -170,10 +180,7 @@ fn bringing_settings_over_into_current_ones_adds_only_what_is_missing() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(names, ["Mine", "Old"]);
-    assert_eq!(
-        preset(&brought, "Mine", Merrill, EditScope::All).exposure,
-        0.
-    );
+    assert_eq!(preset(&brought, "Mine", "/exposure"), &json!(0.0));
 }
 
 #[test]
@@ -203,7 +210,8 @@ fn bringing_one_format_over_leaves_the_others_out() {
     };
 
     let app_ron = names(&[from_app_ron()]);
-    assert_eq!(app_ron.len(), 9);
+    // Nine presets, two names of which three families shared.
+    assert_eq!(app_ron.len(), 7, "{app_ron:?}");
     assert!(!app_ron.iter().any(|name| name == "Only in settings.json"));
     assert_eq!(names(&[from_settings_json()]), ["Only in settings.json"]);
 }
@@ -320,7 +328,7 @@ fn bring_over_at_startup_saves_the_earlier_presets_and_is_not_asked_again() {
 
     let settings = next_launch(settings, &directory);
     assert!(settings.loaded());
-    assert_eq!(settings.value.shared.editor.presets.len(), 9);
+    assert_eq!(settings.value.shared.editor.presets.len(), 7);
     let (found, _earlier) = earlier(&Storage::app_ron(), None);
     let again = Offer::new(found, settings.loaded());
     assert!(shown(&ctx, &again).is_empty(), "not asked again");

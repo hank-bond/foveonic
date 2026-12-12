@@ -3,7 +3,7 @@
 use crate::{help, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
-    render::{CameraChoice, Rendering, RepairThreshold, Settings},
+    render::{Rendering, RepairThreshold, Settings},
     source::Metadata,
 };
 use std::ops::RangeInclusive;
@@ -668,7 +668,7 @@ pub(super) fn color_mode(
             ui,
             column,
             metadata,
-            CameraChoice::ColorMode,
+            "/color_mode",
             ("Color mode", "Color mode", false),
             settings.color_mode.clone(),
             true,
@@ -692,7 +692,7 @@ pub(super) fn white_balance(
         ui,
         column,
         metadata,
-        CameraChoice::WhiteBalance,
+        "/white_balance",
         ("Mode", "White balance", !settings.is_monochrome()),
         choice,
         enabled,
@@ -721,32 +721,29 @@ fn camera_choice(
     ui: &mut egui::Ui,
     column: LabelColumn,
     metadata: Option<&Metadata>,
-    choice: CameraChoice,
+    pointer: &'static str,
     labels: (&str, &str, bool),
     value: String,
     enabled: bool,
 ) -> bool {
-    let pointer = match choice {
-        CameraChoice::WhiteBalance => "/white_balance",
-        CameraChoice::ColorMode => "/color_mode",
-    };
     crate::multi_edit_controls::choice(ui, pointer, value, |ui, value| {
-        camera_choice_widget(ui, column, metadata, choice, labels, value, enabled)
+        camera_choice_widget(ui, column, metadata, pointer, labels, value, enabled)
     })
 }
 fn camera_choice_widget(
     ui: &mut egui::Ui,
     column: LabelColumn,
     metadata: Option<&Metadata>,
-    choice: CameraChoice,
+    pointer: &'static str,
     (label, help_key, picker_enabled): (&str, &str, bool),
     value: &mut String,
     enabled: bool,
 ) -> bool {
-    let choices = metadata.map(|metadata| choice.options(&metadata.record));
+    let choices = metadata
+        .map(|metadata| foveonic::render::controls::camera_options(pointer, &metadata.record));
     let mut changed = false;
     ui.horizontal(|ui| {
-        let white_balance = choice == CameraChoice::WhiteBalance;
+        let white_balance = pointer == "/white_balance";
         if white_balance {
             ui.spacing_mut().item_spacing.x = crate::widgets::MEDIUM_CONTROL_GAP;
         }
@@ -759,7 +756,7 @@ fn camera_choice_widget(
                 // As Shot alone offers no choice.
                 enabled && choices.as_ref().is_some_and(|list| list.len() > 1),
                 |ui| {
-                    let combo = egui::ComboBox::from_id_salt(choice.label())
+                    let combo = egui::ComboBox::from_id_salt(pointer)
                         .width(
                             (ui.available_width()
                                 - if white_balance {
@@ -777,7 +774,7 @@ fn camera_choice_widget(
                             for option in list.iter().copied() {
                                 if !crate::multi_edit_controls::camera_choice_available(
                                     ui.ctx(),
-                                    choice,
+                                    pointer,
                                     option,
                                 ) {
                                     continue;

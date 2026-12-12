@@ -1,5 +1,6 @@
-//! Shares scoped recipes, user defaults and camera-derived numeric editing values.
+//! Builds a photo's settings from its camera's defaults, family defaults and camera-derived numeric editing values.
 
+use super::controls::{Entries, Skipped};
 use super::Settings;
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily};
 use serde::{Deserialize, Serialize};
@@ -22,19 +23,18 @@ pub fn camera_settings(
     Ok(settings)
 }
 
-/// The camera's settings for a photograph with `edit` applied over them,
-/// fitted to the photograph and checked for valid values, with the choices
-/// left As Shot because its camera does not offer the one `edit` named.
-pub fn fitted_settings(
+/// The camera's settings for a photograph with `entries` applied over them,
+/// and the entries it did not take. The camera's defaults are those of the
+/// rendering the entries choose.
+pub fn camera_settings_with(
+    entries: &Entries,
     record: &MetadataSummary,
-    edit: impl FnOnce(&mut Settings, ProcessingFamily),
-) -> crate::source::Result<(Settings, Vec<super::KeptChoice>)> {
-    let camera = camera_settings(record, None)?;
-    let mut settings = camera.clone();
-    edit(&mut settings, record.family);
-    let kept = super::fit_to_photo(record, &mut settings, &camera);
-    settings.validate_values()?;
-    Ok((settings, kept))
+) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+    let rendering = entries
+        .get("/rendering")
+        .and_then(|rendering| serde_json::from_value(rendering.clone()).ok());
+    let camera = camera_settings(record, rendering)?;
+    Ok(super::controls::apply(entries, &camera, record))
 }
 
 /// Derive numeric control values and context-dependent reset values from camera metadata.
@@ -48,14 +48,14 @@ pub fn numeric_settings(
     let family = super::family_of(metadata)?;
     let defaults = family.editing_defaults(&metadata.record, settings.rendering)?;
     let mut reset = defaults.clone();
-    let noise = family.default_noise_controls_for_metadata(metadata)?;
+    let noise = family.recorded_noise_controls(&metadata.record)?;
     reset.reconstruction = Some(noise);
     let mut automatic = settings.clone();
     automatic.sharpening_enabled = true;
     automatic.sharpen_amount = None;
     reset.sharpen_amount = Some(automatic.effective_sharpen_amount(metadata)?);
     automatic.color_dq_gain = None;
-    if family.color_dq_adjustable() {
+    if super::controls::offers(family.id(), "/color_dq_gain") {
         reset.color_dq_gain = Some(automatic.effective_color_dq_gain(metadata)?);
     }
     reset.highlight_threshold_ev = Some(0.);
@@ -67,7 +67,7 @@ pub fn numeric_settings(
     if numeric.sharpen_amount.is_none() {
         numeric.sharpen_amount = reset.sharpen_amount;
     }
-    if numeric.color_dq_gain.is_none() && family.color_dq_adjustable() {
+    if numeric.color_dq_gain.is_none() && super::controls::offers(family.id(), "/color_dq_gain") {
         numeric.color_dq_gain = reset.color_dq_gain;
     }
     if numeric.highlight_threshold_ev.is_none() {
@@ -89,162 +89,6 @@ pub fn numeric_settings(
     Ok((numeric, reset))
 }
 
-/// Photographic sections used by scoped recipes, independently of pipeline execution order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Section {
-    WhiteBalance,
-    Mix,
-    Tone,
-    Saturation,
-    ColorEditor,
-    Noise,
-    Detail,
-    Sharpening,
-    Corrections,
-}
-impl Section {
-    pub const ALL: [Self; 9] = [
-        Self::WhiteBalance,
-        Self::Mix,
-        Self::Tone,
-        Self::Saturation,
-        Self::ColorEditor,
-        Self::Noise,
-        Self::Detail,
-        Self::Sharpening,
-        Self::Corrections,
-    ];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Scope {
-    All,
-    Tool(Section),
-}
-impl Scope {
-    pub fn apply(self, source: &Settings, target: &mut Settings, family: ProcessingFamily) {
-        let noise_holds_speckles = super::family(family).noise_holds_speckles();
-        match self {
-            Self::All => {
-                let (quality, region, size, space, output) = (
-                    target.parameters.working_scale,
-                    target.parameters.preview_region,
-                    target.parameters.output_size,
-                    target.parameters.tiff_color_space,
-                    target.parameters.processing_sections,
-                );
-                let color_preview = target.parameters.color_range_preview;
-                let dehaze_estimate = target.parameters.dehaze_estimate;
-                let adaptive_limits = target.parameters.adaptive_tone_tuning;
-                let crop = target.crop;
-                let rotation = target.rotation;
-                *target = source.clone();
-                target.crop = crop;
-                target.rotation = rotation;
-                target.parameters.color_range_preview = color_preview;
-                target.parameters.dehaze_estimate = dehaze_estimate;
-                target.parameters.adaptive_tone_tuning = adaptive_limits;
-                target.parameters.working_scale = quality;
-                target.parameters.preview_region = region;
-                target.parameters.output_size = size;
-                target.parameters.tiff_color_space = space;
-                target.parameters.processing_sections = output;
-            }
-            Self::Tool(Section::Mix) => target.monochrome.mix = source.monochrome.mix,
-            Self::Tool(Section::WhiteBalance) => {
-                target.white_balance.clone_from(&source.white_balance);
-                target.white_balance_bias = source.white_balance_bias;
-            }
-            Self::Tool(Section::Tone) => {
-                target.tone_enabled = source.tone_enabled;
-                target.exposure = source.exposure;
-                target.exposure_auto = source.exposure_auto;
-                target.exposure_auto_compensation = source.exposure_auto_compensation;
-                target.tone = source.tone;
-                target.tonal_ranges = source.tonal_ranges;
-                target.photographic.tone_method = source.photographic.tone_method;
-                target.photographic.base_response = source.photographic.base_response;
-                target.photographic.brightness = source.photographic.brightness;
-                target.photographic.local_contrast = source.photographic.local_contrast;
-            }
-            Self::Tool(Section::Saturation) => {
-                target.saturation_enabled = source.saturation_enabled;
-                target.saturation = source.saturation;
-                target.photographic.saturation_method = source.photographic.saturation_method;
-                target.photographic.perceptual = source.photographic.perceptual;
-            }
-            Self::Tool(Section::ColorEditor) => {
-                target.color_editor_enabled = source.color_editor_enabled;
-                target.photographic.color_editor = source.photographic.color_editor;
-            }
-            Self::Tool(Section::Noise) => {
-                if noise_holds_speckles {
-                    merge_reconstruction(source, target, false);
-                    target.merrill_noise_method = source.merrill_noise_method;
-                    target.merrill_banding = source.merrill_banding;
-                    target.row_correction = source.row_correction;
-                    target.despeckle = source.despeckle;
-                    target.merrill_speckles = source.merrill_speckles;
-                    target.neutralize_shadows = source.neutralize_shadows;
-                } else {
-                    target.reconstruction = source.reconstruction;
-                    target.monochrome_smoothness = source.monochrome_smoothness;
-                }
-                target.monochrome.noise = source.monochrome.noise;
-                target.monochrome.banding = source.monochrome.banding;
-                target.color_dq_gain = source.color_dq_gain;
-            }
-            Self::Tool(Section::Detail) => {
-                merge_reconstruction(source, target, true);
-                target.monochrome.detail_enabled = source.monochrome.detail_enabled;
-                target.monochrome.texture = source.monochrome.texture;
-            }
-            Self::Tool(Section::Sharpening) => {
-                target.sharpening_enabled = source.sharpening_enabled;
-                target.sharpen_amount = source.sharpen_amount;
-                target.photographic.sharpening = source.photographic.sharpening;
-            }
-            Self::Tool(Section::Corrections) => {
-                target.corrections_enabled = source.corrections_enabled;
-                target.dehaze = source.dehaze;
-                target.repair = source.repair;
-                if !noise_holds_speckles {
-                    target.despeckle = source.despeckle;
-                    target.row_correction = source.row_correction;
-                }
-                target.highlight_restoration = source.highlight_restoration;
-                target.highlight_amount = source.highlight_amount;
-                target.highlight_threshold_ev = source.highlight_threshold_ev;
-                target.highlight_mode = source.highlight_mode;
-                target.color_field = source.color_field;
-            }
-        }
-    }
-}
-
-fn merge_reconstruction(source: &Settings, target: &mut Settings, detail: bool) {
-    if source.reconstruction.is_none() && target.reconstruction.is_none() {
-        return;
-    }
-    let disabled = crate::noise::Controls {
-        noise_enabled: false,
-        detail_enabled: false,
-        ..Default::default()
-    };
-    let source = source.reconstruction.unwrap_or(disabled);
-    let mut controls = target.reconstruction.unwrap_or(disabled);
-    if detail {
-        controls.detail_enabled = source.detail_enabled;
-        controls.texture = source.texture;
-    } else {
-        controls.noise_enabled = source.noise_enabled;
-        controls.chroma = source.chroma;
-        controls.luminance = source.luminance;
-        controls.banding = source.banding;
-    }
-    target.reconstruction = Some(controls);
-}
-
 pub(super) fn snapshot(settings: &Settings) -> Settings {
     Settings {
         parameters: Default::default(),
@@ -252,70 +96,33 @@ pub(super) fn snapshot(settings: &Settings) -> Settings {
     }
 }
 
+/// Each camera family's default entries, which a photo without saved edits
+/// starts from over its camera's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DefaultRecipe {
-    all: Option<Settings>,
-    tools: BTreeMap<Section, Settings>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Defaults {
-    families: BTreeMap<ProcessingFamily, DefaultRecipe>,
-}
+#[serde(transparent)]
+pub struct Defaults(pub BTreeMap<ProcessingFamily, Entries>);
 impl Defaults {
     pub fn configured(&self, family: ProcessingFamily) -> bool {
-        self.families
+        self.0
             .get(&family)
-            .is_some_and(|defaults| defaults.all.is_some() || !defaults.tools.is_empty())
+            .is_some_and(|entries| !entries.is_empty())
     }
     pub fn is_empty(&self) -> bool {
-        self.families
-            .values()
-            .all(|defaults| defaults.all.is_none() && defaults.tools.is_empty())
+        self.0.values().all(Entries::is_empty)
     }
-    /// A photo's settings before any edit: the camera's recorded choices,
-    /// then this default recipe, fitted to the photo.
+    /// A family's entries, empty when it has none.
+    pub fn entries(&self, family: ProcessingFamily) -> &Entries {
+        static NONE: Entries = Entries::new();
+        self.0.get(&family).unwrap_or(&NONE)
+    }
+    /// A photo's settings before any edit: its camera's defaults, then
+    /// these defaults.
     pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
         self.fit(record).map(|(settings, _)| settings)
     }
-    /// `for_record`, with the choices kept As Shot because the photo's camera
-    /// does not offer the defaults' own.
-    pub fn fit(
-        &self,
-        record: &MetadataSummary,
-    ) -> crate::source::Result<(Settings, Vec<super::KeptChoice>)> {
-        fitted_settings(record, |settings, family| {
-            *settings = self.apply(family, settings);
-        })
-    }
-    pub fn apply(&self, family: ProcessingFamily, camera: &Settings) -> Settings {
-        let mut settings = camera.clone();
-        if let Some(defaults) = self.families.get(&family) {
-            if let Some(all) = &defaults.all {
-                Scope::All.apply(all, &mut settings, family);
-            }
-            for (section, recipe) in &defaults.tools {
-                Scope::Tool(*section).apply(recipe, &mut settings, family);
-            }
-        }
-        settings
-    }
-    pub fn set(&mut self, family: ProcessingFamily, scope: Scope, settings: &Settings) {
-        let defaults = self.families.entry(family).or_default();
-        match scope {
-            Scope::All => {
-                defaults.all = Some(snapshot(settings));
-                defaults.tools.clear();
-            }
-            Scope::Tool(section) => {
-                defaults.tools.insert(section, snapshot(settings));
-            }
-        }
-    }
-    pub fn clear(&mut self, family: ProcessingFamily) {
-        self.families.remove(&family);
+    /// `for_record`, with the entries the photo did not take.
+    pub fn fit(&self, record: &MetadataSummary) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+        camera_settings_with(self.entries(record.family), record)
     }
 }
 

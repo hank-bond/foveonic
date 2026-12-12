@@ -2,7 +2,7 @@
 
 use crate::{
     render::{
-        camera_settings, fitted_settings, EditScope, EditSection, ProcessingQuality,
+        camera_settings, camera_settings_with, controls::Entries, ProcessingQuality,
         RecipeDefaults, Settings,
     },
     source::{Metadata, ProcessingFamily, Result},
@@ -28,7 +28,7 @@ pub const APP_ID: &str = match option_env!("FOVEONIC_APP_ID") {
 };
 /// The name carries the format version. The app reads only this file, and
 /// brings settings from earlier versions' files over when the person asks.
-pub const FILE: &str = "settings.v1.json";
+pub const FILE: &str = "settings.v2.json";
 /// Bounds an accidental or damaged file without limiting saved presets.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// The macOS folder that holds application storage, below the user's home.
@@ -42,12 +42,13 @@ pub fn macos_file(home: &Path, id: &str) -> PathBuf {
     home.join(MACOS_STORAGE).join(id).join(FILE)
 }
 
+/// A named set of control entries. A preset made from part of the editor
+/// holds only that part's controls. One saved from photos of several
+/// families holds each family's own controls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
     pub name: String,
-    pub family: ProcessingFamily,
-    pub scope: EditScope,
-    pub settings: Settings,
+    pub entries: Entries,
 }
 
 /// Named presets and camera-family defaults.
@@ -58,53 +59,36 @@ pub struct Library {
     pub presets: Vec<Preset>,
 }
 impl Library {
+    /// Save `entries` under `name`. A preset of that name keeps its entries
+    /// outside `saved`, the controls this save covers, such as another
+    /// family's own controls.
     pub fn save(
         &mut self,
-        family: ProcessingFamily,
-        scope: EditScope,
         name: &str,
-        settings: &Settings,
+        saved: impl Fn(&str) -> bool,
+        entries: Entries,
     ) -> Result<()> {
         let name = name.trim();
         if name.is_empty() {
             return Err("preset name cannot be empty".into());
         }
-        settings.validate_values()?;
-        let preset = Preset {
-            name: name.into(),
-            family,
-            scope,
-            settings: settings.photographic_recipe(),
-        };
-        if let Some(old) = self
-            .presets
-            .iter_mut()
-            .find(|old| old.name == name && old.family == family && old.scope == scope)
-        {
-            *old = preset;
-        } else {
-            self.presets.push(preset);
+        match self.preset_mut(name) {
+            Some(preset) => {
+                preset.entries.retain(|id, _| !saved(id));
+                preset.entries.extend(entries);
+            }
+            None => self.presets.push(Preset {
+                name: name.into(),
+                entries,
+            }),
         }
         Ok(())
     }
-    pub fn choices(
-        &self,
-        family: ProcessingFamily,
-        scope: EditScope,
-    ) -> impl Iterator<Item = (usize, &Preset)> {
-        self.presets.iter().enumerate().filter(move |(_, preset)| {
-            preset.scope == scope
-                && (preset.family == family
-                    || matches!(
-                        scope,
-                        EditScope::Tool(
-                            EditSection::Tone
-                                | EditSection::Saturation
-                                | EditSection::ColorEditor
-                                | EditSection::Sharpening
-                        )
-                    ))
-        })
+    pub fn preset(&self, name: &str) -> Option<&Preset> {
+        self.presets.iter().find(|preset| preset.name == name)
+    }
+    fn preset_mut(&mut self, name: &str) -> Option<&mut Preset> {
+        self.presets.iter_mut().find(|preset| preset.name == name)
     }
 }
 
@@ -122,7 +106,7 @@ pub enum PreviewRecipe {
     #[default]
     CameraDefaults,
     FamilyDefault,
-    /// A whole-editor preset of the family, by name.
+    /// A preset, by name.
     Preset(String),
 }
 
@@ -181,23 +165,17 @@ impl SharedSettings {
             PreviewRecipe::FamilyDefault => self.editor.defaults.for_record(record)?,
             PreviewRecipe::Preset(_) => {
                 let preset = self.preview_preset(family).ok_or("preset not found")?;
-                fitted_settings(record, |settings, family| {
-                    EditScope::All.apply(&preset.settings, settings, family);
-                })?
-                .0
+                camera_settings_with(&preset.entries, record)?.0
             }
         };
         settings.validate_for_camera(metadata)?;
         Ok(settings)
     }
-    /// The whole-editor preset chosen for a family's previews, while it exists.
+    /// The preset chosen for a family's previews, while it exists.
     fn preview_preset(&self, family: ProcessingFamily) -> Option<&Preset> {
         let Some(PreviewRecipe::Preset(name)) = self.finder_preview.recipes.get(&family) else {
             return None;
         };
-        self.editor
-            .choices(family, EditScope::All)
-            .map(|(_, preset)| preset)
-            .find(|preset| &preset.name == name)
+        self.editor.preset(name)
     }
 }

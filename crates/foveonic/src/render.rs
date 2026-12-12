@@ -140,13 +140,9 @@ pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
 pub use edits::{
-    camera_settings, fitted_settings, numeric_settings, Defaults as RecipeDefaults,
-    Scope as EditScope, Section as EditSection,
+    camera_settings, camera_settings_with, numeric_settings, Defaults as RecipeDefaults,
 };
-pub use family::{
-    adjusts_field, family, family_of, fit_to_photo, option_label,
-    standard_replaces_recorded_color_mode, CameraChoice, Family, KeptChoice,
-};
+pub use family::{family, family_of, option_label, standard_replaces_recorded_color_mode, Family};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,

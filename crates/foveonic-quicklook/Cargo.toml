@@ -12,6 +12,7 @@ foveonic = { path = "../foveonic" }
 
 [dev-dependencies]
 foveonic = { path = "../foveonic", features = ["test-support"] }
+serde_json = "1"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"

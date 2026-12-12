@@ -8,7 +8,10 @@ use foveonic::platform::{
     thread::JoinHandle,
 };
 use foveonic::{
-    render::{KeptChoice, RecipeDefaults, Settings},
+    render::{
+        controls::{self, Entries, Skipped},
+        RecipeDefaults, Settings,
+    },
     sidecar,
 };
 use std::collections::BTreeMap;
@@ -21,11 +24,11 @@ use std::sync::Arc;
 #[path = "sidecars_test.rs"]
 mod tests;
 
-/// A recipe from another photo for a photo whose settings are not loaded,
+/// Entries from another photo for a photo whose settings are not loaded,
 /// with its current settings when the session holds them.
 struct Fit {
     path: PathBuf,
-    recipe: Settings,
+    entries: Entries,
     current: Option<Settings>,
     defaults: RecipeDefaults,
 }
@@ -39,7 +42,7 @@ struct Pending {
 }
 enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
-    Fitted(PathBuf, Settings, Vec<KeptChoice>),
+    Fitted(PathBuf, Settings, Vec<Skipped>),
     Resolved(u64, PathBuf, Settings, Option<String>),
 }
 /// Whether a drag may still be changing settings, so their files should
@@ -53,17 +56,19 @@ pub struct Resolved {
     pub path: PathBuf,
     pub settings: Settings,
 }
-/// A photo's saved recipe, or its source defaults when it has none, with a
-/// warning when the recipe could not be used and the choices the defaults
-/// left As Shot because the photo's camera does not offer them. A malformed recipe opens with
-/// defaults and the next edit replaces it. A recipe file that cannot be read
-/// also opens with defaults, but saving will not replace it.
+/// A photo's settings: its saved recipe's controls for the photo's family,
+/// or its family defaults when it has none, over its camera's defaults. A
+/// warning says when the recipe could not be used. A malformed recipe opens
+/// with defaults and the next edit replaces it. A recipe file that cannot be
+/// read also opens with defaults, but saving will not replace it. A photo
+/// whose summary cannot be read has no family and opens with its recipe as
+/// saved, or with the engine's defaults.
 fn restore(
     path: &std::path::Path,
     defaults: &RecipeDefaults,
     enabled: bool,
     cache: &foveonic::disk_cache::Cache,
-) -> (Settings, Option<String>, Vec<KeptChoice>) {
+) -> (Settings, Option<String>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
             .str("source", &path.to_string_lossy())
@@ -103,30 +108,33 @@ fn restore(
             }
         }
     };
-    // Only a missing recipe gets source defaults. Saved recipes,
-    // including explicit neutral values, are complete edits.
-    if let Some(saved) = saved {
-        return (saved, warning, Vec::new());
+    let Ok(record) = cache.metadata_summary(path) else {
+        return (saved.unwrap_or_default(), warning);
+    };
+    let entries = match &saved {
+        Some(saved) => controls::entries(saved, record.family),
+        None => defaults.entries(record.family).clone(),
+    };
+    match foveonic::render::camera_settings_with(&entries, &record) {
+        Ok((settings, skipped)) => {
+            log_kept(path, skipped);
+            (settings, warning)
+        }
+        Err(_) => (saved.unwrap_or_default(), warning),
     }
-    let (settings, kept) = cache
-        .metadata_summary(path)
-        .ok()
-        .and_then(|record| defaults.fit(&record).ok())
-        .unwrap_or_default();
-    (settings, warning, kept)
 }
 
-/// Record in the support log the choices the user defaults left As Shot as
-/// a photo opens. Opening says nothing about these, so only the log does.
-fn log_defaults_kept(path: &std::path::Path, kept: Vec<KeptChoice>) {
-    let kept: Vec<_> = kept
+/// Record in the support log the values a photo did not take as it opened.
+/// Opening says nothing about these, so only the log does.
+fn log_kept(path: &std::path::Path, skipped: Vec<Skipped>) {
+    let kept: Vec<_> = skipped
         .into_iter()
-        .map(|choice| (path.to_owned(), choice))
+        .map(|skip| (path.to_owned(), skip))
         .collect();
     if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
         foveonic::support::event(
             foveonic::support::Level::Info,
-            "recipe.defaults_kept",
+            "recipe.kept_at_open",
             &message,
             serde_json::json!({"source": path.to_string_lossy()}),
         );
@@ -175,19 +183,19 @@ impl Store {
                 Job::Fit(fit) => {
                     let Fit {
                         path,
-                        mut recipe,
+                        entries,
                         current,
                         defaults,
                     } = *fit;
                     let current =
                         current.unwrap_or_else(|| restore(&path, &defaults, enabled, &cache).0);
-                    // A photo whose summary cannot be read takes the recipe
-                    // as it is, as when its settings load.
-                    let kept = cache.metadata_summary(&path).map_or_else(
-                        |_| Vec::new(),
-                        |record| foveonic::render::fit_to_photo(&record, &mut recipe, &current),
-                    );
-                    Reply::Fitted(path, recipe, kept)
+                    // A photo whose summary cannot be read has no family to
+                    // take entries for, so it keeps its settings.
+                    let (settings, kept) = match cache.metadata_summary(&path) {
+                        Ok(record) => controls::apply(&entries, &current, &record),
+                        Err(_) => (current, Vec::new()),
+                    };
+                    Reply::Fitted(path, settings, kept)
                 }
                 Job::Resolve(generation, path, defaults) => {
                     let _context = trace::enabled().then(|| {
@@ -204,8 +212,7 @@ impl Store {
                                 .u64("generation", generation)
                                 .str("source", &path.to_string_lossy());
                         });
-                    let (settings, warning, kept) = restore(&path, &defaults, enabled, &cache);
-                    log_defaults_kept(&path, kept);
+                    let (settings, warning) = restore(&path, &defaults, enabled, &cache);
                     Reply::Resolved(generation, path, settings, warning)
                 }
                 Job::Save(path, settings) => {
@@ -282,12 +289,12 @@ pub struct Session {
     requested: BTreeMap<PathBuf, Settings>,
     resolve_generation: u64,
     resolved: Vec<Resolved>,
-    /// Recipes for each photo that the writer has not fitted yet, the first
-    /// on the writer and the rest waiting to be fitted over its result. The
+    /// Entries for each photo that the writer has not applied yet, the first
+    /// on the writer and the rest waiting to be applied over its result. The
     /// photo's settings wait for them all.
-    fitting: BTreeMap<PathBuf, VecDeque<Settings>>,
+    fitting: BTreeMap<PathBuf, VecDeque<Entries>>,
     fitted: BTreeSet<PathBuf>,
-    /// Choices kept by the edits that wait for the fits, reported with them.
+    /// Values kept by the edits that wait for the fits, reported with them.
     kept: Vec<Kept>,
 }
 impl Session {
@@ -347,22 +354,22 @@ impl Session {
         lock.lock().unwrap().resolve = pending;
         wake.notify_one();
     }
-    /// Record a recipe from another photo for a photo whose settings are not
-    /// loaded, once the writer fits it to the photo's camera and current
-    /// settings. Its settings wait for that.
-    pub fn fit(&mut self, path: PathBuf, recipe: Settings) {
+    /// Record entries from another photo for a photo whose settings are not
+    /// loaded, once the writer applies them to the photo's current settings.
+    /// Its settings wait for that.
+    pub fn fit(&mut self, path: PathBuf, entries: Entries) {
         let queued = self.fitting.entry(path.clone()).or_default();
-        queued.push_back(recipe);
+        queued.push_back(entries);
         if queued.len() == 1 {
             self.send_fit(path);
         }
     }
     fn send_fit(&mut self, path: PathBuf) {
-        let recipe = self.fitting[&path].front().unwrap().clone();
+        let entries = self.fitting[&path].front().unwrap().clone();
         let fit = Fit {
             current: self.requested_settings(&path).cloned(),
             path,
-            recipe,
+            entries,
             defaults: self.defaults.clone(),
         };
         let (lock, wake) = &*self.store.pending;
@@ -438,7 +445,7 @@ impl Session {
                 self.apply(path.clone(), settings);
                 self.fitted.insert(path.clone());
                 self.kept
-                    .extend(kept.into_iter().map(|choice| (path.clone(), choice)));
+                    .extend(kept.into_iter().map(|skip| (path.clone(), skip)));
                 let queued = self.fitting.get_mut(&path).unwrap();
                 queued.pop_front();
                 if queued.is_empty() {

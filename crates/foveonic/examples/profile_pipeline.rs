@@ -149,8 +149,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         working_scale = settings.parameters.working_scale;
         (settings, Mode::Off)
     } else {
-        let (mut settings, paths, mode) =
-            options::parse_settings_for_camera(&controls, &source.metadata)?;
+        let options::Options {
+            entries,
+            paths,
+            profiling: mode,
+        } = options::parse(&controls)?;
+        let (mut settings, _) =
+            foveonic::render::camera_settings_with(&entries, &source.metadata.record)?;
         if thumb {
             working_scale = foveonic::render::family_of(&source.metadata)?.thumb_scale();
         }

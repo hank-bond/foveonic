@@ -22,6 +22,12 @@ pub(super) enum Change {
     },
     /// Today's settings no longer have the value at `path`, whatever it was.
     Dropped(&'static str),
+    /// The value at `path` becomes what `by` makes of it, as when a format
+    /// changes the shape of a whole part.
+    Rebuilt {
+        path: &'static str,
+        by: fn(Value) -> Value,
+    },
 }
 impl Change {
     /// Change `settings` as the step does. Returns whether this change applied.
@@ -44,6 +50,13 @@ impl Change {
                 }
             }
             Change::Dropped(path) => take(settings, path).is_some(),
+            Change::Rebuilt { path, by } => match settings.pointer_mut(path) {
+                Some(value) => {
+                    *value = by(value.take());
+                    true
+                }
+                None => false,
+            },
         }
     }
 }
@@ -95,20 +108,17 @@ fn everything_each_format_saved_arrives_unchanged_except_what_its_steps_change()
 
 #[test]
 fn a_saved_value_that_today_does_not_read_is_reported_where_it_was() {
-    // As if today's settings renamed Exposure without adding a step.
+    // As if today's settings renamed the editing limit without adding a step.
     let settings = unversioned_settings_json::STEP.fixture;
-    let renamed = settings.replace("\"exposure\":", "\"exposure_ev\":");
+    let renamed = settings.replace("\"multi_edit_limit\":", "\"editing_limit\":");
     let first = STEPS
         .iter()
         .position(|step| std::ptr::eq(*step, &unversioned_settings_json::STEP))
         .unwrap();
     let differences = differences(first, &renamed, &mut BTreeSet::new());
-    // Three family defaults and six presets hold it.
-    assert_eq!(differences.len(), 9, "{differences:?}");
+    assert_eq!(differences.len(), 1, "{differences:?}");
     assert!(
-        differences
-            .iter()
-            .all(|difference| difference.ends_with("/exposure_ev: -0.4 is missing")),
+        differences[0].starts_with("/editing_limit: ") && differences[0].ends_with(" is missing"),
         "{differences:?}"
     );
 }

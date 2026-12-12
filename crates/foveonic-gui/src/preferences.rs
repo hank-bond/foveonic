@@ -1011,21 +1011,20 @@ mod tests {
             exposure: 0.4,
             ..Default::default()
         };
+        let family = foveonic::source::ProcessingFamily::Merrill;
+        let entries = crate::editor::Scope::All.entries(&recipe, family);
         prefs
             .shared
             .editor
-            .save(
-                foveonic::source::ProcessingFamily::Merrill,
-                crate::editor::Scope::All,
-                "Portrait",
-                &recipe,
-            )
+            .save("Portrait", |_| true, entries)
             .unwrap();
-        prefs.shared.editor.defaults.set(
-            foveonic::source::ProcessingFamily::Merrill,
-            crate::editor::Scope::Tool(crate::editor::Section::Tone),
-            &recipe,
-        );
+        let tone = crate::editor::Scope::Tool(crate::editor::Section::Tone);
+        prefs
+            .shared
+            .editor
+            .defaults
+            .0
+            .insert(family, tone.entries(&recipe, family));
         let mut storage = Storage::default();
         storage.save(&prefs);
         assert_eq!(storage.load(), prefs);
@@ -1039,13 +1038,10 @@ mod tests {
             ..Default::default()
         };
         let recipe = foveonic::render::Settings::default();
+        let entries = crate::editor::Scope::All.entries(&recipe, Merrill);
         let editor = &mut prefs.shared.editor;
-        editor
-            .save(Merrill, crate::editor::Scope::All, "Portrait", &recipe)
-            .unwrap();
-        editor
-            .defaults
-            .set(Merrill, crate::editor::Scope::All, &recipe);
+        editor.save("Portrait", |_| true, entries.clone()).unwrap();
+        editor.defaults.0.insert(Merrill, entries);
         prefs.shared.finder_preview.resolution = PreviewResolution::Full;
         prefs
             .shared
@@ -1070,7 +1066,7 @@ mod tests {
             "organizer": "List",
             "a_later_setting": 1,
             "editor": {"presets": [
-                {"name": "X", "family": "Merrill", "scope": "All", "settings": {}}
+                {"name": "X", "entries": {"/exposure": 0.5}}
             ]},
             "finder_preview": {
                 "resolution": "Full",

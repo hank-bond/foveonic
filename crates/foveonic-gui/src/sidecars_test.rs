@@ -318,6 +318,27 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
     }
 }
 
+/// A saved recipe opens with the controls its photo's family offers, over
+/// the camera's defaults, whatever else it holds.
+#[test]
+#[ignore = "originals"]
+fn a_saved_recipe_opens_with_only_its_familys_controls() {
+    let directory = Directory::new();
+    let path = directory.input("classic.x3f");
+    link_or_copy(foveonic::test_originals().join("sd14.x3f"), &path);
+    let mut session = session(true);
+    let camera = load(&mut session, &path);
+    let mut saved = camera.clone();
+    saved.exposure = 0.5;
+    saved.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
+    saved.monochrome_smoothness = Some(0.25);
+    sidecar::save(&path, &saved).unwrap();
+    let opened = load(&mut session, &path);
+    assert_eq!(opened.exposure, 0.5);
+    assert_eq!(opened.merrill_noise_method, camera.merrill_noise_method);
+    assert_eq!(opened.monochrome_smoothness, camera.monochrome_smoothness);
+}
+
 #[test]
 #[ignore = "originals"]
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {

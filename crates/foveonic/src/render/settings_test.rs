@@ -17,8 +17,8 @@ fn retained_settings_count_string_capacity_without_inline_controls() {
 }
 
 #[test]
-fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
-    use crate::render::{BaseResponse, EditScope, EditSection};
+fn base_response_is_saved_and_deferred_to_dng_with_tone_bypass() {
+    use crate::render::BaseResponse;
     use crate::source::ProcessingFamily;
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.photographic.base_response, BaseResponse::Camera);
@@ -29,11 +29,7 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
     assert_eq!(loaded.photographic.base_response, BaseResponse::Natural);
     assert_eq!(loaded.exposure, 0.);
     assert!(loaded.tonal_ranges.is_neutral());
-    let mut target = Settings::default();
-    EditScope::Tool(EditSection::Saturation).apply(&loaded, &mut target, ProcessingFamily::Merrill);
-    assert_eq!(target.photographic.base_response, BaseResponse::Camera);
-    EditScope::Tool(EditSection::Tone).apply(&loaded, &mut target, ProcessingFamily::Merrill);
-    assert_eq!(target.photographic.base_response, BaseResponse::Natural);
+    let mut target = loaded.clone();
     assert_eq!(
         target.dng_settings().photographic.base_response,
         BaseResponse::Natural
@@ -57,8 +53,11 @@ fn base_response_is_saved_scoped_and_deferred_to_dng_with_tone_bypass() {
     );
     assert_eq!(target.photographic.base_response, BaseResponse::Natural);
     for family in [ProcessingFamily::Classic, ProcessingFamily::Quattro] {
+        assert!(crate::render::controls::offers(
+            family,
+            "/photographic/base_response"
+        ));
         let family = crate::render::family(family);
-        family.validate(&settings).unwrap();
         let mut normalized = settings.clone();
         family.normalize(&mut normalized);
         assert_eq!(normalized.photographic.base_response, BaseResponse::Natural);
@@ -795,31 +794,6 @@ fn saturation_protection_round_trips_and_survives_global_bypass_for_color_range(
     settings.validate_values().unwrap();
     let loaded = crate::sidecar::decode(&crate::sidecar::encode(&settings).unwrap()).unwrap();
     assert!(!loaded.prevent_color_clipping);
-    let mut target = Settings::default();
-    crate::render::EditScope::Tool(crate::render::EditSection::ColorEditor).apply(
-        &loaded,
-        &mut target,
-        crate::source::ProcessingFamily::Merrill,
-    );
-    assert!(
-        target.prevent_color_clipping,
-        "Color Range presets must not change the shared Editing policy"
-    );
-    crate::render::EditScope::Tool(crate::render::EditSection::Saturation).apply(
-        &loaded,
-        &mut target,
-        crate::source::ProcessingFamily::Merrill,
-    );
-    assert!(
-        target.prevent_color_clipping,
-        "Saturation presets must not change the shared Editing policy"
-    );
-    crate::render::EditScope::All.apply(
-        &loaded,
-        &mut target,
-        crate::source::ProcessingFamily::Merrill,
-    );
-    assert!(!target.prevent_color_clipping);
     settings.saturation_enabled = false;
     let effective = settings.processing_settings(crate::source::ProcessingFamily::Merrill);
     assert!(!effective.prevent_color_clipping);
@@ -829,10 +803,7 @@ fn saturation_protection_round_trips_and_survives_global_bypass_for_color_range(
 
 #[test]
 fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_result() {
-    use crate::{
-        render::{EditScope, EditSection, RecipeDefaults},
-        source::ProcessingFamily,
-    };
+    use crate::source::ProcessingFamily;
     let mut authored = Settings::new("Sunlight", "Standard");
     authored.exposure = 1.75;
     authored.exposure_auto = true;
@@ -845,9 +816,11 @@ fn auto_exposure_defaults_resolve_each_photos_compensation_without_saving_the_re
         ProcessingFamily::Classic,
         ProcessingFamily::Quattro,
     ] {
-        let mut defaults = RecipeDefaults::default();
-        defaults.set(family, EditScope::Tool(EditSection::Tone), &loaded);
-        let recipe = defaults.apply(family, &Settings::new("Sunlight", "Standard"));
+        let recipe = Settings {
+            exposure: loaded.exposure,
+            exposure_auto: loaded.exposure_auto,
+            ..Settings::new("Sunlight", "Standard")
+        };
         for (compensation, expected) in [("1.3", -1.3), ("-0.7", 0.7), ("0", 0.)] {
             let mut metadata = metadata();
             metadata
@@ -913,7 +886,7 @@ fn auto_exposure_uses_finite_capture_compensation_and_neutral_missing_metadata()
 fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
     use crate::render::{
         AutoExposureCompensation::{Both, Bracket, Dial},
-        EditScope, EditSection, RecipeDefaults,
+        RecipeDefaults,
     };
     use crate::source::{CaptureExposureCompensation, ProcessingFamily};
     let mut metadata = metadata();
@@ -940,15 +913,12 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
         let restored = crate::sidecar::decode(&crate::sidecar::encode(&settings).unwrap()).unwrap();
         assert_eq!(restored.exposure_auto_compensation, choice);
         let mut defaults = RecipeDefaults::default();
-        defaults.set(
-            ProcessingFamily::Merrill,
-            EditScope::Tool(EditSection::Tone),
-            &restored,
-        );
-        let applied = defaults.apply(
-            ProcessingFamily::Merrill,
-            &Settings::new("Sunlight", "Standard"),
-        );
+        let tone = crate::render::controls::entries(&restored, ProcessingFamily::Merrill)
+            .into_iter()
+            .filter(|(id, _)| id.starts_with("/exposure"))
+            .collect();
+        defaults.0.insert(ProcessingFamily::Merrill, tone);
+        let applied = defaults.for_record(&metadata.record).unwrap();
         assert_eq!(applied.resolved_exposure(&metadata).exposure, expected);
         assert!(applied.exposure_auto);
         assert_eq!(applied.exposure, 1.75);
@@ -968,11 +938,8 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
 }
 
 #[test]
-fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() {
-    use crate::{
-        render::{EditScope, EditSection},
-        source::ProcessingFamily,
-    };
+fn corrections_bypass_is_saved_and_preserves_noise_and_authored_values() {
+    use crate::source::ProcessingFamily;
     let mut settings = Settings {
         corrections_enabled: false,
         ..Default::default()
@@ -993,11 +960,6 @@ fn corrections_bypass_is_saved_scoped_and_preserves_noise_and_authored_values() 
         assert!(effective.repair.is_none());
         assert_eq!(effective.despeckle, family == ProcessingFamily::Merrill);
         assert_eq!(settings, original);
-        let mut target = Settings::default();
-        EditScope::Tool(EditSection::Corrections).apply(&settings, &mut target, family);
-        assert!(!target.corrections_enabled);
-        assert_eq!(target.dehaze, settings.dehaze);
-        assert!(target.saturation_enabled);
     }
     let restored = crate::sidecar::decode(&crate::sidecar::encode(&settings).unwrap()).unwrap();
     assert_eq!(restored, settings);

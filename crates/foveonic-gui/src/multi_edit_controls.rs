@@ -1,7 +1,7 @@
 //! Applies explicit property edits and draws mixed-value controls for viewport-selected photographs.
 
 use eframe::egui;
-use foveonic::render::{CameraChoice, Settings};
+use foveonic::render::Settings;
 use serde::Serialize;
 use serde_json::Value;
 use std::{ops::RangeInclusive, sync::Arc};
@@ -270,21 +270,20 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
                     .is_some_and(|v| v.pointer(pointer).is_some())
         });
         exists
-            && s.metadata.iter().all(|metadata| {
-                foveonic::render::family_of(metadata)
-                    .is_ok_and(|family| foveonic::render::adjusts_field(family, pointer))
-            })
+            && s.metadata
+                .iter()
+                .all(|metadata| foveonic::render::controls::offers(metadata.record.family, pointer))
     })
 }
 /// With several photographs, offer only options every one of them has.
-pub fn camera_choice_available(ctx: &egui::Context, choice: CameraChoice, option: &str) -> bool {
+pub fn camera_choice_available(ctx: &egui::Context, pointer: &str, option: &str) -> bool {
     if !active(ctx) {
         return true;
     }
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
-        s.metadata
-            .iter()
-            .all(|m| choice.options(&m.record).contains(&option))
+        s.metadata.iter().all(|m| {
+            foveonic::render::controls::camera_options(pointer, &m.record).contains(&option)
+        })
     })
 }
 pub fn finish(ctx: &egui::Context) -> Vec<Edit> {
@@ -387,9 +386,10 @@ static EVERY_FIELD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     serde_json::to_value(recipe).expect("a recipe serializes")
 });
 
-/// Panic on a path that names no recipe field. Such a control would draw
-/// disabled and drop its edits without a sign, so it must fail in tests
-/// and smoke runs instead. A list index stands for any entry.
+/// Panic on a path that names no recipe field or no control of the engine's
+/// table. Such a control would draw disabled and drop its edits without a
+/// sign, or be left out of presets and pastes, so it must fail in tests and
+/// smoke runs instead. A list index stands for any entry.
 fn check_path(pointer: &str) {
     static SMOKE_RUN: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("FOVEONIC_GUI_SMOKE_DIR").is_some());
@@ -409,6 +409,12 @@ fn check_path(pointer: &str) {
     assert!(
         EVERY_FIELD.pointer(&any_entry.join("/")).is_some(),
         "{pointer} names no recipe field"
+    );
+    assert!(
+        foveonic::source::ProcessingFamily::ALL
+            .into_iter()
+            .any(|family| foveonic::render::controls::offers(family, pointer)),
+        "{pointer} is no control in the engine's table"
     );
 }
 

@@ -255,12 +255,7 @@ impl App {
                     } else {
                         foveonic::render::BaseResponse::Natural
                     };
-                    self.multi_edit.replace(
-                        std::slice::from_ref(path),
-                        &settings,
-                        &|path| self.browser.record(path),
-                        &mut self.sidecars,
-                    );
+                    self.smoke_paste(std::slice::from_ref(path), &settings);
                     smoke
                         .multi_expected
                         .push(self.multi_edit.settings(path).unwrap().clone());

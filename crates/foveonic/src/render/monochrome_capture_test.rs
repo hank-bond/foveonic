@@ -77,7 +77,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         let family = family(family_id);
 
         // Opening: Monochrome, with As Shot choices.
-        let opened = fitted_settings(&mono.metadata.record, |_, _| {}).unwrap().0;
+        let opened = camera_settings(&mono.metadata.record, None).unwrap();
         assert_eq!(opened.rendering, Rendering::Monochrome, "{mono_name}");
         assert_eq!(opened.color_mode, AS_SHOT, "{mono_name}");
         renders(&engine, &mono, &opened, &format!("{mono_name} opened"));
@@ -117,14 +117,11 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         }
 
         // Paste and family defaults between monochrome- and colour-shot photos.
-        let color_opened = fitted_settings(&color.metadata.record, |_, _| {})
-            .unwrap()
-            .0;
-        // Paste replaces the recipe, then fits it to the photo it lands on.
+        let color_opened = camera_settings(&color.metadata.record, None).unwrap();
+        // Paste gives the photo it lands on the copied family's entries.
         let paste = |recipe: &Settings, target: &Source, current: &Settings| {
-            let mut pasted = recipe.clone();
-            fit_to_photo(&target.metadata.record, &mut pasted, current);
-            pasted
+            let entries = controls::entries(recipe, family_id);
+            controls::apply(&entries, current, &target.metadata.record).0
         };
         let mono_on_color = paste(&switched, &color, &color_opened);
         renders(
@@ -143,7 +140,9 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         );
         for (recipe, from) in [(&switched, mono_name), (&color_opened, color_name)] {
             let mut defaults = RecipeDefaults::default();
-            defaults.set(family_id, EditScope::All, recipe);
+            defaults
+                .0
+                .insert(family_id, controls::entries(recipe, family_id));
             for (target, to) in [(&*mono, mono_name), (&color, color_name)] {
                 let applied = defaults.for_record(&target.metadata.record).unwrap();
                 renders(

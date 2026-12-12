@@ -1,8 +1,11 @@
 //! Owns bounded photo settings and images with independent editing selection and render demand.
 
-use crate::{browser::Summary, multi_edit_controls, sidecars};
+use crate::{browser::Summary, editor::Scope, multi_edit_controls, sidecars};
 use foveonic::{
-    render::{EditScope, KeptChoice, Settings},
+    render::{
+        controls::{self, Entries, Skipped, Why},
+        Settings,
+    },
     source::{Metadata, MetadataSummary},
 };
 use std::{
@@ -18,36 +21,48 @@ pub type SummaryOf<'a> = &'a dyn Fn(&Path) -> Option<&'a MetadataSummary>;
 #[derive(Default)]
 pub struct Edited {
     pub render_changed: bool,
-    /// Choices photos kept because their camera does not offer the one applied.
+    /// Values photos did not take, keeping their own.
     pub kept: Vec<Kept>,
 }
 
-/// A choice a photo kept because its camera does not offer the one applied.
-pub type Kept = (PathBuf, KeptChoice);
+/// A value a photo did not take, keeping its own.
+pub type Kept = (PathBuf, Skipped);
 
-/// Tells which choices photos kept, one sentence for each choice they lacked,
-/// counting each photo once.
+/// Tells which values photos did not take because their camera lacks the
+/// option or takes another range, one sentence for each value, counting each
+/// photo once. A control a family does not offer is not mentioned: its
+/// photos never show it.
 pub fn kept_message(kept: &[Kept]) -> Option<String> {
     let mut photos = BTreeMap::<_, BTreeSet<_>>::new();
-    for (path, choice) in kept {
+    for (path, skipped) in kept {
+        let value = match &skipped.value {
+            serde_json::Value::String(text) => foveonic::render::option_label(text).to_owned(),
+            value => value.to_string(),
+        };
+        let why = match &skipped.why {
+            Why::CameraDoesNotOffer => "is not available on".to_owned(),
+            Why::Invalid(why) => format!("{why} on"),
+            Why::NotOffered | Why::Unknown => continue,
+        };
+        // Sentences follow the table's order, as the panel shows controls.
+        let place = controls::CONTROLS
+            .iter()
+            .position(|control| control.id == skipped.id);
         photos
-            .entry((choice.choice, &choice.unavailable))
+            .entry((place, skipped.label().to_owned(), value, why))
             .or_default()
             .insert(path);
     }
     let sentences: Vec<_> = photos
         .into_iter()
-        .map(|((choice, unavailable), paths)| {
+        .map(|((_, label, value, why), paths)| {
             let photos = paths.len();
             let (photos, whose) = if photos == 1 {
                 ("1 photo".to_owned(), "its camera")
             } else {
                 (format!("{photos} photos"), "their cameras")
             };
-            format!(
-                "Kept the current {} on {photos}: {unavailable} is not available on {whose}.",
-                choice.label()
-            )
+            format!("Kept the current {label} on {photos}: {value} {why} {whose}.")
         })
         .collect();
     (!sentences.is_empty()).then(|| sentences.join(" "))
@@ -89,13 +104,13 @@ pub enum Change {
     Fields(Vec<multi_edit_controls::Edit>),
     /// A quarter turn, which turns the crop with the photo.
     Turn { clockwise: bool },
-    /// A preset, reset or default applied over one scope.
-    Scope {
-        scope: EditScope,
-        source: Box<Settings>,
+    /// Control entries from a pasted recipe, a preset, a reset or a default,
+    /// which each photo takes as far as its camera offers them. A scope
+    /// limits them to the controls it holds for each photo's family.
+    Apply {
+        entries: Entries,
+        within: Option<Scope>,
     },
-    /// A whole pasted recipe.
-    Replace(Box<Settings>),
 }
 
 #[derive(Default)]
@@ -167,9 +182,8 @@ impl Runtime {
         sidecars.resolve_settings(&missing);
         true
     }
-    /// Load resolved settings once each photo's summary is read, fitted to
-    /// the family it gives. A fit that changes a recipe is saved. A file whose
-    /// summary cannot be read has no family and loads unfitted.
+    /// Load resolved settings once each photo's summary is read. The writer
+    /// already built them for the family it gives.
     pub fn resolve<'a>(
         &mut self,
         summary: impl Fn(&Path) -> Summary<'a>,
@@ -186,11 +200,8 @@ impl Runtime {
             if photo.settings.is_some() {
                 continue;
             }
-            let mut settings = reply.settings;
+            let settings = reply.settings;
             if let Some(record) = summary(&reply.path).read() {
-                if foveonic::render::family(record.family).normalize(&mut settings) {
-                    sidecars.apply(reply.path.clone(), settings.clone());
-                }
                 // The person sees Standard's look without being told, so only
                 // the support log says the recorded mode was not used.
                 if let Some(message) = standard_color_mode_message(&reply.path, &settings, record) {
@@ -361,9 +372,9 @@ impl Runtime {
         }
         ranges.into_iter().collect()
     }
-    /// Apply `change` to each photo in `paths`, fit the result to the photo,
-    /// save what changed and report whether rendering changed and which
-    /// choices photos kept. Every photo must have loaded settings.
+    /// Apply `change` to each photo in `paths`, save what changed and report
+    /// whether rendering changed and which values photos kept their own for.
+    /// Every photo must have loaded settings.
     pub fn edit(
         &mut self,
         paths: &[PathBuf],
@@ -386,7 +397,6 @@ impl Runtime {
         };
         for path in paths {
             let photo = self.photos.get_mut(path).unwrap();
-            let record = summary_of(path);
             let before = photo.settings.clone().unwrap();
             match change {
                 Change::Fields(_) => apply_fields(photo, &fields),
@@ -394,22 +404,19 @@ impl Runtime {
                     let settings = photo.settings.as_mut().unwrap();
                     settings.rotation.turn(*clockwise, &mut settings.crop);
                 }
-                // Scoped actions need a render's metadata, which a photo
-                // without a summary never has.
-                Change::Scope { scope, source } => {
-                    if let (Some(record), Some(settings)) = (record, &mut photo.settings) {
-                        scope.apply(source, settings, record.family);
+                // Entries need the photo's family, which a photo without a
+                // summary never has.
+                Change::Apply { entries, within } => {
+                    if let Some(record) = summary_of(path) {
+                        let (applied, skipped) = apply_within(entries, *within, &before, record);
+                        photo.settings = Some(applied);
+                        edited
+                            .kept
+                            .extend(skipped.into_iter().map(|skip| (path.clone(), skip)));
                     }
                 }
-                Change::Replace(recipe) => photo.settings = Some((**recipe).clone()),
             }
-            let settings = photo.settings.as_mut().unwrap();
-            if let Some(record) = record {
-                let kept = foveonic::render::fit_to_photo(record, settings, &before);
-                edited
-                    .kept
-                    .extend(kept.into_iter().map(|choice| (path.clone(), choice)));
-            }
+            let settings = photo.settings.as_ref().unwrap();
             if *settings != before {
                 sidecars.apply(path.clone(), settings.clone());
                 edited.render_changed |=
@@ -418,12 +425,12 @@ impl Runtime {
         }
         edited
     }
-    /// Give `paths` a whole recipe: loaded photos through `edit`, the rest
-    /// through the writer, which fits it to each photo's saved settings.
-    pub fn replace(
+    /// Give `paths` control entries: loaded photos through `edit`, the rest
+    /// through the writer, which applies them to each photo's saved settings.
+    pub fn apply(
         &mut self,
         paths: &[PathBuf],
-        recipe: &Settings,
+        entries: &Entries,
         summary_of: SummaryOf<'_>,
         sidecars: &mut sidecars::Session,
     ) -> Edited {
@@ -431,19 +438,18 @@ impl Runtime {
             .iter()
             .cloned()
             .partition(|path| self.settings(path).is_some());
-        let mut edited = self.edit(
-            &loaded,
-            &Change::Replace(Box::new(recipe.clone())),
-            summary_of,
-            sidecars,
-        );
+        let change = Change::Apply {
+            entries: entries.clone(),
+            within: None,
+        };
+        let mut edited = self.edit(&loaded, &change, summary_of, sidecars);
         let fits = !unloaded.is_empty();
         for path in unloaded {
-            sidecars.fit(path, recipe.clone());
+            sidecars.fit(path, entries.clone());
         }
         if fits {
-            // The paste reports its kept choices together, once the writer
-            // has fitted the photos it fits.
+            // The paste reports its kept values together, once the writer
+            // has applied them to the photos it applies them to.
             sidecars.report_with_fitted(std::mem::take(&mut edited.kept));
         }
         edited
@@ -515,6 +521,23 @@ impl Runtime {
             photo.settings = None;
         }
         sidecars.resolve_settings(&loaded_paths(&self.editing_paths, &self.viewport));
+    }
+}
+
+/// Apply the entries `within` holds for the photo's family to `settings`.
+pub fn apply_within(
+    entries: &Entries,
+    within: Option<Scope>,
+    settings: &Settings,
+    record: &MetadataSummary,
+) -> (Settings, Vec<Skipped>) {
+    match within {
+        None => controls::apply(entries, settings, record),
+        Some(scope) => {
+            let mut held = entries.clone();
+            held.retain(|id, _| scope.holds(id, record.family));
+            controls::apply(&held, settings, record)
+        }
     }
 }
 
@@ -880,8 +903,27 @@ mod panel_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Section;
     use foveonic::source::ProcessingFamily;
     use multi_edit_controls::{Edit, Mapping, NumberChange};
+    /// A Merrill photo's recipe as copied: its entries.
+    fn copied(settings: &Settings) -> Entries {
+        controls::entries(settings, ProcessingFamily::Merrill)
+    }
+    /// A paste of a Merrill photo's recipe.
+    fn paste(settings: &Settings) -> Change {
+        Change::Apply {
+            entries: copied(settings),
+            within: None,
+        }
+    }
+    /// A preset made from one section of a Merrill photo's recipe.
+    fn preset(section: Section, settings: &Settings) -> Change {
+        Change::Apply {
+            entries: copied(settings),
+            within: Some(Scope::Tool(section)),
+        }
+    }
     fn session() -> sidecars::Session {
         let mut session = sidecars::Session::new(
             eframe::egui::Context::default(),
@@ -1000,47 +1042,33 @@ mod tests {
         runtime
     }
 
+    /// The writer builds settings for the photo's family as they load, so
+    /// the runtime only waits for the summary. A file whose summary cannot
+    /// be read still loads, so its render can report why it fails.
     #[test]
-    fn settings_load_fitted_to_their_family_once_the_summary_is_read() {
+    fn settings_wait_for_the_summary_and_unreadable_files_still_load() {
         let mut runtime = runtime();
         let mut sidecars = session();
         let a = PathBuf::from("a.x3f");
         runtime.photos.insert(a.clone(), Box::default());
-        let merrill_only = Settings {
-            merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+        let saved = Settings {
+            exposure: 0.5,
             ..Default::default()
         };
-        sidecars.apply(a.clone(), merrill_only.clone());
+        sidecars.apply(a.clone(), saved.clone());
         sidecars.resolve_settings(std::slice::from_ref(&a));
         runtime.resolve(|_| Summary::Pending, &mut sidecars);
         assert_eq!(runtime.settings(&a), None, "settings wait for the summary");
-
         let classic = summary("SIGMA SD14");
         runtime.resolve(|_| Summary::Read(&classic), &mut sidecars);
-        let fitted = runtime.settings(&a).unwrap();
-        assert_eq!(
-            fitted.merrill_noise_method,
-            foveonic::render::MerrillNoiseMethod::Reference,
-            "a Classic photo loses Merrill-only choices"
-        );
-        assert_eq!(
-            sidecars.requested_settings(&a),
-            Some(fitted),
-            "the fit is saved"
-        );
+        assert_eq!(runtime.settings(&a), Some(&saved));
 
-        // A file whose summary cannot be read still loads, so its render can
-        // report why it fails.
         let unreadable = PathBuf::from("unreadable.x3f");
         runtime.photos.insert(unreadable.clone(), Box::default());
-        sidecars.apply(unreadable.clone(), merrill_only.clone());
+        sidecars.apply(unreadable.clone(), saved.clone());
         sidecars.resolve_settings(std::slice::from_ref(&unreadable));
         runtime.resolve(|_| Summary::Unreadable, &mut sidecars);
-        assert_eq!(
-            runtime.settings(&unreadable),
-            Some(&merrill_only),
-            "without a family nothing is fitted"
-        );
+        assert_eq!(runtime.settings(&unreadable), Some(&saved));
     }
 
     #[test]
@@ -1067,10 +1095,7 @@ mod tests {
             exposure: 0.5,
             ..Default::default()
         };
-        let tone = Change::Scope {
-            scope: EditScope::Tool(foveonic::render::EditSection::Tone),
-            source: Box::new(source.clone()),
-        };
+        let tone = preset(Section::Tone, &source);
         assert!(
             runtime
                 .edit(&paths, &tone, merrill, &mut sidecars)
@@ -1092,7 +1117,7 @@ mod tests {
             reconstruction: Some(Default::default()),
             ..Default::default()
         };
-        let replace = Change::Replace(Box::new(pasted.clone()));
+        let replace = paste(&pasted);
         assert!(
             runtime
                 .edit(&paths[1..], &replace, merrill, &mut sidecars)
@@ -1119,12 +1144,7 @@ mod tests {
         let mut pasted = Settings::new("AutoLSP", "Cinema");
         pasted.exposure = 0.5;
         pasted.reconstruction = Some(Default::default());
-        let edited = runtime.edit(
-            &paths,
-            &Change::Replace(Box::new(pasted.clone())),
-            merrill,
-            &mut sidecars,
-        );
+        let edited = runtime.edit(&paths, &paste(&pasted), merrill, &mut sidecars);
         for (path, white_balance) in paths.iter().zip(["Sunlight", "Shade"]) {
             let settings = runtime.settings(path).unwrap();
             assert_eq!(settings.white_balance, white_balance);
@@ -1138,10 +1158,7 @@ mod tests {
              Kept the current color mode on 2 photos: Cinema is not available on their cameras."
         );
 
-        let preset = Change::Scope {
-            scope: EditScope::Tool(foveonic::render::EditSection::WhiteBalance),
-            source: Box::new(Settings::new("AutoLSP", "Standard")),
-        };
+        let preset = preset(Section::WhiteBalance, &Settings::new("AutoLSP", "Standard"));
         let edited = runtime.edit(&paths[..1], &preset, merrill, &mut sidecars);
         assert_eq!(
             runtime.settings(&paths[0]).unwrap().white_balance,
@@ -1178,7 +1195,12 @@ mod tests {
         let mut paste = |sidecars: &mut sidecars::Session, white_balance, color_mode, exposure| {
             let mut pasted = Settings::new(white_balance, color_mode);
             pasted.exposure = exposure;
-            let edited = runtime.replace(std::slice::from_ref(&path), &pasted, &|_| None, sidecars);
+            let edited = runtime.apply(
+                std::slice::from_ref(&path),
+                &copied(&pasted),
+                &|_| None,
+                sidecars,
+            );
             assert!(edited.kept.is_empty(), "the writer fits it");
         };
         paste(&mut sidecars, "AutoLSP", "Cinema", 0.5);
@@ -1285,9 +1307,9 @@ mod tests {
         let merrill = merrill();
         let summary_of: SummaryOf = &|path| (path == loaded).then_some(&merrill);
         let pasted = Settings::new("AutoLSP", "Standard");
-        let paste = runtime.replace(
+        let paste = runtime.apply(
             &[loaded.clone(), unloaded.clone()],
-            &pasted,
+            &copied(&pasted),
             summary_of,
             &mut sidecars,
         );
@@ -1296,10 +1318,10 @@ mod tests {
             "the paste reports when all are fitted"
         );
 
-        let preset = Change::Scope {
-            scope: EditScope::Tool(foveonic::render::EditSection::WhiteBalance),
-            source: Box::new(Settings::new("Incandescent", "Standard")),
-        };
+        let preset = preset(
+            Section::WhiteBalance,
+            &Settings::new("Incandescent", "Standard"),
+        );
         let edit = runtime.edit(
             std::slice::from_ref(&loaded),
             &preset,
@@ -1319,31 +1341,29 @@ mod tests {
         );
     }
 
+    /// Pasted entries reach what the photo's family offers. A photo without
+    /// a summary has no family to take them for, so it keeps its settings.
     #[test]
-    fn a_pasted_recipe_is_fitted_to_the_family_the_lookup_gives() {
+    fn pasted_entries_follow_the_family_the_lookup_gives() {
         let merrill_only = Settings {
             merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
             ..Default::default()
         };
-        let replace = Change::Replace(Box::new(merrill_only.clone()));
+        let pasted = paste(&merrill_only);
         let paths = runtime().editing_paths.clone();
-        for (model, kept) in [
+        for (model, taken) in [
             (Some("SIGMA DP2 Merrill"), true),
             (Some("SIGMA SD14"), false),
-            (None, true),
+            (None, false),
         ] {
             let mut runtime = runtime();
             let mut sidecars = session();
             let record = model.map(summary);
-            assert!(
-                runtime
-                    .edit(&paths[..1], &replace, &|_| record.as_ref(), &mut sidecars)
-                    .render_changed
-            );
-            let saved = sidecars.requested_settings(&paths[0]).unwrap();
+            runtime.edit(&paths[..1], &pasted, &|_| record.as_ref(), &mut sidecars);
+            let settings = runtime.settings(&paths[0]).unwrap();
             assert_eq!(
-                saved.merrill_noise_method == merrill_only.merrill_noise_method,
-                kept,
+                settings.merrill_noise_method == merrill_only.merrill_noise_method,
+                taken,
                 "{model:?}"
             );
         }
@@ -1360,9 +1380,9 @@ mod tests {
             merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
             ..Default::default()
         };
-        runtime.replace(
+        runtime.apply(
             std::slice::from_ref(&a),
-            &merrill_only,
+            &copied(&merrill_only),
             &|_| None,
             &mut sidecars,
         );
@@ -1400,8 +1420,46 @@ mod tests {
         assert_eq!(sidecars.requested_settings(&paths[0]), None);
     }
 
+    /// A recipe copied from a Quattro photo holds no Merrill controls, so
+    /// pasting it onto a Merrill photo changes what both offer and keeps the
+    /// Merrill photo's own.
     #[test]
-    fn a_whole_recipe_reaches_loaded_photos_now_and_unloaded_photos_when_they_load() {
+    fn pasting_another_familys_recipe_keeps_the_photos_own_family_controls() {
+        use foveonic::render::{HighlightMode, MerrillBandingMethod, MerrillNoiseMethod};
+        let mut runtime = runtime();
+        let mut sidecars = session();
+        let target = runtime.editing_paths[..1].to_vec();
+        let own = {
+            let settings = runtime.photos.get_mut(&target[0]).unwrap();
+            let settings = settings.settings.as_mut().unwrap();
+            settings.merrill_noise_method = MerrillNoiseMethod::MultiscaleRows;
+            settings.merrill_banding.method = MerrillBandingMethod::Directional;
+            settings.neutralize_shadows.strength = 0.5;
+            settings.highlight_mode = HighlightMode::ColorField;
+            settings.color_field.selectivity = 0.3;
+            settings.highlight_threshold_ev = Some(0.5);
+            settings.clone()
+        };
+        let mut quattro = Settings::new("Sunlight", "Standard");
+        quattro.exposure = 0.5;
+        foveonic::render::family(ProcessingFamily::Quattro).normalize(&mut quattro);
+        let merrill = merrill();
+        let copied = controls::entries(&quattro, ProcessingFamily::Quattro);
+        runtime.apply(&target, &copied, &|_| Some(&merrill), &mut sidecars);
+        let pasted = runtime.settings(&target[0]).unwrap();
+        assert_eq!(pasted.exposure, 0.5, "what both families offer is pasted");
+        assert_eq!(pasted.merrill_noise_method, own.merrill_noise_method);
+        assert_eq!(pasted.merrill_banding, own.merrill_banding);
+        assert_eq!(pasted.neutralize_shadows, own.neutralize_shadows);
+        assert_eq!(pasted.highlight_mode, own.highlight_mode);
+        assert_eq!(pasted.color_field, own.color_field);
+        assert_eq!(pasted.highlight_threshold_ev, own.highlight_threshold_ev);
+    }
+
+    /// Loaded photos take a paste at once, and the writer gives it to the
+    /// rest. One whose summary cannot be read keeps its settings.
+    #[test]
+    fn a_paste_reaches_loaded_photos_now_and_unloaded_photos_through_the_writer() {
         let mut runtime = runtime();
         let mut sidecars = session();
         let loaded = PathBuf::from("a.x3f");
@@ -1410,27 +1468,27 @@ mod tests {
         let pasted = Settings {
             saturation: 0.25,
             reconstruction: Some(Default::default()),
-            ..Default::default()
+            ..Settings::new("Sunlight", "Standard")
         };
         let merrill = merrill();
         assert!(
             runtime
-                .replace(
+                .apply(
                     &[loaded.clone(), unloaded.clone()],
-                    &pasted,
+                    &copied(&pasted),
                     &|_| Some(&merrill),
                     &mut sidecars
                 )
                 .render_changed
         );
-        assert_eq!(runtime.settings(&loaded), Some(&pasted));
+        assert_eq!(runtime.settings(&loaded).unwrap().saturation, 0.25);
         assert_eq!(runtime.settings(&unloaded), None);
-        fitted(&mut sidecars);
-        assert_eq!(sidecars.requested_settings(&unloaded), Some(&pasted));
+        let (fitted_paths, _) = fitted(&mut sidecars);
+        assert_eq!(fitted_paths, BTreeSet::from([unloaded.clone()]));
         sidecars.resolve_settings(std::slice::from_ref(&unloaded));
         let read = summary("SIGMA DP2 Merrill");
         runtime.resolve(|_| Summary::Read(&read), &mut sidecars);
-        assert_eq!(runtime.settings(&unloaded), Some(&pasted));
+        assert_eq!(runtime.settings(&unloaded), Some(&Settings::default()));
     }
 
     #[test]
@@ -1501,11 +1559,8 @@ mod tests {
         assert_ne!(runtime.settings(&a), Some(&edited));
         assert_eq!(
             runtime.settings(&a),
-            Some(&Settings {
-                reconstruction: Some(Default::default()),
-                ..Default::default()
-            }),
-            "a session without recipes reloads the camera defaults"
+            Some(&Settings::default()),
+            "a session without recipes reloads defaults, the engine's for a file it cannot read"
         );
     }
 

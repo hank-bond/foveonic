@@ -118,14 +118,9 @@ fn user_defaults_invalidate_only_unsaved_rendered_previews() {
     )
     .unwrap();
     let mut defaults = crate::render::RecipeDefaults::default();
-    let recipe = crate::render::Settings {
-        exposure: 0.5,
-        ..Default::default()
-    };
-    defaults.set(
+    defaults.0.insert(
         ProcessingFamily::Merrill,
-        crate::render::EditScope::All,
-        &recipe,
+        [("/exposure".into(), serde_json::json!(0.5))].into(),
     );
     let fingerprint = default_key(&defaults, &record, true).unwrap();
     assert!(fingerprint.is_some());

@@ -1,7 +1,206 @@
-//! Maintains visual editing-tool order using processing-owned photographic section identities.
+//! Names the editor's sections, which controls each holds for a camera family, and their visual order.
 
-pub use foveonic::render::EditSection as Section;
+use foveonic::render::controls::{self, Entries};
+use foveonic::render::Settings;
+use foveonic::source::ProcessingFamily;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// An editor section. Preferences save the section order by these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Section {
+    WhiteBalance,
+    Mix,
+    Tone,
+    Saturation,
+    ColorEditor,
+    Noise,
+    Detail,
+    Sharpening,
+    Corrections,
+}
+
+impl Section {
+    pub const ALL: [Self; 9] = [
+        Self::WhiteBalance,
+        Self::Mix,
+        Self::Tone,
+        Self::Saturation,
+        Self::ColorEditor,
+        Self::Noise,
+        Self::Detail,
+        Self::Sharpening,
+        Self::Corrections,
+    ];
+
+    /// The section holding the control `id` for photos of `family`, if any.
+    /// Rendering, color mode, crop and rotation sit in none.
+    pub fn of(id: &str, family: ProcessingFamily) -> Option<Self> {
+        let under = |prefix: &str| {
+            id.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        // Merrill shows its speckle, row and shadow controls with noise.
+        let speckles = if foveonic::render::family(family).noise_holds_speckles() {
+            Self::Noise
+        } else {
+            Self::Corrections
+        };
+        // Detail restoration has its own section where the family offers textures.
+        let detail = if controls::offers(family, "/reconstruction/texture") {
+            Self::Detail
+        } else {
+            Self::Noise
+        };
+        let section = match () {
+            _ if ["/white_balance", "/white_balance_bias"]
+                .into_iter()
+                .any(under) =>
+            {
+                Self::WhiteBalance
+            }
+            _ if under("/monochrome/mix") => Self::Mix,
+            _ if [
+                "/tone_enabled",
+                "/exposure",
+                "/exposure_auto",
+                "/exposure_auto_compensation",
+                "/tone",
+                "/tonal_ranges",
+                "/photographic/tone_method",
+                "/photographic/base_response",
+                "/photographic/brightness",
+                "/photographic/local_contrast",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Tone
+            }
+            _ if [
+                "/saturation_enabled",
+                "/saturation",
+                "/photographic/saturation_method",
+                "/photographic/perceptual",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Saturation
+            }
+            _ if ["/color_editor_enabled", "/photographic/color_editor"]
+                .into_iter()
+                .any(under) =>
+            {
+                Self::ColorEditor
+            }
+            _ if [
+                "/sharpening_enabled",
+                "/sharpen_amount",
+                "/photographic/sharpening",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Sharpening
+            }
+            _ if ["/despeckle", "/row_correction"].into_iter().any(under) => speckles,
+            _ if [
+                "/corrections_enabled",
+                "/dehaze",
+                "/repair",
+                "/highlight_restoration",
+                "/highlight_amount",
+                "/highlight_threshold_ev",
+                "/highlight_mode",
+                "/color_field",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Corrections
+            }
+            _ if under("/reconstruction/detail_enabled") => detail,
+            _ if [
+                "/reconstruction/texture",
+                "/monochrome/detail_enabled",
+                "/monochrome/texture",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Detail
+            }
+            _ if [
+                "/reconstruction",
+                "/merrill_noise_method",
+                "/merrill_banding",
+                "/merrill_speckles",
+                "/neutralize_shadows",
+                "/color_dq_gain",
+                "/monochrome/noise",
+                "/monochrome/banding",
+                "/monochrome_smoothness",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                Self::Noise
+            }
+            _ => return None,
+        };
+        Some(section)
+    }
+}
+
+/// What a preset, a default or a reset covers: the whole editor or one section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Tool(Section),
+}
+
+impl Scope {
+    /// Whether this scope covers the control `id` for photos of `family`.
+    /// The whole editor leaves out crop and rotation, which belong to the
+    /// photo and travel only with a copied recipe.
+    pub fn holds(self, id: &str, family: ProcessingFamily) -> bool {
+        match self {
+            Self::All => !["/crop", "/rotation"].contains(&id),
+            Self::Tool(section) => Section::of(id, family) == Some(section),
+        }
+    }
+
+    /// The entries of `settings` this scope covers, for a photo of `family`.
+    pub fn entries(self, settings: &Settings, family: ProcessingFamily) -> Entries {
+        let mut entries = controls::entries(settings, family);
+        entries.retain(|id, _| self.holds(id, family));
+        entries
+    }
+
+    /// The scope whose menu lists a preset with these entries for photos of
+    /// `family`: the one section holding every entry the family offers, or
+    /// the whole editor. A preset with no entry the family offers is listed
+    /// nowhere.
+    pub fn of_preset(entries: &Entries, family: ProcessingFamily) -> Option<Self> {
+        let offered: Vec<_> = entries
+            .keys()
+            .filter(|id| controls::offers(family, id))
+            .collect();
+        let (first, rest) = offered.split_first()?;
+        let section = Section::of(first, family);
+        Some(match section {
+            Some(section)
+                if rest
+                    .iter()
+                    .all(|id| Section::of(id, family) == Some(section)) =>
+            {
+                Self::Tool(section)
+            }
+            _ => Self::All,
+        })
+    }
+}
 
 pub fn normalize(order: &mut Vec<Section>) {
     if !order.contains(&Section::WhiteBalance) {
@@ -31,3 +230,7 @@ pub fn move_section(order: &mut Vec<Section>, source: Section, target: Section, 
     let index = order.iter().position(|s| *s == target).unwrap() + usize::from(after);
     order.insert(index, source);
 }
+
+#[cfg(test)]
+#[path = "sections_test.rs"]
+mod tests;

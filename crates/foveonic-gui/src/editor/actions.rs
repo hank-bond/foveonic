@@ -1,15 +1,12 @@
-//! Applies queued editor actions through shared recipe scopes and the existing editing session.
+//! Applies queued editor actions, presets, resets and defaults through the existing editing session.
 
 use super::{menus::Action, Defaults, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
-    multi_edit_runtime::{Change, Runtime, SummaryOf},
+    multi_edit_runtime::{Change, Runtime},
     App,
 };
-use foveonic::{
-    render::{camera_settings, Settings},
-    source::ProcessingFamily,
-};
+use foveonic::render::{camera_settings, controls::Entries};
 use std::path::PathBuf;
 
 impl App {
@@ -58,16 +55,11 @@ impl App {
                     changed |= self.reset_editing(scope, camera);
                     None
                 }
-                Action::Apply(scope, source) => {
-                    // The menu lists presets for the selected photo's camera family.
-                    let paths = preset_targets(
-                        &|path| self.browser.record(path),
-                        self.edit_selection.paths(),
-                        family,
-                    );
-                    changed |= self.edit_paths(&paths, &Change::Scope { scope, source });
-                    None
-                }
+                // Each photo takes the entries its family holds in the scope.
+                Action::Apply(scope, entries) => Some(Change::Apply {
+                    entries,
+                    within: Some(scope),
+                }),
                 Action::Save(scope) => {
                     let settings = settings.clone();
                     self.editor_ui.start_save(family, scope, &settings);
@@ -75,16 +67,23 @@ impl App {
                 }
                 Action::Default(scope) => {
                     let settings = settings.clone();
+                    let defaults = &mut self.preferences.value.shared.editor.defaults;
+                    set_default(
+                        defaults.0.entry(family).or_default(),
+                        scope,
+                        &settings,
+                        family,
+                    );
+                    None
+                }
+                Action::ClearDefaults => {
                     self.preferences
                         .value
                         .shared
                         .editor
                         .defaults
-                        .set(family, scope, &settings);
-                    None
-                }
-                Action::ClearDefaults => {
-                    self.preferences.value.shared.editor.defaults.clear(family);
+                        .0
+                        .remove(&family);
                     None
                 }
                 Action::Delete(index) => {
@@ -120,10 +119,10 @@ impl App {
             }
         };
         let mut changed = false;
-        for (path, baseline) in paths.iter().zip(baselines) {
-            let change = Change::Scope {
-                scope,
-                source: Box::new(baseline),
+        for (path, entries) in paths.iter().zip(baselines) {
+            let change = Change::Apply {
+                entries,
+                within: Some(scope),
             };
             changed |= self.edit_paths(std::slice::from_ref(path), &change);
         }
@@ -131,42 +130,49 @@ impl App {
     }
 }
 
-/// Each photo's reset baseline: its own camera values, under the editor
-/// `defaults` when given. A scoped reset keeps the photo's rendering choice.
-/// Empty unless every photo has been rendered.
+/// Make `scope`'s controls in `settings` a family's defaults. The whole
+/// editor replaces them, and a section replaces only its own.
+pub(crate) fn set_default(
+    defaults: &mut Entries,
+    scope: Scope,
+    settings: &foveonic::render::Settings,
+    family: foveonic::source::ProcessingFamily,
+) {
+    if scope == Scope::All {
+        defaults.clear();
+    }
+    defaults.retain(|id, _| !scope.holds(id, family));
+    defaults.extend(scope.entries(settings, family));
+}
+
+/// Each photo's reset baseline as entries: its own camera values, under the
+/// editor `defaults` when given. A section reset keeps the photo's rendering
+/// choice. Empty unless every photo has been rendered.
 fn reset_baselines(
     photos: &Runtime,
     defaults: Option<&Defaults>,
     paths: &[PathBuf],
     scope: Scope,
-) -> foveonic::source::Result<Vec<Settings>> {
+) -> foveonic::source::Result<Vec<Entries>> {
     let mut baselines = Vec::with_capacity(paths.len());
     for path in paths {
         let (Some(metadata), Some(settings)) = (photos.metadata(path), photos.settings(path))
         else {
             return Ok(Vec::new());
         };
+        let record = &metadata.record;
         let rendering = (scope != Scope::All).then_some(settings.rendering);
-        let camera = camera_settings(&metadata.record, rendering)?;
-        baselines.push(match defaults {
-            Some(defaults) => defaults.apply(metadata.record.family, &camera),
+        let camera = camera_settings(record, rendering)?;
+        let baseline = match defaults {
+            Some(defaults) => {
+                foveonic::render::controls::apply(defaults.entries(record.family), &camera, record)
+                    .0
+            }
             None => camera,
-        });
+        };
+        baselines.push(scope.entries(&baseline, record.family));
     }
     Ok(baselines)
-}
-
-/// The photos a preset made for `family` applies to.
-fn preset_targets(
-    summary_of: SummaryOf<'_>,
-    paths: &[PathBuf],
-    family: ProcessingFamily,
-) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter(|path| summary_of(path).is_some_and(|record| record.family == family))
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]

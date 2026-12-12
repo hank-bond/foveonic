@@ -580,7 +580,8 @@ impl LifecycleJourney {
                     ),
                     crate::editor::Action::Apply(
                         crate::editor::Scope::Tool(crate::editor::Section::Saturation),
-                        Box::new(preset),
+                        crate::editor::Scope::Tool(crate::editor::Section::Saturation)
+                            .entries(&preset, foveonic::source::ProcessingFamily::Merrill),
                     ),
                 ]);
                 self.expected_menu = Some(current);

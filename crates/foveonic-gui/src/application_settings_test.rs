@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::DiscardTextures as _;
-use foveonic::render::Settings;
 use foveonic::shared_settings::{PreviewRecipe, SharedSettings};
 use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
 
@@ -74,20 +73,24 @@ fn click(ctx: &egui::Context, shared: &mut SharedSettings, label: &str) {
 #[test]
 fn each_family_shows_the_recipe_its_previews_use() {
     let mut shared = SharedSettings::default();
+    // It holds Merrill controls of two sections, so it is a whole-editor
+    // preset and only Merrill's dropdown lists it.
+    let merrill_only = [
+        (
+            "/merrill_noise_method".into(),
+            serde_json::json!("multiscale_rows"),
+        ),
+        ("/highlight_mode".into(), serde_json::json!("color_field")),
+    ];
     shared
         .editor
-        .save(
-            Merrill,
-            crate::editor::Scope::All,
-            "Muted",
-            &Settings::default(),
-        )
+        .save("Muted", |_| true, merrill_only.into())
         .unwrap();
     let recipes = &mut shared.finder_preview.recipes;
     recipes.insert(Merrill, PreviewRecipe::Preset("Muted".into()));
     recipes.insert(Quattro, PreviewRecipe::FamilyDefault);
-    // Classic has no such preset, so its previews use camera defaults.
-    recipes.insert(Classic, PreviewRecipe::Preset("Muted".into()));
+    // A preset that no longer exists leaves previews on camera defaults.
+    recipes.insert(Classic, PreviewRecipe::Preset("Deleted".into()));
     let before = shared.clone();
 
     let shown = labels(&mut shared);
@@ -106,16 +109,19 @@ fn each_family_shows_the_recipe_its_previews_use() {
 fn choosing_a_recipe_stores_it_for_that_family_only() {
     let ctx = context();
     let mut shared = SharedSettings::default();
+    // It holds Merrill controls of two sections, so it is a whole-editor
+    // preset and only Merrill's dropdown lists it.
+    let merrill_only = [
+        (
+            "/merrill_noise_method".into(),
+            serde_json::json!("multiscale_rows"),
+        ),
+        ("/highlight_mode".into(), serde_json::json!("color_field")),
+    ];
     shared
         .editor
-        .save(
-            Merrill,
-            crate::editor::Scope::All,
-            "Muted",
-            &Settings::default(),
-        )
+        .save("Muted", |_| true, merrill_only.into())
         .unwrap();
-    // Only Merrill's dropdown lists the Merrill preset, so its entry is unambiguous.
     let recipes = &mut shared.finder_preview.recipes;
     recipes.insert(Merrill, PreviewRecipe::FamilyDefault);
     click(&ctx, &mut shared, FAMILY_DEFAULT);

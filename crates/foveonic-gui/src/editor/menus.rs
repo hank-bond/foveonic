@@ -1,8 +1,11 @@
-//! Collects scoped recipe actions from header buttons and a named-preset dialog.
+//! Collects section actions, presets and defaults from header buttons and a named-preset dialog.
 
 use super::{Library, Scope};
 use eframe::egui;
-use foveonic::{render::Settings, source::ProcessingFamily};
+use foveonic::{
+    render::{controls::Entries, Settings},
+    source::ProcessingFamily,
+};
 
 pub enum Action {
     NoiseCalibration,
@@ -10,7 +13,8 @@ pub enum Action {
     PreventSaturationClipping(bool),
     ExposureAutoCompensation(foveonic::render::AutoExposureCompensation),
     Reset(Scope, bool),
-    Apply(Scope, Box<Settings>),
+    /// A preset's entries, with the scope whose menu offered it.
+    Apply(Scope, Entries),
     Save(Scope),
     Default(Scope),
     ClearDefaults,
@@ -25,7 +29,7 @@ pub struct State {
 struct Save {
     scope: Scope,
     family: ProcessingFamily,
-    settings: Settings,
+    entries: Entries,
     name: String,
     error: Option<String>,
     focused: bool,
@@ -145,7 +149,7 @@ impl Menus<'_> {
         let tone = scope == Scope::Tool(super::Section::Tone);
         let calibration = foveonic::render::family(family).uses_cap_calibration()
             && scope == Scope::Tool(super::Section::Noise);
-        let has_presets = self.library.choices(family, scope).next().is_some();
+        let has_presets = listed(self.library, family, scope).next().is_some();
         if tone {
             if ui.button("Adaptive limits…").clicked() {
                 self.state.actions.push(Action::AdaptiveLimits);
@@ -174,12 +178,12 @@ impl Menus<'_> {
         if (tone || calibration) && has_presets {
             ui.separator();
         }
-        for (index, preset) in self.library.choices(family, scope) {
+        for (index, preset) in listed(self.library, family, scope) {
             ui.horizontal(|ui| {
                 if ui.button(&preset.name).clicked() {
                     self.state
                         .actions
-                        .push(Action::Apply(scope, Box::new(preset.settings.clone())));
+                        .push(Action::Apply(scope, preset.entries.clone()));
                     ui.close_kind(egui::UiKind::Menu);
                 }
                 if ui
@@ -221,12 +225,26 @@ impl Menus<'_> {
         }
     }
 }
+/// The presets a scope's menu lists for photos of `family`, with their
+/// places in the library. See [`Scope::of_preset`].
+pub fn listed(
+    library: &Library,
+    family: ProcessingFamily,
+    scope: Scope,
+) -> impl Iterator<Item = (usize, &foveonic::shared_settings::Preset)> {
+    library
+        .presets
+        .iter()
+        .enumerate()
+        .filter(move |(_, preset)| Scope::of_preset(&preset.entries, family) == Some(scope))
+}
+
 impl State {
     pub fn start_save(&mut self, family: ProcessingFamily, scope: Scope, settings: &Settings) {
         self.save = Some(Save {
             family,
             scope,
-            settings: settings.photographic_recipe(),
+            entries: scope.entries(settings, family),
             name: String::new(),
             error: None,
             focused: false,
@@ -249,21 +267,19 @@ impl State {
                 if ui
                     .add_enabled(
                         !save.name.trim().is_empty(),
-                        egui::Button::new(
-                            if library.presets.iter().any(|p| {
-                                p.family == save.family
-                                    && p.scope == save.scope
-                                    && p.name == save.name.trim()
-                            }) {
-                                "Replace"
-                            } else {
-                                "Save"
-                            },
-                        ),
+                        egui::Button::new(if library.preset(save.name.trim()).is_some() {
+                            "Replace"
+                        } else {
+                            "Save"
+                        }),
                     )
                     .clicked()
                 {
-                    match library.save(save.family, save.scope, &save.name, &save.settings) {
+                    let (family, scope) = (save.family, save.scope);
+                    let covered = |id: &str| {
+                        scope.holds(id, family) && foveonic::render::controls::offers(family, id)
+                    };
+                    match library.save(&save.name, covered, save.entries.clone()) {
                         Ok(()) => close = true,
                         Err(error) => save.error = Some(error.to_string()),
                     }
