@@ -425,22 +425,36 @@ impl LifecycleJourney {
                 if app.sidecars.applying() {
                     return Ok(false);
                 }
-                let review = self.review.as_ref().unwrap();
-                let photos = paths
-                    .iter()
-                    .map(|path| {
-                        let loaded = app.multi_edit.settings(path);
-                        let recorded = app.sidecars.requested_settings(path);
-                        json!({"source":path,"loaded":loaded.is_some(),
-                            "loaded_matches":loaded.is_none_or(|settings| Self::matches(settings, review)),
-                            "recorded_matches":recorded.is_some_and(|settings| Self::matches(settings, review))})
-                    })
-                    .collect::<Vec<_>>();
+                let copied = crate::actions::clipboard_entries(self.clipboard.as_ref().unwrap())
+                    .map_err(|error| error.to_string())?;
+                let mut photos = Vec::new();
+                for path in paths {
+                    let family = app
+                        .browser
+                        .record(path)
+                        .ok_or("paste needs read photos")?
+                        .family;
+                    // A photo takes each copied entry its family offers; a
+                    // photo of another family keeps the rest of its recipe.
+                    let differing = |settings: &Settings| {
+                        foveonic::render::controls::entries(settings, family)
+                            .into_iter()
+                            .filter(|(id, value)| {
+                                copied.get(id).is_some_and(|copied| copied != value)
+                            })
+                            .map(|(id, _)| id)
+                            .collect::<Vec<_>>()
+                    };
+                    let loaded = app.multi_edit.settings(path).map(differing);
+                    let recorded = app.sidecars.requested_settings(path).map(differing);
+                    photos.push(json!({"source":path,
+                        "took":loaded.as_ref().is_none_or(Vec::is_empty)
+                            && recorded.as_ref().is_some_and(Vec::is_empty),
+                        "loaded_differing":loaded,"recorded_differing":recorded}));
+                }
                 self.check(
                     "paste-reaches-every-highlighted-photo",
-                    photos.iter().all(|photo| {
-                        photo["loaded_matches"] == true && photo["recorded_matches"] == true
-                    }),
+                    photos.iter().all(|photo| photo["took"] == true),
                     json!({"photos":photos}),
                 )?;
                 self.phase = Phase::ResetHighlighted;
