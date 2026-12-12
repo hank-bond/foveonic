@@ -152,8 +152,6 @@ struct App {
     support_context_due: Option<web_time::Instant>,
     support_log_open: bool,
     activity: activity::Log,
-    /// Choices photos kept that wait to be reported with recipes still being fitted.
-    unreported_kept: Vec<foveonic::render::KeptChoice>,
     srgb_target: bool,
     display_status: display::Status,
     render_state: egui_wgpu::RenderState,
@@ -460,7 +458,6 @@ impl App {
             support_context_due: None,
             support_log_open: false,
             activity: Default::default(),
-            unreported_kept: Vec::new(),
             srgb_target: rs.target_format.has_srgb_suffix(),
             display_status: display,
             render_state: rs.clone(),
@@ -651,7 +648,7 @@ impl App {
             &|path| self.browser.record(path),
             &mut self.sidecars,
         );
-        self.report_kept(edited.kept);
+        self.report_kept(&edited.kept);
         if edited.render_changed {
             for path in paths {
                 self.previews.invalidate_path(path);
@@ -660,17 +657,11 @@ impl App {
         edited.render_changed
     }
     /// Tell the person which choices photos kept because their camera does
-    /// not offer the one applied. A paste to loaded and unloaded photos
-    /// reports them together, once the writer has fitted the unloaded ones.
-    pub(crate) fn report_kept(&mut self, kept: Vec<foveonic::render::KeptChoice>) {
-        self.unreported_kept.extend(kept);
-        if self.sidecars.fitting() {
-            return;
-        }
-        if let Some(message) = multi_edit_runtime::kept_message(&self.unreported_kept) {
+    /// not offer the one applied.
+    pub(crate) fn report_kept(&mut self, kept: &[multi_edit_runtime::Kept]) {
+        if let Some(message) = multi_edit_runtime::kept_message(kept) {
             self.activity.operation(message);
         }
-        self.unreported_kept.clear();
     }
     /// Shared controls and shortcuts edit every photo in the editing selection.
     pub(crate) fn edit_editing(&mut self, change: &multi_edit_runtime::Change) -> bool {
@@ -1855,11 +1846,11 @@ impl eframe::App for App {
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
-        let fitted = self.sidecars.take_fitted();
-        for (path, _) in &fitted {
+        let (fitted, kept) = self.sidecars.take_fitted();
+        for path in &fitted {
             self.previews.invalidate_path(path);
         }
-        self.report_kept(fitted.into_iter().flat_map(|(_, kept)| kept).collect());
+        self.report_kept(&kept);
         if self
             .smoke
             .as_ref()

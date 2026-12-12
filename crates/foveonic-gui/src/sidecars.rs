@@ -1,5 +1,6 @@
 //! Keeps each photo's latest edits saved without making rendering wait for disk access.
 
+use crate::multi_edit_runtime::Kept;
 use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::platform::{
@@ -131,11 +132,15 @@ fn restore(
 fn log_opened(
     path: &std::path::Path,
     settings: &Settings,
-    kept: &[KeptChoice],
+    kept: Vec<KeptChoice>,
     cache: &foveonic::disk_cache::Cache,
 ) {
     let source = serde_json::json!({"source": path.to_string_lossy()});
-    if let Some(message) = crate::multi_edit_runtime::kept_message(kept) {
+    let kept: Vec<_> = kept
+        .into_iter()
+        .map(|choice| (path.to_owned(), choice))
+        .collect();
+    if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
         foveonic::support::event(
             foveonic::support::Level::Info,
             "recipe.defaults_kept",
@@ -239,7 +244,7 @@ impl Store {
                                 .str("source", &path.to_string_lossy());
                         });
                     let (settings, warning, kept) = restore(&path, &defaults, enabled, &cache);
-                    log_opened(&path, &settings, &kept, &cache);
+                    log_opened(&path, &settings, kept, &cache);
                     Reply::Resolved(generation, path, settings, warning)
                 }
                 Job::Save(path, settings) => {
@@ -323,7 +328,9 @@ pub struct Session {
     /// on the writer and the rest waiting to be fitted over its result. The
     /// photo's settings wait for them all.
     fitting: BTreeMap<PathBuf, VecDeque<Settings>>,
-    fitted: Vec<(PathBuf, Vec<KeptChoice>)>,
+    fitted: Vec<PathBuf>,
+    /// Choices kept by the edits that wait for the fits, reported with them.
+    kept: Vec<Kept>,
 }
 impl Session {
     pub fn new(ctx: egui::Context, enabled: bool, cache: Arc<foveonic::disk_cache::Cache>) -> Self {
@@ -340,6 +347,7 @@ impl Session {
             resolved: Vec::new(),
             fitting: BTreeMap::new(),
             fitted: Vec::new(),
+            kept: Vec::new(),
         }
     }
     pub fn defaults(&self) -> &RecipeDefaults {
@@ -407,14 +415,21 @@ impl Session {
     pub fn fitting(&self) -> bool {
         !self.fitting.is_empty()
     }
+    /// Report these kept choices with the fits now queued.
+    pub fn report_with_fitted(&mut self, kept: Vec<Kept>) {
+        self.kept.extend(kept);
+    }
     /// The photos given a fitted recipe since the last call, with the
-    /// choices each kept, once every queued recipe is fitted so they are
+    /// choices kept, once every queued recipe is fitted so they are
     /// reported together.
-    pub fn take_fitted(&mut self) -> Vec<(PathBuf, Vec<KeptChoice>)> {
+    pub fn take_fitted(&mut self) -> (Vec<PathBuf>, Vec<Kept>) {
         if self.fitting() {
-            return Vec::new();
+            return Default::default();
         }
-        std::mem::take(&mut self.fitted)
+        (
+            std::mem::take(&mut self.fitted),
+            std::mem::take(&mut self.kept),
+        )
     }
     /// Resolved settings for the photos `ready` accepts, with any edit recorded
     /// since a read finished in place of what it read. The rest wait, as do
@@ -463,17 +478,9 @@ impl Session {
             }
             Reply::Fitted(path, settings, kept) => {
                 self.apply(path.clone(), settings);
-                // A photo fitted again counts once for each choice it kept.
-                match self.fitted.iter_mut().find(|(fitted, _)| *fitted == path) {
-                    Some((_, earlier)) => {
-                        for choice in kept {
-                            if !earlier.contains(&choice) {
-                                earlier.push(choice);
-                            }
-                        }
-                    }
-                    None => self.fitted.push((path.clone(), kept)),
-                }
+                self.fitted.push(path.clone());
+                self.kept
+                    .extend(kept.into_iter().map(|choice| (path.clone(), choice)));
                 let queued = self.fitting.get_mut(&path).unwrap();
                 queued.pop_front();
                 if queued.is_empty() {

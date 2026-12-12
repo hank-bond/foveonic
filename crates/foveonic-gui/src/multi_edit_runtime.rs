@@ -6,7 +6,7 @@ use foveonic::{
     source::{Metadata, MetadataSummary},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -19,20 +19,26 @@ pub type SummaryOf<'a> = &'a dyn Fn(&Path) -> Option<&'a MetadataSummary>;
 pub struct Edited {
     pub render_changed: bool,
     /// Choices photos kept because their camera does not offer the one applied.
-    pub kept: Vec<KeptChoice>,
+    pub kept: Vec<Kept>,
 }
 
-/// Tells which choices photos kept, one sentence for each choice they lacked.
-pub fn kept_message(kept: &[KeptChoice]) -> Option<String> {
-    let mut counts = BTreeMap::new();
-    for choice in kept {
-        *counts
+/// A choice a photo kept because its camera does not offer the one applied.
+pub type Kept = (PathBuf, KeptChoice);
+
+/// Tells which choices photos kept, one sentence for each choice they lacked,
+/// counting each photo once.
+pub fn kept_message(kept: &[Kept]) -> Option<String> {
+    let mut photos = BTreeMap::<_, BTreeSet<_>>::new();
+    for (path, choice) in kept {
+        photos
             .entry((choice.choice, &choice.unavailable))
-            .or_insert(0) += 1;
+            .or_default()
+            .insert(path);
     }
-    let sentences: Vec<_> = counts
+    let sentences: Vec<_> = photos
         .into_iter()
-        .map(|((choice, unavailable), photos)| {
+        .map(|((choice, unavailable), paths)| {
+            let photos = paths.len();
             let (photos, whose) = if photos == 1 {
                 ("1 photo".to_owned(), "its camera")
             } else {
@@ -368,9 +374,10 @@ impl Runtime {
             }
             let settings = photo.settings.as_mut().unwrap();
             if let Some(record) = record {
+                let kept = foveonic::render::fit_to_photo(record, settings, &before);
                 edited
                     .kept
-                    .extend(foveonic::render::fit_to_photo(record, settings, &before));
+                    .extend(kept.into_iter().map(|choice| (path.clone(), choice)));
             }
             if *settings != before {
                 sidecars.apply(path.clone(), settings.clone());
@@ -393,15 +400,21 @@ impl Runtime {
             .iter()
             .cloned()
             .partition(|path| self.settings(path).is_some());
-        for path in unloaded {
-            sidecars.fit(path, recipe.clone());
-        }
-        self.edit(
+        let mut edited = self.edit(
             &loaded,
             &Change::Replace(Box::new(recipe.clone())),
             summary_of,
             sidecars,
-        )
+        );
+        if !unloaded.is_empty() {
+            // The paste reports its kept choices together, once the writer
+            // has fitted the photos it fits.
+            sidecars.report_with_fitted(std::mem::take(&mut edited.kept));
+        }
+        for path in unloaded {
+            sidecars.fit(path, recipe.clone());
+        }
+        edited
     }
     /// The field edits every target can take: automatic values wait for each
     /// target's render-produced default.
@@ -891,12 +904,12 @@ mod tests {
         .record
     }
     /// The photos the writer fitted a recipe for, once it has.
-    fn fitted(sidecars: &mut sidecars::Session) -> Vec<(PathBuf, Vec<KeptChoice>)> {
+    fn fitted(sidecars: &mut sidecars::Session) -> (Vec<PathBuf>, Vec<Kept>) {
         let deadline = web_time::Instant::now() + web_time::Duration::from_secs(5);
         loop {
             sidecars.receive();
             let fitted = sidecars.take_fitted();
-            if !fitted.is_empty() {
+            if !fitted.0.is_empty() {
                 return fitted;
             }
             assert!(
@@ -1138,10 +1151,10 @@ mod tests {
             assert!(edited.kept.is_empty(), "the writer fits it");
         };
         paste(&mut sidecars, "AutoLSP", "Cinema", 0.5);
-        let first = fitted(&mut sidecars);
-        assert_eq!(first[0].0, path);
+        let (first, kept) = fitted(&mut sidecars);
+        assert_eq!(first, std::slice::from_ref(&path));
         assert_eq!(
-            kept_message(&first[0].1).unwrap(),
+            kept_message(&kept).unwrap(),
             "Kept the current white balance on 1 photo: AutoLSP is not available on its camera. \
              Kept the current color mode on 1 photo: Cinema is not available on its camera."
         );
@@ -1157,10 +1170,7 @@ mod tests {
 
         paste(&mut sidecars, "Sunlight", "Standard", 0.75);
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.);
-        let kept: Vec<_> = fitted(&mut sidecars)
-            .into_iter()
-            .flat_map(|(_, kept)| kept)
-            .collect();
+        let (_, kept) = fitted(&mut sidecars);
         assert_eq!(kept.len(), 2, "both choices of the second paste are kept");
         let settings = sidecars.requested_settings(&path).unwrap();
         assert_eq!(
@@ -1175,10 +1185,7 @@ mod tests {
         // The same choice kept twice on one photo is still one photo.
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.25);
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.5);
-        let kept: Vec<_> = fitted(&mut sidecars)
-            .into_iter()
-            .flat_map(|(_, kept)| kept)
-            .collect();
+        let (_, kept) = fitted(&mut sidecars);
         assert_eq!(
             kept_message(&kept).unwrap(),
             "Kept the current white balance on 1 photo: AutoLSP is not available on its camera. \
@@ -1189,6 +1196,60 @@ mod tests {
         assert_eq!(
             foveonic::sidecar::load(&path).unwrap().settings(),
             Some(settings)
+        );
+    }
+
+    /// A paste to loaded and unloaded photos reports its kept choices once
+    /// the writer has fitted the unloaded ones, and an edit made meanwhile
+    /// reports its own at once rather than joining the paste's.
+    #[test]
+    #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+    fn a_paste_reports_only_its_own_kept_choices_once_every_photo_is_fitted() {
+        let directory = tempfile::tempdir().unwrap();
+        let unloaded = directory.path().join("blue-parking-sign.x3f");
+        std::fs::copy(
+            PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+            &unloaded,
+        )
+        .unwrap();
+        let mut runtime = runtime();
+        let mut sidecars = session();
+        let loaded = runtime.editing_paths[0].clone();
+        let merrill = merrill();
+        let summary_of: SummaryOf = &|path| (path == loaded).then_some(&merrill);
+        let pasted = Settings::new("AutoLSP", "Standard");
+        let paste = runtime.replace(
+            &[loaded.clone(), unloaded.clone()],
+            &pasted,
+            summary_of,
+            &mut sidecars,
+        );
+        assert!(
+            paste.kept.is_empty(),
+            "the paste reports when all are fitted"
+        );
+
+        let preset = Change::Scope {
+            scope: EditScope::Tool(foveonic::render::EditSection::WhiteBalance),
+            source: Box::new(Settings::new("Incandescent", "Standard")),
+        };
+        let edit = runtime.edit(
+            std::slice::from_ref(&loaded),
+            &preset,
+            summary_of,
+            &mut sidecars,
+        );
+        assert_eq!(
+            kept_message(&edit.kept).unwrap(),
+            "Kept the current white balance on 1 photo: Incandescent is not available on its camera."
+        );
+
+        let (fitted_paths, kept) = fitted(&mut sidecars);
+        assert_eq!(fitted_paths, [unloaded]);
+        assert_eq!(
+            kept_message(&kept).unwrap(),
+            "Kept the current white balance on 2 photos: AutoLSP is not available on their cameras."
         );
     }
 

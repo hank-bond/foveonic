@@ -184,7 +184,7 @@ impl App {
                         }
                         self.activity
                             .operation(format!("Applied settings to {count} photos"));
-                        self.report_kept(edited.kept);
+                        self.report_kept(&edited.kept);
                     }
                     Err(error) => {
                         self.fail(format!("Cannot paste settings: {error}"));

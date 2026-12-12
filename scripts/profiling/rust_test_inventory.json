@@ -1032,6 +1032,7 @@
         "import_review::tests::destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread",
         "import_review::tests::a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering",
         "import_review::tests::import_history_hides_files_while_rendering_holds_settings_back",
+        "multi_edit_runtime::tests::a_paste_reports_only_its_own_kept_choices_once_every_photo_is_fitted",
         "multi_edit_runtime::tests::a_photo_whose_settings_are_not_loaded_keeps_its_saved_choice",
         "navigator::draw_tests::free_rotation_follows_the_photograph_shape_not_the_stored_rows",
         "navigator::draw_tests::romm_presentation_converts_and_clips_without_changing_float_source",
