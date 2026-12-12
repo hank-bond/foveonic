@@ -53,7 +53,7 @@ pub trait Family {
     fn default_color_mode(&self, metadata: &Metadata) -> String {
         let record = &metadata.record;
         match record.choices.color_mode.value() {
-            Ok(mode) if !standard_replaces_recorded_color_mode(record) => mode.clone(),
+            Ok(mode) if CameraChoice::ColorMode.offered(record, mode) => mode.clone(),
             _ => STANDARD_COLOR_MODE.into(),
         }
     }
