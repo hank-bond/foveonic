@@ -1,4 +1,4 @@
-//! Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, and names batch outputs.
+//! Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, names batch outputs and plans conversions from a recipe source.
 
 use crate::diagnostics as trace;
 use crate::support::{self, Level, OperationContext};
@@ -8,10 +8,13 @@ use crate::{
     output::{EncodingOptions, Format},
     profile::{Mode, Profile},
     render::{
-        self, EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey,
-        ProcessingSections, Purpose, Render, Resolution, Scheduler, Settings, Start,
-        TiffColorSpace, WorkingSet,
+        self,
+        controls::{Entries, Skipped},
+        EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey,
+        ProcessingSections, Purpose, Render, RenderParameters, Resolution, Scheduler, Settings,
+        Start, TiffColorSpace, WorkingSet,
     },
+    shared_settings::{Library, RecipeSource},
     source::{Metadata, Result, Source},
 };
 use std::{
@@ -64,6 +67,139 @@ pub fn output_path(
         }
     }
     Err("no free output filename".into())
+}
+
+/// Where a conversion writes each photo's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    /// In each original's own folder.
+    BesideOriginals,
+    /// In one folder.
+    Folder(PathBuf),
+    /// To exactly this file. It names one photo's output.
+    File(PathBuf),
+}
+impl Destination {
+    /// The output path for the photo at `input`, by the one batch naming
+    /// rule unless the destination is a file.
+    pub fn path(
+        &self,
+        input: &Path,
+        format: Format,
+        conflict: ConflictPolicy,
+        reserved: &Reserved,
+    ) -> Result<PathBuf> {
+        let directory = match self {
+            Self::File(path) => return Ok(path.clone()),
+            Self::Folder(directory) => directory,
+            Self::BesideOriginals => input.parent().ok_or("original has no folder")?,
+        };
+        output_path(input, directory, format, conflict, reserved)
+    }
+}
+
+/// What a conversion makes of each photo: its recipe and the edits over
+/// it, how it renders, and where and how its file is written.
+#[derive(Clone, Debug)]
+pub struct Conversion {
+    pub recipe: RecipeSource,
+    /// Entries over the recipe's own, such as the command line's flags.
+    /// They replace the recipe's entry for the same control, and the photo
+    /// takes them all in one apply.
+    pub entries: Entries,
+    pub parameters: RenderParameters,
+    pub destination: Destination,
+    pub format: Format,
+    pub options: OutputOptions,
+}
+
+impl Conversion {
+    /// The entries a photo of `family` takes: its recipe's, with this
+    /// conversion's own in place of any for the same control. `saved` is
+    /// the photo's own recipe, which only `Sidecar` reads.
+    fn entries_for(
+        &self,
+        library: &Library,
+        family: crate::source::ProcessingFamily,
+        saved: Option<&Settings>,
+    ) -> Result<Entries> {
+        let mut entries = library.entries(&self.recipe, family, saved)?.into_owned();
+        entries.extend(self.entries.clone());
+        Ok(entries)
+    }
+}
+
+/// A photo's planned export, with the entries its camera did not take.
+pub type Planned = (Export, Vec<Skipped>);
+
+/// Plan converting each of `inputs`, with presets and defaults from
+/// `library`, the app's. Output names are reserved as each photo is
+/// planned, so photos sharing a stem get distinct files. Fails before any
+/// photo when the encoding, the preset or the destination cannot serve any
+/// photo. Otherwise returns each input's plan or why it cannot be converted.
+pub fn plan_conversion(
+    inputs: &[PathBuf],
+    conversion: &Conversion,
+    library: &Library,
+) -> Result<Vec<Result<Planned>>> {
+    conversion.options.encoding.validate(conversion.format)?;
+    // Each photo looks its preset up again. This only fails early.
+    if let RecipeSource::Preset(name) = &conversion.recipe {
+        library.existing_preset(name)?;
+    }
+    if matches!(conversion.destination, Destination::File(_)) && inputs.len() != 1 {
+        return Err("an output file names one photo's output".into());
+    }
+    let mut reserved = Reserved::default();
+    Ok(inputs
+        .iter()
+        .map(|input| {
+            let planned = plan_photo(input, conversion, library, &reserved);
+            if let Ok((export, _)) = &planned {
+                // A photo that failed planning writes nothing, so its name stays free.
+                reserved.insert(&export.output().path);
+            }
+            planned
+        })
+        .collect())
+}
+
+fn plan_photo(
+    input: &Path,
+    conversion: &Conversion,
+    library: &Library,
+    reserved: &Reserved,
+) -> Result<Planned> {
+    let Conversion {
+        format, options, ..
+    } = *conversion;
+    let path = conversion
+        .destination
+        .path(input, format, options.conflict, reserved)?;
+    let metadata = render::read_metadata(input)?;
+    let saved = match conversion.recipe {
+        RecipeSource::Sidecar => saved_recipe(input)?,
+        _ => None,
+    };
+    let entries = conversion.entries_for(library, metadata.record.family, saved.as_ref())?;
+    let (mut settings, skipped) = render::camera_settings_with(&entries, &metadata.record)?;
+    settings.parameters = conversion.parameters.clone();
+    let output = Output {
+        path,
+        format,
+        options,
+    };
+    Ok((Export::plan(&settings, &metadata, input, &output)?, skipped))
+}
+
+/// The photo's saved recipe, or None when it has none. A recipe that
+/// cannot be read or used is an error: the app would open the photo with
+/// its defaults, which a conversion must not pass off as the photo's edits.
+fn saved_recipe(input: &Path) -> Result<Option<Settings>> {
+    match crate::sidecar::load(input)? {
+        crate::sidecar::Saved::Malformed(error) => Err(error),
+        saved => Ok(saved.settings()),
+    }
 }
 
 /// An export whose recipe and output were checked, for the scheduler to

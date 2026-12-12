@@ -5,7 +5,8 @@ use foveonic::export;
 use foveonic::importing::ConflictPolicy;
 use foveonic::output::Format;
 use foveonic::profile::{self, Mode, Profile};
-use foveonic::render::{controls, Engine};
+use foveonic::render::{controls, Engine, RenderParameters};
+use foveonic::shared_settings::{self, RecipeSource};
 use foveonic::source::{Result, Source};
 use std::ffi::OsString;
 use std::io::Write;
@@ -13,24 +14,35 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: foveonic inspect INPUT.x3f
-       foveonic render INPUT.x3f OUTPUT.{tiff,jpg,png,jxl,dng} [--wb NAME] [--mode NAME] [OPTIONS]
-       foveonic batch OUTPUT_DIR INPUT_OR_DIR... [--wb NAME] [--mode NAME] [OPTIONS]
+       foveonic convert INPUT_OR_DIR... [--recipe RECIPE] [--output DIR] [OPTIONS]
+       foveonic render INPUT.x3f OUTPUT.{tiff,jpg,png,jxl,dng} [--recipe RECIPE] [OPTIONS]
 
-render takes the format from the output's extension and refuses an existing output
-unless --conflict overwrite is given. Batch directories are scanned nonrecursively for
-.x3f files. Outputs use each input's stem with the chosen extension (TIFF by default).
-A name already taken gets a -1, -2 suffix, unless --conflict overwrite replaces it.
-A batch continues past a photo that fails and reports each failure. Outputs are
-published only once complete.
+convert writes each photo beside its original, or into --output DIR, under the
+input's stem with the chosen format's extension (TIFF by default). A name already
+taken gets a -1, -2 suffix, unless --conflict overwrite replaces it. Directories are
+scanned nonrecursively for .x3f files. A conversion continues past a photo that
+fails and reports each failure. render writes one photo to exactly OUTPUT, takes
+the format from its extension and refuses an existing output unless --conflict
+overwrite is given. Outputs are published only once complete.
 
-Each photograph starts from its camera's defaults, as in the app, and the
-editing options below change them. A photo takes the options its camera
-offers. It keeps its camera's value for a choice its camera lacks or a value
-out of its range, and says so, and --verbose also lists options its camera
-architecture does not have.
+Each photograph starts from the recipe --recipe names, and the editing options
+below change it:
+  camera        the camera's defaults (default)
+  defaults      the app's defaults for the photo's camera family
+  preset:NAME   the app's preset NAME over the camera's defaults
+  sidecar       the photo's saved edits as the app opens them, or the app's
+                defaults when it has none. Saved edits that cannot be read
+                fail that photo
+Presets and defaults come from the app's settings. Without them, photos start
+from the camera's defaults. A photo takes the options its camera offers. It
+keeps its camera's value for a choice its camera lacks or a value out of its
+range, and says so, and --verbose also lists options its camera architecture
+does not have.
 
 Output options:
-  --format FORMAT           Batch format: tiff (default), jpeg, png, jxl or dng
+  --recipe RECIPE           camera (default), defaults, preset:NAME or sidecar
+  --output DIR              convert into DIR instead of beside each original
+  --format FORMAT           convert's format: tiff (default), jpeg, png, jxl or dng
   --conflict POLICY         rename (default) or overwrite existing outputs
   --jpeg-quality N          1..100, default 95
   --png-depth N             8 or 16, default 16
@@ -55,8 +67,8 @@ fn print_help() {
     println!("{USAGE}\n{}", foveonic::render::controls::help());
 }
 
-/// Batch directories are scanned one level deep for originals, in name order.
-fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+/// Directories are scanned one level deep for originals, in name order.
+fn conversion_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for input in inputs {
         if input.is_dir() {
@@ -76,21 +88,32 @@ fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         }
     }
     if files.is_empty() {
-        return Err("batch has no input files".into());
+        return Err("no input files to convert".into());
     }
     Ok(files)
 }
 
-/// The command's options that are not editing controls: where and how
-/// outputs are written, how they render and what is reported.
-#[derive(Clone, Copy)]
+/// The command's options that are not editing controls: the recipe, where
+/// and how outputs are written, how they render and what is reported.
 struct ExportOptions {
+    recipe: RecipeSource,
+    output_folder: Option<PathBuf>,
     format: Option<Format>,
     output: export::OutputOptions,
-    /// Final dimensions after orientation.
-    size: Option<[u32; 2]>,
-    adaptive_tone_tuning: foveonic::render::AdaptiveToneTuning,
+    parameters: RenderParameters,
     verbose: bool,
+}
+
+fn parse_recipe(name: &str) -> Result<RecipeSource> {
+    Ok(match name {
+        "camera" => RecipeSource::Camera,
+        "defaults" => RecipeSource::Defaults,
+        "sidecar" => RecipeSource::Sidecar,
+        _ => match name.strip_prefix("preset:") {
+            Some(preset) if !preset.is_empty() => RecipeSource::Preset(preset.into()),
+            _ => return Err("recipe must be camera, defaults, preset:NAME or sidecar".into()),
+        },
+    })
 }
 
 fn parse_export_options(
@@ -99,13 +122,14 @@ fn parse_export_options(
     use foveonic::output::{BitDepth, TiffCompression};
     use foveonic::render::TiffColorSpace;
     let mut options = ExportOptions {
+        recipe: RecipeSource::Camera,
+        output_folder: None,
         format: None,
         output: export::OutputOptions {
             conflict: ConflictPolicy::Rename,
             ..Default::default()
         },
-        size: None,
-        adaptive_tone_tuning: Default::default(),
+        parameters: RenderParameters::default(),
         verbose: false,
     };
     let mut rest = Vec::new();
@@ -118,7 +142,7 @@ fn parse_export_options(
                 .into_string()
                 .map_err(|_| "export option must be text".into())
         };
-        let tuning = &mut options.adaptive_tone_tuning;
+        let tuning = &mut options.parameters.adaptive_tone_tuning;
         let limit: Option<fn(&mut foveonic::render::AdaptiveToneLimits) -> &mut f32> = match flag {
             "--adaptive-black-limit" => Some(|limits| &mut limits.blacks),
             "--adaptive-shadow-limit" => Some(|limits| &mut limits.shadows),
@@ -139,6 +163,8 @@ fn parse_export_options(
             "--jxl-lossless" => options.output.encoding.jxl_lossless = true,
             "--jxl-lossy" => options.output.encoding.jxl_lossless = false,
             "--verbose" => options.verbose = true,
+            "--recipe" => options.recipe = parse_recipe(&next_value()?)?,
+            "--output" => options.output_folder = Some(next_value()?.into()),
             "--format" => options.format = Some(Format::from_name(&next_value()?)?),
             "--conflict" => {
                 options.output.conflict = match next_value()?.as_str() {
@@ -186,37 +212,12 @@ fn parse_export_options(
                 if size.contains(&0) {
                     return Err("output dimensions must be nonzero".into());
                 }
-                options.size = Some(size);
+                options.parameters.output_size = Some(size);
             }
             _ => rest.push(arg),
         }
     }
     Ok((options, rest))
-}
-
-/// Read one original's metadata, start from its camera defaults with the
-/// entries applied, and plan its export to `path`. Returns the entries its
-/// camera did not take as well.
-fn plan_export(
-    input: &Path,
-    entries: &controls::Entries,
-    (path, format): (&Path, Format),
-    options: ExportOptions,
-) -> Result<(export::Export, Vec<controls::Skipped>)> {
-    let metadata = foveonic::render::read_metadata(input)?;
-    let (mut settings, skipped) =
-        foveonic::render::camera_settings_with(entries, &metadata.record)?;
-    settings.parameters.output_size = options.size;
-    settings.parameters.adaptive_tone_tuning = options.adaptive_tone_tuning;
-    let output = export::Output {
-        path: path.to_owned(),
-        format,
-        options: options.output,
-    };
-    Ok((
-        export::Export::plan(&settings, &metadata, input, &output)?,
-        skipped,
-    ))
 }
 
 /// Say which entries a photo did not take: those the person needs to know
@@ -230,32 +231,36 @@ fn report_skipped(input: &Path, skipped: &[controls::Skipped], verbose: bool) {
     }
 }
 
-/// Export every input to the path `output` chooses for it, as one batch,
-/// and report each input's result by its index as it finishes. Every
-/// output name is reserved before any photo renders, so photos that share
-/// a stem get distinct outputs whatever order they finish in. Returns the
-/// GPU's name.
-fn export_all(
+/// The app's presets and defaults. Without its settings file there are none.
+fn app_library() -> shared_settings::Library {
+    shared_settings::storage_directory()
+        .map(|directory| {
+            shared_settings::SharedSettings::load(&directory.join(shared_settings::FILE))
+        })
+        .unwrap_or_default()
+        .editor
+}
+
+/// Convert every input as one batch of export jobs, and report each
+/// input's result by its index as it finishes. Every output name is
+/// reserved before any photo renders, so photos that share a stem get
+/// distinct outputs whatever order they finish in. Returns the GPU's name.
+fn convert(
     inputs: &[PathBuf],
-    output: impl Fn(&Path, &foveonic::importing::Reserved) -> Result<PathBuf>,
-    (format, options): (Format, ExportOptions),
-    entries: &controls::Entries,
-    profiling: Mode,
+    conversion: &export::Conversion,
+    (profiling, verbose): (Mode, bool),
     mut report: impl FnMut(usize, Result<PathBuf>),
 ) -> Result<String> {
-    // Fail on bad encoder choices once, before any photo opens.
-    options.output.encoding.validate(format)?;
+    let plans = export::plan_conversion(inputs, conversion, &app_library())?;
+    if let export::Destination::Folder(folder) = &conversion.destination {
+        std::fs::create_dir_all(folder)?;
+    }
     let mut exporter = export::Exporter::new(session_engine(profiling)?);
-    let mut reserved = foveonic::importing::Reserved::default();
     let mut planned = Vec::new();
-    for (index, input) in inputs.iter().enumerate() {
-        let export = output(input, &reserved)
-            .and_then(|path| plan_export(input, entries, (&path, format), options));
-        match export {
+    for (index, plan) in plans.into_iter().enumerate() {
+        match plan {
             Ok((export, skipped)) => {
-                report_skipped(input, &skipped, options.verbose);
-                // A photo that failed planning writes nothing, so its name stays free.
-                reserved.insert(&export.output().path);
+                report_skipped(&inputs[index], &skipped, verbose);
                 planned.push((index, export));
             }
             Err(error) => report(index, Err(error)),
@@ -326,42 +331,48 @@ fn run() -> Result<()> {
     }
     let mut args = args.into_iter();
     let command = args.next().ok_or(USAGE)?;
-    let path = args.next().ok_or(USAGE)?;
-    match command.to_str() {
-        Some("inspect") => {
-            if args.next().is_some() {
-                return Err(USAGE.into());
-            }
-            let source = open_source(Path::new(&path))?;
-            let mut output = std::io::stdout().lock();
-            serde_json::to_writer_pretty(&mut output, source.metadata.as_ref())?;
-            writeln!(output)?;
+    if command == "inspect" {
+        let path = args.next().ok_or(USAGE)?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
         }
+        let source = open_source(Path::new(&path))?;
+        let mut output = std::io::stdout().lock();
+        serde_json::to_writer_pretty(&mut output, source.metadata.as_ref())?;
+        writeln!(output)?;
+        return Ok(());
+    }
+    let (options, control_args) = parse_export_options(args)?;
+    let editing = options::parse(&control_args)?;
+    let conversion = |destination, format| export::Conversion {
+        recipe: options.recipe.clone(),
+        entries: editing.entries.clone(),
+        parameters: options.parameters.clone(),
+        destination,
+        format,
+        options: options.output,
+    };
+    let reporting = (editing.profiling, options.verbose);
+    match command.to_str() {
         Some("render") => {
-            let destination = PathBuf::from(args.next().ok_or(USAGE)?);
-            let (export_options, control_args) = parse_export_options(args)?;
+            let [input, destination] =
+                <[PathBuf; 2]>::try_from(editing.paths).map_err(|_| USAGE)?;
             let format = Format::from_extension(&destination)?;
-            if export_options
-                .format
-                .is_some_and(|requested| requested != format)
-            {
+            if options.format.is_some_and(|requested| requested != format) {
                 return Err("format does not match output extension".into());
             }
-            let editing = options::parse(&control_args)?;
-            if !editing.paths.is_empty() {
-                return Err(USAGE.into());
+            if options.output_folder.is_some() {
+                return Err("render writes to its OUTPUT; --output is for convert".into());
             }
             foveonic::support::update_context(
                 "command",
-                serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.output.encoding,"conflict":export_options.output.conflict}),
+                serde_json::json!({"command":"render","source":input.to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":options.output.encoding,"conflict":options.output.conflict}),
             );
             let mut result = Ok(());
-            let adapter = export_all(
-                &[PathBuf::from(&path)],
-                |_, _| Ok(destination.clone()),
-                (format, export_options),
-                &editing.entries,
-                editing.profiling,
+            let adapter = convert(
+                &[input],
+                &conversion(export::Destination::File(destination.clone()), format),
+                reporting,
                 |_, finished| result = finished.map(drop),
             )?;
             result?;
@@ -372,35 +383,24 @@ fn run() -> Result<()> {
                 destination.display()
             );
         }
-        Some("batch") => {
-            let destination = PathBuf::from(path);
-            let (export_options, control_args) = parse_export_options(args)?;
-            let format = export_options.format.unwrap_or(Format::Tiff);
-            let editing = options::parse(&control_args)?;
-            if editing.paths.is_empty() {
-                return Err(USAGE.into());
-            }
-            if destination.exists() && !destination.is_dir() {
-                return Err("batch destination is not a directory".into());
-            }
-            let inputs = batch_inputs(&editing.paths)?;
-            std::fs::create_dir_all(&destination)?;
+        Some("convert") => {
+            let inputs = conversion_inputs(&editing.paths)?;
+            let destination = match &options.output_folder {
+                Some(folder) => {
+                    if folder.exists() && !folder.is_dir() {
+                        return Err("--output is not a directory".into());
+                    }
+                    export::Destination::Folder(folder.clone())
+                }
+                None => export::Destination::BesideOriginals,
+            };
+            let format = options.format.unwrap_or(Format::Tiff);
             let count = |index: usize| format!("[{}/{}]", index + 1, inputs.len());
             let mut failed = 0;
-            export_all(
+            convert(
                 &inputs,
-                |input, reserved| {
-                    export::output_path(
-                        input,
-                        &destination,
-                        format,
-                        export_options.output.conflict,
-                        reserved,
-                    )
-                },
-                (format, export_options),
-                &editing.entries,
-                editing.profiling,
+                &conversion(destination, format),
+                reporting,
                 |index, result| match result {
                     Ok(output) => eprintln!("{} {}", count(index), output.display()),
                     Err(error) => {
@@ -449,7 +449,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn batch_scans_one_level_in_name_order() {
+    fn directories_are_scanned_one_level_in_name_order() {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("input");
         std::fs::create_dir(&input).unwrap();
@@ -459,11 +459,11 @@ mod tests {
         std::fs::create_dir(input.join("nested")).unwrap();
         std::fs::write(input.join("nested/c.x3f"), b"").unwrap();
         assert_eq!(
-            batch_inputs(std::slice::from_ref(&input)).unwrap(),
+            conversion_inputs(std::slice::from_ref(&input)).unwrap(),
             [input.join("a.x3f"), input.join("b.X3F")]
         );
-        assert!(batch_inputs(&[root.path().join("missing")]).is_err());
-        assert!(batch_inputs(&[input.join("nested").join("none")]).is_err());
+        assert!(conversion_inputs(&[root.path().join("missing")]).is_err());
+        assert!(conversion_inputs(&[input.join("nested").join("none")]).is_err());
     }
 
     #[test]
@@ -500,8 +500,8 @@ mod tests {
             options.output.tiff_color_space,
             Some(foveonic::render::TiffColorSpace::AdobeRgb)
         );
-        assert_eq!(options.size, Some([600, 400]));
-        let tuning = options.adaptive_tone_tuning;
+        assert_eq!(options.parameters.output_size, Some([600, 400]));
+        let tuning = options.parameters.adaptive_tone_tuning;
         assert_eq!((tuning.natural.whites, tuning.strong.whites), (0.4, 0.4));
         assert!(options.verbose);
         assert_eq!(
@@ -517,6 +517,22 @@ mod tests {
         .unwrap();
         assert_eq!(options.format, Some(foveonic::output::Format::Dng));
         assert_eq!(options.output.conflict, ConflictPolicy::Overwrite);
+        assert_eq!(options.recipe, RecipeSource::Camera);
+        let (options, _) = parse_export_options(
+            ["--recipe", "preset:Soft light", "--output", "out"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(options.recipe, RecipeSource::Preset("Soft light".into()));
+        assert_eq!(options.output_folder, Some(PathBuf::from("out")));
+        for (name, recipe) in [
+            ("camera", RecipeSource::Camera),
+            ("defaults", RecipeSource::Defaults),
+            ("sidecar", RecipeSource::Sidecar),
+        ] {
+            assert_eq!(parse_recipe(name).unwrap(), recipe);
+        }
         for args in [
             vec!["--format", "avif"],
             vec!["--png-depth", "10"],
@@ -527,6 +543,9 @@ mod tests {
             vec!["--size", "0x400"],
             vec!["--size", "600"],
             vec!["--adaptive-black-limit", "NaN"],
+            vec!["--recipe", "preset:"],
+            vec!["--recipe", "app"],
+            vec!["--output"],
         ] {
             assert!(
                 parse_export_options(args.iter().map(OsString::from)).is_err(),

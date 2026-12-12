@@ -1,6 +1,7 @@
 //! Checks how saving merges into a named preset, the preview recipe each choice gives, the fallback for a missing preset, and reading the shared part of a larger settings file.
 
 use super::*;
+use crate::render::camera_settings;
 use serde_json::json;
 
 /// A Merrill offering Sunlight and Standard.
@@ -177,4 +178,39 @@ fn saving_merges_into_a_preset_of_the_same_name() {
     assert!(library.save(" ", |_| true, Entries::new()).is_err());
     let stored = serde_json::to_vec(&library).unwrap();
     assert_eq!(serde_json::from_slice::<Library>(&stored).unwrap(), library);
+}
+
+/// Each conversion recipe gives the entries the app would start the photo from.
+#[test]
+fn each_recipe_source_gives_its_own_entries() {
+    let library = settings_with_two_looks().editor;
+    let family = ProcessingFamily::Merrill;
+    let saturation = |source: &RecipeSource, saved: Option<&Settings>| {
+        let entries = library.entries(source, family, saved).unwrap();
+        camera_settings_with(&entries, &merrill().record)
+            .unwrap()
+            .0
+            .saturation
+    };
+    let camera = camera_settings(&merrill().record, None).unwrap();
+    assert!(library
+        .entries(&RecipeSource::Camera, family, None)
+        .unwrap()
+        .is_empty());
+    assert_eq!(saturation(&RecipeSource::Defaults, None), 1.3);
+    assert_eq!(saturation(&RecipeSource::Preset("Muted".into()), None), 0.4);
+    let saved = Settings {
+        saturation: 0.8,
+        ..camera.clone()
+    };
+    assert_eq!(saturation(&RecipeSource::Sidecar, Some(&saved)), 0.8);
+    // A photo without a saved recipe opens with the app's defaults.
+    assert_eq!(saturation(&RecipeSource::Sidecar, None), 1.3);
+    // Another family has no defaults here, so it starts from its camera's.
+    assert!(library
+        .entries(&RecipeSource::Defaults, ProcessingFamily::Quattro, None)
+        .unwrap()
+        .is_empty());
+    let missing = library.entries(&RecipeSource::Preset("Vivid".into()), family, None);
+    assert!(missing.unwrap_err().to_string().contains("Vivid"));
 }

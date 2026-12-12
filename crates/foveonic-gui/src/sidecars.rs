@@ -111,7 +111,10 @@ fn restore(
     let Ok(record) = cache.metadata_summary(path) else {
         return (saved.unwrap_or_default(), warning);
     };
-    match defaults.opening(saved.as_ref(), &record) {
+    match foveonic::render::camera_settings_with(
+        &defaults.opening(saved.as_ref(), record.family),
+        &record,
+    ) {
         Ok((settings, skipped)) => {
             log_kept(path, skipped);
             (settings, warning)

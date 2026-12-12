@@ -1,14 +1,14 @@
-//! Defines the application settings the app saves and the macOS Finder extensions read: presets, family defaults and preview choices.
+//! Defines the application settings the app saves and the command line and macOS Finder extensions read: where they are kept, presets, family defaults, recipe sources and preview choices.
 
 use crate::{
     render::{
-        camera_settings, camera_settings_with, controls::Entries, ProcessingQuality,
-        RecipeDefaults, Settings,
+        camera_settings_with, controls::Entries, ProcessingQuality, RecipeDefaults, Settings,
     },
     source::{Metadata, ProcessingFamily, Result},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
@@ -40,6 +40,48 @@ pub const MACOS_STORAGE: &str = "Library/Application Support";
 /// password database: its `HOME` is its own container.
 pub fn macos_file(home: &Path, id: &str) -> PathBuf {
     home.join(MACOS_STORAGE).join(id).join(FILE)
+}
+
+/// The folder where the app keeps its own files, this file among them, on
+/// this platform: the folder `eframe` chose before core owned the rule, so
+/// existing settings stay where they are. None where the platform has none.
+/// Two known differences: Windows reads `APPDATA` where `eframe` asks the
+/// system for the same folder, and on macOS an id with spaces keeps them,
+/// as the Finder extensions' `macos_file` does.
+pub fn storage_directory() -> Option<PathBuf> {
+    let home = || std::env::home_dir().filter(|path| path.is_absolute());
+    match std::env::consts::OS {
+        "macos" => macos_file(&home()?, APP_ID).parent().map(Path::to_owned),
+        "windows" => Some(
+            PathBuf::from(std::env::var_os("APPDATA")?)
+                .join(APP_ID)
+                .join("data"),
+        ),
+        "linux" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" => {
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .or_else(|| Some(home()?.join(".local/share")))?;
+            Some(data.join(APP_ID.to_lowercase().replace(char::is_whitespace, "")))
+        }
+        _ => None,
+    }
+}
+
+/// Where a conversion takes each photo's recipe from. Each gives control
+/// entries over the photo's camera defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecipeSource {
+    /// The camera's defaults alone.
+    Camera,
+    /// The app's defaults for the photo's family.
+    Defaults,
+    /// A preset, by name, over the camera's defaults, as a Finder preview
+    /// with that preset renders.
+    Preset(String),
+    /// The photo's own saved recipe, or the app's defaults without one, as
+    /// the app opens it.
+    Sidecar,
 }
 
 /// A named set of control entries. A preset made from part of the editor
@@ -86,6 +128,27 @@ impl Library {
     }
     pub fn preset(&self, name: &str) -> Option<&Preset> {
         self.presets.iter().find(|preset| preset.name == name)
+    }
+    /// The preset called `name`, or an error naming it.
+    pub fn existing_preset(&self, name: &str) -> Result<&Preset> {
+        self.preset(name)
+            .ok_or_else(|| format!("no preset is called {name:?}").into())
+    }
+    /// The entries a photo of `family` takes over its camera's defaults
+    /// under `source`. `saved` is the photo's own recipe, which only
+    /// `Sidecar` reads.
+    pub fn entries(
+        &self,
+        source: &RecipeSource,
+        family: ProcessingFamily,
+        saved: Option<&Settings>,
+    ) -> Result<Cow<'_, Entries>> {
+        Ok(match source {
+            RecipeSource::Camera => Cow::Owned(Entries::new()),
+            RecipeSource::Defaults => Cow::Borrowed(self.defaults.entries(family)),
+            RecipeSource::Preset(name) => Cow::Borrowed(&self.existing_preset(name)?.entries),
+            RecipeSource::Sidecar => self.defaults.opening(saved, family),
+        })
     }
     fn preset_mut(&mut self, name: &str) -> Option<&mut Preset> {
         self.presets.iter_mut().find(|preset| preset.name == name)
@@ -159,16 +222,19 @@ impl SharedSettings {
     /// preview size and quality. A chosen recipe this camera cannot use is an error.
     pub fn preview_recipe(&self, metadata: &Metadata) -> Result<Settings> {
         let record = &metadata.record;
-        let family = record.family;
-        let settings = match self.preview_choice(family) {
-            PreviewRecipe::CameraDefaults => return camera_settings(record, None),
-            PreviewRecipe::FamilyDefault => self.editor.defaults.for_record(record)?,
-            PreviewRecipe::Preset(_) => {
-                let preset = self.preview_preset(family).ok_or("preset not found")?;
-                camera_settings_with(&preset.entries, record)?.0
-            }
+        let source = match self.preview_choice(record.family) {
+            PreviewRecipe::CameraDefaults => RecipeSource::Camera,
+            PreviewRecipe::FamilyDefault => RecipeSource::Defaults,
+            PreviewRecipe::Preset(name) => RecipeSource::Preset(name),
         };
-        settings.validate_for_camera(metadata)?;
+        let entries = self.editor.entries(&source, record.family, None)?;
+        let (settings, _) = camera_settings_with(&entries, record)?;
+        // Camera defaults were never checked here, so a photo the check
+        // would refuse, such as one without a recorded white balance,
+        // keeps rendering its preview as before.
+        if source != RecipeSource::Camera {
+            settings.validate_for_camera(metadata)?;
+        }
         Ok(settings)
     }
     /// The preset chosen for a family's previews, while it exists.

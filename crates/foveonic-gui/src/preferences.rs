@@ -1095,6 +1095,14 @@ mod tests {
         assert!(written.get("editor").is_some() && written.get("finder_preview").is_some());
         assert!(written.get("shared").is_none());
     }
+    /// Core names the folder the app has always used, which `eframe` chose.
+    #[test]
+    fn settings_stay_in_the_folder_eframe_chose() {
+        assert_eq!(
+            foveonic::shared_settings::storage_directory(),
+            eframe::storage_dir(APP_ID)
+        );
+    }
     #[cfg(macos)]
     #[test]
     fn settings_are_saved_where_the_finder_extensions_look() {
@@ -1102,7 +1110,8 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap();
         assert_eq!(
-            eframe::storage_dir(APP_ID).map(|directory| directory.join(SETTINGS_FILE)),
+            foveonic::shared_settings::storage_directory()
+                .map(|directory| directory.join(SETTINGS_FILE)),
             Some(foveonic::shared_settings::macos_file(&home, APP_ID))
         );
     }

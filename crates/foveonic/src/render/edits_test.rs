@@ -116,7 +116,11 @@ fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
         ]
         .into(),
     );
-    let (applied, skipped) = defaults.opening(None, &metadata.record).unwrap();
+    let (applied, skipped) = camera_settings_with(
+        &defaults.opening(None, ProcessingFamily::Merrill),
+        &metadata.record,
+    )
+    .unwrap();
     assert_eq!(applied.white_balance, crate::render::AS_SHOT);
     assert_eq!(applied.color_mode, "Vivid");
     assert_eq!(applied.exposure, 0.5);

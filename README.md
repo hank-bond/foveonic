@@ -49,11 +49,14 @@ cargo run --release -p foveonic -- render photo.x3f photo.tiff --wb Sunlight --m
 # Export a DNG for further editing
 cargo run --release -p foveonic -- render photo.x3f photo.dng --wb Sunlight --mode Standard
 
-# Export a folder of photographs as JPEG
-cargo run --release -p foveonic -- batch exports/ card/ --format jpeg
+# Convert a folder of photographs to JPEG beside them, with their saved edits
+cargo run --release -p foveonic -- convert card/ --format jpeg --recipe sidecar
+
+# Convert them into another folder with a preset saved in the app
+cargo run --release -p foveonic -- convert card/ --output exports/ --recipe "preset:Soft light"
 ```
 
-These examples use daylight white balance and the Standard colour mode. The command line does not load edits saved in the GUI. The output's extension chooses its format. An existing output is kept: `render` refuses it and `batch` adds `-1`, `-2` to the new name. `--conflict overwrite` replaces it instead. `--help` lists every editing control with its range.
+The first two examples use daylight white balance and the Standard colour mode over the camera's defaults. `--recipe` starts each photo from its camera's defaults (`camera`, the default), the app's defaults for its camera family (`defaults`), a preset (`preset:NAME`) or its saved edits as the app opens them (`sidecar`), and the editing options change that. The output's extension chooses `render`'s format. An existing output is kept: `render` refuses it and `convert` adds `-1`, `-2` to the new name. `--conflict overwrite` replaces it instead. `--help` lists every editing control with its range.
 
 ## Build the Mac app
 

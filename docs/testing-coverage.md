@@ -356,7 +356,7 @@ Run all seven groups serially from the repository root:
 cargo test --offline --release -p foveonic --test capture_export -- --ignored --nocapture --test-threads=1
 ```
 
-The [command-line tests](../crates/foveonic/tests/command_line.rs) run the `foveonic` binary on the hash-checked Merrill example. They check batch naming with `-1` suffixes, that a batch continues past an unreadable photo and exits with failure, that `--conflict overwrite` replaces outputs, that `render` writes a DNG and refuses an existing destination, and that `--profile` reports an export's render and encoding stages. They need a working GPU and the tracked originals in `FOVEONIC_FIXTURE_DIR`:
+The [command-line tests](../crates/foveonic/tests/command_line.rs) run the `foveonic` binary on the hash-checked Merrill example. They check `convert`'s naming with `-1` suffixes, that a conversion continues past an unreadable photo and exits with failure, that `--conflict overwrite` replaces outputs, that `convert --recipe sidecar` writes beside the original with its saved edits and that a missing preset fails before any photo, that `render` writes a DNG and refuses an existing destination, and that `--profile` reports an export's render and encoding stages. They need a working GPU and the tracked originals in `FOVEONIC_FIXTURE_DIR`:
 
 ```sh
 FOVEONIC_FIXTURE_DIR=.local/example-photographs cargo test --offline --release -p foveonic --test command_line -- --ignored --test-threads=1

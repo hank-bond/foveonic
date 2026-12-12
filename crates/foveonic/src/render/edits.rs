@@ -4,7 +4,7 @@ use super::controls::{Entries, Skipped};
 use super::Settings;
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// Camera-relative photographic defaults. Optional source choices remain authored as As Shot.
 pub fn camera_settings(
@@ -131,20 +131,15 @@ impl Defaults {
     /// A photo's settings before any edit: its camera's defaults, then
     /// these defaults.
     pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
-        self.opening(None, record).map(|(settings, _)| settings)
+        camera_settings_with(self.entries(record.family), record).map(|(settings, _)| settings)
     }
-    /// A photo's settings as it opens, for editing or export alike: the
-    /// entries of its saved recipe for its family, or these defaults
-    /// without one, over its camera's defaults. Also returns the entries
-    /// the photo did not take.
-    pub fn opening(
-        &self,
-        saved: Option<&Settings>,
-        record: &MetadataSummary,
-    ) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+    /// The entries a photo of `family` opens with over its camera's
+    /// defaults, for editing, export and conversion alike: its saved
+    /// recipe's for its family, or these defaults without one.
+    pub fn opening(&self, saved: Option<&Settings>, family: ProcessingFamily) -> Cow<'_, Entries> {
         match saved {
-            Some(saved) => taken_recipe(saved, record),
-            None => camera_settings_with(self.entries(record.family), record),
+            Some(saved) => Cow::Owned(super::controls::entries(saved, family)),
+            None => Cow::Borrowed(self.entries(family)),
         }
     }
 }
