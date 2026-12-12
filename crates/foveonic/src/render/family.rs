@@ -47,19 +47,18 @@ pub trait Family {
         Ok(metadata.record.choices.white_balance.value()?.clone())
     }
 
-    /// The color mode As Shot resolves to. A capture shot in the camera's
-    /// monochrome mode may record no color look this camera offers, and then
-    /// As Shot names Standard, the camera's normal look, for Color rendering.
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        let choices = &metadata.record.choices;
-        let recorded = choices.color_mode.value();
-        if !matches!(choices.monochrome, Ok(true)) {
-            return Ok(recorded?.clone());
-        }
-        Ok(recorded
+    /// The color mode As Shot resolves to: the recorded mode where the
+    /// camera offers it, otherwise Standard, the camera's normal look. A
+    /// capture shot in monochrome, for one, may record no look it offers.
+    fn default_color_mode(&self, metadata: &Metadata) -> String {
+        metadata
+            .record
+            .choices
+            .color_mode
+            .value()
             .ok()
             .filter(|mode| CameraChoice::ColorMode.offered(&metadata.record, mode))
-            .map_or_else(|| STANDARD_COLOR_MODE.into(), Clone::clone))
+            .map_or_else(|| STANDARD_COLOR_MODE.into(), Clone::clone)
     }
 
     /// Initialize a new photo before applying saved edits or explicit overrides.

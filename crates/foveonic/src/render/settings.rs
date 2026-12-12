@@ -597,8 +597,8 @@ impl Settings {
     }
 
     /// Validate the complete request using only this camera's active controls.
-    /// As Shot is valid when the photograph recorded a usable choice, and a
-    /// named choice when the camera offers it.
+    /// As Shot white balance is valid when the photograph recorded a usable
+    /// one, and a named choice when the camera offers it.
     pub fn validate_for_camera(&self, metadata: &crate::source::Metadata) -> Result<()> {
         let family = super::family_of(metadata)?;
         self.validate_values()?;
@@ -617,14 +617,11 @@ impl Settings {
                 .default_white_balance(metadata)
                 .map_err(unavailable)?;
         }
-        if family.color_mode_active(self) && self.color_mode == AS_SHOT {
-            family.default_color_mode(metadata).map_err(unavailable)?;
-        }
         family.validate(&self.with_camera_choices(metadata))
     }
 
-    /// Name the presets As Shot stands for in this photograph. A choice the file did not
-    /// record stays As Shot, so outputs that do not use it still render;
+    /// Name the presets As Shot stands for in this photograph. A white balance the file did
+    /// not record stays As Shot, so outputs that do not use it still render;
     /// `validate_for_camera` reports it when the rendering uses it.
     pub(crate) fn with_camera_choices(
         &self,
@@ -643,9 +640,7 @@ impl Settings {
             }
         }
         if resolved.color_mode == AS_SHOT {
-            if let Ok(name) = family.default_color_mode(metadata) {
-                resolved.color_mode = name;
-            }
+            resolved.color_mode = family.default_color_mode(metadata);
         }
         std::borrow::Cow::Owned(resolved)
     }

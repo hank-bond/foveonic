@@ -26,7 +26,7 @@ fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_chan
                 .unwrap();
             settings.parameters.processing_quality = policy;
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata);
             let neutral = engine
                 .render(&source, &settings, &mut Profile::default())
                 .unwrap();
@@ -99,7 +99,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     settings.dehaze.amount = 35.;
     settings.dehaze.shadow = None;
     assert!(settings.regional_preview_available(&source.metadata));
@@ -244,7 +244,7 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.dehaze.amount = 35.;
         let started = web_time::Instant::now();
         let mut session = NativePhoto::new(source.clone());
@@ -408,7 +408,7 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings
             .photographic
             .color_editor
@@ -519,7 +519,7 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
             s.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
         if s.color_mode.is_empty() {
-            s.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            s.color_mode = family.default_color_mode(&source.metadata);
         }
         s.photographic.tone_method = PhotographicMethod::Universal;
         s.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
@@ -674,7 +674,7 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.photographic.tone_method = PhotographicMethod::Universal;
         settings.photographic.saturation_method = crate::render::PhotographicMethod::Universal;
         settings.photographic.brightness = 0.4;
@@ -751,7 +751,7 @@ fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() 
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     s.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    s.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    s.color_mode = family.default_color_mode(&source.metadata);
     s.photographic.tone_method = PhotographicMethod::Reference;
     let baseline = engine.render(&source, &s, &mut Profile::default()).unwrap();
     let expected = engine.readback_image(&baseline).unwrap();
@@ -868,7 +868,7 @@ fn original_reference_sharpening_bypass_matches_neutral_universal() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.sharpen_amount = Some(1.3);
         settings.sharpening_enabled = false;
         let image = engine
@@ -916,7 +916,7 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
     }
     settings.photographic.color_editor.master.hue = 0.3;
     settings.white_balance_bias = crate::render::WhiteBalanceBias {
@@ -1023,7 +1023,7 @@ fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
     }
     settings.tone_enabled = false;
     settings.photographic.color_editor.master.hue = 0.4;
@@ -1081,7 +1081,7 @@ fn check_white_balance_dng(custom: bool) {
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     let original = engine
         .render_dng_base(&source, &settings, &mut Profile::default())
         .unwrap();
@@ -1173,7 +1173,7 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     settings
         .photographic
         .color_editor
@@ -1231,7 +1231,7 @@ fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         manual.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        manual.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        manual.color_mode = family.default_color_mode(&source.metadata);
         manual.photographic.tone_method = method;
         if method == PhotographicMethod::Universal {
             manual.photographic.base_response = crate::render::BaseResponse::Natural;
@@ -1363,7 +1363,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
             settings.parameters.processing_quality = policy;
             settings.photographic.tone_method = PhotographicMethod::Universal;
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata);
             for response in [BaseResponse::Natural, BaseResponse::Strong] {
                 settings.photographic.base_response = response;
                 let mut qualities: Vec<_> = [1, 2, 4, 8, 16, 64]
@@ -1578,7 +1578,7 @@ fn original_reference_saturation_policy_changes_all_families_and_invalidates_cac
             .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.photographic.saturation_method = PhotographicMethod::Reference;
         settings.saturation = 2.;
         settings.parameters.output_size = Some([400, 400]);
@@ -1706,7 +1706,7 @@ fn original_dynamic_range_guide_reuses_across_moving_sections() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
     }
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.tonal_ranges.shadows = 0.5;
@@ -1788,7 +1788,7 @@ fn classic_dng_bakes_a_spatial_edit_into_the_photograph_alone() {
             .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         plain.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        plain.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        plain.color_mode = family.default_color_mode(&source.metadata);
         plain.photographic.tone_method = PhotographicMethod::Universal;
         let mut edited = plain.clone();
         edited.tonal_ranges.shadows = 0.5;

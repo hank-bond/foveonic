@@ -46,7 +46,7 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
         Rendering::Monochrome
     );
     // As Shot names Standard, the normal look, for a Monochrome capture.
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
     assert!(settings.is_monochrome());
     assert_eq!(settings.color_mode, crate::render::AS_SHOT);
@@ -535,7 +535,7 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
     let mut metadata = quattro_capture_metadata(&[]);
     let family = crate::render::family_of(&metadata).unwrap();
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Sunlight");
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     metadata
         .record
         .properties
@@ -547,7 +547,7 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
     metadata.redescribe();
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Auto");
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
+    assert_eq!(family.default_color_mode(&metadata), "Vivid");
     metadata
         .record
         .properties
@@ -559,7 +559,36 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
     metadata.redescribe();
-    assert!(family.default_color_mode(&metadata).is_err());
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
+}
+
+/// A colour capture whose recorded mode the camera does not offer renders As
+/// Shot with Standard, as a monochrome capture does.
+#[test]
+fn as_shot_names_standard_for_a_recorded_mode_the_camera_does_not_offer() {
+    let mut merrill = offering_camera(
+        crate::source::ProcessingFamily::Merrill,
+        "SIGMA DP2 Merrill",
+    );
+    merrill
+        .record
+        .properties
+        .insert("CM_DESC".into(), "Cinema".into());
+    merrill.redescribe();
+    let mut quattro = quattro_capture_metadata(&[]);
+    quattro
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
+    quattro.redescribe();
+    for metadata in [merrill, quattro] {
+        assert_eq!(metadata.record.choices.monochrome, Ok(false));
+        let family = crate::render::family_of(&metadata).unwrap();
+        assert_eq!(family.default_color_mode(&metadata), "Standard");
+        let settings = crate::render::camera_settings(&metadata.record, None).unwrap();
+        assert_eq!(settings.color_mode, crate::render::AS_SHOT);
+        assert!(settings.validate_for_camera(&metadata).is_ok());
+    }
 }
 
 /// Issue 8: a Quattro shot in the camera's monochrome mode records no color
@@ -576,7 +605,7 @@ fn quattro_monochrome_capture_as_shot_names_a_usable_color_mode() {
         family.default_rendering(&metadata.record).unwrap(),
         Rendering::Monochrome
     );
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
     assert_eq!(settings.color_mode, crate::render::AS_SHOT);
     settings.rendering = Rendering::Color;
@@ -590,14 +619,14 @@ fn quattro_monochrome_capture_as_shot_names_a_usable_color_mode() {
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "2".into());
     metadata.redescribe();
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     // A look the camera offers and the capture kept stays As Shot's choice.
     metadata
         .record
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
     metadata.redescribe();
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
+    assert_eq!(family.default_color_mode(&metadata), "Vivid");
 }
 
 #[test]
@@ -641,7 +670,7 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     });
     let edits = settings.clone();
     let _ = family.default_white_balance(&metadata).unwrap();
-    let _ = family.default_color_mode(&metadata).unwrap();
+    let _ = family.default_color_mode(&metadata);
     let _ = family
         .default_noise_controls_for_metadata(&metadata)
         .unwrap();

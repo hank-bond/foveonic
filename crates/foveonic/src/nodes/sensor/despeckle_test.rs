@@ -996,7 +996,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
                 .editing_defaults(&source.metadata.record, Rendering::Color)
                 .unwrap();
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata);
             settings.parameters.working_scale = Scale::new(divisor).unwrap();
             settings.merrill_speckles.method = method;
             let artifacts = engine

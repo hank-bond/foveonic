@@ -313,7 +313,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
         let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = Settings::new(
             cap.default_white_balance(&source.metadata).unwrap(),
-            cap.default_color_mode(&source.metadata).unwrap(),
+            cap.default_color_mode(&source.metadata),
         );
         for rendering in [Rendering::Color, Rendering::Monochrome] {
             settings.rendering = rendering;
