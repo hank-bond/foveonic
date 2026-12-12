@@ -125,6 +125,48 @@ fn restore(
     (settings, warning, kept)
 }
 
+/// Record in the support log what an opening photo's settings quietly changed
+/// from what its file or the user defaults named. Opening says nothing about
+/// these, so only the support log does.
+fn log_opened(
+    path: &std::path::Path,
+    settings: &Settings,
+    kept: &[KeptChoice],
+    cache: &foveonic::disk_cache::Cache,
+) {
+    let source = serde_json::json!({"source": path.to_string_lossy()});
+    if let Some(message) = crate::multi_edit_runtime::kept_message(kept) {
+        foveonic::support::event(
+            foveonic::support::Level::Info,
+            "recipe.defaults_kept",
+            &message,
+            source.clone(),
+        );
+    }
+    let Ok(record) = cache.metadata_summary(path) else {
+        return;
+    };
+    if settings.color_mode == foveonic::render::AS_SHOT
+        && foveonic::render::family(record.family).color_mode_active(settings)
+        && foveonic::render::standard_replaces_recorded_color_mode(&record)
+    {
+        let recorded = record
+            .choices
+            .color_mode
+            .shown()
+            .unwrap_or("an unnamed mode");
+        foveonic::support::event(
+            foveonic::support::Level::Warning,
+            "recipe.as_shot_color_mode_replaced",
+            &format!(
+                "{}: As Shot color mode uses Standard in place of the recorded {recorded}, which the camera does not offer",
+                path.display()
+            ),
+            source,
+        );
+    }
+}
+
 struct Store {
     pending: Arc<(Mutex<Pending>, Condvar)>,
     replies: mpsc::Receiver<Reply>,
@@ -197,15 +239,7 @@ impl Store {
                                 .str("source", &path.to_string_lossy());
                         });
                     let (settings, warning, kept) = restore(&path, &defaults, enabled, &cache);
-                    // Opening says nothing about these, so only the support log records them.
-                    if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
-                        foveonic::support::event(
-                            foveonic::support::Level::Info,
-                            "recipe.defaults_kept",
-                            &message,
-                            serde_json::json!({"source": path.to_string_lossy()}),
-                        );
-                    }
+                    log_opened(&path, &settings, &kept, &cache);
                     Reply::Resolved(generation, path, settings, warning)
                 }
                 Job::Save(path, settings) => {

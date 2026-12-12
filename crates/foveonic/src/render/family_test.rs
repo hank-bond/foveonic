@@ -584,11 +584,21 @@ fn as_shot_names_standard_for_a_recorded_mode_the_camera_does_not_offer() {
     for metadata in [merrill, quattro] {
         assert_eq!(metadata.record.choices.monochrome, Ok(false));
         let family = crate::render::family_of(&metadata).unwrap();
+        assert!(super::standard_replaces_recorded_color_mode(
+            &metadata.record
+        ));
         assert_eq!(family.default_color_mode(&metadata), "Standard");
         let settings = crate::render::camera_settings(&metadata.record, None).unwrap();
         assert_eq!(settings.color_mode, crate::render::AS_SHOT);
         assert!(settings.validate_for_camera(&metadata).is_ok());
     }
+    let offered = offering_camera(
+        crate::source::ProcessingFamily::Merrill,
+        "SIGMA DP2 Merrill",
+    );
+    assert!(!super::standard_replaces_recorded_color_mode(
+        &offered.record
+    ));
 }
 
 /// Issue 8: a Quattro shot in the camera's monochrome mode records no color

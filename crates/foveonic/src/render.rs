@@ -136,7 +136,8 @@ pub use edits::{
     Scope as EditScope, Section as EditSection,
 };
 pub use family::{
-    adjusts_field, family, family_of, fit_to_photo, option_label, CameraChoice, Family, KeptChoice,
+    adjusts_field, family, family_of, fit_to_photo, option_label,
+    standard_replaces_recorded_color_mode, CameraChoice, Family, KeptChoice,
 };
 
 pub use crate::nodes::finish::advanced_color::{

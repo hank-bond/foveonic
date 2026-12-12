@@ -51,14 +51,11 @@ pub trait Family {
     /// camera offers it, otherwise Standard, the camera's normal look. A
     /// capture shot in monochrome, for one, may record no look it offers.
     fn default_color_mode(&self, metadata: &Metadata) -> String {
-        metadata
-            .record
-            .choices
-            .color_mode
-            .value()
-            .ok()
-            .filter(|mode| CameraChoice::ColorMode.offered(&metadata.record, mode))
-            .map_or_else(|| STANDARD_COLOR_MODE.into(), Clone::clone)
+        let record = &metadata.record;
+        match record.choices.color_mode.value() {
+            Ok(mode) if !standard_replaces_recorded_color_mode(record) => mode.clone(),
+            _ => STANDARD_COLOR_MODE.into(),
+        }
     }
 
     /// Initialize a new photo before applying saved edits or explicit overrides.
@@ -149,6 +146,16 @@ pub fn family(id: ProcessingFamily) -> &'static dyn Family {
 /// The family of the camera that recorded this metadata.
 pub fn family_of(metadata: &Metadata) -> Result<&'static dyn Family> {
     Ok(family(metadata.record.family))
+}
+
+/// Whether As Shot's color mode is Standard in place of the mode the file
+/// recorded, because the camera does not offer it or the file names none.
+pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
+    !record
+        .choices
+        .color_mode
+        .value()
+        .is_ok_and(|mode| CameraChoice::ColorMode.offered(record, mode))
 }
 
 /// A recipe field that names one of the camera's own choices.
