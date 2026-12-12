@@ -108,9 +108,7 @@ pub enum Interruption {
 }
 
 /// The application side of every job: preparing inputs, deciding whether it is
-/// still wanted, and delivering what it produced.
-/// A host answers the scheduler's questions about its jobs. The defaults
-/// suit a host with nothing else to do: every job may start, runs to the
+/// still wanted, and delivering what it produced. The defaults suit a host with nothing else to do: every job may start, runs to the
 /// end, reports no progress and holds no memory of its own.
 pub trait Host<J: Job> {
     /// Whether a job can start now. A `waiting` job returned `Start::Waiting` and

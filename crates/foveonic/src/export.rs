@@ -447,14 +447,14 @@ pub(crate) fn write_for_test(
         options: OutputOptions::default(),
     };
     let export = Export::plan(settings, &source.metadata, destination, &output)?;
-    let mut written = Err("the export did not finish".into());
+    let mut written = None;
     Exporter::new(engine.executor(crate::priority::Priority::Viewport)).run(
         &[export],
         Mode::Off,
         |_| Ok(source.clone()),
-        |_, result, _| written = result,
+        |_, result, _| written = Some(result),
     );
-    written
+    written.expect("a batch of one reports its export")
 }
 
 #[cfg(test)]
