@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Exports always render at Quality, so the shared option parser omits it.
     let mut processing_quality = None;
     let mut controls = Vec::<OsString>::new();
+    let mut mode = Mode::Off;
     while let Some(arg) = args.next() {
         if arg == "--render-only" {
             render_only = true;
@@ -115,6 +116,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .into_string()
                 .map_err(|_| "warm count must be UTF-8")?
                 .parse()?;
+        } else if arg == "--profile" {
+            mode = args
+                .next()
+                .ok_or("missing profile mode")?
+                .into_string()
+                .map_err(|_| "profile mode must be UTF-8")?
+                .parse()?;
         } else if arg == "--settings-snapshot" {
             settings_snapshot = Some(PathBuf::from(
                 args.next().ok_or("missing settings snapshot")?,
@@ -139,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Err("capture destination must be new".into());
     }
     let source = Source::open(&input)?;
-    let (settings, mode) = if let Some(path) = settings_snapshot {
+    let settings = if let Some(path) = settings_snapshot {
         if scale_selected || processing_quality.is_some() || !controls.is_empty() {
             return Err("a settings snapshot cannot be combined with render options".into());
         }
@@ -147,13 +155,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             serde_json::from_slice(&std::fs::read(path)?)?;
         let settings = snapshot.into_settings();
         working_scale = settings.parameters.working_scale;
-        (settings, Mode::Off)
+        settings
     } else {
-        let options::Options {
-            entries,
-            paths,
-            profiling: mode,
-        } = options::parse(&controls)?;
+        let options::Options { entries, paths } = options::parse(&controls)?;
         let (mut settings, skipped) =
             foveonic::render::camera_settings_with(&entries, &source.metadata.record)?;
         // A case must measure the recipe it names.
@@ -170,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if !paths.is_empty() {
             return Err("unexpected extra input paths".into());
         }
-        (settings, mode)
+        settings
     };
     if !render_only {
         settings.validate_for_camera(&source.metadata)?;

@@ -588,7 +588,7 @@ fn main() -> Result<()> {
                 return Err(format!("the photo did not take {kept}").into());
             }
             base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
-            if !controls.paths.is_empty() || controls.profiling != Mode::Off {
+            if !controls.paths.is_empty() {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());
             }
             prepare_edit_base(&mut base, &run.edit);

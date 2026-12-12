@@ -1,6 +1,6 @@
 //! Parses a command line's editing flags once into control entries, for conversion and the profiling examples.
 
-use foveonic::{profile::Mode, render::controls, source::Result};
+use foveonic::{render::controls, source::Result};
 use std::{ffi::OsString, path::PathBuf};
 
 /// What a command line's editing options say. Every photo of a batch takes
@@ -8,7 +8,6 @@ use std::{ffi::OsString, path::PathBuf};
 pub(crate) struct Options {
     pub entries: controls::Entries,
     pub paths: Vec<PathBuf>,
-    pub profiling: Mode,
 }
 
 /// Parse flags from the engine's control table into entries, and collect
@@ -17,7 +16,6 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Options> {
     let mut options = Options {
         entries: Default::default(),
         paths: Vec::new(),
-        profiling: Mode::Off,
     };
     let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
@@ -25,19 +23,12 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Options> {
             options.paths.push(arg.into());
             continue;
         };
-        let mut value = |flag: &str| -> Result<String> {
-            args.next()
-                .ok_or_else(|| format!("missing value for {flag}"))?
-                .into_string()
-                .map_err(|_| "setting must be UTF-8".into())
-        };
-        if flag == "--profile" {
-            options.profiling = value(flag)?.parse()?;
-            continue;
-        }
         let found = controls::lookup(flag).ok_or_else(|| format!("unknown option {flag}"))?;
         let value = if found.takes_value() {
-            Some(value(flag)?)
+            let value = args
+                .next()
+                .ok_or_else(|| format!("missing value for {flag}"))?;
+            Some(value.into_string().map_err(|_| "setting must be UTF-8")?)
         } else {
             None
         };
@@ -278,22 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn profile_modes_and_paths_are_kept_apart_from_entries() {
-        let options = parse(&args(&[
-            "a.x3f",
-            "--profile",
-            "wall",
-            "--contrast",
-            "0.5",
-            "b.x3f",
-        ]))
-        .unwrap();
-        assert_eq!(options.profiling, Mode::Wall);
+    fn paths_are_kept_apart_from_entries() {
+        let options = parse(&args(&["a.x3f", "--contrast", "0.5", "b.x3f"])).unwrap();
         assert_eq!(
             options.paths,
             [PathBuf::from("a.x3f"), PathBuf::from("b.x3f")]
         );
         assert_eq!(options.entries.len(), 1);
-        assert!(parse(&args(&["--profile", "invalid"])).is_err());
     }
 }

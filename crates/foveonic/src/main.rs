@@ -101,6 +101,7 @@ struct ExportOptions {
     format: Option<Format>,
     output: export::OutputOptions,
     parameters: RenderParameters,
+    profiling: Mode,
     verbose: bool,
 }
 
@@ -130,6 +131,7 @@ fn parse_export_options(
             ..Default::default()
         },
         parameters: RenderParameters::default(),
+        profiling: Mode::Off,
         verbose: false,
     };
     let mut rest = Vec::new();
@@ -163,6 +165,7 @@ fn parse_export_options(
             "--jxl-lossless" => options.output.encoding.jxl_lossless = true,
             "--jxl-lossy" => options.output.encoding.jxl_lossless = false,
             "--verbose" => options.verbose = true,
+            "--profile" => options.profiling = next_value()?.parse()?,
             "--recipe" => options.recipe = parse_recipe(&next_value()?)?,
             "--output" => options.output_folder = Some(next_value()?.into()),
             "--format" => options.format = Some(Format::from_name(&next_value()?)?),
@@ -352,7 +355,7 @@ fn run() -> Result<()> {
         format,
         options: options.output,
     };
-    let reporting = (editing.profiling, options.verbose);
+    let reporting = (options.profiling, options.verbose);
     match command.to_str() {
         Some("render") => {
             let [input, destination] =
@@ -488,6 +491,8 @@ mod tests {
             "--adaptive-white-limit",
             "0.4",
             "--verbose",
+            "--profile",
+            "wall",
         ];
         let (options, rest) = parse_export_options(args.into_iter().map(OsString::from)).unwrap();
         let encoding = options.output.encoding;
@@ -504,6 +509,7 @@ mod tests {
         let tuning = options.parameters.adaptive_tone_tuning;
         assert_eq!((tuning.natural.whites, tuning.strong.whites), (0.4, 0.4));
         assert!(options.verbose);
+        assert_eq!(options.profiling, Mode::Wall);
         assert_eq!(
             rest,
             ["--wb", "Sunlight", "photo.x3f", "--exposure", "-0.5"].map(OsString::from)

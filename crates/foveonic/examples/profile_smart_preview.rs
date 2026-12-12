@@ -259,8 +259,8 @@ fn main() -> Result<()> {
         fixed_choice_settings(&source)?
     } else {
         let controls = options::parse(controls)?;
-        if !controls.paths.is_empty() || controls.profiling != Mode::Off {
-            return Err("Smart controls must not include paths or a profile mode".into());
+        if !controls.paths.is_empty() {
+            return Err("Smart controls must not include paths".into());
         }
         let base = fixed_choice_settings(&source)?;
         let (settings, skipped) =
