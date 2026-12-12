@@ -47,7 +47,7 @@ impl Section {
             Self::Corrections
         };
         // Detail restoration has its own section where the family offers textures.
-        let detail = if controls::offers(family, "/reconstruction/texture") {
+        let detail = if controls::offers_control(family, "/reconstruction/texture/fine") {
             Self::Detail
         } else {
             Self::Noise
@@ -169,14 +169,15 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// Whether this scope covers the control `id` for photos of `family`.
-    /// The whole editor leaves out crop and rotation, which belong to the
-    /// photo and travel only with a copied recipe.
+    /// Whether this scope covers the control `id` for photos of `family`:
+    /// one the family offers. The whole editor leaves out crop and rotation,
+    /// which belong to the photo and travel only with a copied recipe.
     pub fn holds(self, id: &str, family: ProcessingFamily) -> bool {
-        match self {
-            Self::All => !["/crop", "/rotation"].contains(&id),
-            Self::Tool(section) => Section::of(id, family) == Some(section),
-        }
+        controls::offers_control(family, id)
+            && match self {
+                Self::All => !["/crop", "/rotation"].contains(&id),
+                Self::Tool(section) => Section::of(id, family) == Some(section),
+            }
     }
 
     /// The entries of `settings` this scope covers, for a photo of `family`.
@@ -193,7 +194,7 @@ impl Scope {
     pub fn of_preset(entries: &Entries, family: ProcessingFamily) -> Option<Self> {
         let offered: Vec<_> = entries
             .keys()
-            .filter(|id| controls::offers(family, id))
+            .filter(|id| controls::offers_control(family, id))
             .collect();
         let (first, rest) = offered.split_first()?;
         let section = Section::of(first, family);

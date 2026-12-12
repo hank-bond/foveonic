@@ -390,6 +390,13 @@ pub fn find(id: &str) -> Option<&'static Control> {
     CONTROLS.iter().find(|control| control.id == id)
 }
 
+/// Whether `family` offers the control `id` itself. Presets, defaults and
+/// sections name controls by id, so a group such as noise reduction's is no
+/// control of a family that offers only its parts.
+pub fn offers_control(family: ProcessingFamily, id: &str) -> bool {
+    find(id).is_some_and(|control| control.value_for(family).is_some())
+}
+
 /// Whether `family` offers an edit to the recipe field at `pointer`: a
 /// control's id, a part of one or a group of them. Several photos edited
 /// together share only such fields.

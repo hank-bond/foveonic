@@ -276,9 +276,7 @@ impl State {
                     .clicked()
                 {
                     let (family, scope) = (save.family, save.scope);
-                    let covered = |id: &str| {
-                        scope.holds(id, family) && foveonic::render::controls::offers(family, id)
-                    };
+                    let covered = |id: &str| scope.holds(id, family);
                     match library.save(&save.name, covered, save.entries.clone()) {
                         Ok(()) => close = true,
                         Err(error) => save.error = Some(error.to_string()),

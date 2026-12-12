@@ -50,8 +50,9 @@ fn the_noise_and_corrections_split_follows_the_family() {
         assert!(holds(Section::Noise, id, Merrill), "{id}");
     }
     for family in [Classic, Quattro] {
-        assert!(holds(Section::Corrections, "/despeckle", family));
-        assert!(holds(Section::Corrections, "/row_correction", family));
+        for id in ["/despeckle", "/row_correction"] {
+            assert_eq!(Section::of(id, family), Some(Section::Corrections), "{id}");
+        }
     }
     assert!(holds(
         Section::Detail,
@@ -133,4 +134,40 @@ fn presets_are_listed_by_the_controls_they_hold_for_the_family() {
     let mixed = entries(&["/exposure", "/saturation"]);
     assert_eq!(Scope::of_preset(&mixed, Quattro), Some(Scope::All));
     assert_eq!(Scope::of_preset(&Entries::new(), Merrill), None);
+}
+
+/// Classic's noise switch is no Merrill or Quattro control, though their
+/// noise values sit under its id.
+#[test]
+fn a_scope_holds_only_the_controls_the_family_offers() {
+    for family in [Merrill, Quattro] {
+        assert!(!Scope::All.holds("/reconstruction", family));
+        let classic_off: Entries = [("/reconstruction".into(), json!(false))].into();
+        assert_eq!(Scope::of_preset(&classic_off, family), None);
+    }
+    assert!(!Scope::All.holds("/no_such_control", Merrill));
+}
+
+/// Adding a Merrill preset to one saved from a Classic photo keeps Classic's
+/// noise switch, which no Merrill control covers.
+#[test]
+fn adding_to_a_preset_keeps_another_familys_controls() {
+    let mut library = foveonic::shared_settings::Library::default();
+    let classic: Entries = [
+        ("/reconstruction".into(), json!(false)),
+        ("/exposure".into(), json!(1)),
+    ]
+    .into();
+    library
+        .save("Night", |id| Scope::All.holds(id, Classic), classic)
+        .unwrap();
+    let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+    settings.exposure = -1.;
+    let merrill = Scope::All.entries(&settings, Merrill);
+    library
+        .save("Night", |id| Scope::All.holds(id, Merrill), merrill)
+        .unwrap();
+    let entries = &library.preset("Night").unwrap().entries;
+    assert_eq!(entries["/reconstruction"], json!(false));
+    assert_eq!(entries["/exposure"], json!(-1.0));
 }

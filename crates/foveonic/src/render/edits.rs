@@ -75,7 +75,7 @@ pub fn numeric_settings(
     automatic.sharpen_amount = None;
     reset.sharpen_amount = Some(automatic.effective_sharpen_amount(metadata)?);
     automatic.color_dq_gain = None;
-    if super::controls::offers(family.id(), "/color_dq_gain") {
+    if super::controls::offers_control(family.id(), "/color_dq_gain") {
         reset.color_dq_gain = Some(automatic.effective_color_dq_gain(metadata)?);
     }
     reset.highlight_threshold_ev = Some(0.);
@@ -87,7 +87,9 @@ pub fn numeric_settings(
     if numeric.sharpen_amount.is_none() {
         numeric.sharpen_amount = reset.sharpen_amount;
     }
-    if numeric.color_dq_gain.is_none() && super::controls::offers(family.id(), "/color_dq_gain") {
+    if numeric.color_dq_gain.is_none()
+        && super::controls::offers_control(family.id(), "/color_dq_gain")
+    {
         numeric.color_dq_gain = reset.color_dq_gain;
     }
     if numeric.highlight_threshold_ev.is_none() {
