@@ -1,5 +1,5 @@
 ---
-summary: "Limiting the Merrill monochrome histogram to a zoomed patch makes the first zoom faster but every later move and the return to Full slower; border storage removed its extra retained memory."
+summary: "Limiting the Merrill monochrome histogram to a zoomed patch makes the first zoom faster; in the app the background full-size image serves later moves, and only loupe moves stay slower."
 ---
 
 # Monochrome patch latency
@@ -92,7 +92,35 @@ At this patch size the first zoom saves 140–200 ms. Every later move then cost
 - [x] **Web build: covered by web-check.** On the base, web-check on the M1 Pro fails: the browser panics in `std`'s unsupported path parsing when it opens a Merrill. With the branch's fix it passes, so the change gate's web-check job keeps the fix covered.
 - [x] **Patch memory estimate.** The patch histogram's bin scratch, `columns × 8 KiB`, could exceed the generic seed (four times its outputs) for patches under about 680 rows. In a cold-process log, a 1440 × 1000 pan's Monochrome nodes peaked at 17.7 MB, against a seed of about 24 MB. The app's first render of a photo is always a whole frame, which teaches the kind's estimate before any patch, so no contract was added.
 - [x] **Final review.** The independent review found no correctness issue. It added a GPU-free planner test for the two-input restart, a comment for the strip walk's divisibility, the grid constant in sparse selection, and restored the highlight contract's reason.
+- [x] **Headed measurement of the trade-off.** See [headed pans and the loupe](#headed-pans-and-the-loupe-2026-12-12). Recommendation: keep the patch histogram. In the app the background full-size image hides the slower moves and return for zoomed views, the first zoom is 150–340 ms faster, and memory matches. The loupe pays about 26 ms per move.
+- [ ] **Loupe overscan (proposal).** Have `loupe_tool::geometry` take its region from `smart::patch_region`, so the loupe and zoomed views share one overscan rule. A larger overscan lets more small lens moves reuse a patch; measure `loupe-pan` before and after.
 - [ ] **For the owner: the histogram trade-off.** Options: keep the branch's faster first zoom and slower moves; return to main's whole-frame histogram (keeping the Quattro changes); or store the whole histogram once the patch first moves, so later moves and the return to Full cost what they cost on main. That would need the planner to know a different rectangle of the output is already cached, which it does not today, and it is a policy for every rectangle-stored operation.
+
+## Headed pans and the loupe (2026-12-12)
+
+The `zoom-pan` and `loupe-pan` scenarios time the trade-off in the real app with its scheduler and background full-size image. Blue parking sign and Hazy coast in monochrome noise 2, Sunlight, Quality, a 4 GiB memory target, disk cache off, a 1440 × 1000-point window at scale 1 on the M1 Pro. Each build ran one discarded and three measured launches per case, alternating, both with the scenario added to it (base `fdb323a6`, branch `c8f199db`). Zoom goes to 200% from Fit. Twelve drags of 130 × 40 native pixels follow, each with a one-second look once its detail is covered, then one continuous 60-frame move back, then Fit. The loupe (Large, 200%) makes the same moves over the first photo. Times are medians in ms from the zoom, or from each move's last input to native detail covering the view; the 120 ms settle is included. Memory is the retained GPU cache.
+
+| Median | Base, 1 photo | Branch, 1 photo | Base, 2 photos | Branch, 2 photos |
+|---|---:|---:|---:|---:|
+| Zoom: first photo's patch | 561 | 397 | 544 | 395 |
+| Zoom: every photo's patch | 561 | 397 | 1102 | 763 |
+| Zoom: full-size image complete | 1078 | 1024 | 1642 | 1601 |
+| Paused drag, each | 8 | 8 | 8 | 8 |
+| Fast move | 6 | 8 | 8 | 8 |
+| Return to Fit | 12 | 11 | 7 | 11 |
+| Retained after the patch / after full size, MiB | 307 / 767 | 51 / 768 | 526 / 1483 | 277 / 1484 |
+| Loupe: first patch | 572 | 403 | 559 | 436 |
+| Loupe: paused move, each | 153 | 179 | 152 | 179 |
+| Loupe: twelve paused moves | 1893 | 2123 | 1862 | 2143 |
+| Loupe: fast move | 168 | 183 | 154 | 236 |
+
+- **The full-size follow-up serves every zoomed move on both builds.** It completed about 0.5 s after the patch on the base and 0.6 s on the branch, so the branch's whole histogram arrives no later in time from the zoom. Every drag and the fast move were covered by it, without a patch render, and returning to Fit reused the tile's whole image on both. The headless harness's slower moves and return appear in the app only when a person moves within about 0.6 s of the zoom, before the full-size image completes, since a move cancels it.
+- **Retained memory is the same once the full-size image is kept.** Before it, the branch holds less (51 against 307 MiB for one photo).
+- **The loupe is the one place the trade-off shows.** It never gets a full-size image, so every lens move renders a patch: about 26 ms more per move on the branch (patch render medians 20 → 37 ms for one photo), which cancels the 170 ms first-patch gain after about six moves.
+
+### The loupe's render path
+
+The loupe goes through the same planner as a zoomed view: `view_plan::plan` with `ViewMode::Loupe`, the same `patch_for` reuse test, the same 120 ms settle, the same publication order (patches first) and the same rectangle request, so the engine's reach and rectangle storage are shared. It reuses a current full-size image. Two differences remain. It plans no full-size follow-up, which [viewport workflows](../docs/specs/viewport-workflows.md) requires ("Loupe movement must not unconditionally start a whole-image render"). And its patch region adds its own 32-pixel overscan in `loupe_tool::geometry`, where a zoomed patch uses `smart::patch_region`'s 64. Unifying the overscan is a one-line change with identical output, but it changes the loupe's patch size and so its timing; it is proposed below rather than made here.
 
 ## Remaining decisions
 
