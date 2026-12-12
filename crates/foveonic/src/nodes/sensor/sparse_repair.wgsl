@@ -23,7 +23,7 @@ fn phase_position(p:vec2<u32>,phase:u32)->u32 { return (p.y*2u+phase/2u)*params.
 // The sampling grid; GRID_X and GRID_Y in sparse_repair.rs size its buffers.
 const GRID=vec2(16u,4u);
 fn on_grid(p:vec2<u32>)->bool { return all(p%GRID==vec2(0u)); }
-fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=16u && p.x+1u<params.shape.x && p.y>=4u; }
+fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=GRID.x && p.x+1u<params.shape.x && p.y>=GRID.y; }
 fn grid_cell(p:vec2<u32>)->u32 { return (p.y/GRID.y)*params.offsets.w+p.x/GRID.x; }
 fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+GRID.y-1u)/GRID.y); }
 fn hot(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cell(p)]; }

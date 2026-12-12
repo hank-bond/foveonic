@@ -123,7 +123,8 @@ impl Prepared {
         self.params.shape[3] == CHANNEL_EXTENSION
     }
     /// What `apply` allocates: restored RGB and its byte masks, and beside
-    /// them the work planes, uploads and color cells.
+    /// them the work planes, uploads and color cells. The generic estimate
+    /// from the small masks would fall below the work planes.
     pub(crate) fn allocation(&self) -> Option<crate::render::allocation::GpuAllocation> {
         use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
         let extent = self.extent();

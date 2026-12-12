@@ -88,6 +88,7 @@ fn histogram(@builtin(global_invocation_id)id:vec3<u32>){
     }
     // Walk from the original strip edge in the original column's direction.
     // Updates before the patch affect rounding even after their samples leave.
+    // Every row lies in a strip: Prepared::new requires a height divisible by 8.
     let rows=h/params.source.w;
     let down=(x-radius)%2u==0u;
     for(var strip=bounds.y/rows;strip<params.source.w;strip++){
