@@ -5594,11 +5594,30 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
     }
 }
 
-/// Every field a panel edits is a control of the engine's table, which
-/// presets, pastes, defaults and the command line share. A new panel control
-/// fails here until the table has it.
+/// The panels and the engine's table agree, family by family. Every field a
+/// family's panels edit is a control it offers, a part of one, or on a short
+/// list of groups and roots. Every control a family offers is edited by a panel drawn
+/// for it, or is on a short list of controls no panel shows. Presets,
+/// pastes, defaults and the command line apply the table, so a panel field
+/// missing from it, or a control no panel edits, fails here.
 #[test]
-fn every_field_a_panel_edits_is_a_control_of_the_engines_table() {
+fn panels_and_the_engines_table_agree_for_each_family() {
+    use foveonic::render::controls::{offers_control, CONTROLS};
+    use foveonic::source::ProcessingFamily::{self, Classic, Merrill, Quattro};
+    // Fields holding several controls that a panel edits together: the
+    // bias tool sets warmth, tint and the picked neutral at once.
+    const GROUPS: &[&str] = &["/white_balance_bias"];
+    // Roots Merrill's detail panel builds its color and monochrome pointers
+    // on. They name no edit themselves.
+    const ROOTS: &[&str] = &["/monochrome", "/reconstruction"];
+    // Offered controls no panel shows, each with why.
+    const NOT_SHOWN: &[(ProcessingFamily, &str)] = &[
+        // Quattro's panel has no noise or detail switch. The switches keep
+        // what the photo opened with and travel with presets and pastes.
+        (Quattro, "/reconstruction/noise_enabled"),
+        (Quattro, "/reconstruction/detail_enabled"),
+        (Quattro, "/monochrome/detail_enabled"),
+    ];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
@@ -5608,28 +5627,80 @@ fn every_field_a_panel_edits_is_a_control_of_the_engines_table() {
             name.ends_with(".rs") && !name.contains("test")
         })
         .collect();
-    files.push(source.join("multi_edit_controls.rs"));
-    let mut checked = 0;
+    for shared in ["multi_edit_controls.rs", "mixer.rs", "photo_tools.rs"] {
+        files.push(source.join(shared));
+    }
+    // A family's own panels are its files. The rest are drawn for every family.
+    let families_of = |file: &std::path::Path| -> Vec<ProcessingFamily> {
+        let name = file.file_stem().unwrap().to_string_lossy();
+        match () {
+            _ if name.starts_with("merrill") => vec![Merrill],
+            _ if name.starts_with("quattro") => vec![Quattro],
+            _ if name.starts_with("classic") => vec![Classic],
+            _ => ProcessingFamily::ALL.to_vec(),
+        }
+    };
+    // Whether the field `pointer` lies within the field `id`. A formatted
+    // part, such as `{index}` or a root `{pointer}`, stands for any one part.
+    let within = |pointer: &str, id: &str| {
+        let pointer: Vec<_> = pointer.trim_start_matches('/').split('/').collect();
+        let id: Vec<_> = id.trim_start_matches('/').split('/').collect();
+        pointer.len() >= id.len()
+            && id
+                .iter()
+                .zip(&pointer)
+                .all(|(id, part)| id == part || part.starts_with('{'))
+    };
+    let mut edited: Vec<(ProcessingFamily, String)> = Vec::new();
+    let mut problems = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         // Inline tests name fields that do not exist on purpose.
         let text = text.split("#[cfg(test)]").next().unwrap();
+        let families = families_of(&file);
         for literal in text.split('"').skip(1).step_by(2) {
-            if !literal.starts_with('/') || literal.len() == 1 || literal.contains(' ') {
+            let formatted_root = literal.starts_with('{') && literal.contains("}/");
+            if !(literal.starts_with('/') || formatted_root)
+                || literal.len() == 1
+                || literal.contains(' ')
+                || ROOTS.contains(&literal)
+            {
                 continue;
             }
-            checked += 1;
-            // A formatted pointer, such as one band of several, stands for
-            // the part before its first placeholder.
-            let base = literal.split('{').next().unwrap().trim_end_matches('/');
-            assert!(
-                foveonic::source::ProcessingFamily::ALL
+            let offering: Vec<_> = families
+                .iter()
+                .copied()
+                .filter(|family| {
+                    GROUPS.contains(&literal)
+                        || CONTROLS.iter().any(|control| {
+                            offers_control(*family, control.id) && within(literal, control.id)
+                        })
+                })
+                .collect();
+            if offering.is_empty() {
+                problems.push(format!("{} edits {literal}", file.display()));
+            }
+            edited.extend(
+                offering
                     .into_iter()
-                    .any(|family| foveonic::render::controls::offers(family, base)),
-                "{} edits {literal}, which is no control in the engine's table",
-                file.display()
+                    .map(|family| (family, literal.to_owned())),
             );
         }
     }
-    assert!(checked > 50, "found {checked} fields");
+    for family in ProcessingFamily::ALL {
+        for control in CONTROLS {
+            let shown = edited.iter().any(|(edited_for, pointer)| {
+                *edited_for == family
+                    && (within(pointer, control.id)
+                        || GROUPS.contains(&pointer.as_str()) && within(control.id, pointer))
+            });
+            if offers_control(family, control.id)
+                && !shown
+                && !NOT_SHOWN.contains(&(family, control.id))
+            {
+                problems.push(format!("no {family:?} panel edits {}", control.id));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
 }
