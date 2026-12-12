@@ -423,9 +423,8 @@ fn restored_recipe_replays_exact_photographic_pixels() {
     settings.color_mode = "Standard".into();
     settings.parameters.output_size = Some([96, 144]);
     settings.highlight_restoration = true;
-    crate::render::family_of(&source.metadata)
-        .unwrap()
-        .normalize(&mut settings);
+    // The photo takes what its family offers of the edited recipe.
+    let (settings, _) = crate::render::taken_recipe(&settings, &source.metadata.record).unwrap();
     let mut restored = decode(&encode(&settings).unwrap()).unwrap();
     // The export size belongs to this render, not to the saved recipe.
     assert_eq!(restored.parameters, Default::default());
