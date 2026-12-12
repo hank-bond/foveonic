@@ -18,7 +18,6 @@ const BRIGHTNESS_FRACTION: f32 = 0.33;
 const BRIGHTNESS_STABILIZER: f32 = 5.0;
 const GREEN_ENERGY_FLOOR: vec2<f32> = vec2<f32>(0.001, -0.0000000000474974513053894);
 
-fn pair_product(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> { return precise_pair_add(precise_pair_scale(a, b.x), precise_pair_scale(a, b.y)); }
 fn rounded(a: vec2<f32>) -> f32 { return fma(1.0, a.x, a.y); }
 fn pair_divide(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let q = a.x / b.x;
@@ -102,8 +101,8 @@ fn purple_fringe(@builtin(global_invocation_id) id: vec3<u32>) {
             let old = vec3<f32>(original[i], original[i + 1u], original[i + 2u]);
             let p = deviation(project(old));
             let q = deviation(project(result));
-            let square = pair_product(p, p);
-            let denominator = precise_pair_add(precise_pair_add(square, GREEN_ENERGY_FLOOR), pair_product(q, q));
+            let square = precise_pair_multiply(p, p);
+            let denominator = precise_pair_add(precise_pair_add(square, GREEN_ENERGY_FLOOR), precise_pair_multiply(q, q));
             let amount = rounded(precise_pair_add(vec2<f32>(1.0, 0.0), -pair_divide(square, denominator)));
             let other_amount = fma(-1.0, amount, 1.0);
             for (var channel = 0u; channel < 3u; channel++) {
