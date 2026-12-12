@@ -263,11 +263,17 @@ fn bring(settings: Option<Value>, current: Option<Value>) -> Option<Value> {
 
 /// The entries `recipe` holds for the controls `family` offered within
 /// `scope`, as this format saved a scope: `"All"` or `{"Tool": section}`.
-/// The whole editor held every control but crop and rotation.
-fn entries(recipe: &Value, family: &str, scope: &Value) -> Map<String, Value> {
-    let letter = &family[..1];
+/// The whole editor held every control but crop and rotation. None for a
+/// family this format did not have.
+fn entries(recipe: &Value, family: &str, scope: &Value) -> Option<Map<String, Value>> {
+    let letter = match family {
+        "Merrill" => 'M',
+        "Quattro" => 'Q',
+        "Classic" => 'C',
+        _ => return None,
+    };
     let tool = scope.get("Tool").and_then(Value::as_str);
-    CONTROLS
+    let entries = CONTROLS
         .iter()
         .filter(|(id, families)| {
             families.contains(letter) && tool.is_none_or(|tool| section(id, family) == Some(tool))
@@ -282,15 +288,17 @@ fn entries(recipe: &Value, family: &str, scope: &Value) -> Map<String, Value> {
             };
             Some(((*id).to_owned(), value))
         })
-        .collect()
+        .collect();
+    Some(entries)
 }
 
 /// This format's library with each preset and family default as entries.
-/// Presets of one name from several families or scopes become one preset
-/// where their entries agree. One whose entries disagree with those already
-/// under its name keeps its own, under its name with its family and scope.
+/// Presets of one name and scope from several families become one preset
+/// where their entries agree. One of another scope, or whose entries
+/// disagree with those already under its name, keeps its own, under its
+/// name with its family and scope.
 fn library(library: Value) -> Value {
-    let mut presets: Vec<(String, Map<String, Value>)> = Vec::new();
+    let mut presets: Vec<(String, Value, Map<String, Value>)> = Vec::new();
     for preset in library
         .get("presets")
         .and_then(Value::as_array)
@@ -305,19 +313,22 @@ fn library(library: Value) -> Value {
             continue;
         };
         let scope = preset.get("scope").cloned().unwrap_or(Value::Null);
-        let entries = entries(recipe, family, &scope);
-        let agrees = |held: &Map<String, Value>| {
-            entries
-                .iter()
-                .all(|(id, value)| held.get(id).is_none_or(|held| held == value))
+        let Some(entries) = entries(recipe, family, &scope) else {
+            continue;
         };
-        match presets.iter_mut().find(|(held, _)| held == name) {
-            Some((_, held)) if agrees(held) => held.extend(entries),
+        let agrees = |held_scope: &Value, held: &Map<String, Value>| {
+            *held_scope == scope
+                && entries
+                    .iter()
+                    .all(|(id, value)| held.get(id).is_none_or(|held| held == value))
+        };
+        match presets.iter_mut().find(|(held, ..)| held == name) {
+            Some((_, held_scope, held)) if agrees(held_scope, held) => held.extend(entries),
             Some(_) => {
-                let scope = scope.get("Tool").and_then(Value::as_str).unwrap_or("All");
-                presets.push((format!("{name} ({family} {scope})"), entries));
+                let section = scope.get("Tool").and_then(Value::as_str).unwrap_or("All");
+                presets.push((format!("{name} ({family} {section})"), scope, entries));
             }
-            None => presets.push((name.to_owned(), entries)),
+            None => presets.push((name.to_owned(), scope, entries)),
         }
     }
     let mut defaults = Map::new();
@@ -327,7 +338,7 @@ fn library(library: Value) -> Value {
     for (family, recipe) in families.into_iter().flatten() {
         let mut held = Map::new();
         if let Some(all) = recipe.get("all").filter(|all| !all.is_null()) {
-            held.extend(entries(all, family, &Value::from("All")));
+            held.extend(entries(all, family, &Value::from("All")).unwrap_or_default());
         }
         for (section, tool) in recipe
             .get("tools")
@@ -335,7 +346,9 @@ fn library(library: Value) -> Value {
             .into_iter()
             .flatten()
         {
-            held.extend(entries(tool, family, &serde_json::json!({"Tool": section})));
+            held.extend(
+                entries(tool, family, &serde_json::json!({"Tool": section})).unwrap_or_default(),
+            );
         }
         if !held.is_empty() {
             defaults.insert(family.clone(), Value::Object(held));
@@ -343,7 +356,7 @@ fn library(library: Value) -> Value {
     }
     let presets = presets
         .into_iter()
-        .map(|(name, entries)| serde_json::json!({"name": name, "entries": entries}))
+        .map(|(name, _, entries)| serde_json::json!({"name": name, "entries": entries}))
         .collect();
     serde_json::json!({"presets": Value::Array(presets), "defaults": defaults})
 }

@@ -113,3 +113,37 @@ fn bringing_over_keeps_todays_presets_and_defaults() {
     );
     assert!(brought["editor"]["defaults"].get("Quattro").is_some());
 }
+
+/// Presets of one name saved over different scopes stay apart even where
+/// their shared entries agree: merged, a whole-editor preset of one family
+/// would give its values to photos of another.
+#[test]
+fn presets_of_one_name_over_different_scopes_stay_apart() {
+    let recipe = json!({"exposure": 0.5, "saturation": 0.6});
+    let library = json!({"presets": [
+        {"name": "Look", "family": "Merrill", "scope": {"Tool": "Tone"}, "settings": recipe},
+        {"name": "Look", "family": "Quattro", "scope": "All", "settings": recipe},
+    ]});
+    let converted = super::library(library);
+    let presets = converted["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 2, "{presets:?}");
+    assert_eq!(presets[0]["name"], "Look");
+    assert!(presets[0]["entries"].get("/saturation").is_none());
+    assert_eq!(presets[1]["name"], "Look (Quattro All)");
+}
+
+/// A preset or default of a family this version does not know is left out.
+#[test]
+fn unknown_families_are_left_out() {
+    let recipe = json!({"exposure": 0.5});
+    let library = json!({
+        "presets": [
+            {"name": "Odd", "family": "", "scope": "All", "settings": recipe},
+            {"name": "Odd", "family": "Foveon", "scope": "All", "settings": recipe},
+        ],
+        "defaults": {"families": {"": {"all": recipe}, "Ödd": {"all": recipe}}},
+    });
+    let converted = super::library(library);
+    assert_eq!(converted["presets"], json!([]));
+    assert_eq!(converted["defaults"], json!({}));
+}
