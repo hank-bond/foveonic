@@ -569,7 +569,8 @@ impl Exporter {
 
 /// Write `source` with `settings` to `destination`, in the format its
 /// extension names, as a batch of one on an exporter of its own, for tests
-/// of a file's contents.
+/// of a file's contents. The export names its photo by `destination`, since
+/// a test's source may be built in memory with no file of its own.
 #[cfg(test)]
 pub(crate) fn write_for_test(
     engine: &Engine,
