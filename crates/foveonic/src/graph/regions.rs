@@ -321,22 +321,24 @@ impl Graph {
                     restart,
                     ..
                 } => restart,
-                _ => None,
+                _ => &[],
             };
-            if !self.sensor_data_outputs.contains(&main) {
-                if let (Some(priority), Some(slot)) = (
-                    self.session_outputs.iter().position(|&id| id == main),
-                    restart,
-                ) {
-                    let input = self.nodes[index].inputs[slot];
+            if !self.sensor_data_outputs.contains(&main) && !restart.is_empty() {
+                if let Some(mut priority) = self.session_outputs.iter().position(|&id| id == main) {
                     self.session_outputs.remove(priority);
-                    match self.session_outputs.iter().position(|&id| id == input) {
-                        Some(existing) if existing < priority => {
-                            self.session_outputs.remove(existing);
-                            self.session_outputs.insert(priority - 1, input);
+                    for &slot in restart {
+                        let input = self.nodes[index].inputs[slot];
+                        match self.session_outputs.iter().position(|&id| id == input) {
+                            Some(existing) if existing < priority => {
+                                self.session_outputs.remove(existing);
+                                self.session_outputs.insert(priority - 1, input);
+                            }
+                            Some(_) => {}
+                            None => {
+                                self.session_outputs.insert(priority, input);
+                                priority += 1;
+                            }
                         }
-                        Some(_) => {}
-                        None => self.session_outputs.insert(priority, input),
                     }
                 }
             }

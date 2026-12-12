@@ -122,12 +122,12 @@ pub(super) fn build(
     let (mono, neighbors) = if let Some(region) = region {
         let source = metadata.record.extent.stored;
         let patch = region.sampling.is_some();
-        if patch {
-            // A moved histogram needs both the filtered signal and its border guide.
-            recipe.graph.retain_for_session(column);
-            recipe.graph.retain_for_session(directional);
-        }
         let mut extract = |input, output| {
+            // A moved patch cuts the same results again. The planner keeps a
+            // histogram's inputs instead when it stores only the patch.
+            if patch {
+                recipe.graph.retain_for_session(input);
+            }
             recipe.graph.add(
                 Operation::ImageRegion {
                     prepared: crate::nodes::finish::image_region::Prepared::new(

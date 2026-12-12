@@ -45,14 +45,14 @@ pub(crate) enum Storage<'a> {
     Whole,
     /// The main output can cover a demanded rectangle. `stored` is the
     /// rectangle once it does. A session that kept the main output keeps
-    /// input `restart` instead while it is stored as a rectangle, since a
-    /// rectangle cannot feed a later whole render. `on_rectangle` is the operation
+    /// the `restart` inputs instead while it is stored as a rectangle, since
+    /// a rectangle cannot feed a later whole render or another rectangle. `on_rectangle` is the operation
     /// storing the main output on a demanded rectangle, or None when it
     /// would store what it already does. It changes numerical storage, not
     /// the requested semantic domain.
     Rectangle {
         stored: Option<[u32; 4]>,
-        restart: Option<usize>,
+        restart: &'static [usize],
         on_rectangle: Box<dyn Fn([u32; 4]) -> crate::source::Result<Option<Operation>> + 'a>,
     },
 }
@@ -291,12 +291,13 @@ impl Operation {
                     Stage::Directional => vec![whole(halo(prepared.directional_support()))],
                     // Each column's histogram slides along its whole strip of
                     // rows, summing in order, so a sample's rounding depends on
-                    // every row of its strip before it.
+                    // every row of its strip before it. A moved patch filters
+                    // again from both whole inputs.
                     Stage::Histogram(stored) => {
                         return Reach {
                             storage: Storage::Rectangle {
                                 stored: *stored,
-                                restart: None,
+                                restart: &[0, 1],
                                 on_rectangle: Box::new(move |bounds| {
                                     let [w, h, ..] = prepared.params.source;
                                     Ok((bounds != [0, 0, w, h]).then(|| Self::Monochrome {
@@ -342,7 +343,7 @@ impl Operation {
             } => Reach {
                 storage: Storage::Rectangle {
                     stored: window.output,
-                    restart: None,
+                    restart: &[],
                     on_rectangle: Box::new(move |bounds| {
                         let bounds = params.aligned_output(bounds)?;
                         let [width, height] = params.extent();
@@ -383,7 +384,7 @@ impl Operation {
                 Reach {
                     storage: Storage::Rectangle {
                         stored: window.output,
-                        restart: None,
+                        restart: &[],
                         on_rectangle: Box::new(move |bounds| {
                             Ok(Some(Self::TonalRanges {
                                 sampling: *sampling,
@@ -408,7 +409,7 @@ impl Operation {
             Self::Banding(p) => Reach {
                 storage: Storage::Rectangle {
                     stored: p.compact_bounds(),
-                    restart: Some(0),
+                    restart: &[0],
                     on_rectangle: Box::new(move |bounds| {
                         if bounds == p.output_bounds() {
                             return Ok(None);
