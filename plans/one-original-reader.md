@@ -95,7 +95,7 @@ Progress on `work/remove-read-ahead`:
 - [x] Behavioural tests for trust at use, outside recipe edits and LRU eviction.
 - [x] Remove read-ahead, its settings, status and browser ordering.
 - [x] Tock and independent review.
-- [ ] Checks and comparison with main.
+- [x] Checks and comparison with main (broken-screen-macbook-pro, 2026-12-11): fmt, native and browser Clippy, workspace and Python suites, the touched disk-cache and worker ignored tests, 16 native smoke jobs, the warm-disk scenario and the lifecycle journey passed. `latency-warm-disk-8`, `latency-cached-switch-8`, `latency-browse-warm-edit-8` and `latency-initial-1`, with peak memory, were all within noise of main.
 
 Discoveries:
 
