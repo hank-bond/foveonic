@@ -430,7 +430,7 @@ fn jpeg_dimensions_must_match_the_container() {
 #[test]
 #[ignore = "requires CLASSIC_SAMPLE_DIR"]
 fn original_classic_previews_decode_without_sensor_processing() {
-    let directory = std::path::PathBuf::from(std::env::var_os("CLASSIC_SAMPLE_DIR").unwrap());
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s"] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(
@@ -448,28 +448,23 @@ fn original_classic_previews_decode_without_sensor_processing() {
 #[test]
 #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
 fn original_merrill_previews_decode_at_thumbnail_size() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap();
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("x3f"))
-        {
-            let preview = read(&path).unwrap();
-            assert_eq!(preview.native_extent, [4704, 3136]);
-            assert!(preview.extent[0] < preview.native_extent[0]);
-            assert_eq!(
-                preview.rgb.len(),
-                preview.extent[0] as usize * preview.extent[1] as usize * 3
-            );
-        }
-    }
+    let preview = read(
+        &std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("merrill-hazy-coast.x3f"),
+    )
+    .unwrap();
+    assert_eq!(preview.native_extent, [4704, 3136]);
+    assert!(preview.extent[0] < preview.native_extent[0]);
+    assert_eq!(
+        preview.rgb.len(),
+        preview.extent[0] as usize * preview.extent[1] as usize * 3
+    );
 }
 
 #[test]
 #[ignore = "requires CLASSIC_SAMPLE_DIR"]
 fn original_bitmap_channels_match_same_file_jpeg() {
-    let directory = std::path::PathBuf::from(std::env::var_os("CLASSIC_SAMPLE_DIR").unwrap());
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in ["sd14", "sd15", "dp1", "dp1s"] {
         let path = directory.join(format!("{name}.x3f"));
         let bytes = std::fs::read(&path).unwrap();
@@ -567,7 +562,7 @@ fn previews_share_versioned_rotation_with_sensor_metadata() {
 #[test]
 #[ignore = "requires QUATTRO_SAMPLE_DIR"]
 fn original_quattro_preview_rotation_matches_camera_orientation() {
-    let directory = std::path::PathBuf::from(std::env::var_os("QUATTRO_SAMPLE_DIR").unwrap());
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for (name, expected) in [("dp0-quattro", 0), ("dp2-quattro", 0), ("sd-quattro", 0)] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(preview.rotation, expected, "{name}");

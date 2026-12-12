@@ -43,7 +43,11 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F, optional SMALL_PREVIEW_OUT"]
 fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
-    let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let metadata = source.metadata.clone();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = Settings::new(
@@ -109,7 +113,11 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn working_scale_survives_output_views_monochrome_and_inspection() {
-    let source = Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let base = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),

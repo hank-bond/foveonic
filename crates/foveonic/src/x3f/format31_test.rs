@@ -19,7 +19,8 @@ fn rejects_unestablished_formats_and_geometry() {
 #[test]
 #[ignore = "requires QUATTRO_X3F"]
 fn packed_sensor_matches_serial_planes() {
-    let path = std::env::var_os("QUATTRO_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("dp2-quattro.x3f");
     let data = std::fs::read(&path).unwrap();
     let bytes = Bytes(&data);
     let directory = bytes.offset(data.len() - 4).unwrap();

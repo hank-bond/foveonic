@@ -261,7 +261,10 @@ fn profile_curve_compensation_retains_highlights_before_reader_clipping() {
 #[ignore = "requires a GPU and CLASSIC_X3F; optionally CLASSIC_DNG_DIR for metrics"]
 fn classic_original_profile_appearance_residuals() {
     use crate::{dng, profile::Profile, render::Engine, source::Source};
-    let source = Source::open(std::env::var_os("CLASSIC_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("sd9.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
@@ -409,7 +412,8 @@ fn classic_original_profile_appearance_residuals() {
     if let Some(directory) = std::env::var_os("CLASSIC_DNG_DIR") {
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory).unwrap();
-        let input = std::path::PathBuf::from(std::env::var_os("CLASSIC_X3F").unwrap());
+        let input = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("sd9.x3f");
         let name = format!(
             "{}-appearance.json",
             input.file_stem().unwrap().to_string_lossy()

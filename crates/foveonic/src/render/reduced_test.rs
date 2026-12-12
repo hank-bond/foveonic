@@ -194,7 +194,8 @@ fn full_option_cases(
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn full_option_dependency_cuts_release_source_and_match_fresh() {
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let original = Source::open(&path).unwrap();
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut base = family
@@ -391,7 +392,8 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn shared_working_set_orders_native_reduced_and_speculative_owners() {
     use crate::render::{NativePhoto, PhotoKey, Purpose, Resolution, WorkingSet};
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -499,7 +501,13 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
     use crate::render::{MemoryReservation, PhotoKey, Purpose, Resolution, WorkingSet};
-    let source = Arc::new(Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let weak = Arc::downgrade(&source);
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -577,7 +585,8 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_mutation() {
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let original = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&original);
     let engine = Engine::test_executor();
@@ -695,7 +704,8 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(&path).unwrap());
     let weak = Arc::downgrade(&source);
     let family = super::super::family_of(&source.metadata).unwrap();
@@ -867,7 +877,8 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduced_scales() {
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let original = Source::open(&path).unwrap();
     let family = super::super::family_of(&original.metadata).unwrap();
     let mut settings = family
@@ -935,7 +946,8 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn reduced_as_shot_renders_the_recorded_presets() {
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let metadata = Source::open(&path).unwrap().metadata.clone();
     let mut as_shot = crate::render::camera_settings(&metadata.record, None).unwrap();
     as_shot.parameters.working_scale = Scale::new(4).unwrap();

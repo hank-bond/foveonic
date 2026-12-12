@@ -273,7 +273,8 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F"]
 fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source() {
-    let path = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
+    let path =
+        PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("dp2-quattro.x3f");
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("rendered");
     let copied = directory.path().join("copied");

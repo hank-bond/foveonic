@@ -6,7 +6,10 @@ use crate::{inspection::Content, source::Source};
 #[test]
 #[ignore = "requires CLASSIC_X3F and a GPU"]
 fn classic_original_inspection_session_and_tiff() {
-    let source = Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("sd9.x3f"),
+    )
+    .unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
     settings.parameters.tiff_color_space = Some(TiffColorSpace::Srgb);
@@ -98,7 +101,11 @@ use web_time::SystemTime;
 #[test]
 #[ignore = "requires CLASSIC_X3F original-file inspection evidence and a GPU adapter"]
 fn classic_calibration_inspection_defers_color_selection() {
-    let mut source = Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+    let mut source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("dp1s.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let mut profile = Profile::default();
     // As Shot names the recorded mode; only the final image needs a usable one.
@@ -145,7 +152,10 @@ fn classic_calibration_inspection_defers_color_selection() {
 #[test]
 #[ignore = "requires CLASSIC_X3F original and a GPU"]
 fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
-    let source = Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("sd9.x3f"),
+    )
+    .unwrap();
     assert!(
         source.metadata.scalar("CaptureISO").unwrap() < 400.,
         "use a low-ISO original for the fixed-point reconstruction bypass regression"
@@ -194,7 +204,10 @@ fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
 #[test]
 #[ignore = "requires CLASSIC_X3F and a GPU"]
 fn classic_monochrome_original_renders_and_ignores_color_wb() {
-    let source = Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("sd9.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Auto", "Standard");
     settings.rendering = Rendering::Monochrome;
@@ -253,7 +266,10 @@ fn classic_monochrome_original_renders_and_ignores_color_wb() {
 #[test]
 #[ignore = "requires GPU and CLASSIC_X3F SLR original for synthetic reduced-grid rendering"]
 fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
-    let original = crate::source::Source::open(std::env::var_os("CLASSIC_X3F").unwrap()).unwrap();
+    let original = crate::source::Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("sd9.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let exports = tempfile::tempdir().unwrap();
     let model = original.metadata.record.properties["CAMMODEL"].trim();

@@ -188,22 +188,13 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
 fn original_result_outlives_source_and_another_render() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
-    let mut files: Vec<_> = std::fs::read_dir(directory)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
-        })
-        .collect();
-    files.sort();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("merrill-hazy-coast.x3f");
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([64, 96]);
     let retained = {
-        let source = Source::open(&files[0]).unwrap();
+        let source = Source::open(&path).unwrap();
         let mut histogram_profile = Profile::new(crate::profile::Mode::Gpu);
         let artifacts = engine
             .render_artifacts(
@@ -283,7 +274,7 @@ fn original_result_outlives_source_and_another_render() {
         .unwrap();
     settings.exposure = 1.;
     let another = {
-        let source = Source::open(&files[0]).unwrap();
+        let source = Source::open(&path).unwrap();
         engine
             .render(&source, &settings, &mut Profile::default())
             .unwrap()

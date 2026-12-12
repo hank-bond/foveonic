@@ -182,8 +182,13 @@ fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
 fn regional_app_response_bakes_exports_and_preserves_reference() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::new().unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -256,8 +261,13 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
 fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_TONAL_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)

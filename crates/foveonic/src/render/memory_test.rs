@@ -70,7 +70,13 @@ fn decoded_source_reservations_deduplicate_by_allocation_not_origin() {
 #[test]
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn shared_reservations_and_processing_owners_are_counted_once() {
-    let source = Arc::new(Source::open(std::env::var_os("SMALL_PREVIEW_X3F").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
@@ -172,7 +178,8 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
 #[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
 fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut reduced = WorkingSet::new();
@@ -279,7 +286,8 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
 fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
     const MIB: u64 = 1 << 20;
     let engine = Engine::new().unwrap();
-    let path = std::env::var_os("SMALL_PREVIEW_X3F").unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+        .join("blue-parking-sign.x3f");
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     // Large enough that the photo's checkpoints are storage the recycler keeps.
     settings.parameters.working_scale = super::super::Scale::new(2).unwrap();

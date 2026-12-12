@@ -152,7 +152,6 @@ def plan(args):
     return subprocess.run([sys.executable, 'scripts/profiling/rust_test_inventory.py',
                            '--compiler-json', str(RUN / 'compiler.jsonl'),
                            '--fixture-dir', str(fixtures / 'standard'),
-                           '--merrill-fixture-dir', str(fixtures / 'merrill_high_only'),
                            '--output', str(RUN / 'plan.json')]).returncode
 
 

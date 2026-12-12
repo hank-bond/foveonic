@@ -25,7 +25,11 @@ fn with_scalars(values: &[(&str, f64)]) -> Metadata {
 }
 
 fn original() -> Metadata {
-    let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("dp2-quattro.x3f"),
+    )
+    .unwrap();
     (*source.metadata).clone()
 }
 

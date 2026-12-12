@@ -13,7 +13,11 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 #[test]
 #[ignore = "requires GPU and TIGER_X3F original"]
 fn original_tiger_modes_masks_and_retained_results() {
-    let source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("sd-quattro-h.x3f"),
+    )
+    .unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     assert!(family.editing_available(Some(&source.metadata)));
     assert!(recipes::quattro::fast_available(&source.metadata));
@@ -102,7 +106,11 @@ fn session_image(
 fn tiger_fast_edits_and_regional_full_preserve_geometry_samples_and_reuse() {
     let engine = Engine::test_executor();
     for rotation in [0, 90] {
-        let mut source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
+        let mut source = Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("sd-quattro-h.x3f"),
+        )
+        .unwrap();
         Arc::make_mut(&mut source.metadata)
             .record
             .extent

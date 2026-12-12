@@ -479,7 +479,11 @@ fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a Merrill X3F"]
 fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     let source = std::sync::Arc::new(
-        Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap(),
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
     );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();

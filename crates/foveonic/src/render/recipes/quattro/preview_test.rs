@@ -97,7 +97,11 @@ fn extreme_graph_probe(
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F original for synthetic LOW geometry"]
 fn synthetic_low_grid_renders_without_high_blue_storage() {
-    let mut source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+    let mut source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("dp2-quattro.x3f"),
+    )
+    .unwrap();
     assert_eq!(source.storage(), SourceStorage::PackedRgbBluePhases);
     let pixels: Vec<f32> = source
         .samples()
@@ -236,7 +240,11 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F sd Quattro or Quattro H original"]
 fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
-    let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("sd-quattro.x3f"),
+    )
+    .unwrap();
     assert!(calibration::is_interchangeable(&source.metadata));
     let engine = Engine::test_executor();
     let cap = crate::render::family_of(&source.metadata).unwrap();
@@ -348,8 +356,13 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
 fn small_color_grids_preserve_native_histories_and_requested_controls() {
-    let source =
-        std::sync::Arc::new(Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap());
+    let source = std::sync::Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("dp2-quattro.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Auto", "Standard");
     settings.reconstruction = Some(controls::default_noise_controls());
@@ -558,7 +571,11 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
 fn small_composition_preserves_native_metadata_and_full_inspection() {
-    let source = Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("dp2-quattro.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let mut settings = Settings::new("Auto", "Standard");
@@ -606,8 +623,13 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
 #[test]
 #[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
 fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention() {
-    let source =
-        std::sync::Arc::new(Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap());
+    let source = std::sync::Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("dp2-quattro.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let native_cell_bytes = crate::gpu::sensor_upload_bytes(&source.pixels).unwrap();
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {

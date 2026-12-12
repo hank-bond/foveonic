@@ -50,9 +50,6 @@
       "sunlit-red-flower.x3f",
       "turquoise-still-life.x3f",
       "yellow-flowers-and-stroller.x3f"
-    ],
-    "merrill_high_only": [
-      "merrill-hazy-coast.x3f"
     ]
   },
   "additional_inputs": {
@@ -138,165 +135,6 @@
     "standard": {
       "FOVEONIC_FIXTURE_DIR": {
         "directory": "standard"
-      },
-      "MERRILL_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "QUATTRO_X3F": {
-        "file": "dp2-quattro.x3f"
-      },
-      "TIGER_X3F": {
-        "file": "sd-quattro-h.x3f"
-      },
-      "CLASSIC_X3F": {
-        "file": "sd9.x3f"
-      },
-      "FOVEONIC_FINISH_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_TONAL_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SMALL_PREVIEW_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_CACHE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SESSION_SCALE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "CLASSIC_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_FIXTURE_DIR": {
-        "directory": "standard"
-      }
-    },
-    "merrill_high_only": {
-      "FOVEONIC_FIXTURE_DIR": {
-        "directory": "merrill_high_only"
-      },
-      "MERRILL_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "QUATTRO_X3F": {
-        "file": "dp2-quattro.x3f"
-      },
-      "TIGER_X3F": {
-        "file": "sd-quattro-h.x3f"
-      },
-      "CLASSIC_X3F": {
-        "file": "sd9.x3f"
-      },
-      "FOVEONIC_FINISH_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_TONAL_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SMALL_PREVIEW_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_CACHE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SESSION_SCALE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "CLASSIC_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_FIXTURE_DIR": {
-        "directory": "standard"
-      }
-    },
-    "sd_quattro": {
-      "FOVEONIC_FIXTURE_DIR": {
-        "directory": "standard"
-      },
-      "MERRILL_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "QUATTRO_X3F": {
-        "file": "sd-quattro.x3f"
-      },
-      "TIGER_X3F": {
-        "file": "sd-quattro-h.x3f"
-      },
-      "CLASSIC_X3F": {
-        "file": "sd9.x3f"
-      },
-      "FOVEONIC_FINISH_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_TONAL_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SMALL_PREVIEW_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_CACHE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SESSION_SCALE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "CLASSIC_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_FIXTURE_DIR": {
-        "directory": "standard"
-      }
-    },
-    "classic_dp": {
-      "FOVEONIC_FIXTURE_DIR": {
-        "directory": "standard"
-      },
-      "MERRILL_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "QUATTRO_X3F": {
-        "file": "dp2-quattro.x3f"
-      },
-      "TIGER_X3F": {
-        "file": "sd-quattro-h.x3f"
-      },
-      "CLASSIC_X3F": {
-        "file": "dp1s.x3f"
-      },
-      "FOVEONIC_FINISH_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_TONAL_SOURCE": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SMALL_PREVIEW_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "FOVEONIC_CACHE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "SESSION_SCALE_X3F": {
-        "file": "blue-parking-sign.x3f"
-      },
-      "CLASSIC_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_SAMPLE_DIR": {
-        "directory": "standard"
-      },
-      "QUATTRO_FIXTURE_DIR": {
-        "directory": "standard"
       }
     },
     "none": {}
@@ -363,39 +201,6 @@
         "nodes::sensor::phase_extraction::tests::channel_calibration_rounds_scaled_values_before_split_gain",
         "nodes::sensor::pool::tests::full_quattro_extreme_partial_cell_is_replicated_into_halo",
         "nodes::sensor::pool::tests::full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo"
-      ]
-    },
-    {
-      "id": "core_public_original-classic_dp",
-      "suite": "foveonic",
-      "environment": "classic_dp",
-      "resource": "gpu",
-      "one_test_per_process": false,
-      "tests": [
-        "render::classic_tests::classic_calibration_inspection_defers_color_selection",
-        "render::recipes::classic::prepare::tests::calibration_preparation_defers_color_metadata"
-      ]
-    },
-    {
-      "id": "core_public_original-merrill_high_only",
-      "suite": "foveonic",
-      "environment": "merrill_high_only",
-      "resource": "gpu",
-      "one_test_per_process": false,
-      "tests": [
-        "preview::tests::original_merrill_previews_decode_at_thumbnail_size",
-        "render::tests::original_result_outlives_source_and_another_render",
-        "source::tests::decode_original_merrill_files"
-      ]
-    },
-    {
-      "id": "core_public_original-sd_quattro",
-      "suite": "foveonic",
-      "environment": "sd_quattro",
-      "resource": "gpu",
-      "one_test_per_process": false,
-      "tests": [
-        "render::recipes::quattro::preview_tests::interchangeable_native_phase_correction_precedes_reduced_reconstruction"
       ]
     },
     {
@@ -640,7 +445,13 @@
         "render::recipes::quattro::hlp::tests::preparation_rejects_unusable_aperture_and_geometry",
         "nodes::sensor::despeckle::tests::parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs",
         "source::tests::original_merrill_resolutions_render_color_and_monochrome",
-        "render::recipes::quattro::hlp::tests::older_camera_software_other_bodies_and_tilted_rays_take_another_route"
+        "render::recipes::quattro::hlp::tests::older_camera_software_other_bodies_and_tilted_rays_take_another_route",
+        "render::classic_tests::classic_calibration_inspection_defers_color_selection",
+        "render::recipes::classic::prepare::tests::calibration_preparation_defers_color_metadata",
+        "preview::tests::original_merrill_previews_decode_at_thumbnail_size",
+        "render::tests::original_result_outlives_source_and_another_render",
+        "source::tests::decode_original_merrill_files",
+        "render::recipes::quattro::preview_tests::interchangeable_native_phase_correction_precedes_reduced_reconstruction"
       ]
     },
     {

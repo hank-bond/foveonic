@@ -391,7 +391,11 @@ mod tests {
     #[ignore = "requires GPU and QUATTRO_X3F"]
     fn warm_edits_reuse_photo_preparation_and_one_adaptive_basis() {
         use crate::render::{BaseResponse, PhotographicMethod, Scale, Settings};
-        let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+        let source = crate::source::Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("dp2-quattro.x3f"),
+        )
+        .unwrap();
         let metadata = &source.metadata;
         let engine = Engine::test_executor();
         let mut settings = Settings::new("Sunlight", "Standard");

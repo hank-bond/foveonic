@@ -258,12 +258,9 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn('PATH', command['unset_environment'])
         self.assertEqual(plan['counts']['required'], sum(len(group['tests']) for group in document['groups']))
 
-    def test_maintained_inventory_keeps_release_selection_and_corrected_variants(self):
+    def test_maintained_inventory_keeps_macos_only_tests_to_macos(self):
         document = json.loads(MANIFEST.read_text()); validate_inventory(document)
         groups = {name: g for g in document['groups'] for name in g['tests']}
-        self.assertEqual(groups['source::tests::decode_original_merrill_files']['environment'], 'merrill_high_only')
-        for suffix in ['classic_calibration_inspection_defers_color_selection', 'calibration_preparation_defers_color_metadata']:
-            self.assertEqual(next(g for n, g in groups.items() if n.endswith('::' + suffix))['environment'], 'classic_dp')
         # These tests compile only on macOS. Elsewhere planning must not expect them.
         for name in ['display::tests::a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks',
                      'render::scheduler::tests::a_failed_edit_leaves_earlier_stages_unchanged',

@@ -2900,7 +2900,8 @@ mod color_pick_tests {
     #[test]
     #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
     fn original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap());
+        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f");
         let source = foveonic::source::Source::open(&path).unwrap();
         let family = foveonic::render::family_of(&source.metadata).unwrap();
         let mut settings = family

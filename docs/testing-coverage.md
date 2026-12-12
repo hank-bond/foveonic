@@ -281,7 +281,7 @@ Each step's command, exit status, duration and log are recorded in `change-gate.
 
 The [capability inventory](../scripts/profiling/rust_test_inventory.json) is the single classification of ignored Rust checks, their required environment variants and the exclusions that stay outside the suite. Exclusions are timing and memory measurements, which are not correctness checks, and checks that need an original the test inputs lack. The [planner](../scripts/profiling/rust_test_inventory.py) reconciles it with compiler-reported executables and their actual ignored-test listings. Unknown, missing or duplicate names fail planning. A group or exclusion may list the `platforms` it compiles on. The planner expects those tests only in listings from that platform and names the other platforms' groups in its plan. The surface reconfiguration race test in `gui_correctness-standard-macos` needs a Core Animation layer, so it compiles only on macOS. Windows and Linux have no automated check for that race. A classification is not an execution result or a waiver. Ordinary workspace tests remain required separately.
 
-Prepare the cached originals in a new output directory, then capture clean Cargo JSON stdout. The opt-in `--rust-fixtures` adds independent full-file copies of the inventory's exact standard and Merrill HIGH-only sets alongside the existing GUI/numerical declarations. It verifies every required cached input before creating output, rehashes the copies and writes `rust-fixtures.json` receipts with inventory provenance in `provenance.json`. Every required original comes from the example-photo release or the raw.pixls.us manifest, and must already be cached under its pinned inventory filename. This option adds no downloads and never substitutes another original.
+Prepare the cached originals in a new output directory, then capture clean Cargo JSON stdout. The opt-in `--rust-fixtures` adds independent full-file copies of the inventory's exact standard set alongside the existing GUI/numerical declarations. It verifies every required cached input before creating output, rehashes the copies and writes `rust-fixtures.json` receipts with inventory provenance in `provenance.json`. Every required original comes from the example-photo release or the raw.pixls.us manifest, and must already be cached under its pinned inventory filename. This option adds no downloads and never substitutes another original.
 
 ```sh
 python3 scripts/profiling/prepare_inputs.py --offline --rust-fixtures \
@@ -291,7 +291,6 @@ cargo test --offline --locked --release --workspace \
 python3 scripts/profiling/rust_test_inventory.py \
   --compiler-json .local/compiler-tests.jsonl \
   --fixture-dir .local/release-test-inputs/rust-fixtures/standard \
-  --merrill-fixture-dir .local/release-test-inputs/rust-fixtures/merrill_high_only \
   --output .local/rust-test-plan.json
 ```
 

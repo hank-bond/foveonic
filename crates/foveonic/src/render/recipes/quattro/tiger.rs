@@ -196,7 +196,11 @@ mod tests {
         use std::sync::Arc;
 
         let engine = Engine::test_executor();
-        let mut source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
+        let mut source = Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("sd-quattro-h.x3f"),
+        )
+        .unwrap();
         source.origin = Default::default();
         // Isolate phase-detection sites from unrelated factory defects in a flat field.
         Arc::make_mut(&mut source.metadata)

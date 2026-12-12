@@ -311,7 +311,6 @@ def main():
                         help='stdout from cargo test --workspace --no-run --message-format=json; never builds here')
     parser.add_argument('--manifest', type=Path, default=MANIFEST)
     parser.add_argument('--fixture-dir', type=Path, required=True, help='disposable full-copy directory with the declared original set')
-    parser.add_argument('--merrill-fixture-dir', type=Path, required=True, help='disposable Merrill-HI-only fixture directory')
     parser.add_argument('--output', type=Path, help='new JSON command-plan file; default stdout')
     args = parser.parse_args()
     try:
@@ -321,8 +320,7 @@ def main():
         reconcile(document, found)
         hashes = input_hashes(document, json.loads((HERE / 'test_inputs.json').read_text()),
                               json.loads((HERE / 'external_raw_samples.json').read_text()))
-        fixtures = verify_inputs(document, hashes, {'standard': args.fixture_dir,
-                                                   'merrill_high_only': args.merrill_fixture_dir})
+        fixtures = verify_inputs(document, hashes, {'standard': args.fixture_dir})
         report = command_plan(document, found, fixtures)
         report['inputs'] = {name: {'path': str(path.resolve()), 'sha256': digest(path)} for name, path in
                             [('inventory', args.manifest), ('compiler_json', args.compiler_json),

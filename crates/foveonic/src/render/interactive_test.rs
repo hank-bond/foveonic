@@ -37,7 +37,11 @@ fn assert_same_pixels(label: &str, actual: &[u8], expected: &[u8]) {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_CACHE_X3F"]
 fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
-    let source = Source::open(std::env::var_os("FOVEONIC_CACHE_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let settings = Settings::new("Sunlight", "Standard");
     let mut artifacts = engine
@@ -686,7 +690,11 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
 #[test]
 #[ignore = "requires a GPU and FOVEONIC_CACHE_X3F"]
 fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
-    let source = Source::open(std::env::var_os("FOVEONIC_CACHE_X3F").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");

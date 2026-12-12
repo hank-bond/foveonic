@@ -12,8 +12,13 @@ use std::sync::Arc;
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_swatch_reports_auto_at_zero_and_freezes_without_an_image_change() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
@@ -91,8 +96,13 @@ const SPEED_HAZE_DIFFERENCE: f32 = 0.01;
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction() {
     use crate::interactive::Execution;
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -235,8 +245,13 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -399,8 +414,13 @@ fn original_dehaze_matches_cached_edits_dng_and_full_preview() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -502,8 +522,13 @@ fn original_selected_lightness_match_dng_and_cached_color_and_monochrome() {
 #[test]
 #[ignore = "requires GPU, FOVEONIC_FINISH_SOURCE, optional FOVEONIC_EDIT_RECIPE"]
 fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let saved = std::env::var_os("FOVEONIC_EDIT_RECIPE")
@@ -666,7 +691,11 @@ fn original_spatial_edits_bake_same_gain_into_dng_and_keep_appearance_separate()
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_output_sections_bypass_edits_without_changing_authored_settings() {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -743,8 +772,13 @@ fn original_output_sections_bypass_edits_without_changing_authored_settings() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_perceptual_neutral_and_cached_edits_keep_reconstruction_unchanged() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     let mut s = family
@@ -860,7 +894,11 @@ fn scope_normalization_follows_declared_linear_white() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_reference_sharpening_bypass_matches_neutral_universal() {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -906,7 +944,11 @@ fn original_unlocked_saturation_dng_reprojects_global_basic_and_advanced() {
 }
 
 fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -1013,7 +1055,11 @@ fn check_chromatic_dng_reprojection(perceptual: bool, prevent: bool) {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_color_editor_bypass_is_independent_in_photos_and_dng() {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -1074,7 +1120,11 @@ fn original_white_balance_bias_keeps_technical_dng_samples_and_changes_editable_
 }
 
 fn check_white_balance_dng(custom: bool) {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -1167,7 +1217,11 @@ fn check_white_balance_dng(custom: bool) {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_advanced_color_builds_full_fast_and_regional_previews() {
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
         .editing_defaults(&source.metadata.record, Rendering::Color)
@@ -1214,8 +1268,13 @@ fn original_advanced_color_builds_full_fast_and_regional_previews() {
 #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
 fn original_auto_exposure_matches_manual_preview_cache_and_dng_appearance() {
     use crate::render::AutoExposureCompensation::{Both, Bracket, Dial};
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let compensation = crate::source::CaptureExposureCompensation::from_properties(
@@ -1349,7 +1408,11 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
         nodes::finish::adaptive_tone::{apply_response, fit_scene, Samples},
         render::BaseResponse,
     };
-    let source = Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap();
+    let source = Source::open(
+        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("blue-parking-sign.x3f"),
+    )
+    .unwrap();
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
@@ -1688,8 +1751,13 @@ fn pooled_frame_keeps_whole_cells_and_centers_them_between_native_pixels() {
 #[test]
 #[ignore = "requires GPU, FOVEONIC_FINISH_SOURCE and optional FOVEONIC_FINISH_SETTINGS snapshot"]
 fn original_dynamic_range_guide_reuses_across_moving_sections() {
-    let source =
-        Arc::new(Source::open(std::env::var_os("FOVEONIC_FINISH_SOURCE").unwrap()).unwrap());
+    let source = Arc::new(
+        Source::open(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("blue-parking-sign.x3f"),
+        )
+        .unwrap(),
+    );
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = if let Some(path) = std::env::var_os("FOVEONIC_FINISH_SETTINGS") {
         serde_json::from_slice::<crate::profile::RenderSettingsSnapshot>(
