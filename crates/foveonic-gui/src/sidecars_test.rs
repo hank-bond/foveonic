@@ -390,13 +390,13 @@ fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
         ),
     ]
     .into();
-    session.fit(merrill.clone(), pasted.clone());
-    session.fit(quattro.clone(), pasted);
-    wait(&mut session, "the writer fitted nothing", |session| {
-        !session.fitting()
+    session.apply_unloaded(merrill.clone(), pasted.clone());
+    session.apply_unloaded(quattro.clone(), pasted);
+    wait(&mut session, "the writer applied nothing", |session| {
+        !session.applying()
     });
-    let (fitted, kept) = session.take_fitted();
-    assert_eq!(fitted, [merrill.clone(), quattro.clone()].into());
+    let (applied, kept) = session.take_applied();
+    assert_eq!(applied, [merrill.clone(), quattro.clone()].into());
     assert!(
         kept.iter().all(|(_, skipped)| !skipped.why.reported()),
         "{kept:?}"

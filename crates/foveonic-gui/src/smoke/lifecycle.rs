@@ -420,8 +420,8 @@ impl LifecycleJourney {
                 self.phase = Phase::PastedHighlighted;
             }
             Phase::PastedHighlighted => {
-                // The writer fits the recipe to each photo whose settings are not loaded.
-                if app.sidecars.fitting() {
+                // The writer applies the recipe to each photo whose settings are not loaded.
+                if app.sidecars.applying() {
                     return Ok(false);
                 }
                 let review = self.review.as_ref().unwrap();

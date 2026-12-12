@@ -26,7 +26,7 @@ mod tests;
 
 /// Entries from another photo for a photo whose settings are not loaded,
 /// with its current settings when the session holds them.
-struct Fit {
+struct Unloaded {
     path: PathBuf,
     entries: Entries,
     current: Option<Settings>,
@@ -36,13 +36,13 @@ struct Fit {
 #[derive(Default)]
 struct Pending {
     saves: BTreeMap<PathBuf, Settings>,
-    fits: VecDeque<Fit>,
+    unloaded: VecDeque<Unloaded>,
     resolve: VecDeque<(u64, PathBuf)>,
     stop: bool,
 }
 enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
-    Fitted(PathBuf, Settings, Vec<Skipped>),
+    Applied(PathBuf, Settings, Vec<Skipped>),
     Resolved(u64, PathBuf, Option<Settings>, Option<String>),
 }
 /// Whether a drag may still be changing settings, so their files should
@@ -165,14 +165,14 @@ impl Store {
             enum Job {
                 // Boxed so the queue's job stays small beside resolutions.
                 Save(PathBuf, Box<Settings>),
-                Fit(Box<Fit>),
+                Apply(Box<Unloaded>),
                 Resolve(u64, PathBuf),
             }
             let job = {
                 let (lock, wake) = &*slot;
                 let mut state = lock.lock().unwrap();
                 while state.saves.is_empty()
-                    && state.fits.is_empty()
+                    && state.unloaded.is_empty()
                     && state.resolve.is_empty()
                     && !state.stop
                 {
@@ -180,8 +180,8 @@ impl Store {
                 }
                 if let Some((path, settings)) = state.saves.pop_first() {
                     Job::Save(path, Box::new(settings))
-                } else if let Some(fit) = state.fits.pop_front() {
-                    Job::Fit(Box::new(fit))
+                } else if let Some(unloaded) = state.unloaded.pop_front() {
+                    Job::Apply(Box::new(unloaded))
                 } else if let Some((generation, path)) = state.resolve.pop_front() {
                     Job::Resolve(generation, path)
                 } else {
@@ -189,13 +189,13 @@ impl Store {
                 }
             };
             let reply = match job {
-                Job::Fit(fit) => {
-                    let Fit {
+                Job::Apply(unloaded) => {
+                    let Unloaded {
                         path,
                         entries,
                         current,
                         defaults,
-                    } = *fit;
+                    } = *unloaded;
                     let record = cache.metadata_summary(&path).ok();
                     let current = current.unwrap_or_else(|| {
                         open(&path, restore(&path, enabled).0, &defaults, record.as_ref())
@@ -206,7 +206,7 @@ impl Store {
                         Some(record) => controls::apply(&entries, &current, record),
                         None => (current, Vec::new()),
                     };
-                    Reply::Fitted(path, settings, kept)
+                    Reply::Applied(path, settings, kept)
                 }
                 Job::Resolve(generation, path) => {
                     let _context = trace::enabled().then(|| {
@@ -303,9 +303,9 @@ pub struct Session {
     /// Entries for each photo that the writer has not applied yet, the first
     /// on the writer and the rest waiting to be applied over its result. The
     /// photo's settings wait for them all.
-    fitting: BTreeMap<PathBuf, VecDeque<Entries>>,
-    fitted: BTreeSet<PathBuf>,
-    /// Values kept by the edits that wait for the fits, reported with them.
+    applying: BTreeMap<PathBuf, VecDeque<Entries>>,
+    applied: BTreeSet<PathBuf>,
+    /// Values kept by the edits that wait for these, reported with them.
     kept: Vec<Kept>,
 }
 impl Session {
@@ -321,8 +321,8 @@ impl Session {
             requested: BTreeMap::new(),
             resolve_generation: 0,
             resolved: Vec::new(),
-            fitting: BTreeMap::new(),
-            fitted: BTreeSet::new(),
+            applying: BTreeMap::new(),
+            applied: BTreeSet::new(),
             kept: Vec::new(),
         }
     }
@@ -366,42 +366,42 @@ impl Session {
     /// Record entries from another photo for a photo whose settings are not
     /// loaded, once the writer applies them to the photo's current settings.
     /// Its settings wait for that.
-    pub fn fit(&mut self, path: PathBuf, entries: Entries) {
-        let queued = self.fitting.entry(path.clone()).or_default();
+    pub fn apply_unloaded(&mut self, path: PathBuf, entries: Entries) {
+        let queued = self.applying.entry(path.clone()).or_default();
         queued.push_back(entries);
         if queued.len() == 1 {
-            self.send_fit(path);
+            self.send_unloaded(path);
         }
     }
-    fn send_fit(&mut self, path: PathBuf) {
-        let entries = self.fitting[&path].front().unwrap().clone();
-        let fit = Fit {
+    fn send_unloaded(&mut self, path: PathBuf) {
+        let entries = self.applying[&path].front().unwrap().clone();
+        let unloaded = Unloaded {
             current: self.requested_settings(&path).cloned(),
             path,
             entries,
             defaults: self.defaults.clone(),
         };
         let (lock, wake) = &*self.store.pending;
-        lock.lock().unwrap().fits.push_back(fit);
+        lock.lock().unwrap().unloaded.push_back(unloaded);
         wake.notify_one();
     }
-    /// Whether the writer is still fitting a recipe to any photo.
-    pub fn fitting(&self) -> bool {
-        !self.fitting.is_empty()
+    /// Whether the writer is still applying entries to any photo.
+    pub fn applying(&self) -> bool {
+        !self.applying.is_empty()
     }
-    /// Report these kept choices with the fits now queued.
-    pub fn report_with_fitted(&mut self, kept: Vec<Kept>) {
+    /// Report these kept choices with the entries now queued.
+    pub fn report_with_applied(&mut self, kept: Vec<Kept>) {
         self.kept.extend(kept);
     }
-    /// The photos given a fitted recipe since the last call, with the
-    /// choices kept, once every queued recipe is fitted so they are
+    /// The photos given entries since the last call, with the choices
+    /// kept, once every queued set is applied so they are
     /// reported together.
-    pub fn take_fitted(&mut self) -> (BTreeSet<PathBuf>, Vec<Kept>) {
-        if self.fitting() {
+    pub fn take_applied(&mut self) -> (BTreeSet<PathBuf>, Vec<Kept>) {
+        if self.applying() {
             return Default::default();
         }
         (
-            std::mem::take(&mut self.fitted),
+            std::mem::take(&mut self.applied),
             std::mem::take(&mut self.kept),
         )
     }
@@ -409,7 +409,7 @@ impl Session {
     /// since a read finished in place of what it read. A read recipe opens
     /// with the summary `record` gives, which the caller has already read,
     /// so the writer never reads it again. The rest wait, as do photos whose
-    /// recipe the writer is still fitting.
+    /// entries the writer is still applying.
     pub fn take_resolved<'a>(
         &mut self,
         ready: impl Fn(&std::path::Path) -> bool,
@@ -417,7 +417,7 @@ impl Session {
     ) -> Vec<Resolved> {
         let (taken, waiting) = std::mem::take(&mut self.resolved)
             .into_iter()
-            .partition::<Vec<_>, _>(|(path, _)| !self.fitting.contains_key(path) && ready(path));
+            .partition::<Vec<_>, _>(|(path, _)| !self.applying.contains_key(path) && ready(path));
         self.resolved = waiting;
         taken
             .into_iter()
@@ -434,7 +434,7 @@ impl Session {
             .collect()
     }
 
-    /// Collect finished resolutions, fits and saves. An older resolution is ignored.
+    /// Collect finished resolutions, applied entries and saves. An older resolution is ignored.
     pub fn receive(&mut self) {
         while let Ok(reply) = self.store.replies.try_recv() {
             self.handle(reply);
@@ -461,18 +461,18 @@ impl Session {
                 );
                 self.resolved.push((path, Found::Recipe(saved)));
             }
-            Reply::Fitted(path, settings, kept) => {
+            Reply::Applied(path, settings, kept) => {
                 self.apply(path.clone(), settings);
-                self.fitted.insert(path.clone());
+                self.applied.insert(path.clone());
                 self.kept
                     .extend(kept.into_iter().map(|skip| (path.clone(), skip)));
-                let queued = self.fitting.get_mut(&path).unwrap();
+                let queued = self.applying.get_mut(&path).unwrap();
                 queued.pop_front();
                 if queued.is_empty() {
-                    self.fitting.remove(&path);
+                    self.applying.remove(&path);
                 } else {
-                    // The next recipe fits over this one's result.
-                    self.send_fit(path);
+                    // The next entries apply over this one's result.
+                    self.send_unloaded(path);
                 }
             }
             Reply::Saved(path, settings, result) if self.unsaved.get(&path) == Some(&settings) => {
@@ -544,9 +544,9 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        // A recipe still being fitted is saved like any other edit, though
-        // fitting may read originals while the app closes.
-        while !self.fitting.is_empty() {
+        // Entries still being applied are saved like any other edit, though
+        // applying them may read originals while the app closes.
+        while !self.applying.is_empty() {
             let Ok(reply) = self.store.replies.recv() else {
                 break;
             };

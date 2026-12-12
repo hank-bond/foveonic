@@ -450,14 +450,14 @@ impl Runtime {
             within: None,
         };
         let mut edited = self.edit(&loaded, &change, summary_of, sidecars);
-        let fits = !unloaded.is_empty();
+        let waits = !unloaded.is_empty();
         for path in unloaded {
-            sidecars.fit(path, entries.clone());
+            sidecars.apply_unloaded(path, entries.clone());
         }
-        if fits {
+        if waits {
             // The paste reports its kept values together, once the writer
             // has applied them to the photos it applies them to.
-            sidecars.report_with_fitted(std::mem::take(&mut edited.kept));
+            sidecars.report_with_applied(std::mem::take(&mut edited.kept));
         }
         edited
     }
@@ -984,18 +984,18 @@ mod tests {
         ))
         .record
     }
-    /// The photos the writer fitted a recipe for, once it has.
-    fn fitted(sidecars: &mut sidecars::Session) -> (BTreeSet<PathBuf>, Vec<Kept>) {
+    /// The photos the writer applied entries to, once it has.
+    fn applied(sidecars: &mut sidecars::Session) -> (BTreeSet<PathBuf>, Vec<Kept>) {
         let deadline = web_time::Instant::now() + web_time::Duration::from_secs(5);
         loop {
             sidecars.receive();
-            let fitted = sidecars.take_fitted();
-            if !fitted.0.is_empty() {
-                return fitted;
+            let applied = sidecars.take_applied();
+            if !applied.0.is_empty() {
+                return applied;
             }
             assert!(
                 web_time::Instant::now() < deadline,
-                "the writer fitted nothing"
+                "the writer applied nothing"
             );
             foveonic::platform::thread::sleep(web_time::Duration::from_millis(1));
         }
@@ -1178,7 +1178,7 @@ mod tests {
     }
 
     /// A photo whose settings are not loaded keeps its saved choice too, and
-    /// a second paste before the first is fitted keeps the first's, counting
+    /// a second paste before the first is applied keeps the first's, counting
     /// the photo once.
     #[test]
     #[ignore = "originals"]
@@ -1211,7 +1211,7 @@ mod tests {
             assert!(edited.kept.is_empty(), "the writer fits it");
         };
         paste(&mut sidecars, "AutoLSP", "Cinema", 0.5);
-        let (first, kept) = fitted(&mut sidecars);
+        let (first, kept) = applied(&mut sidecars);
         assert_eq!(first, BTreeSet::from([path.clone()]));
         assert_eq!(
             kept_message(&kept).unwrap(),
@@ -1230,7 +1230,7 @@ mod tests {
 
         paste(&mut sidecars, "Sunlight", "Standard", 0.75);
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.);
-        let (_, kept) = fitted(&mut sidecars);
+        let (_, kept) = applied(&mut sidecars);
         assert_eq!(kept.len(), 2, "both choices of the second paste are kept");
         let settings = sidecars.requested_settings(&path).unwrap();
         assert_eq!(
@@ -1245,7 +1245,7 @@ mod tests {
         // The same choice kept twice on one photo is still one photo.
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.25);
         paste(&mut sidecars, "AutoLSP", "Cinema", 1.5);
-        let (_, kept) = fitted(&mut sidecars);
+        let (_, kept) = applied(&mut sidecars);
         assert_eq!(
             kept_message(&kept).unwrap(),
             "Kept the current white balance on 1 photo: AutoLSP is not available on its camera. \
@@ -1296,11 +1296,11 @@ mod tests {
     }
 
     /// A paste to loaded and unloaded photos reports its kept choices once
-    /// the writer has fitted the unloaded ones, and an edit made meanwhile
+    /// the writer has applied it to the unloaded ones, and an edit made meanwhile
     /// reports its own at once rather than joining the paste's.
     #[test]
     #[ignore = "originals"]
-    fn a_paste_reports_only_its_own_kept_choices_once_every_photo_is_fitted() {
+    fn a_paste_reports_only_its_own_kept_choices_once_every_photo_has_it() {
         let directory = tempfile::tempdir().unwrap();
         let unloaded = directory.path().join("blue-parking-sign.x3f");
         std::fs::copy(
@@ -1322,7 +1322,7 @@ mod tests {
         );
         assert!(
             paste.kept.is_empty(),
-            "the paste reports when all are fitted"
+            "the paste reports when every photo has it"
         );
 
         let preset = preset(
@@ -1340,8 +1340,8 @@ mod tests {
             "Kept the current white balance on 1 photo: Incandescent is not available on its camera."
         );
 
-        let (fitted_paths, kept) = fitted(&mut sidecars);
-        assert_eq!(fitted_paths, BTreeSet::from([unloaded]));
+        let (applied_paths, kept) = applied(&mut sidecars);
+        assert_eq!(applied_paths, BTreeSet::from([unloaded]));
         assert_eq!(
             kept_message(&kept).unwrap(),
             "Kept the current white balance on 2 photos: AutoLSP is not available on their cameras."
@@ -1377,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_pasted_while_settings_reload_is_fitted_when_they_load() {
+    fn a_recipe_pasted_while_settings_reload_is_applied_when_they_load() {
         let mut runtime = runtime();
         let mut sidecars = session();
         let a = PathBuf::from("a.x3f");
@@ -1394,7 +1394,7 @@ mod tests {
             &mut sidecars,
         );
         assert_eq!(runtime.settings(&a), None);
-        fitted(&mut sidecars);
+        applied(&mut sidecars);
         sidecars.resolve_settings(std::slice::from_ref(&a));
         let classic = summary("SIGMA SD14");
         runtime.resolve(|_| Summary::Read(&classic), &mut sidecars);
@@ -1490,8 +1490,8 @@ mod tests {
         );
         assert_eq!(runtime.settings(&loaded).unwrap().saturation, 0.25);
         assert_eq!(runtime.settings(&unloaded), None);
-        let (fitted_paths, _) = fitted(&mut sidecars);
-        assert_eq!(fitted_paths, BTreeSet::from([unloaded.clone()]));
+        let (applied_paths, _) = applied(&mut sidecars);
+        assert_eq!(applied_paths, BTreeSet::from([unloaded.clone()]));
         sidecars.resolve_settings(std::slice::from_ref(&unloaded));
         let read = summary("SIGMA DP2 Merrill");
         runtime.resolve(|_| Summary::Read(&read), &mut sidecars);
