@@ -405,7 +405,6 @@
       "resource": "gpu",
       "one_test_per_process": false,
       "tests": [
-        "disk_cache::previews::tests::original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs",
         "disk_cache::tests::an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_original_goes",
         "diagnostics::tests::original_decoding_preserves_samples_and_metadata_while_recording",
         "dng::appearance::tests::classic_original_profile_appearance_residuals",

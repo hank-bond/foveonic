@@ -11,7 +11,7 @@ Finder icons, Spotlight results and the space-bar preview use macOS Quick Look. 
 
 ## Thumbnails
 
-The thumbnail extension **must** return the photograph's embedded camera preview without decoding sensor data. It **must** follow the [browser-preview](./browser-previews.md) rules for embedded color declarations and framing. A camera JPEG with different framing from the Raw **must not** be used. Thumbnails **must** be upright, following the orientation recorded in the file. The extension uses the smallest embedded image whose long edge reaches the requested size, and otherwise the largest correctly framed one. Requests larger than the embedded preview receive that preview's own size.
+The thumbnail extension **must** return the photograph's embedded camera preview without decoding sensor data. It **must** follow the [browser-preview](./browser-previews.md) rules for embedded color declarations. A camera JPEG with different framing from the Raw **must not** be used. Thumbnails **must** be upright, following the orientation recorded in the file. The extension uses the smallest embedded image whose long edge reaches the requested size, and otherwise the largest correctly framed one. Requests larger than the embedded preview receive that preview's own size.
 
 ## Space-bar previews
 

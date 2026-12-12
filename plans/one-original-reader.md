@@ -102,3 +102,20 @@ Discoveries:
 - Selection records copied the saved recipe, and only reading ahead refreshed that copy from the sidecar. Without it an outside edit would never reach the record, so records no longer hold the recipe: readers take it from the sidecar, its one owner, at a cost of one small file read per use. This also removes the pending-recipe updates the app's own saves needed, and a record is no longer lost when the recipe changes or is malformed while it is written.
 - The verified identities the cache keeps also serve the display's replaced-original check (`source_origin`). Read-ahead refreshed them for neighbours. Now every identity check at use refreshes them, and they last while their folder is open.
 - With read-ahead gone, nothing in production starts a new speculative epoch (`Gate::interrupt_speculative`), so it is now test-only. Viewport demand still interrupts speculative work. Whether the epoch itself can go is left for a later look.
+
+## Removing the embedded display preview
+
+Measured (2026-12-11): opening a photo wrote a cache entry whose display preview was the camera's largest embedded JPEG resized to 2048 px. Preparing it cost 380–574 ms of CPU on the cache thread and about 13 MB per entry. It never appeared before the photographic render, on SSD or an emulated slow source, the render's preview overwrote the same file, and a revisit with the entry was slower than without it.
+
+Agreed behaviour (owner, 2026-12-11):
+
+- Remove the larger embedded preview everywhere: its preparation, storage, its part in the entry completeness check and any use as a stand-in while a render is pending.
+- Keep the small embedded thumbnail for uncached files, the selection record, previews derived from completed renders and the embedded colour handling the thumbnail uses.
+- Earlier entries holding an embedded preview are treated as absent.
+
+Progress on `work/no-embedded-preview`:
+
+- [x] Specification: [browser previews](../docs/specs/browser-previews.md), [disk cache](../docs/specs/disk-cache.md) and the Quick Look framing reference.
+- [ ] Remove the preparation, storage and completeness check.
+- [ ] Tock and independent review.
+- [ ] Checks and comparison with main.

@@ -174,7 +174,10 @@ fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_origi
     let selection = cache.selection(&fixture.source).unwrap();
     assert_eq!(selection.record, source.metadata.record);
     assert!(selection.thumbnail.is_some());
-    assert!(cache.preview(&fixture.source).is_some());
+    assert!(
+        cache.preview(&fixture.source).is_none(),
+        "only a photographic render supplies a display preview"
+    );
     assert_eq!(
         cache.metadata_summary(&fixture.source).unwrap(),
         selection.record
@@ -182,7 +185,6 @@ fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_origi
     assert_eq!(crate::source::decodes(&fixture.source), Some(1));
     fs::rename(&fixture.source, fixture.root.join("removed.x3f")).unwrap();
     assert!(cache.selection(&fixture.source).is_none());
-    assert!(cache.preview(&fixture.source).is_none());
     assert!(cache.source_origin(&fixture.source).is_none());
 }
 
@@ -249,47 +251,6 @@ fn a_prepared_selection_defers_publication_and_rechecks_source_policy_and_budget
         !replaced.exists(),
         "a replaced original must be rejected before publication"
     );
-}
-
-/// Records hold no recipe, so an edit saved while one is written must not lose it.
-#[test]
-fn a_sidecar_change_during_publication_keeps_the_record() {
-    let fixture = Fixture::new();
-    let root = fixture.root.join("cache");
-    fs::create_dir_all(&root).unwrap();
-    let record = fixture.record();
-    let identity = Identity::read(&fixture.source).unwrap();
-    let prepared = super::selection::prepare_assets(&fixture.source, &identity, &record).unwrap();
-    let changed = std::cell::Cell::new(false);
-    let updated = crate::render::Settings {
-        exposure: 0.75,
-        ..Default::default()
-    };
-    let current = || {
-        let writing = fs::read_dir(&root).unwrap().flatten().any(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "writing")
-        });
-        if writing && !changed.replace(true) {
-            crate::sidecar::save(&fixture.source, &updated).unwrap();
-        }
-        true
-    };
-    super::selection::publish(
-        &root,
-        &fixture.source,
-        prepared,
-        &Settings::default(),
-        &current,
-    )
-    .unwrap();
-    assert!(
-        changed.get(),
-        "the sidecar must change while a companion file is being written"
-    );
-    assert!(super::selection::read(&root, &identity, &Settings::default()).is_ok());
 }
 
 #[test]

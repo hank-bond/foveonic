@@ -18,8 +18,9 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 pub const MAX_SIDE: u32 = 2048;
-// Bump when photographic processing or preview encoding changes its appearance.
-const PREVIEW_MAGIC: &[u8; 8] = b"FOVPRE26";
+// Bump when photographic processing or preview encoding changes its appearance,
+// or the header changes. 27 dropped embedded camera previews.
+const PREVIEW_MAGIC: &[u8; 8] = b"FOVPRE27";
 // Allow the largest RGB16 image plus its TIFF and compression overhead.
 const MAX_ENCODED: u64 = 32 * 1024 * 1024;
 const MAX_HEADER: u64 = 1024 * 1024;
@@ -69,7 +70,6 @@ struct PreviewHeader {
     native_extent: [u32; 2],
     rotation: u32,
     color_space: crate::color_space::TiffColorSpace,
-    rendered: bool,
     checksum: u32,
 }
 
@@ -209,7 +209,6 @@ impl Cache {
                     native_extent: preview.native_extent,
                     rotation: preview.rotation,
                     color_space: preview.color_space,
-                    rendered: true,
                     checksum: 0,
                 },
                 preview,
@@ -222,14 +221,6 @@ impl Cache {
 }
 
 fn read(path: &Path, key: &Key, settings: &Settings) -> Result<(PreviewHeader, Vec<u8>)> {
-    read_file(path, key, settings, true)
-}
-fn read_file(
-    path: &Path,
-    key: &Key,
-    settings: &Settings,
-    check_defaults: bool,
-) -> Result<(PreviewHeader, Vec<u8>)> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     if length > MAX_ENCODED || length > settings.max_bytes {
@@ -251,10 +242,7 @@ fn read_file(
         return Err("preview cache metadata checksum mismatch".into());
     }
     let header: PreviewHeader = serde_json::from_slice(&bytes)?;
-    if header.key.source != key.source
-        || header.key.recipe != key.recipe
-        || (header.rendered && header.key.calibration != key.calibration)
-        || (check_defaults && header.rendered && header.key.default_recipe != key.default_recipe)
+    if header.key != *key
         || !settings.active()
         || header.extent.iter().any(|n| *n == 0 || *n > MAX_SIDE)
         || header.native_extent.contains(&0)
@@ -277,80 +265,12 @@ fn read_file(
     Ok((header, encoded))
 }
 
-pub(super) fn prepare_embedded(
-    path: &Path,
-    identity: Identity,
-    recipe: Option<&crate::render::Settings>,
-    family: ProcessingFamily,
-    preview: Preview,
-) -> Result<PreparedPreview> {
-    let key = Key {
-        calibration: None,
-        source: identity,
-        default_recipe: None,
-        recipe: recipe.map(sidecar::encode).transpose()?,
-    };
-    let write = PendingPreview {
-        path: path.to_owned(),
-        header: PreviewHeader {
-            key,
-            family,
-            extent: preview.extent,
-            native_extent: preview.native_extent,
-            rotation: preview.rotation,
-            color_space: preview.color_space,
-            rendered: false,
-            checksum: 0,
-        },
-        preview,
-    };
-    prepare(write)
-}
-
-#[cfg(test)]
-fn embedded(
-    root: &Path,
-    path: &Path,
-    family: ProcessingFamily,
-    settings: &Settings,
-    current: &impl Fn() -> bool,
-) -> Result<()> {
-    let key = Key::read(path)?;
-    if read(&key.location(root), &key, settings).is_ok() {
-        return Ok(());
-    }
-    crate::priority::checkpoint_or_cancel()?;
-    let preview = crate::preview::read_full(path)?;
-    // DP0's large JPEG omits Raw borders. Keep its correctly framed small
-    // thumbnail until a photographic render can supply those missing pixels.
-    if !preview.matches_raw_framing() {
-        return Ok(());
-    }
-    crate::priority::checkpoint_or_cancel()?;
-    let preview = preview.resized(MAX_SIDE)?;
-    let write = PendingPreview {
-        path: path.to_owned(),
-        header: PreviewHeader {
-            key,
-            family,
-            extent: preview.extent,
-            native_extent: preview.native_extent,
-            rotation: preview.rotation,
-            color_space: preview.color_space,
-            rendered: false,
-            checksum: 0,
-        },
-        preview,
-    };
-    write_checked(root, write, settings, current)
-}
-
 pub(super) fn store(root: &Path, write: PendingPreview, control: &Mutex<Control>) -> Result<()> {
     let (settings, defaults) = {
         let state = control.lock().unwrap();
         (state.settings.clone(), state.photo_defaults.clone())
     };
-    if write.header.rendered && write.header.key.recipe.is_none() {
+    if write.header.key.recipe.is_none() {
         let expected = if defaults.configured(write.header.family) {
             let source = &write.header.key.source;
             // The key was made from this record, read from the selection or the file.
@@ -390,18 +310,11 @@ fn write_checked(
     if !Key::read(&write.path)?.same_file_recipe(&write.header.key) {
         return Ok(());
     }
-    let destination = write.header.key.location(root);
-    if !write.header.rendered
-        && read_file(&destination, &write.header.key, settings, false)
-            .is_ok_and(|(h, _)| h.rendered)
-    {
-        return Ok(());
-    }
     let prepared = crate::decode_pool::cpu(|| prepare(write))?;
     publish(root, prepared, settings, current)
 }
 
-pub(super) struct PreparedPreview {
+struct PreparedPreview {
     path: PathBuf,
     header: PreviewHeader,
     json: Vec<u8>,
@@ -452,7 +365,7 @@ fn prepare(mut write: PendingPreview) -> Result<PreparedPreview> {
     })
 }
 
-pub(super) fn publish(
+fn publish(
     root: &Path,
     prepared: PreparedPreview,
     settings: &Settings,
@@ -473,12 +386,6 @@ pub(super) fn publish(
         return Ok(());
     }
     let destination = header.key.location(root);
-    if !header.rendered
-        && read_file(&destination, &header.key, settings, false)
-            .is_ok_and(|(header, _)| header.rendered)
-    {
-        return Ok(());
-    }
     let bytes = PREVIEW_PREFIX_BYTES + json.len() as u64 + encoded.len() as u64;
     if bytes > settings.max_bytes || bytes > MAX_ENCODED {
         return Ok(());
