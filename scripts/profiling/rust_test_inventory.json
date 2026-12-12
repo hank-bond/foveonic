@@ -20,6 +20,11 @@
       "id": "capture_export"
     },
     {
+      "target": "command_line",
+      "kind": "test",
+      "id": "command_line"
+    },
+    {
       "target": "quicklook_preview",
       "kind": "test",
       "id": "quicklook_preview"
@@ -348,6 +353,18 @@
         "all_formats_preserve_quattro_capture_after_geometry_edits",
         "all_formats_preserve_quattro_h_capture_after_geometry_edits",
         "all_formats_reject_malformed_sd15_comment"
+      ]
+    },
+    {
+      "id": "command_line",
+      "suite": "command_line",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "tests": [
+        "batch_suffixes_conflicts_and_continues_past_failures",
+        "render_writes_dng_and_refuses_an_existing_output_unless_told_to_overwrite",
+        "profiling_an_export_reports_its_render_and_encode_stages"
       ]
     },
     {
