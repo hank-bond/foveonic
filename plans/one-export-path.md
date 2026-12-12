@@ -8,6 +8,88 @@ Implements track C of the [coherence cleanup](./coherence-cleanup.md#scope-and-o
 
 Owner direction, 2026-12-11: command-line changes may break scripts, since only the team uses the command line. Flags may be renamed and commands removed without a compatibility path. The command line cannot follow the app fully automatically. Derive what can be derived and name what a person still keeps in line. A release-review step checks that remainder.
 
+## Review guide (2026-12-12)
+
+For the owner's review of `work/track-c-2` against main (`3f385a4f`). The sections below keep the detail; this is the map.
+
+### What changed
+
+- **Export on the scheduler.** The app's batch plans every photo, opens each original (after copying it, for an import) and submits its exports as Export jobs to the render thread beside the photo view's work. The command line runs the same `export::Exporter` with a minimal host. `render::Host` has defaults for the questions a minimal host does not care about, and test DNGs are written through the Exporter (`export::write_for_test`).
+- **One control table and one apply.** `render/controls.rs` lists all 88 editing controls: id (a JSON pointer into the recipe), label, the families that offer each with its values, and its command-line flags. `controls::apply` gives a photo a map of entries and is the one path for paste, presets, family defaults, opening a saved recipe and the command line. Entries a photo's family cannot take keep the photo's value; entries not in the map leave it unchanged. Presets are a name and entries, defaults are entries per family, and settings move to `settings.v2.json` with a migration from `settings.v1.json`. Command-line help and parsing come from the table, and `--verbose` lists what each photo skipped. The cross-family paste bug is fixed.
+- **Conversion recipes.** `convert INPUT_OR_DIR... [--recipe camera|defaults|preset:NAME|sidecar] [--output DIR]` replaces `batch`; `render INPUT OUTPUT` stays. Both call `export::plan_conversion`.
+- **Whole-scope review** fixes (see "Final review round").
+- **This round:** the three failing scenarios' checks, and tightening (below).
+
+### Scenario check changes (this round)
+
+`lifecycle-journey`, `lifecycle-journey-monochrome-capture` and `background-edit` failed on the MacBook at `d3334b43` and passed on main. Each check change follows agreed behaviour, and none hides a product bug:
+
+- **Copy check** (`smoke/lifecycle.rs`): the clipboard now holds `{"foveonic_settings": 1, "entries": ...}`, as decided, so the check compares it with the copied photo's family entries instead of decoding a whole recipe.
+- **Paste check**: the journey pastes a Merrill photo's settings onto a Quattro photo, which by the one-apply rule takes only the entries its family offers. The old check required every photo's authored edits to equal the copied photo's. The new one requires each photo, loaded and recorded, to hold every copied entry its family offers. The first fix looped over the photo's own entries, which would let a never-applied noise value pass; review caught it, and the check now loops over the copied entries.
+- **Background edit** (`smoke/background.rs`): the batch now plans every photo before opening the first (a recorded decision), so an edit made as soon as import decisions were saved could land before any batch photo began. The edit now waits for the imported copy, which opening starts with. The scenario still fails if the batch ends before the edit.
+- **Trace analysis** (`scripts/profiling/trace_analysis.py`): a batch photo spans several scheduler jobs, so it is recorded as an elapsed interval when it ends rather than as a scoped slice. The analysis reads it as such. It measures back from the event's own time by `duration_ns` rather than comparing the backend's CPU-clock `start_ns`/`end_ns` with trace time, which need not share a clock.
+
+### Tightening (this round)
+
+- `RecipeDefaults` is the defaults' one name; the `Defaults` and `editor::Defaults` aliases are gone.
+- `RecipeDefaults::open(saved, record)` is the one way a photo opens, for the editor, the batch, Finder-preview keys and the Before view. It replaces `taken_recipe` and `for_record`. The batch still opens a photo without a sidecar twice (once at scan with the defaults, once at planning, which returns it unchanged): opening sidecar photos at scan would read every scanned photo's summary, which the memory fix removed.
+- The Family trait's `exposure_range` and `reference_sharpening_range` are gone. Sliders take their widest span from the GUI (`EXPOSURE_SPAN`, `CAMERA_SHARPENING_SPAN`) narrowed to the table's range (`controls::number_range`, GUI `slider_span`), so Quattro's ±2 limits live once in the table.
+- `controls::camera_offers` is the one "camera offers this option" check, replacing `offers_color_mode`, the apply's own check and two `camera_options(..).contains` calls.
+- Small cleanups in `controls.rs` (help's number form shared, the camera's recipe read directly, the flag parser reuses `finite`).
+- Five duplicated tests removed or narrowed.
+- Not done: **one owner for value ranges.** `Settings::validate_values` still checks the ranges the table also holds (tone ±2, highlight amount 0..1 and so on). It runs on every render and every sidecar read without a family, so taking its ranges from the table means a JSON round trip per render, and tests cover the table against `validate_for_camera` (`family_ranges_are_what_validation_accepts`) but not against `validate_values` field by field. The export conversion helpers `entries_for` and `saved_recipe` stay because unit tests use them.
+
+### Production lines
+
+Non-test Rust in `crates/*/src` (excluding `*_test.rs`, `tests.rs`, `tests/` folders and a `#[cfg(test)] mod tests` block at a file's end), counted by one script from `git show` at each commit: 146,850 on main (`3f385a4f`), 147,821 at the start of this round (`418f0f50`, +971), 147,789 at the end (+939 against main, −32 this round). About 400 of the growth is the settings v1 migration step. The earlier rounds' figures below (+961) used a different count of the same files, so compare the three numbers here with each other only.
+
+### Decisions for the owner to check
+
+All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones most worth a look:
+
+- Settings move to `settings.v2.json` with a migration; the `settings-v1.json` fixture is derived, not saved by 0.11.1 (replace before release).
+- Converted presets merge by name only within one scope and when they agree, otherwise `Name (Family Scope)`; a merged preset joins only the first of its name.
+- Out-of-range values are skipped, not clamped; controls a family lacks are skipped silently; choices a camera lacks and out-of-range values are reported.
+- Opening a photo no longer saves a fitted recipe; validation refuses non-default values in fields a family does not offer.
+- The clipboard holds entries; 0.11.1 clipboards do not paste.
+- `convert` replaces `batch`; `preset:NAME` applies over camera defaults; `sidecar` fails a photo whose sidecar is unreadable; flags replace the recipe's entries in one apply; the command line reads `settings.v2.json` only.
+- The app's batch opens each original before submitting its exports (alternative: a source-ready handle on the request), and plans every photo before the first export.
+- Quattro offers its noise and detail switches without showing them.
+- **Quattro's `validate_photographic`/`normalize_photographic` whitelist stays** beside the table. Removing it needs behavioural tests first: a Quattro render refuses, through `validate_for_camera` alone, every non-default field Quattro does not offer (Merrill speckle, banding, shadow, ColorDQ and noise-method fields); a Quattro photo with Corrections on renders the same pixels with `repair`, `despeckle` and `highlight_restoration` set or cleared (the quirk the whitelist keeps); a recipe from an older version with exposure or sharpening beyond ±2 renders at the clamped value; and a Smooth/Crisp `detail` that maps to no level is refused.
+- Panels and sections stay GUI-only layout that refers to control ids (owner decision).
+
+### Shared and per-family controls
+
+88 controls in the table:
+
+- **Shared by all three families (44):** white balance, color mode, rendering, automatic exposure and its source, tone method, base response, tone (contrast, shadows, highlights), the four HDR tonal ranges, brightness, local contrast, dehaze amount and haze color, warmth, tint, picked neutral, saturation and its method, universal saturation, saturation contrast and the three band saturations, clipping protection, the three color-editor values, the five universal sharpening values, the five section switches, crop and rotation.
+- **Shared, with per-family values (3):** exposure and camera sharpening (Quattro ±2, others unlimited); bad-pixel repair (Merrill any threshold, Classic camera or off).
+- **Merrill and Quattro (7):** monochrome mix, monochrome noise, monochrome detail switch, noise and detail switches, chroma and luma noise.
+- **Merrill and Classic (2):** despeckle, highlight restoration.
+- **Merrill only (28):** monochrome banding and texture (5), speckle method, threshold and size, the four shadow-neutralization values, highlight threshold, method and the two color-field values, row correction, ColorDQ gain, column noise, the four texture-restoration values, noise method, and the four banding-correction values.
+- **Quattro only (3):** monochrome Smooth/Crisp, highlight recovery, Smooth/Crisp.
+- **Classic only (1):** noise reduction as a whole (`/reconstruction`, on or off).
+
+### Checks at `58c0b086`
+
+- **This Mac:** formatting, native and browser Clippy, the documentation index, the three Python suites, and the core and app unit tests after each tightening step.
+- **MacBook (M1 Pro):** `foveonic-gpu-originals` (sharded with media-box, 213 tests), `foveonic-gui-gpu-originals`, `foveonic-gui-gpu-macos`, `command_line-gpu-originals`, `smoke-editor`, `smoke-import`, `smoke-multi`, `smoke-workflow`, `smoke-keys` (copy and paste), `capture-save-exit` and the scenarios `lifecycle-journey`, `lifecycle-journey-monochrome-capture`, `background-edit` and `choice-journey`: all passed. `foveonic-gpu-originals-macos` failed only `a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more`, as on main. The three scenarios also passed at `bdd5295c`, before the tightening.
+- **media-box (RTX 3050):** Python suites, workspace tests, `foveonic-gpu`, `foveonic-gui-gpu`, `foveonic-gui-gpu-originals`, `foveonic-gui-originals`, `capture_export-gpu-exiftool-originals`, `command_line-gpu-originals`, `quicklook_preview-gpu-originals` and its three shards of `foveonic-gpu-originals`: all passed. Sharded, the group did not run out of GPU memory as it does unsharded.
+- **windows-box (Intel UHD 630):** WINDOWS_PLACEHOLDER
+
+### Measurements
+
+- **Memory and latency** (`coordinate.py compare --memory` on the MacBook against `3f385a4f`, default workflows): within noise. Warm edit 16.7 → 16.7 ms, cached switch 33.1 → 33.2 ms, initial selection 1,082.7 → 1,087.6 ms; peak memory 840.4 → 842.0 MiB (warm edit) and 1,595.8 → 1,612.4 MiB (cached switch, p 0.065, below its 47.9 MiB floor).
+- **Command-line batch of eight JPEGs** on the MacBook, alternating builds in one session: main (`batch`) 4.80 and 4.86 s warm, 5.20 and 5.46 s cold; the branch (`convert --output`) 4.84 s warm, 5.44 s cold. The per-stage render profile is the same for both. An earlier session's main figures (4.6 s warm, 5.1 s cold) were faster on both builds, so compare within one session only.
+
+### Pre-existing failures (not caused by track C)
+
+- media-box `foveonic-gpu-originals`, run unsharded: out of GPU memory from about the 60th test (51 failures on main at `35ef91f5` too).
+- windows-box: the device is lost in 117 of 235 `foveonic-gpu-originals` tests on main (`3f385a4f`).
+- macOS `a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more` fails on main.
+- `classic_small_preview_originals_keep_controls_and_match_fresh_sessions` fails at `35ef91f5`, before the track.
+WINDOWS_PREEXISTING
+
 ## Inventory
 
 Paths refer to the code at `bf946c4d`.
@@ -378,3 +460,5 @@ Final review round (2026-12-12), taken overnight while the owner was away:
   - Not run: the native GUI acceptance suites, the full ignored-test plan and a build comparison (no `coordinate.py`).
   - Production lines across the whole track: non-test Rust in `crates/*/src` (the `.rs` files, excluding `*_test.rs`, `tests.rs`, `tests/` folders and an inline `#[cfg(test)] mod tests` at a file's end), counted from `git show` of each file: 146,401 at `35ef91f5`, 147,343 at the start of this round (`8c7dda41`), 147,362 now. That is +961 for the track, about 400 of them the migration step, and +19 for this round.
   - The Mac's free space was 39.7 GB at the end, below the 40 GB floor. No incremental folder older than six hours was left to delete.
+
+- 2026-12-12: scenario checks and tightening, recorded in the [review guide](#review-guide-2026-12-12). The three scenario failures were checks written for whole-recipe paste and for a batch that opened its first photo at once; each now checks the agreed behaviour, and the trace analysis places a batch photo's elapsed interval by its own recorded end. Tightening removed 32 production lines. An independent review found the first paste-check fix looped over the photo's entries, which would let an unapplied copied entry pass; fixed.
