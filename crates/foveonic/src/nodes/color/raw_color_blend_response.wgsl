@@ -7,11 +7,6 @@ struct Params { shape: vec4<u32>, neutral: vec4<f32>, gains: vec4<f32>, appearan
 const RESPONSE_BASE: u32 = 901u;
 const ADAPTIVE_BASE: u32 = 3973u;
 
-fn pair_divide(value: vec2<f32>, denominator: f32) -> vec2<f32> {
-    let q = value.x / denominator;
-    let remainder = precise_pair_add(value, -precise_two_product(q, denominator));
-    return precise_pair_add(vec2<f32>(q, 0.0), vec2<f32>(precise_divide(fma(1.0, remainder.x, remainder.y), denominator), 0.0));
-}
 fn rounded(value: vec2<f32>) -> i32 {
     // The tiny positive native tie bias rounds exact half values upward.
     let shifted = precise_pair_add(value, vec2<f32>(0.5, 1.5e-8));
@@ -50,7 +45,7 @@ fn raw_color_response(@builtin(global_invocation_id) id: vec3<u32>) {
     let adaptive_index = u32(clamp(rounded(vec2<f32>(average, 0.0)), 0, 4095));
     let alpha = tables[ADAPTIVE_BASE + adaptive_index];
     let maximum = max(pixel_rgb.x, max(pixel_rgb.y, pixel_rgb.z));
-    let brightness_position = precise_pair_add(pair_divide(precise_two_product(maximum, params.appearance.z), params.response.x), vec2<f32>(-params.appearance.w, 0.0));
+    let brightness_position = precise_pair_add(precise_pair_divide(precise_two_product(maximum, params.appearance.z), params.response.x), vec2<f32>(-params.appearance.w, 0.0));
     let brightness_index = u32(clamp(rounded(brightness_position), 1, 900));
     let color = abs(pixel_rgb);
     let maximum_abs = max(color.x, max(color.y, color.z));

@@ -61,5 +61,5 @@ fn precise_divide(a: f32, b: f32) -> f32 {
 fn precise_pair_divide(a: vec2<f32>, b: f32) -> vec2<f32> {
     let q = a.x / b;
     let r = precise_pair_add(a, -precise_two_product(q, b));
-    return precise_pair_add(vec2(q, 0.), vec2((r.x + r.y) / b, 0.));
+    return precise_pair_add(vec2(q, 0.), vec2(precise_divide(precise_add(r.x, r.y), b), 0.));
 }
