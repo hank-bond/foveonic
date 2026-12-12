@@ -1004,6 +1004,7 @@ fn edited_for_display(source: &Source, exposure: f32) -> Settings {
         });
     })
     .unwrap()
+    .0
 }
 
 /// Outputs that every pixel is written to are taken from the pool without

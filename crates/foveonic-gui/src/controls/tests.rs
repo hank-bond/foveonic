@@ -73,9 +73,13 @@ fn edited<R>(
     let edits = crate::multi_edit_controls::finish(ui.ctx());
     let change = crate::multi_edit_runtime::Change::Fields(edits);
     let path = std::path::PathBuf::from(PHOTO);
-    let family = metadata.map(|metadata| metadata.record.family);
     SIDECARS.with_borrow_mut(|sidecars| {
-        runtime.edit(std::slice::from_ref(&path), &change, &|_| family, sidecars)
+        runtime.edit(
+            std::slice::from_ref(&path),
+            &change,
+            &|_| metadata.map(|metadata| &metadata.record),
+            sidecars,
+        )
     });
     *settings = runtime.settings(&path).unwrap().clone();
     result
@@ -868,8 +872,8 @@ fn classic_choices_use_profile_catalogues_and_fixed_standard_mode() {
         .into(),
         ..Default::default()
     });
-    assert_eq!(metadata.white_balance_presets(), vec!["Sunlight", "Shade"]);
-    assert_eq!(metadata.color_mode_presets(), vec!["Standard"]);
+    assert_eq!(metadata.record.offers.white_balances, ["Sunlight", "Shade"]);
+    assert_eq!(metadata.record.offers.color_modes, ["Standard"]);
     let ctx = egui::Context::default();
     let mut settings = Settings::new("Sunlight", "Standard");
     let before = settings.clone();

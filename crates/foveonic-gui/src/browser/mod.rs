@@ -739,9 +739,13 @@ impl Browser {
             None => Summary::Unreadable,
         }
     }
+    /// The photo's summary, once it is read.
+    pub fn record(&self, path: &Path) -> Option<&foveonic::source::MetadataSummary> {
+        self.summary(path).read()
+    }
     /// The photo's camera family, once its summary is read.
     pub fn family(&self, path: &Path) -> Option<foveonic::source::ProcessingFamily> {
-        self.summary(path).read().map(|summary| summary.family)
+        self.record(path).map(|summary| summary.family)
     }
 
     /// Read these photos' metadata summaries now, without yielding to rendering.

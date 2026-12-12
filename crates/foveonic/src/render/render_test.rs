@@ -1539,3 +1539,43 @@ fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
     assert!(engine.pick_color_range(&guide, [-0.1, 0.5]).is_err());
     assert!(engine.pick_color_range(&guide, [f32::NAN, 0.5]).is_err());
 }
+
+/// Each camera renders every choice it offers, and a choice another camera
+/// names but it does not offer is kept out before rendering.
+#[test]
+#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+fn every_offered_choice_renders_and_another_cameras_is_kept_out() {
+    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let sources = ["blue-parking-sign", "sd-quattro", "sd14"]
+        .map(|name| crate::source::Source::open(directory.join(format!("{name}.x3f"))).unwrap());
+    let named = |choice: CameraChoice| -> std::collections::BTreeSet<String> {
+        sources
+            .iter()
+            .flat_map(|source| choice.options(&source.metadata.record))
+            .map(str::to_owned)
+            .collect()
+    };
+    let engine = Engine::test_executor();
+    for source in &sources {
+        let record = &source.metadata.record;
+        let mut camera = camera_settings(record, Some(Rendering::Color)).unwrap();
+        camera.parameters.working_scale = Scale::new(8).unwrap();
+        let mut rendered = Vec::new();
+        for choice in [CameraChoice::WhiteBalance, CameraChoice::ColorMode] {
+            for option in named(choice) {
+                let mut settings = camera.clone();
+                *choice.value_mut(&mut settings) = option.clone();
+                let kept = fit_to_photo(record, &mut settings, &camera);
+                let offered = choice.options(record).contains(&option.as_str());
+                assert_eq!(kept.is_empty(), offered, "{:?} {option}", record.family);
+                if rendered.contains(&settings) {
+                    continue;
+                }
+                if let Err(error) = engine.render(source, &settings, &mut Profile::default()) {
+                    panic!("{:?} {option}: {error}", record.family);
+                }
+                rendered.push(settings);
+            }
+        }
+    }
+}

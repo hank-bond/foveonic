@@ -29,6 +29,7 @@ enum Phase {
     DefaultReset,
     Paste,
     PasteHighlighted,
+    PastedHighlighted,
     ResetHighlighted,
     MenuActions,
     MenuApplied,
@@ -416,6 +417,13 @@ impl LifecycleJourney {
                     self.clipboard.clone().unwrap(),
                 ));
                 app.dispatch_actions(ctx);
+                self.phase = Phase::PastedHighlighted;
+            }
+            Phase::PastedHighlighted => {
+                // The writer fits the recipe to each photo whose settings are not loaded.
+                if app.sidecars.fitting() {
+                    return Ok(false);
+                }
                 let review = self.review.as_ref().unwrap();
                 let photos = paths
                     .iter()

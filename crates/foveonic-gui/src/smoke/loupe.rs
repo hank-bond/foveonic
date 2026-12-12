@@ -615,7 +615,7 @@ impl Driver {
                 app.multi_edit.replace(
                     &[self.target().to_path_buf()],
                     &settings,
-                    &|path| app.browser.family(path),
+                    &|path| app.browser.record(path),
                     &mut app.sidecars,
                 );
                 self.transient_settings = Some(settings);
@@ -734,7 +734,7 @@ impl Driver {
                     app.multi_edit.replace(
                         std::slice::from_ref(target),
                         &settings,
-                        &|path| app.browser.family(path),
+                        &|path| app.browser.record(path),
                         &mut app.sidecars,
                     );
                     app.submit_photos();
@@ -1062,7 +1062,7 @@ impl Driver {
             app.multi_edit.replace(
                 std::slice::from_ref(path),
                 settings,
-                &|path| app.browser.family(path),
+                &|path| app.browser.record(path),
                 &mut app.sidecars,
             );
         }
@@ -1091,7 +1091,7 @@ impl Driver {
             app.multi_edit.replace(
                 std::slice::from_ref(path),
                 settings,
-                &|path| app.browser.family(path),
+                &|path| app.browser.record(path),
                 &mut app.sidecars,
             );
         }

@@ -244,7 +244,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = cap.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = cap.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = cap.default_color_mode(&source.metadata);
     let mut expected = None;
     for quality in [Scale::NATIVE, Scale::new(2).unwrap()] {
         settings.parameters.working_scale = quality;

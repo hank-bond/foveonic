@@ -3,16 +3,26 @@
 use super::*;
 use crate::render::Scale;
 
+/// A Merrill offering Sunlight and Standard.
 fn merrill() -> Metadata {
+    let list = |name: &str| crate::source::PropertyList::new(vec![(name.into(), name.into())]);
     Metadata::synthetic(
         crate::source::ProcessingFamily::Merrill,
         [0, 0],
         [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
     )
+    .calibrated(crate::source::Calibration {
+        lists: [
+            ("WhiteBalanceGains".into(), list("Sunlight").unwrap()),
+            ("ColorModeCompensations".into(), list("Standard").unwrap()),
+        ]
+        .into(),
+        ..Default::default()
+    })
 }
 
 /// A saved recipe with named choices. As Shot needs the file's recorded
-/// presets, which this bare photograph does not carry.
+/// presets, which this photograph does not carry.
 fn named_choices() -> Settings {
     Settings {
         white_balance: "Sunlight".into(),

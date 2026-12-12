@@ -92,6 +92,27 @@
       "evidence": "Captures base response modes and transitions after readiness checks."
     },
     {
+      "id": "smoke-base-response-monochrome-capture",
+      "domain": "editor",
+      "driver": "smoke",
+      "flag": "BASE_RESPONSE",
+      "terminal": "base-monochrome",
+      "minimum": 1,
+      "monochrome_captures": [0],
+      "evidence": "Repeats the base response smoke on a Merrill original read as shot in monochrome: it opens in Monochrome, switches to Color with As Shot choices and back."
+    },
+    {
+      "id": "smoke-base-response-monochrome-capture-quattro",
+      "domain": "editor",
+      "driver": "smoke",
+      "flag": "BASE_RESPONSE",
+      "terminal": "base-monochrome",
+      "minimum": 1,
+      "source_requirement": "quattro",
+      "monochrome_captures": [0],
+      "evidence": "Repeats the base response smoke on a Quattro original read as shot in monochrome: it opens in Monochrome, switches to Color with As Shot choices and back."
+    },
+    {
       "id": "smoke-advanced-color",
       "domain": "editor",
       "driver": "smoke",
@@ -385,6 +406,15 @@
       "driver": "scenario",
       "evidence": "Native journey result and declared checks; integration requires a build and scenario runner supporting this name.",
       "scenario": "lifecycle-journey"
+    },
+    {
+      "id": "scenario-lifecycle-journey-monochrome-capture",
+      "domain": "lifecycle",
+      "driver": "scenario",
+      "scenario": "lifecycle-journey",
+      "count": 3,
+      "monochrome_captures": [0, 2],
+      "evidence": "Repeats the lifecycle journey with its first and third photos, a Merrill and a Quattro original, read as shot in monochrome: their saved Color recipes with As Shot choices render, save, reload, paste to and from a colour-shot Merrill photo, and take defaults and presets; final images are verified."
     },
     {
       "id": "scenario-browser-journey",
@@ -869,6 +899,19 @@
         "Cropped and rotated thumbnail-only photos use transient ownership and restore authored settings.",
         "Native screenshots retain the lens for visual review at normal and low memory budgets."
       ]
+    },
+    {
+      "domain": "editor",
+      "path": "Captures shot in the camera's monochrome mode",
+      "jobs": [
+        "smoke-base-response-monochrome-capture",
+        "smoke-base-response-monochrome-capture-quattro",
+        "scenario-lifecycle-journey-monochrome-capture"
+      ],
+      "checks": [
+        "Switches Rendering between Monochrome and Color with As Shot choices.",
+        "Saves, reloads, pastes and applies defaults and presets with the capture and a colour-shot photo."
+      ]
     }
   ],
   "change_gate": {
@@ -882,6 +925,8 @@
       "smoke-rotate": {},
       "smoke-workflow": {},
       "smoke-base-response": {},
+      "smoke-base-response-monochrome-capture": {},
+      "smoke-base-response-monochrome-capture-quattro": {},
       "smoke-advanced-color": {},
       "smoke-dehaze": {},
       "smoke-white-balance": {},
@@ -930,6 +975,7 @@
       "scenario-transition-journey": {},
       "scenario-smart-low-memory": {},
       "scenario-lifecycle-journey": {},
+      "scenario-lifecycle-journey-monochrome-capture": {},
       "scenario-browser-journey": {},
       "capture-save-exit": {},
       "scenario-collection-journey": {},

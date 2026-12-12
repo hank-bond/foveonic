@@ -295,6 +295,16 @@ pub(crate) struct FamilyRecord {
     pub color_mode: Choice<String>,
     pub monochrome: Recorded<bool>,
     pub adjustments: Recorded<CaptureAdjustments>,
+    pub offers: CameraOffers,
+}
+
+/// The white balances and color modes a camera offers besides As Shot, in
+/// camera order. A recipe from another photo may name only these for this one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct CameraOffers {
+    pub white_balances: Vec<String>,
+    /// Only the modes the family renders.
+    pub color_modes: Vec<String>,
 }
 
 /// `foveonic inspect` prints these fields. The photograph size is the declared
@@ -506,9 +516,7 @@ impl Metadata {
         }
     }
 
-    /// Describe this metadata again after a test changed its properties or
-    /// calibration.
-    #[cfg(test)]
+    /// Describe this metadata again after its properties or calibration changed.
     pub(crate) fn redescribe(&mut self) {
         let calibration = std::mem::take(&mut self.calibration);
         *self = self.clone().calibrated(calibration);
@@ -581,19 +589,43 @@ impl Metadata {
                 [2944, 1836] | [2944, 1888] | [3328, 2240]
             )
     }
-
-    /// Camera-ordered illuminants. Classic monochrome is a separate rendering choice.
-    pub fn white_balance_presets(&self) -> Vec<&str> {
-        self.calibration.white_balance_names(self.record.family)
-    }
-
-    /// Camera-ordered modes, including the fixed Standard mode of early cached profiles.
-    pub fn color_mode_presets(&self) -> Vec<&str> {
-        self.calibration.color_mode_names(self.record.family)
-    }
 }
 
 impl Calibration {
+    /// Made-up calibration of a camera offering these white balances and
+    /// color modes, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offering(white_balances: &[&str], color_modes: &[&str]) -> Self {
+        let list = |names: &[&str]| {
+            PropertyList::new(
+                names
+                    .iter()
+                    .map(|&name| (name.into(), name.into()))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        Self {
+            lists: [
+                ("WhiteBalanceGains".into(), list(white_balances)),
+                ("ColorModeCompensations".into(), list(color_modes)),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    /// The camera's illuminants and modes, each in camera order. Classic
+    /// monochrome is a separate rendering choice, and early Classic profiles
+    /// have one fixed Standard mode.
+    pub(crate) fn offers(&self, family: ProcessingFamily) -> CameraOffers {
+        let owned = |names: Vec<&str>| names.into_iter().map(str::to_owned).collect();
+        CameraOffers {
+            white_balances: owned(self.white_balance_names(family)),
+            color_modes: owned(self.color_mode_names(family)),
+        }
+    }
+
     pub(crate) fn white_balance_names(&self, family: ProcessingFamily) -> Vec<&str> {
         let classic = family == ProcessingFamily::Classic;
         self.white_balance_catalogue(family)
@@ -751,6 +783,7 @@ pub struct MetadataSummary {
     /// Capture details resolved once from the properties.
     #[serde(skip_serializing)]
     pub capture: CaptureFacts,
+    pub offers: CameraOffers,
 }
 
 /// A summary as the disk cache keeps it. The capture details are resolved
@@ -762,6 +795,7 @@ struct StoredSummary {
     extent: Extent,
     choices: RecordedChoices,
     properties: BTreeMap<String, String>,
+    offers: CameraOffers,
 }
 
 impl From<StoredSummary> for MetadataSummary {
@@ -772,6 +806,7 @@ impl From<StoredSummary> for MetadataSummary {
             choices: stored.choices,
             capture: CaptureFacts::from_properties(&stored.properties),
             properties: stored.properties,
+            offers: stored.offers,
         }
     }
 }
@@ -817,6 +852,7 @@ impl MetadataSummary {
             },
             capture: CaptureFacts::from_properties(&properties),
             properties,
+            offers: described.offers,
         }
     }
 }
@@ -974,6 +1010,60 @@ pub(crate) fn record_decode(path: &Path) {
     if let Some(count) = WATCHED_DECODES.lock().unwrap().get_mut(path) {
         *count += 1;
     }
+}
+
+/// Lists originals to read as shot in the camera's monochrome mode, as the
+/// platform separates paths, for native checks no tracked original was shot for.
+pub const MONOCHROME_CAPTURES_VARIABLE: &str = "FOVEONIC_TEST_MONOCHROME_CAPTURES";
+
+/// Originals read as shot in the camera's monochrome mode: those the
+/// environment lists and those a check adds. Empty in ordinary use, so every
+/// file is read as recorded.
+static MONOCHROME_CAPTURES: std::sync::LazyLock<
+    crate::platform::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| {
+    let listed = std::env::var_os(MONOCHROME_CAPTURES_VARIABLE).unwrap_or_default();
+    crate::platform::sync::Mutex::new(
+        std::env::split_paths(&listed)
+            .filter_map(|path| crate::platform::files::canonicalize(&path).ok())
+            .collect(),
+    )
+});
+
+/// Read each of `paths` as if its camera had been set to its monochrome mode.
+/// Give each check its own copy of an original, since every read of a listed
+/// path in the process is changed.
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_as_monochrome_captures(paths: &[PathBuf]) {
+    MONOCHROME_CAPTURES.lock().unwrap().extend(
+        paths
+            .iter()
+            .map(|path| crate::platform::files::canonicalize(path).unwrap()),
+    );
+}
+
+/// Write the marks a monochrome capture records into a listed original's
+/// properties, then describe it again as any file is described. Classic
+/// files carry no monochrome mark and are read as recorded.
+pub(crate) fn mark_monochrome_capture(path: &Path, metadata: &mut Metadata) {
+    {
+        let captures = MONOCHROME_CAPTURES.lock().unwrap();
+        if captures.is_empty()
+            || !crate::platform::files::canonicalize(path)
+                .is_ok_and(|path| captures.contains(&path))
+        {
+            return;
+        }
+    }
+    let properties = &mut metadata.record.properties;
+    // Merrill records the mode as its color-mode label; Quattro also marks it.
+    match metadata.record.family {
+        ProcessingFamily::Merrill => {}
+        ProcessingFamily::Quattro => crate::render::mark_quattro_monochrome_capture(properties),
+        ProcessingFamily::Classic => return,
+    }
+    properties.insert("CM_DESC".into(), "Monochrome".into());
+    metadata.redescribe();
 }
 
 impl Source {

@@ -17,7 +17,7 @@ from watch_workloads import require_quiet, concurrent_workloads
 from file_hash import digest
 from results import PROCESSING_QUALITIES, include_assertions, render_result
 from interaction_latency import matched_workload, summarize_slider_drag, summarize_ui_ticks, summarize_paint_hitches
-from inputs import stage_inputs
+from inputs import MONOCHROME_CAPTURES, stage_inputs
 from scenario_checks import checked_scenario_images, pointer_value, same_numeric, validate_choice_recipes, check_cache_workflow
 from image_replay import replay_images
 from cache_workflow import associate_trace, retention_assertion
@@ -294,6 +294,9 @@ def prepare_trial(args, selected, directory, source_hash):
     if args.scenario == 'background-edit':
         (directory/'background-output').mkdir()
     inputs = stage_inputs(selected, directory / 'inputs')
+    if getattr(args, 'monochrome_capture', None):
+        # The app and the fresh renderer both read these photos as shot in monochrome.
+        os.environ[MONOCHROME_CAPTURES] = os.pathsep.join(inputs[i]['staged_source'] for i in args.monochrome_capture)
     manifest = {
         'scenario': {'name':args.scenario,'photo_count':args.count,'quality':args.quality,
                      'mode':args.mode,'directory':str(directory/'inputs'),
@@ -683,6 +686,7 @@ def argument_parser():
     parser.add_argument('--seed',type=int,default=0,help='replay seed for transition-journey')
     parser.add_argument('--action-count',type=int,default=8,help='bounded selection/edit pairs for transition-journey')
     parser.add_argument('--save-on-exit',action='store_true',help='leave the capture active and verify the app saves it during orderly shutdown')
+    parser.add_argument('--monochrome-capture',type=int,action='append',metavar='INDEX',help='read the photo at this position as shot in the camera\'s monochrome mode; repeatable')
     parser.add_argument('--folder-mode',choices=['browse','import'],default='import',help='open the isolated folder in Browse or Import mode')
     parser.add_argument('--exit-with-pending',action='store_true',help='queue a final edit and close immediately; verify the saved recipes after exit')
     parser.add_argument('--control-pointer',default='/exposure',help='setting JSON pointer for slider-drag')

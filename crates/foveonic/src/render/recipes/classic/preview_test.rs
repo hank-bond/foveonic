@@ -170,7 +170,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
             .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.reconstruction = Some(Default::default());
         let requested = settings.reconstruction;
         let mut session = NativePhoto::new(source.clone());

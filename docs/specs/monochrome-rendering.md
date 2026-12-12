@@ -20,7 +20,7 @@ This specification describes the Merrill monochrome recipe. Classic uses its [re
 
 ## Interaction
 
-- A Merrill capture recorded as Monochrome must initially open with Monochrome rendering and Standard as its inactive color look. Capture mode must not disable saturation when Color rendering is selected. Saved edits and explicit color-look choices remain authoritative.
+- A Merrill or Quattro capture shot in the camera's monochrome mode must initially open with Monochrome rendering. Its As Shot color mode resolves to the color mode it recorded when the camera offers that mode for Color, and otherwise to Standard, the camera's normal look; this holds for the GUI, CLI and exports, so switching it to Color with As Shot renders. Capture mode must not disable saturation when Color rendering is selected. Saved edits and explicit color-look choices remain authoritative. Classic files carry no monochrome mark.
 - A Color/Monochrome toggle must switch pipelines. Inactive mode-specific settings must survive switching, sidecar saving, and reopening.
 - Monochrome must provide a Color Mix selector with labeled layer proportions, pure-layer corners, and reset to an equal mix. The [chromaticity mixer](./chromaticity-mixer.md) defines its presentation.
 - Monochrome must support the shared native [multiscale noise](./merrill-multiscale-noise.md) and [banding](./merrill-banding.md) selections independently of its dedicated brightness noise amount.

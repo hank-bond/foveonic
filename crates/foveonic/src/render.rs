@@ -31,6 +31,7 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
+pub(crate) use recipes::quattro::mark_monochrome_capture as mark_quattro_monochrome_capture;
 mod reduced;
 mod scale;
 mod scheduler;
@@ -113,8 +114,9 @@ pub fn read_summary(
     crate::input_error::read(path, || {
         let file = crate::platform::files::open(path)?;
         let mut file = crate::diagnostics::io::ObservedReader::new(file, "original-metadata", path);
-        let metadata = crate::x3f::capture::read_metadata(&mut file)?;
+        let mut metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
+        crate::source::mark_monochrome_capture(path, &mut metadata);
         Ok(metadata.record)
     })
 }
@@ -133,7 +135,10 @@ pub use edits::{
     camera_settings, fitted_settings, numeric_settings, Defaults as RecipeDefaults,
     Scope as EditScope, Section as EditSection,
 };
-pub use family::{adjusts_field, family, family_of, option_label, white_balance_options, Family};
+pub use family::{
+    adjusts_field, family, family_of, fit_to_photo, option_label,
+    standard_replaces_recorded_color_mode, CameraChoice, Family, KeptChoice,
+};
 
 pub use crate::nodes::finish::advanced_color::{
     Controls as AdvancedColorControls, Range as AdvancedColorRange,
@@ -1000,3 +1005,7 @@ mod quattro_tests;
 #[cfg(test)]
 #[path = "render/tiger_test.rs"]
 mod tiger_tests;
+
+#[cfg(test)]
+#[path = "render/monochrome_capture_test.rs"]
+mod monochrome_capture_tests;

@@ -47,7 +47,7 @@ fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         for method in [Method::Reference, Method::Universal] {
             settings.photographic.tone_method = method;
             let baseline = engine
@@ -98,7 +98,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     settings.photographic.tone_method = PhotographicMethod::Universal;
     for response in [BaseResponse::Natural, BaseResponse::Strong] {
         settings.photographic.base_response = response;
@@ -170,7 +170,7 @@ fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
             settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
         }
         if settings.color_mode.is_empty() {
-            settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+            settings.color_mode = family.default_color_mode(&source.metadata);
         }
         settings.rendering = rendering;
         settings.validate_for_camera(&source.metadata).unwrap();
@@ -330,7 +330,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
                     .editing_defaults(&source.metadata.record, rendering)
                     .unwrap();
                 settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-                settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+                settings.color_mode = family.default_color_mode(&source.metadata);
                 settings.photographic.tone_method = PhotographicMethod::Universal;
                 settings.parameters.processing_quality = policy;
                 settings.photographic.base_response = response;
@@ -440,7 +440,7 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
             .editing_defaults(&source.metadata.record, Rendering::Color)
             .unwrap();
         settings.white_balance = caps.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = caps.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = caps.default_color_mode(&source.metadata);
         settings.photographic.tone_method = PhotographicMethod::Universal;
         settings.photographic.base_response = crate::render::BaseResponse::Natural;
         settings.parameters.processing_quality = policy;
@@ -502,7 +502,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
     }
     settings.photographic.color_editor = crate::render::ColorEditorControls::from_lightness([
         0.2,
@@ -686,7 +686,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
             .editing_defaults(&source.metadata.record, rendering)
             .unwrap();
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         let plain = engine
             .render_dng_base(&source, &settings, &mut Profile::default())
             .unwrap();
@@ -823,7 +823,7 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
     }
     if settings.color_mode.is_empty() {
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
     }
     settings.crop.bounds = [0.12, 0.17, 0.89, 0.92];
     let mut session = NativePhoto::new(source.clone());

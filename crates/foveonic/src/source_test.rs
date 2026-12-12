@@ -342,7 +342,7 @@ fn legacy_white_balance_catalogue_resolves_recorded_preset() {
         .into(),
         ..Default::default()
     });
-    assert_eq!(metadata.white_balance_presets(), ["Sunlight"]);
+    assert_eq!(metadata.record.offers.white_balances, ["Sunlight"]);
     assert_eq!(
         metadata.record.choices.white_balance.value.as_deref(),
         Ok("Sunlight")
@@ -369,14 +369,15 @@ fn classic_white_balance_choices_exclude_monochrome_rendering() {
         .into(),
         ..Default::default()
     });
-    assert_eq!(metadata.white_balance_presets(), ["Sunlight", "Shade"]);
+    assert_eq!(metadata.record.offers.white_balances, ["Sunlight", "Shade"]);
     metadata.record.family = ProcessingFamily::Merrill;
     metadata
         .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.redescribe();
     assert_eq!(
-        metadata.white_balance_presets(),
+        metadata.record.offers.white_balances,
         ["Sunlight", "Monochrome", "Shade"]
     );
 }

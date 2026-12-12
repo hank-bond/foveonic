@@ -642,18 +642,26 @@ impl App {
         paths: &[PathBuf],
         change: &multi_edit_runtime::Change,
     ) -> bool {
-        let changed = self.multi_edit.edit(
+        let edited = self.multi_edit.edit(
             paths,
             change,
-            &|path| self.browser.family(path),
+            &|path| self.browser.record(path),
             &mut self.sidecars,
         );
-        if changed {
+        self.report_kept(&edited.kept);
+        if edited.render_changed {
             for path in paths {
                 self.previews.invalidate_path(path);
             }
         }
-        changed
+        edited.render_changed
+    }
+    /// Tell the person which choices photos kept because their camera does
+    /// not offer the one applied.
+    pub(crate) fn report_kept(&mut self, kept: &[multi_edit_runtime::Kept]) {
+        if let Some(message) = multi_edit_runtime::kept_message(kept) {
+            self.activity.operation(message);
+        }
     }
     /// Shared controls and shortcuts edit every photo in the editing selection.
     pub(crate) fn edit_editing(&mut self, change: &multi_edit_runtime::Change) -> bool {
@@ -1603,7 +1611,7 @@ impl App {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        let summary = path.and_then(|path| self.browser.summary(path).read());
+        let summary = path.and_then(|path| self.browser.record(path));
         information::show(ui, summary, &filename, self.viewport().visible_pixels());
         changed
     }
@@ -1838,6 +1846,11 @@ impl eframe::App for App {
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
+        let (fitted, kept) = self.sidecars.take_fitted();
+        for path in &fitted {
+            self.previews.invalidate_path(path);
+        }
+        self.report_kept(&kept);
         if self
             .smoke
             .as_ref()

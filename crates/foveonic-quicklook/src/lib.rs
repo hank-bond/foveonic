@@ -382,12 +382,17 @@ mod tests {
 
     const MERRILL_HIGH: [u32; 2] = [4704, 3136];
 
+    /// A Merrill offering the choices the saved recipes name.
     fn merrill() -> foveonic::source::Metadata {
         foveonic::source::Metadata::synthetic(
             foveonic::source::ProcessingFamily::Merrill,
             [0, 0],
             [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
         )
+        .calibrated(foveonic::source::Calibration::offering(
+            &["Sunlight"],
+            &["Standard"],
+        ))
     }
 
     #[test]

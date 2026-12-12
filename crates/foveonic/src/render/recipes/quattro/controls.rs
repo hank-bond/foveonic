@@ -26,16 +26,8 @@ pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()
     if !(EXPOSURE_RANGE[0]..=EXPOSURE_RANGE[1]).contains(&settings.exposure) {
         return Err("Quattro exposure must be in -2..2 EV".into());
     }
-    if settings.color_mode != crate::render::AS_SHOT
-        && !appearance::MODES.contains(&settings.color_mode.as_str())
-    {
-        return Err("this Quattro color mode is not implemented".into());
-    }
     let mut selected = settings.clone();
     normalize_photographic(&mut selected);
-    // Preset availability is resolved separately against the camera catalogue.
-    selected.white_balance.clone_from(&settings.white_balance);
-    selected.color_mode.clone_from(&settings.color_mode);
     if selected != *settings {
         return Err("unsupported Quattro processing controls; use supported ranges and camera correction defaults".into());
     }
@@ -43,7 +35,7 @@ pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()
 }
 
 pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool {
-    let mut supported = Settings::new(&settings.white_balance, "Standard");
+    let mut supported = Settings::new(&settings.white_balance, &settings.color_mode);
     // How this render is done is the caller's, not an authored control, so
     // every Quattro render takes it as given.
     supported.parameters = settings.parameters.clone();
@@ -51,11 +43,6 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     supported.exposure_auto = settings.exposure_auto;
     supported.exposure_auto_compensation = settings.exposure_auto_compensation;
     supported.prevent_color_clipping = settings.prevent_color_clipping;
-    if settings.color_mode == crate::render::AS_SHOT
-        || appearance::MODES.contains(&settings.color_mode.as_str())
-    {
-        supported.color_mode.clone_from(&settings.color_mode);
-    }
     supported.white_balance_bias = settings.white_balance_bias;
     if !settings.parameters.processing_sections.corrections {
         supported.repair = settings.repair;
@@ -100,15 +87,6 @@ pub(in crate::render) fn normalize_photographic(settings: &mut Settings) -> bool
     }
     *settings = supported;
     true
-}
-
-/// Camera order is retained while incomplete mode routes stay unavailable.
-fn color_mode_presets(metadata: &Metadata) -> Vec<&str> {
-    metadata
-        .color_mode_presets()
-        .into_iter()
-        .filter(|mode| appearance::MODES.contains(mode))
-        .collect()
 }
 
 /// Missing file adjustments use the reference file-loader defaults.
@@ -177,12 +155,18 @@ pub(super) fn describe(
             Choice::new(recorded("CM_DESC"), Err(error.clone())),
         ),
     };
+    let mut offers = calibration.offers(Quattro);
+    // Camera order is kept while modes without a complete recipe are left out.
+    offers
+        .color_modes
+        .retain(|mode| appearance::MODES.contains(&mode.as_str()));
     crate::source::FamilyRecord {
         window,
         white_balance,
         color_mode,
         monochrome: recorded_monochrome(properties),
         adjustments,
+        offers,
     }
 }
 
@@ -238,6 +222,30 @@ fn saved_color_mode(
         .ok_or_else(|| "saved Quattro color mode is absent from camera calibration".into())
 }
 
+/// The header mark bit a capture shot in the camera's monochrome mode sets.
+const MONOCHROME_MARK: u32 = 2;
+
+/// A saved color-mode code outside the camera's named modes.
+const UNNAMED_COLOR_MODE_CODE: &str = "0";
+
+/// Write the header mark and saved color-mode code of a capture shot in the
+/// camera's monochrome mode, for checks no tracked original was shot for. The
+/// code a camera actually saves is unknown until a tracked capture records it.
+pub(crate) fn mark_monochrome_capture(properties: &mut std::collections::BTreeMap<String, String>) {
+    properties.insert(
+        "X3F_ADJUSTMENT_COLOR_MODE".into(),
+        UNNAMED_COLOR_MODE_CODE.into(),
+    );
+    let marks = properties
+        .get("X3F_MARK_BITS")
+        .and_then(|marks| marks.parse::<u32>().ok())
+        .unwrap_or(0);
+    properties.insert(
+        "X3F_MARK_BITS".into(),
+        (marks | MONOCHROME_MARK).to_string(),
+    );
+}
+
 /// Header mark interpretation belongs beside the family's saved adjustments.
 fn recorded_monochrome(
     properties: &std::collections::BTreeMap<String, String>,
@@ -248,7 +256,7 @@ fn recorded_monochrome(
         .transpose()
         .map_err(|error| error.to_string())?
         .unwrap_or(0);
-    Ok(marks & 2 != 0)
+    Ok(marks & MONOCHROME_MARK != 0)
 }
 
 /// Initialize a new photo before explicit edits are applied.
@@ -390,10 +398,6 @@ impl crate::render::Family for super::Quattro {
 
     fn color_mode_active(&self, settings: &Settings) -> bool {
         !settings.is_monochrome()
-    }
-
-    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
-        color_mode_presets(metadata)
     }
 
     fn highlights_active(&self, _settings: &Settings) -> bool {

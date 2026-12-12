@@ -285,3 +285,26 @@ fn shadow_neutralization_follows_merrill_noise_scope() {
         .is_neutral());
     assert_eq!(target.neutralize_shadows, original.neutralize_shadows);
 }
+
+/// A family default naming a choice the photo's camera does not offer
+/// leaves that choice As Shot, so the photo still renders.
+#[test]
+fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
+    let metadata = Metadata::synthetic(
+        ProcessingFamily::Merrill,
+        [1, 1],
+        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+    )
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ));
+    let mut recipe = Settings::new("AutoLSP", "Vivid");
+    recipe.exposure = 0.5;
+    let mut defaults = Defaults::default();
+    defaults.set(ProcessingFamily::Merrill, Scope::All, &recipe);
+    let applied = defaults.for_record(&metadata.record).unwrap();
+    assert_eq!(applied.white_balance, crate::render::AS_SHOT);
+    assert_eq!(applied.color_mode, "Vivid");
+    assert_eq!(applied.exposure, 0.5);
+}

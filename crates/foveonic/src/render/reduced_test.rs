@@ -201,7 +201,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     base.white_balance = family.default_white_balance(&original.metadata).unwrap();
-    base.color_mode = family.default_color_mode(&original.metadata).unwrap();
+    base.color_mode = family.default_color_mode(&original.metadata);
     drop(original);
     let engine = Engine::test_executor();
     let scales = std::env::var("SMALL_PREVIEW_SCALES").unwrap_or_else(|_| "2,4,8,16,64".into());
@@ -586,7 +586,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&original.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&original.metadata);
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings
         .reconstruction
@@ -703,7 +703,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
         .editing_defaults(&source.metadata.record, super::super::Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     settings.parameters.working_scale = Scale::new(8).unwrap();
     settings.photographic.color_editor.master.lightness = 0.2;
     let mut region = settings.clone();
@@ -873,13 +873,8 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
     let mut settings = family
         .editing_defaults(&original.metadata.record, super::super::Rendering::Color)
         .unwrap();
-    settings.color_mode = family.default_color_mode(&original.metadata).unwrap();
-    let choices: Vec<_> = original
-        .metadata
-        .white_balance_presets()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    settings.color_mode = family.default_color_mode(&original.metadata);
+    let choices = original.metadata.record.offers.white_balances.clone();
     assert!(!choices.is_empty());
     drop(original);
     let engine = Engine::test_executor();

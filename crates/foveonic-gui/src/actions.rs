@@ -161,12 +161,13 @@ impl App {
                     Ok(copied) => {
                         let paths = self.browser.processing_selection(self.selected.as_deref());
                         let count = paths.len();
-                        changed |= self.multi_edit.replace(
+                        let edited = self.multi_edit.replace(
                             &paths,
                             &copied,
-                            &|path| self.browser.family(path),
+                            &|path| self.browser.record(path),
                             &mut self.sidecars,
                         );
+                        changed |= edited.render_changed;
                         for path in &paths {
                             self.previews.invalidate_path(path);
                         }
@@ -183,6 +184,7 @@ impl App {
                         }
                         self.activity
                             .operation(format!("Applied settings to {count} photos"));
+                        self.report_kept(&edited.kept);
                     }
                     Err(error) => {
                         self.fail(format!("Cannot paste settings: {error}"));

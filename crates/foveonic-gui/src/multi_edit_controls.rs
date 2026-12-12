@@ -1,7 +1,7 @@
 //! Applies explicit property edits and draws mixed-value controls for viewport-selected photographs.
 
 use eframe::egui;
-use foveonic::render::Settings;
+use foveonic::render::{CameraChoice, Settings};
 use serde::Serialize;
 use serde_json::Value;
 use std::{ops::RangeInclusive, sync::Arc};
@@ -277,20 +277,14 @@ fn available(ctx: &egui::Context, pointer: &str) -> bool {
     })
 }
 /// With several photographs, offer only options every one of them has.
-pub fn camera_choice_available(ctx: &egui::Context, white_balance: bool, option: &str) -> bool {
+pub fn camera_choice_available(ctx: &egui::Context, choice: CameraChoice, option: &str) -> bool {
     if !active(ctx) {
         return true;
     }
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
-        s.metadata.iter().all(|m| {
-            foveonic::render::family_of(m).is_ok_and(|c| {
-                if white_balance {
-                    foveonic::render::white_balance_options(m).contains(&option)
-                } else {
-                    c.color_mode_options(m).contains(&option)
-                }
-            })
-        })
+        s.metadata
+            .iter()
+            .all(|m| choice.options(&m.record).contains(&option))
     })
 }
 pub fn finish(ctx: &egui::Context) -> Vec<Edit> {

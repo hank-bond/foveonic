@@ -148,7 +148,7 @@ fn monochrome_basis_requires_no_color_metadata() {
 #[ignore = "requires QUATTRO_X3F; prepares camera bases without using the GPU"]
 fn original_camera_bases_prepare_for_every_balance() {
     let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
-    for balance in source.metadata.white_balance_presets() {
+    for balance in &source.metadata.record.offers.white_balances {
         for mode in ["Standard", "Vivid"] {
             let settings = Settings::new(balance, mode);
             let appearance = prepare_appearance(&source.metadata, &settings)

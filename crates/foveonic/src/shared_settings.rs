@@ -184,6 +184,7 @@ impl SharedSettings {
                 fitted_settings(record, |settings, family| {
                     EditScope::All.apply(&preset.settings, settings, family);
                 })?
+                .0
             }
         };
         settings.validate_for_camera(metadata)?;

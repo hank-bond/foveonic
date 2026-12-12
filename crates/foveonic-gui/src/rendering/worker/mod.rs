@@ -2503,6 +2503,73 @@ pub(crate) mod tests {
         }
     }
 
+    /// The editor waits for these values, so a recipe that cannot render must
+    /// still bring them, or its controls stay disabled and it cannot be
+    /// repaired. At Speed the recipe fails while the reduced photo is prepared,
+    /// which is the case issue 8 left without values.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_failed_current_render_still_brings_the_editing_values() {
+        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+            .join("sd-quattro.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        for (revision, preview_scale) in [(1, Scale::NATIVE), (2, Scale::new(4).unwrap())] {
+            let mut request = whole_image(&path, revision);
+            request.preview_scale = preview_scale;
+            request.settings.color_mode = "Unavailable".into();
+            worker.submit(request);
+            let reply = receive(&worker);
+            assert!(reply.result.failed(), "{preview_scale:?}");
+            assert!(reply.numeric_settings.is_some(), "{preview_scale:?}");
+            assert!(reply.reset_settings.is_some(), "{preview_scale:?}");
+        }
+    }
+
+    /// Issue 8: a Quattro shot in monochrome, switched to Color with As Shot
+    /// choices, renders in the editor at Speed and Quality.
+    #[test]
+    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    fn a_monochrome_capture_renders_in_color_with_as_shot_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sd-quattro-monochrome.x3f");
+        std::fs::copy(
+            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
+                .join("sd-quattro.x3f"),
+            &path,
+        )
+        .unwrap();
+        foveonic::source::read_as_monochrome_captures(std::slice::from_ref(&path));
+        let record = foveonic::render::read_summary(&path).unwrap();
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let mut revision = 0;
+        for rendering in [
+            foveonic::render::Rendering::Monochrome,
+            foveonic::render::Rendering::Color,
+        ] {
+            for preview_scale in [Scale::new(4).unwrap(), Scale::NATIVE] {
+                revision += 1;
+                let mut request = whole_image(&path, revision);
+                request.preview_scale = preview_scale;
+                request.settings = foveonic::render::fitted_settings(&record, |_, _| {})
+                    .unwrap()
+                    .0;
+                request.settings.rendering = rendering;
+                worker.submit(request);
+                let reply = receive(&worker);
+                assert!(reply.numeric_settings.is_some());
+                if let super::RenderOutcome::Failed(error) = reply.result {
+                    panic!("{rendering:?} at {preview_scale:?}: {error}");
+                }
+            }
+        }
+    }
+
     /// Two photographs from each camera family.
     const FAMILY_FIXTURES: [&str; 8] = [
         "sd9",

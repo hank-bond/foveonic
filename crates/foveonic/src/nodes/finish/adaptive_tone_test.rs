@@ -192,7 +192,7 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
             .unwrap();
         settings.parameters.processing_quality = ProcessingQuality::Speed;
         settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-        settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+        settings.color_mode = family.default_color_mode(&source.metadata);
         settings.highlight_mode = HighlightMode::ColorField;
         settings.color_field.approach = ColorFieldApproach::LocalGradient;
         settings.parameters.output_size = Some([320, 480]);
@@ -263,7 +263,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         .editing_defaults(&source.metadata.record, Rendering::Color)
         .unwrap();
     settings.white_balance = family.default_white_balance(&source.metadata).unwrap();
-    settings.color_mode = family.default_color_mode(&source.metadata).unwrap();
+    settings.color_mode = family.default_color_mode(&source.metadata);
     settings.parameters.processing_quality = ProcessingQuality::Speed;
     // Keep the positive reuse check below the checkpoint cache capacity. Full
     // admission pressure is a separate cache-policy case, not invalidation.

@@ -542,6 +542,10 @@ fn camera_validation_accepts_recorded_as_shot_and_ignores_inactive_choices() {
         .record
         .properties
         .insert("CAMMODEL".into(), "SIGMA DP2 Merrill".into());
+    metadata.calibration.lists.insert(
+        "WhiteBalanceGains".into(),
+        crate::source::PropertyList::new(vec![("Sunlight".into(), "sun".into())]).unwrap(),
+    );
     metadata.redescribe();
     assert!(
         settings.validate_for_camera(&metadata).is_err(),

@@ -46,7 +46,7 @@ fn merrill_monochrome_capture_starts_mono_with_a_normal_inactive_color_look() {
         Rendering::Monochrome
     );
     // As Shot names Standard, the normal look, for a Monochrome capture.
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
     assert!(settings.is_monochrome());
     assert_eq!(settings.color_mode, crate::render::AS_SHOT);
@@ -382,17 +382,106 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
     });
     let family = super::family_of(&metadata).unwrap();
     assert_eq!(
-        family.color_mode_presets(&metadata),
+        metadata.record.offers.color_modes,
         ["Portrait", "Neutral", "Standard", "Vivid"]
     );
     let mut settings = Settings::new("Shade", "Vivid");
     assert!(!family.normalize(&mut settings));
     assert!(family.validate(&settings).is_ok());
+    // A mode the camera does not offer is the photo's catalogue's to refuse,
+    // not the family's to replace.
     settings.color_mode = "Unknown".into();
-    assert!(family.validate(&settings).is_err());
-    assert!(family.normalize(&mut settings));
-    assert_eq!(settings.color_mode, "Standard");
-    assert_eq!(settings.white_balance, "Shade");
+    assert!(!family.normalize(&mut settings));
+    assert_eq!(settings.color_mode, "Unknown");
+}
+
+/// A camera with Sunlight and Shade, and Standard and Vivid.
+fn offering_camera(family: crate::source::ProcessingFamily, model: &str) -> Metadata {
+    Metadata::synthetic(
+        family,
+        [1, 1],
+        [
+            ("CAMMODEL".into(), model.into()),
+            ("WB_DESC".into(), "Sunlight".into()),
+            ("CM_DESC".into(), "Standard".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ))
+}
+
+/// Settings from another photo keep each of the photo's own choices its
+/// camera does not offer, and say which, while the rest apply.
+#[test]
+fn a_choice_the_camera_does_not_offer_keeps_the_photos_own() {
+    use crate::source::ProcessingFamily::{Merrill, Quattro};
+    for (family, model) in [
+        (Merrill, "SIGMA DP2 Merrill"),
+        (Quattro, "SIGMA dp2 Quattro"),
+    ] {
+        let metadata = offering_camera(family, model);
+        let current = Settings::new("Shade", "Vivid");
+        let mut applied = Settings::new("AutoLSP", "Cinema");
+        applied.exposure = 0.5;
+        let kept = super::fit_to_photo(&metadata.record, &mut applied, &current);
+        assert_eq!(
+            kept,
+            [
+                super::KeptChoice {
+                    choice: super::CameraChoice::WhiteBalance,
+                    unavailable: "AutoLSP".into(),
+                },
+                super::KeptChoice {
+                    choice: super::CameraChoice::ColorMode,
+                    unavailable: "Cinema".into(),
+                },
+            ],
+            "{model}"
+        );
+        assert_eq!(
+            (applied.white_balance.as_str(), applied.color_mode.as_str()),
+            ("Shade", "Vivid"),
+            "{model}"
+        );
+        assert_eq!(applied.exposure, 0.5, "{model}");
+
+        // Offered choices and As Shot apply.
+        let mut applied = Settings::new("Sunlight", crate::render::AS_SHOT);
+        assert!(super::fit_to_photo(&metadata.record, &mut applied, &current).is_empty());
+        assert_eq!(applied.white_balance, "Sunlight");
+        assert_eq!(applied.color_mode, crate::render::AS_SHOT);
+
+        // A choice the photo already had is its own, so nothing is kept.
+        let own = Settings::new("AutoLSP", "Vivid");
+        let mut applied = own.clone();
+        assert!(super::fit_to_photo(&metadata.record, &mut applied, &own).is_empty());
+        assert_eq!(applied.white_balance, "AutoLSP");
+    }
+}
+
+/// Rendering with a choice the camera does not offer is refused with the field and camera.
+#[test]
+fn a_recipe_naming_a_choice_the_camera_does_not_offer_is_refused() {
+    let metadata = offering_camera(
+        crate::source::ProcessingFamily::Merrill,
+        "SIGMA DP2 Merrill",
+    );
+    let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
+    assert!(settings.validate_for_camera(&metadata).is_ok());
+    settings.color_mode = "Cinema".into();
+    assert_eq!(
+        settings
+            .validate_for_camera(&metadata)
+            .unwrap_err()
+            .to_string(),
+        "color mode Cinema is not available on the SIGMA DP2 Merrill"
+    );
+    // Monochrome does not use the stored color mode, so the recipe still renders.
+    settings.rendering = crate::render::Rendering::Monochrome;
+    assert!(settings.validate_for_camera(&metadata).is_ok());
 }
 
 fn quattro_capture_metadata(saved: &[(&str, &str)]) -> Metadata {
@@ -446,7 +535,7 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
     let mut metadata = quattro_capture_metadata(&[]);
     let family = crate::render::family_of(&metadata).unwrap();
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Sunlight");
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Standard");
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
     metadata
         .record
         .properties
@@ -458,7 +547,7 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
     metadata.redescribe();
     assert_eq!(family.default_white_balance(&metadata).unwrap(), "Auto");
-    assert_eq!(family.default_color_mode(&metadata).unwrap(), "Vivid");
+    assert_eq!(family.default_color_mode(&metadata), "Vivid");
     metadata
         .record
         .properties
@@ -470,7 +559,84 @@ fn quattro_saved_presets_override_capture_labels_with_checked_fallbacks() {
         .properties
         .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
     metadata.redescribe();
-    assert!(family.default_color_mode(&metadata).is_err());
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
+}
+
+/// A colour capture whose recorded mode the camera does not offer renders As
+/// Shot with Standard, as a monochrome capture does.
+#[test]
+fn as_shot_names_standard_for_a_recorded_mode_the_camera_does_not_offer() {
+    let mut merrill = offering_camera(
+        crate::source::ProcessingFamily::Merrill,
+        "SIGMA DP2 Merrill",
+    );
+    merrill
+        .record
+        .properties
+        .insert("CM_DESC".into(), "Cinema".into());
+    merrill.redescribe();
+    let mut quattro = quattro_capture_metadata(&[]);
+    quattro
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "13".into());
+    quattro.redescribe();
+    for metadata in [merrill, quattro] {
+        assert_eq!(metadata.record.choices.monochrome, Ok(false));
+        let family = crate::render::family_of(&metadata).unwrap();
+        assert!(super::standard_replaces_recorded_color_mode(
+            &metadata.record
+        ));
+        assert_eq!(family.default_color_mode(&metadata), "Standard");
+        let settings = crate::render::camera_settings(&metadata.record, None).unwrap();
+        assert_eq!(settings.color_mode, crate::render::AS_SHOT);
+        assert!(settings.validate_for_camera(&metadata).is_ok());
+    }
+    let offered = offering_camera(
+        crate::source::ProcessingFamily::Merrill,
+        "SIGMA DP2 Merrill",
+    );
+    assert!(!super::standard_replaces_recorded_color_mode(
+        &offered.record
+    ));
+}
+
+/// Issue 8: a Quattro shot in the camera's monochrome mode records no color
+/// look the catalogue names, so As Shot under Color must still name one.
+#[test]
+fn quattro_monochrome_capture_as_shot_names_a_usable_color_mode() {
+    let mut metadata = quattro_capture_metadata(&[]);
+    for (key, value) in [("X3F_MARK_BITS", "2"), ("CM_DESC", "Monochrome")] {
+        metadata.record.properties.insert(key.into(), value.into());
+    }
+    metadata.redescribe();
+    let family = crate::render::family_of(&metadata).unwrap();
+    assert_eq!(
+        family.default_rendering(&metadata.record).unwrap(),
+        Rendering::Monochrome
+    );
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
+    let mut settings = crate::render::camera_settings(&metadata.record, None).unwrap();
+    assert_eq!(settings.color_mode, crate::render::AS_SHOT);
+    settings.rendering = Rendering::Color;
+    assert_eq!(
+        settings.with_camera_choices(&metadata).color_mode,
+        "Standard"
+    );
+    // A saved code the camera's table does not name still resolves to Standard.
+    metadata
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "2".into());
+    metadata.redescribe();
+    assert_eq!(family.default_color_mode(&metadata), "Standard");
+    // A look the camera offers and the capture kept stays As Shot's choice.
+    metadata
+        .record
+        .properties
+        .insert("X3F_ADJUSTMENT_COLOR_MODE".into(), "4".into());
+    metadata.redescribe();
+    assert_eq!(family.default_color_mode(&metadata), "Vivid");
 }
 
 #[test]
@@ -514,7 +680,7 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     });
     let edits = settings.clone();
     let _ = family.default_white_balance(&metadata).unwrap();
-    let _ = family.default_color_mode(&metadata).unwrap();
+    let _ = family.default_color_mode(&metadata);
     let _ = family
         .default_noise_controls_for_metadata(&metadata)
         .unwrap();

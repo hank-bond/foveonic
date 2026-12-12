@@ -438,6 +438,8 @@ impl WorkerHost {
         render: &mut RenderWork,
         alone: bool,
     ) -> foveonic::source::Result<Option<Render>> {
+        // A retry after waiting for the original records its attempt afresh.
+        render.started = None;
         let task = render.task.clone();
         let request = &task.request;
         if let Some(seed) = &task.seed {
@@ -549,6 +551,18 @@ impl WorkerHost {
             settings.parameters.working_scale = quality;
             settings.parameters.preview_region = None;
         }
+        // Record the photo and settings before preparing them, so a recipe
+        // that cannot render still replies with what the editor needs to repair it.
+        render.started = Some(Box::new(Started {
+            metadata: metadata.clone(),
+            origin,
+            settings: settings.clone(),
+            edit: Vec::new(),
+            input: None,
+            began,
+            #[cfg(test)]
+            dispatches_before: 0,
+        }));
         if let Some(loaded) = reduced_loaded {
             let slot = self.slot.clone();
             let cancel = || {
@@ -603,16 +617,16 @@ impl WorkerHost {
         };
         let mut names = vec![root];
         names.extend(input.map(str::to_owned));
-        render.started = Some(Box::new(Started {
-            metadata,
-            origin,
-            settings: settings.clone(),
-            edit,
-            input,
-            began,
-            #[cfg(test)]
-            dispatches_before: engine.gpu_activity().dispatches,
-        }));
+        let started = render
+            .started
+            .as_mut()
+            .expect("recorded before preparation");
+        started.edit = edit;
+        started.input = input;
+        #[cfg(test)]
+        {
+            started.dispatches_before = engine.gpu_activity().dispatches;
+        }
         Ok(Some(Render {
             key,
             settings,

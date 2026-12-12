@@ -3,6 +3,9 @@
 use super::{Rendering, Settings, AS_SHOT};
 use crate::source::{Metadata, MetadataSummary, ProcessingFamily, Result};
 
+/// The camera's normal color look.
+pub(crate) const STANDARD_COLOR_MODE: &str = "Standard";
+
 /// What a camera family offers the editor, how it fits a recipe and how its
 /// files are cached. Each family answers beside its own recipe, so shared code
 /// and the editor ask here and do not branch on the family.
@@ -44,9 +47,15 @@ pub trait Family {
         Ok(metadata.record.choices.white_balance.value()?.clone())
     }
 
-    /// The color mode As Shot resolves to.
-    fn default_color_mode(&self, metadata: &Metadata) -> Result<String> {
-        Ok(metadata.record.choices.color_mode.value()?.clone())
+    /// The color mode As Shot resolves to: the recorded mode where the
+    /// camera offers it, otherwise Standard, the camera's normal look. A
+    /// capture shot in monochrome, for one, may record no look it offers.
+    fn default_color_mode(&self, metadata: &Metadata) -> String {
+        let record = &metadata.record;
+        match record.choices.color_mode.value() {
+            Ok(mode) if CameraChoice::ColorMode.offered(record, mode) => mode.clone(),
+            _ => STANDARD_COLOR_MODE.into(),
+        }
     }
 
     /// Initialize a new photo before applying saved edits or explicit overrides.
@@ -77,16 +86,6 @@ pub trait Family {
 
     /// An inactive color mode remains stored while the recipe selects its own appearance.
     fn color_mode_active(&self, settings: &Settings) -> bool;
-
-    /// Camera modes whose complete recipe is available, in camera order.
-    fn color_mode_presets<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str>;
-
-    /// Color-mode options in camera order, with As Shot first.
-    fn color_mode_options<'a>(&self, metadata: &'a Metadata) -> Vec<&'a str> {
-        std::iter::once(AS_SHOT)
-            .chain(self.color_mode_presets(metadata))
-            .collect()
-    }
 
     /// Whether highlight reconstruction applies to these settings.
     fn highlights_active(&self, settings: &Settings) -> bool;
@@ -149,11 +148,119 @@ pub fn family_of(metadata: &Metadata) -> Result<&'static dyn Family> {
     Ok(family(metadata.record.family))
 }
 
-/// White-balance options in camera order, with As Shot first.
-pub fn white_balance_options(metadata: &Metadata) -> Vec<&str> {
-    std::iter::once(AS_SHOT)
-        .chain(metadata.white_balance_presets())
-        .collect()
+/// Whether As Shot's color mode is Standard in place of the mode the file
+/// recorded, because the camera does not offer it or the file names none.
+pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
+    !record
+        .choices
+        .color_mode
+        .value()
+        .is_ok_and(|mode| CameraChoice::ColorMode.offered(record, mode))
+}
+
+/// A recipe field that names one of the camera's own choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CameraChoice {
+    WhiteBalance,
+    ColorMode,
+}
+
+impl CameraChoice {
+    const ALL: [Self; 2] = [Self::WhiteBalance, Self::ColorMode];
+
+    /// The field's name in messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WhiteBalance => "white balance",
+            Self::ColorMode => "color mode",
+        }
+    }
+
+    /// The options a photo's camera offers for this field, in camera order,
+    /// with As Shot first.
+    pub fn options(self, record: &MetadataSummary) -> Vec<&str> {
+        std::iter::once(AS_SHOT)
+            .chain(self.offered_names(record).iter().map(String::as_str))
+            .collect()
+    }
+
+    pub(crate) fn offered(self, record: &MetadataSummary, option: &str) -> bool {
+        option == AS_SHOT || self.offered_names(record).iter().any(|name| name == option)
+    }
+
+    fn offered_names(self, record: &MetadataSummary) -> &[String] {
+        match self {
+            Self::WhiteBalance => &record.offers.white_balances,
+            Self::ColorMode => &record.offers.color_modes,
+        }
+    }
+
+    fn active(self, settings: &Settings, family: &dyn Family) -> bool {
+        match self {
+            Self::WhiteBalance => family.white_balance_active(settings),
+            Self::ColorMode => family.color_mode_active(settings),
+        }
+    }
+
+    fn value(self, settings: &Settings) -> &str {
+        match self {
+            Self::WhiteBalance => &settings.white_balance,
+            Self::ColorMode => &settings.color_mode,
+        }
+    }
+
+    pub(crate) fn value_mut(self, settings: &mut Settings) -> &mut String {
+        match self {
+            Self::WhiteBalance => &mut settings.white_balance,
+            Self::ColorMode => &mut settings.color_mode,
+        }
+    }
+}
+
+/// A choice a photo kept because its camera does not offer the one applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptChoice {
+    pub choice: CameraChoice,
+    /// The option the photo's camera does not offer.
+    pub unavailable: String,
+}
+
+/// Fit `settings`, which another photo or a saved source gave a photo whose
+/// settings were `current`, to that photo: each camera choice its camera does
+/// not offer keeps `current`'s, and its family fits the rest. Returns the
+/// choices kept.
+pub fn fit_to_photo(
+    record: &MetadataSummary,
+    settings: &mut Settings,
+    current: &Settings,
+) -> Vec<KeptChoice> {
+    let mut kept = Vec::new();
+    for choice in CameraChoice::ALL {
+        let own = choice.value(current);
+        let applied = choice.value_mut(settings);
+        if applied.as_str() != own && !choice.offered(record, applied) {
+            kept.push(KeptChoice {
+                choice,
+                unavailable: std::mem::replace(applied, own.to_owned()),
+            });
+        }
+    }
+    family(record.family).normalize(settings);
+    kept
+}
+
+/// The first camera choice `settings` render with that the photo's camera
+/// does not offer. A stored choice the rendering does not use stays as it is.
+pub(super) fn unoffered_choice(
+    record: &MetadataSummary,
+    settings: &Settings,
+) -> Option<(CameraChoice, String)> {
+    let family = family(record.family);
+    CameraChoice::ALL.into_iter().find_map(|choice| {
+        let option = choice.value(settings);
+        (choice.active(settings, family) && !choice.offered(record, option))
+            .then(|| (choice, option.to_owned()))
+    })
 }
 
 /// Display name of a white-balance or color-mode option.
