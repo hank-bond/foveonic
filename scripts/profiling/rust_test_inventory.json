@@ -910,6 +910,7 @@
         "nodes::sensor::highlight::tests::gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input",
         "nodes::sensor::highlight::tests::preview_original_clipping_survives_averaging",
         "nodes::sensor::highlight::tests::sampled_donors_restore_clipped_pixels_between_sampling_points",
+        "nodes::sensor::highlight_restoration::tests::directional_recovery_combines_both_axes",
         "nodes::sensor::highlight_restoration::tests::partial_color_cells_keep_edge_recovery_and_original_samples",
         "nodes::sensor::highlight_restoration::tests::pooled_detector_coverage_matches_native_classification",
         "nodes::sensor::highlight_restoration::tests::pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage",

@@ -16,7 +16,7 @@ fn validates_sparse_context_and_finite_controls() {
 #[ignore = "requires GPU"]
 fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
     let gpu = Context::test();
-    let extent: [u32; 2] = [256, 128];
+    let extent: [u32; 2] = [259, 131];
     let n = (extent[0] * extent[1]) as usize;
     let noise = [1., 0., 0., 1., 0., 0., 1., 0., 0.];
     for rgb_only in [false, true] {
@@ -82,6 +82,13 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
             let expected_blue = gpu.readback(complete.blue.as_ref().unwrap()).unwrap();
             assert_eq!(full_activity.dispatches, if rgb_only { 7 } else { 12 });
             let pixels: &[f32] = bytemuck::cast_slice(&expected_rgb);
+            if preserve {
+                let last = (128 * extent[0] as usize + 256) * 3;
+                assert!(
+                    pixels[last] < rgb[last],
+                    "last partial group missed a hot pixel"
+                );
+            }
             assert!(
                 (0..n).any(|i| {
                     let x = i as u32 % extent[0];

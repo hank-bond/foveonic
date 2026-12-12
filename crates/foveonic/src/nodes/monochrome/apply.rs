@@ -17,19 +17,19 @@ pub(crate) fn apply(
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let p = prepared.params;
+    let mut p = prepared.params;
     let [width, height, _, strips] = p.source;
+    let [columns, rows] = stage.extent([width, height]);
+    if let Stage::Histogram(bounds) = stage {
+        p.area = bounds.unwrap_or([0, 0, width, height]);
+    }
     let components = if matches!(stage, Stage::Expand) { 3 } else { 1 };
     let mut output = gpu.storage(
         "Monochrome node output",
-        u64::from(width) * u64::from(height) * components * 4,
+        u64::from(columns) * u64::from(rows) * components * 4,
     )?;
-    if matches!(stage, Stage::Histogram) {
-        let size = output.size();
-        gpu.copy(inputs[1], output.write(), size);
-    }
     let uniform = gpu.uniform(&p)?;
-    let table = if matches!(stage, Stage::Directional | Stage::Histogram) {
+    let table = if matches!(stage, Stage::Directional | Stage::Histogram(_)) {
         let (indexes, weights) = prepared.table(matches!(stage, Stage::Directional));
         Some((
             gpu.upload("Mono range rows", &indexes)?,
@@ -38,10 +38,10 @@ pub(crate) fn apply(
     } else {
         None
     };
-    let mut histogram = if matches!(stage, Stage::Histogram) {
-        // One count/sum pair per bin and interior column. The kernel reuses
+    let mut histogram = if matches!(stage, Stage::Histogram(_)) {
+        // One count/sum pair per bin and output column. The kernel reuses
         // this scratch across fixed strips instead of reserving eight copies.
-        let bytes = u64::from(width - 2 * p.spatial[0]) * 1024 * 8;
+        let bytes = u64::from(columns) * 1024 * 8;
         Some(gpu.storage("Mono histogram bins", bytes)?)
     } else {
         None
@@ -50,7 +50,7 @@ pub(crate) fn apply(
         Stage::Mix => Kernel::MonoMix,
         Stage::Directional => Kernel::MonoDirectional,
         Stage::Column => Kernel::MonoColumn,
-        Stage::Histogram => Kernel::MonoHistogram,
+        Stage::Histogram(_) => Kernel::MonoHistogram,
         Stage::Despeckle => Kernel::MonoDespeckle,
         Stage::Signal => Kernel::MonoSignal,
         Stage::Expand => Kernel::MonoExpand,
@@ -60,7 +60,10 @@ pub(crate) fn apply(
         (2, Read(&uniform)),
         (3, Write(output.write())),
     ];
-    if matches!(stage, Stage::Column | Stage::Despeckle) {
+    if matches!(
+        stage,
+        Stage::Column | Stage::Histogram(_) | Stage::Despeckle
+    ) {
         bindings.push((1, Read(inputs[1])));
     }
     if let Some((indexes, weights)) = &table {
@@ -74,7 +77,7 @@ pub(crate) fn apply(
             width.div_ceil(64),
             strips * ((height / strips - 1) / p.spatial[1]).max(1),
         ],
-        Stage::Histogram => [(width - 2 * p.spatial[0]).div_ceil(64), 1],
+        Stage::Histogram(_) => [columns.div_ceil(64), 1],
         _ => [width.div_ceil(8), height.div_ceil(8)],
     };
     let mut trace = gpu.trace(profile.mode.gpu(), 1);

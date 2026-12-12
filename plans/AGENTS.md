@@ -37,7 +37,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[interactive-rendering-follow-ups](./interactive-rendering-follow-ups.md)** Leftovers from the interactive rendering foundation and smooth editing: Quattro and Classic regions, reduced-scale patches, decoding into staging, budget costs, measurements owed and the process-footprint check.
 - **[linux-packaging](./linux-packaging.md)** Package the Linux app as a desktop application through a tarball, Nix flake, AppImage and Flathub under one app ID.
 - **[loupe-motion-diagnostics](./loupe-motion-diagnostics.md)** Attribute loupe-motion stuttering through sustained input and native presentation timing before changing scheduling.
-- **[monochrome-patch-latency](./monochrome-patch-latency.md)** Zoomed Merrill monochrome patches compute the whole-frame histogram before the patch is cut, so they cost 1.6–1.8 times a colour patch per photo until the histogram is limited to the patch.
+- **[monochrome-patch-latency](./monochrome-patch-latency.md)** Limiting the Merrill monochrome histogram to a zoomed patch reduces first-render time at the cost of slower pans and more retained GPU memory.
 - **[multi-edit](./multi-edit.md)** Implement independent viewport editing selection, Pointer-only selection routing and shared mixed-value controls before finalizing memory policy.
 - **[one-memory-ledger](./one-memory-ledger.md)** Hold derived products in memory stores that share one ledger, so one budget and one trim order replace the fixed splits and per-cache trim rules.
 - **[one-original-reader](./one-original-reader.md)** Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache.

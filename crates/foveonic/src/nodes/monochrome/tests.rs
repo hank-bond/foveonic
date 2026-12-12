@@ -90,12 +90,12 @@ fn monochrome_range_tables_use_pooled_variance_in_native_code_units() {
             native.key(if directional {
                 Stage::Directional
             } else {
-                Stage::Histogram
+                Stage::Histogram(None)
             }),
             reduced.key(if directional {
                 Stage::Directional
             } else {
-                Stage::Histogram
+                Stage::Histogram(None)
             })
         );
     }
@@ -159,7 +159,7 @@ fn dedicated_filters_keep_their_fixture_output() {
     .unwrap();
     let histogram = apply(
         &gpu,
-        Stage::Histogram,
+        Stage::Histogram(None),
         &[&column, &directional],
         &prepared,
         &mut profile,
@@ -324,7 +324,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
         for _ in 0..3 {
             let output = apply(
                 &gpu,
-                Stage::Histogram,
+                Stage::Histogram(None),
                 &[&input, &neighbors],
                 &prepared,
                 &mut Profile::default(),
@@ -352,6 +352,32 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
             } else {
                 previous = Some(bytes);
             }
+        }
+        let full = previous.unwrap();
+        let full: &[f32] = bytemuck::cast_slice(&full);
+        // Odd origins reverse local column parity. Cross a strip seam and
+        // include borders that read the guide instead of histogram bins.
+        for bounds @ [left, top, right, bottom] in [
+            [0, 0, 7, 12],
+            [9, 37, 32, 55],
+            [12, 120, 77, 210],
+            [71, 321, 83, 344],
+        ] {
+            let patch = apply(
+                &gpu,
+                Stage::Histogram(Some(bounds)),
+                &[&input, &neighbors],
+                &prepared,
+                &mut Profile::default(),
+            )
+            .unwrap();
+            let bytes = gpu.readback(&patch).unwrap();
+            let actual: &[f32] = bytemuck::cast_slice(&bytes);
+            let expected: Vec<_> = (top..bottom)
+                .flat_map(|y| &full[(y * 83 + left) as usize..(y * 83 + right) as usize])
+                .copied()
+                .collect();
+            assert_eq!(actual, expected, "{bounds:?}");
         }
     }
     assert_eq!(
@@ -413,7 +439,7 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
         .unwrap();
     let filtered = apply(
         &gpu,
-        Stage::Histogram,
+        Stage::Histogram(None),
         &[&input, &input],
         &prepared,
         &mut Profile::default(),

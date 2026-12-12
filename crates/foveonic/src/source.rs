@@ -1022,9 +1022,11 @@ pub const MONOCHROME_CAPTURES_VARIABLE: &str = "FOVEONIC_TEST_MONOCHROME_CAPTURE
 static MONOCHROME_CAPTURES: std::sync::LazyLock<
     crate::platform::sync::Mutex<std::collections::HashSet<PathBuf>>,
 > = std::sync::LazyLock::new(|| {
-    let listed = std::env::var_os(MONOCHROME_CAPTURES_VARIABLE).unwrap_or_default();
+    // The browser has no environment override and cannot split native paths.
     crate::platform::sync::Mutex::new(
-        std::env::split_paths(&listed)
+        std::env::var_os(MONOCHROME_CAPTURES_VARIABLE)
+            .iter()
+            .flat_map(std::env::split_paths)
             .filter_map(|path| crate::platform::files::canonicalize(&path).ok())
             .collect(),
     )

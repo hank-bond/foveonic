@@ -281,7 +281,9 @@ impl Operation {
                 main(vec![whole(p.support().radius().map_or(Global, halo))])
             }
             Self::Monochrome {
-                stage, prepared, ..
+                stage,
+                prepared,
+                space,
             } => {
                 use crate::nodes::monochrome::Stage;
                 main(match stage {
@@ -290,7 +292,23 @@ impl Operation {
                     // Each column's histogram slides along its whole strip of
                     // rows, summing in order, so a sample's rounding depends on
                     // every row of its strip before it.
-                    Stage::Histogram => vec![whole(Global), whole(Pointwise)],
+                    Stage::Histogram(stored) => {
+                        return Reach {
+                            storage: Storage::Rectangle {
+                                stored: *stored,
+                                restart: None,
+                                on_rectangle: Box::new(move |bounds| {
+                                    let [w, h, ..] = prepared.params.source;
+                                    Ok((bounds != [0, 0, w, h]).then(|| Self::Monochrome {
+                                        stage: Stage::Histogram(Some(bounds)),
+                                        prepared: prepared.clone(),
+                                        space: *space,
+                                    }))
+                                }),
+                            },
+                            ..main(vec![whole(Global), whole(Pointwise)])
+                        }
+                    }
                     Stage::Despeckle => {
                         vec![whole(halo(crate::nodes::monochrome::DESPECKLE_REACH)); 2]
                     }

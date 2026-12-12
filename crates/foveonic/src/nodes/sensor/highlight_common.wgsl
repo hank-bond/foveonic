@@ -1,6 +1,6 @@
 // Shared highlight storage and camera-matrix arithmetic.
 // Work contains RGB (0..3), green/clipped/low-camera markers (3..6),
-// directional markers (6..7), horizontal RGB (7..10), and vertical RGB (10..13).
+// and directional coverage (6..7).
 const CHANNEL_EXTENSION=1u;
 const NEUTRAL_RATIO_MIN=0.66;
 const NEUTRAL_RATIO_MAX=1.5;
@@ -9,8 +9,6 @@ const GREEN_MARKER=3u;
 const CLIPPED_MARKER=4u;
 const LOW_CAMERA_MARKER=5u;
 const DIRECTIONAL_MARKER=6u;
-const HORIZONTAL_RGB=7u;
-const VERTICAL_RGB=10u;
 struct Params {
     shape: vec4<u32>, rectangle: vec4<u32>, gains: vec4<f32>,
     thresholds: vec4<f32>, neutralization: vec4<f32>, ceilings: vec4<f32>, controls: vec4<u32>
@@ -45,8 +43,8 @@ fn neutralization_weight(value:vec3<f32>)->f32 {
  if value.z<=p.neutralization.z{amount=amount*0.;}
  return amount;
 }
-fn load_rgb(plane:u32,index:u32)->vec3<f32>{let i=plane*p.shape.z+index*3u;return vec3(work[i],work[i+1u],work[i+2u]);}
-fn store_rgb(plane:u32,index:u32,value:vec3<f32>){let i=plane*p.shape.z+index*3u;work[i]=value.x;work[i+1u]=value.y;work[i+2u]=value.z;}
+fn load_rgb(index:u32)->vec3<f32>{let i=index*3u;return vec3(work[i],work[i+1u],work[i+2u]);}
+fn store_rgb(index:u32,value:vec3<f32>){let i=index*3u;work[i]=value.x;work[i+1u]=value.y;work[i+2u]=value.z;}
 fn finite(value:vec3<f32>)->vec3<f32>{return select(vec3(0.),value,(value==value)&(abs(value)<=vec3(3.402823466e38)));}
 fn color(v: vec3<f32>, base: u32)->vec3<f32> {
     var result: vec3<f32>;

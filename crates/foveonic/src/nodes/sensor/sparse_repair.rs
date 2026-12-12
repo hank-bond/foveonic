@@ -10,11 +10,15 @@ use crate::{
     source::Result,
 };
 
+const GRID_X: u32 = 16;
+const GRID_Y: u32 = 4;
+const WORKGROUP: u32 = 8;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     shape: [u32; 4],
-    offsets: [u32; 4],
+    offsets: [u32; 4], // plane size, density offset, grid dispatch, grid columns
     controls: [f32; 4],
     noise_rgb: [[f32; 4]; 3],
     noise_blue: [f32; 4],
@@ -42,7 +46,7 @@ impl Prepared {
         if cells > u64::from(u32::MAX) {
             return Err("sparse repair geometry exceeds shader indexing".into());
         }
-        let buckets = u64::from(width.div_ceil(16)) * u64::from(height);
+        let buckets = u64::from(width.div_ceil(GRID_X)) * u64::from(height);
         let scratch_words = cells * 5 + buckets * 4 + 4;
         if width < 64
             || height < 20
@@ -55,14 +59,13 @@ impl Prepared {
         }
         let n = cells as u32;
         let density = n * 5;
-        let gate = density + buckets as u32 * 4;
         let lut: Vec<f32> = (0..1024)
             .map(|i| (1. + (f64::from((i as f32 / 1023.) * 3.) * -2.).tanh()) as f32)
             .collect();
         Ok(Self {
             params: Params {
                 shape: [width, height, 0, u32::from(preserve)],
-                offsets: [n, density, gate, width.div_ceil(16)],
+                offsets: [n, density, 0, width.div_ceil(GRID_X)],
                 // Threshold divisor, ghost-pattern blend, unused, RGB-only flag.
                 controls: [scale, 0.75, 0., 0.],
                 noise_rgb: std::array::from_fn(|i| {
@@ -141,7 +144,7 @@ pub(crate) fn apply(
     }
     let mut output_rgb = gpu.storage("Sparse repaired RGB", n * 12)?;
     let blue_bytes = if prepared.rgb_only() { 4 } else { n * 16 };
-    let mut work_blue = gpu.storage("Sparse repaired blue before smoothing", blue_bytes)?;
+    let mut output_blue = gpu.storage("Sparse repaired blue", blue_bytes)?;
     let complete_blue = !prepared.rgb_only() && blue_requested;
     // RGB needs every phase up to the clamp; the rest only finish blue.
     let last_phase = if complete_blue {
@@ -149,14 +152,12 @@ pub(crate) fn apply(
     } else {
         Phase::DirectionalClamp
     };
-    let mut final_blue = gpu.storage(
-        "Sparse repaired blue",
-        if complete_blue { blue_bytes } else { 4 },
-    )?;
     // Hot-pixel and mask words for each cell of the 16 x 4 sampling grid, the
     // only pixels repair flags.
     const WORDS_PER_CELL: u64 = 2;
-    let grid_cells = u64::from(prepared.params.offsets[3]) * u64::from(height.div_ceil(4));
+    let columns = prepared.params.offsets[3];
+    let rows = height.div_ceil(GRID_Y);
+    let grid_cells = u64::from(columns) * u64::from(rows);
     let mut defects = gpu.storage(
         "Sparse defect mask",
         grid_cells * WORDS_PER_CELL * size_of::<u32>() as u64,
@@ -198,9 +199,18 @@ pub(crate) fn apply(
     let count = last_phase as usize + 1;
     let mut trace = gpu.trace(profile.mode.gpu(), count as u32);
     for phase in phases.into_iter().take(count) {
-        let phase = phase as u32;
+        let (extent, sparse) = match phase {
+            Phase::HotPixels
+            | Phase::AugmentMask
+            | Phase::CountEligible
+            | Phase::Interpolation
+            | Phase::DirectionalClamp => ([columns, rows], true),
+            Phase::Density => ([columns, height], false),
+            _ => ([width, height], false),
+        };
         let mut params = prepared.params;
-        params.shape[2] = phase;
+        params.shape[2] = phase as u32;
+        params.offsets[2] = u32::from(sparse);
         let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
             Kernel::SparseRepair,
@@ -209,13 +219,12 @@ pub(crate) fn apply(
                 (1, Read(blue)),
                 (2, Read(&uniform)),
                 (3, Write(output_rgb.write())),
-                (4, Write(work_blue.write())),
+                (4, Write(output_blue.write())),
                 (5, Write(defects.write())),
                 (6, Write(scratch.write())),
                 (7, Read(&lut)),
-                (8, Write(final_blue.write())),
             ],
-            [width.div_ceil(8), height.div_ceil(8)],
+            extent.map(|v| v.div_ceil(WORKGROUP)),
             &mut trace,
         );
     }
@@ -227,7 +236,7 @@ pub(crate) fn apply(
         } else if prepared.rgb_only() {
             Some(blue.clone())
         } else {
-            Some(final_blue)
+            Some(output_blue)
         },
     })
 }

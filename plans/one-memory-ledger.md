@@ -180,6 +180,14 @@ Open:
 - [ ] Eviction-protected editing photos alone held about 3.3 GiB on the 6 GB card, over a 1 or 2 GiB GPU limit set by the preference. Nothing can be released for a lone job then, so it still runs over the limit. Whether protection should give way when protected photos alone exceed the GPU limit, rather than only the target, is for the owner.
 - [ ] The engine limit's margin is a tenth of the budget, at least 256 MiB. The driver refused allocations up to 400 MiB under its budget. Whether the margin should grow on Vulkan, or follow the learned peaks, can be decided once lone jobs no longer run over the limit.
 
+### Recheck after reducing Quattro working memory (2026-12-12)
+
+Replayed the Automatic cache workflow from the temporary stress harness on an RTX 3050 with 6 GB. This workload uses five Merrill and three Quattro originals (DP0, sd and sd H), eight native photos, import in the background and no disk cache. A temporary diagnostic recorded the failing allocation before the retry. Main (`fdb323a6`) and the [Quattro changes](./width-and-host-performance.md#quattro-working-memory-and-sparse-repair-2026-12-12) each passed five of five trials, with one recovered shortage every time.
+
+On main the driver refused phase extraction five times (one 86 MiB RGB buffer and four 114 MiB blue buffers). With the changes the failures were three at extraction and two at the earlier 171 MiB sensor upload. The retry released 1485–1577 MiB of spare storage across the two builds. Median cache workflow times were 5953 and 5780 ms in these separate batches. The driver budgets differed by about 33 MiB and a previous pair of batches was nearly level. No reliable workflow gain established.
+
+Keep the policy unchanged. The next question is how much spare storage is reusable by the incoming sensor buffers when the lone job is admitted. Lowering the later highlight peak did not prevent an earlier allocation from failing.
+
 ## Learned per-node estimates (2026-12-10)
 
 Follows the [owner decisions](#owner-decisions-2026-12-09-and-2026-12-10). Admission keeps its structure: what is held and the remaining estimated peaks of running jobs, against the target and the live GPU limit. Only each node's numbers change. Spare credit and the release order stay as they are; the 512 MiB spare cap stayed too until [spare up to the target](#spare-up-to-the-target-2026-12-10) removed it. What is learned is read from the allocator's attribution, so nodes need no code to learn, and buffer reuse stays behind the node's context.

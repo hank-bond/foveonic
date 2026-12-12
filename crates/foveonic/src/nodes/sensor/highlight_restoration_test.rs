@@ -8,6 +8,40 @@ fn singular_source_inverse_is_rejected() {
 
 #[test]
 #[ignore = "requires GPU"]
+fn directional_recovery_combines_both_axes() {
+    let gpu = Context::test();
+    let prepared = Prepared::new(
+        [7, 5],
+        [1, 1, 6, 4],
+        1.,
+        [1.; 3],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    )
+    .unwrap();
+    // Equal sums isolate interpolation from brightness matching. Only the
+    // clipped center is below the low-camera threshold in any channel.
+    let mut pixels = [[6000_f32; 3]; 35];
+    let center = 2 * 7 + 3;
+    pixels[center] = [14000., 2000., 2000.];
+    pixels[center - 1] = [5000., 5000., 8000.];
+    pixels[center + 1] = [5000., 7000., 6000.];
+    pixels[center - 7] = [8000., 5000., 5000.];
+    pixels[center + 7] = [6000., 7000., 5000.];
+    let input = gpu.upload("Crossed anchors", &pixels).unwrap();
+    let output = apply(&gpu, &input, None, &prepared, &mut Profile::default()).unwrap();
+    let bytes = gpu.readback(&output.rgb).unwrap();
+    let actual: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
+    let recovered = ((5000_f32.powi(2) + 7000_f32.powi(2)) * 0.5).sqrt();
+    pixels[center] = [recovered, 6000., recovered];
+    for (pixel, expected) in actual.iter().zip(pixels) {
+        for (value, target) in pixel.iter().zip(expected) {
+            assert!((value - target).abs() < 0.002, "{pixel:?} != {expected:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
 fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
     let gpu = Context::test();
     let extent = [2944, 1836];
@@ -223,7 +257,10 @@ fn pooled_detector_coverage_matches_native_classification() {
         .upload("Native detector matrices", &prepared.matrix)
         .unwrap();
     let mut work = gpu
-        .storage("Native detector work", u64::from(cells) * 13 * 4)
+        .storage(
+            "Native detector work",
+            u64::from(cells) * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
+        )
         .unwrap();
     let mut mask = gpu
         .storage("Native green detection", byte_mask::bytes(extent))
