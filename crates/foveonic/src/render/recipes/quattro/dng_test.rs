@@ -147,11 +147,8 @@ fn monochrome_basis_requires_no_color_metadata() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_camera_bases_prepare_for_every_balance() {
-    let source = crate::source::Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source =
+        crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     for balance in &source.metadata.record.offers.white_balances {
         for mode in ["Standard", "Vivid"] {
             let settings = Settings::new(balance, mode);

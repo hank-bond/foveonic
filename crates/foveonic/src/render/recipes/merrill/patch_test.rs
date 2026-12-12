@@ -76,7 +76,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
 }
 
 fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, Settings)]) {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for &rotation in rotations {
         let mut source = Source::open(root.join(name)).unwrap();

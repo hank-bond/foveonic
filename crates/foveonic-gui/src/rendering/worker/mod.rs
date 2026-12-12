@@ -1094,8 +1094,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn dropping_a_worker_that_rendered_releases_its_device() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1133,8 +1132,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn storage_an_export_leaves_is_trimmed_when_it_ends() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
         let export = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
@@ -1178,8 +1176,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is() {
         use crate::rendering::coordinator::Photos;
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let next = path.with_file_name("glossy-leaves-and-buds.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
         let observer = engine.executor(foveonic::priority::Priority::Viewport);
@@ -1231,8 +1228,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn a_trim_asked_for_during_motion_waits_for_it_to_end() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         for clear in [false, true] {
             let engine = foveonic::render::Engine::new().unwrap();
             let observer = engine.executor(foveonic::priority::Priority::Viewport);
@@ -1266,8 +1262,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1297,8 +1292,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn run_ahead_work_waits_until_viewport_work_rests() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1336,8 +1330,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn the_frame_path_returns_while_rendering_is_held() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let engine = foveonic::render::Engine::new().unwrap();
         let gate = engine.priority();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
@@ -1374,8 +1367,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn worker_coalesces_identical_requests_and_rejects_table_inspection() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1486,8 +1478,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn comparison_frames_pair_operation_inputs_with_the_same_configuration() {
         use foveonic::{image::Space, render::Settings};
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1606,10 +1597,7 @@ pub(crate) mod tests {
     fn slider_feedback_benchmark() {
         let path = std::env::var_os("FOVEONIC_SLIDER_X3F")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                    .join("blue-parking-sign.x3f")
-            });
+            .unwrap_or_else(|| foveonic::test_originals().join("blue-parking-sign.x3f"));
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -1715,8 +1703,7 @@ pub(crate) mod tests {
             } else {
                 161
             };
-            let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f");
+            let path = foveonic::test_originals().join("blue-parking-sign.x3f");
             let worker = TestWorker::new(
                 foveonic::render::Engine::new().unwrap(),
                 eframe::egui::Context::default(),
@@ -1853,8 +1840,7 @@ pub(crate) mod tests {
     fn viewport_scope_jobs_reuse_the_displayed_image_and_settle_on_latest_region() {
         let engine = foveonic::render::Engine::new().unwrap();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         worker.submit(super::RenderRequest {
             detail: false,
             framing_preview: false,
@@ -1950,7 +1936,7 @@ pub(crate) mod tests {
     fn mixed_native_and_reduced_edits_preserve_warm_native_work() {
         use foveonic::{inspection::Content, render::Settings};
         use std::sync::atomic::Ordering;
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
@@ -2053,7 +2039,7 @@ pub(crate) mod tests {
     #[ignore = "gpu originals"]
     fn photo_selection_retains_native_and_reduced_history_until_explicit_clear() {
         use std::sync::atomic::Ordering;
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
@@ -2111,7 +2097,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn a_patch_that_waits_for_its_original_logs_its_queue_time_once() {
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -2159,8 +2145,7 @@ pub(crate) mod tests {
     fn shared_source_consumption_resumes_current_before_and_pick() {
         use crate::editor::Rendition;
         use std::sync::atomic::Ordering;
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -2253,7 +2238,7 @@ pub(crate) mod tests {
         use crate::editor::Rendition;
         use std::time::Duration;
         use web_time::Instant;
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
@@ -2338,7 +2323,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn browsing_and_selection_changes_decode_only_displayed_photos() {
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let folder = tempfile::tempdir().unwrap();
         let paths: Vec<_> = ["blue-parking-sign.x3f", "merrill-hazy-coast.x3f"]
             .iter()
@@ -2424,7 +2409,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn latest_multi_edit_batch_delivers_every_target_at_thumb() {
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
@@ -2506,8 +2491,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn a_failed_current_render_still_brings_the_editing_values() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("sd-quattro.x3f");
+        let path = foveonic::test_originals().join("sd-quattro.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),
@@ -2531,12 +2515,7 @@ pub(crate) mod tests {
     fn a_monochrome_capture_renders_in_color_with_as_shot_choices() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("sd-quattro-monochrome.x3f");
-        std::fs::copy(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("sd-quattro.x3f"),
-            &path,
-        )
-        .unwrap();
+        std::fs::copy(foveonic::test_originals().join("sd-quattro.x3f"), &path).unwrap();
         foveonic::source::read_as_monochrome_captures(std::slice::from_ref(&path));
         let record = foveonic::render::read_summary(&path).unwrap();
         let worker = TestWorker::new(
@@ -2596,7 +2575,7 @@ pub(crate) mod tests {
         quality: ProcessingQuality,
     ) -> (std::collections::BTreeMap<(String, bool), Vec<u8>>, u64) {
         use std::sync::atomic::Ordering;
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
@@ -2667,7 +2646,7 @@ pub(crate) mod tests {
     fn group_latency(width: usize, detail: bool, fresh: bool) -> (f64, u64) {
         use std::sync::atomic::Ordering;
         const TRIALS: u64 = 7;
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         worker.set_memory_preference(Some(8 * 1024 * 1024 * 1024), Default::default());
         worker.set_width_cap(width);
@@ -2774,7 +2753,7 @@ pub(crate) mod tests {
         revision: u64,
         settings: foveonic::render::Settings,
     ) -> super::RenderRequest {
-        let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         super::RenderRequest {
             detail: false,
             framing_preview: false,
@@ -2900,8 +2879,7 @@ mod color_pick_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let source = foveonic::source::Source::open(&path).unwrap();
         let family = foveonic::render::family_of(&source.metadata).unwrap();
         let mut settings = family

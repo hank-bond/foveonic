@@ -28,7 +28,7 @@ fn off_recording_does_not_evaluate_fields_or_change_context() {
 #[ignore = "gpu originals"]
 fn original_decoding_preserves_samples_and_metadata_while_recording() {
     let _serial = TEST.lock().unwrap();
-    let fixtures = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let fixtures = crate::test_originals();
     let temporary = tempfile::tempdir().unwrap();
     let recorder = Recorder::new();
     for (index, name) in [

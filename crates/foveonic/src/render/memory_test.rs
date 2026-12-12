@@ -70,13 +70,8 @@ fn decoded_source_reservations_deduplicate_by_allocation_not_origin() {
 #[test]
 #[ignore = "gpu originals"]
 fn shared_reservations_and_processing_owners_are_counted_once() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
@@ -178,8 +173,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
 #[ignore = "gpu originals"]
 fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     settings.parameters.working_scale = super::super::Scale::new(8).unwrap();
     let mut reduced = WorkingSet::new();
@@ -286,8 +280,7 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
 fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
     const MIB: u64 = 1 << 20;
     let engine = Engine::new().unwrap();
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut settings = super::super::Settings::new("Sunlight", "Standard");
     // Large enough that the photo's checkpoints are storage the recycler keeps.
     settings.parameters.working_scale = super::super::Scale::new(2).unwrap();
@@ -337,8 +330,7 @@ fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
 #[test]
 #[ignore = "gpu originals"]
 fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(path).unwrap());
     let engine = Engine::test_executor();
     let mut reduced = WorkingSet::new();
@@ -725,7 +717,7 @@ fn counted_memory_matches_the_process_footprint() {
     /// Footprint the engine may hold beyond what it counts: allocator and
     /// driver bookkeeping. Measured 0.00-0.17 GiB on an M1 Pro.
     const UNCOUNTED_ALLOWANCE: u64 = 256 << 20;
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let photos = [
         "blue-parking-sign.x3f",
         "glossy-leaves-and-buds.x3f",

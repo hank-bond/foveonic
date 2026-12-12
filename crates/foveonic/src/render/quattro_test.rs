@@ -252,11 +252,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_quattro_planes_have_independent_geometry() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let settings = Settings::new("", "");
     let directory = std::env::var_os("QUATTRO_RESOURCE_DIRECTORY");
     let engine = if let Some(directory) = &directory {
@@ -299,11 +295,7 @@ fn original_quattro_planes_have_independent_geometry() {
 #[test]
 #[ignore = "gpu originals"]
 fn complete_color_photograph_and_tiff() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source);
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
@@ -378,11 +370,7 @@ fn complete_color_photograph_and_tiff() {
 #[ignore = "gpu originals"]
 fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     use std::hash::{Hash, Hasher};
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -442,11 +430,7 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
 #[test]
 #[ignore = "gpu originals"]
 fn selected_recorded_balance_keeps_identity_shading_inspectable() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let balance = source
         .metadata
         .record
@@ -487,11 +471,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
 #[test]
 #[ignore = "gpu originals"]
 fn every_camera_white_balance_renders_and_restores_defaults() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let balances = source.metadata.record.offers.white_balances.clone();
     assert!(!balances.is_empty());
     let engine = Engine::test_executor();
@@ -547,11 +527,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
 #[ignore = "gpu originals"]
 fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     use std::hash::{Hash, Hasher};
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -659,11 +635,7 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
 #[test]
 #[ignore = "gpu originals"]
 fn missing_white_balance_uses_the_recorded_file_choice() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let recorded = source
         .metadata
         .record
@@ -722,7 +694,7 @@ fn preparation_can_stop_before_later_calibration() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro"] {
         let mut session = NativePhoto::new(Source::open(root.join(format!("{name}.x3f"))).unwrap());
@@ -830,7 +802,7 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
 #[test]
 #[ignore = "gpu originals"]
 fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_panning() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     use crate::render::{
         PhotographicMethod::{Reference, Universal},
@@ -966,12 +938,11 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
 fn progress_observers_report_real_load_and_render_boundaries_without_changing_pixels() {
     use std::cell::RefCell;
     let loads = RefCell::new(Vec::new());
-    let source = Source::open_with_progress(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-        |stage| loads.borrow_mut().push(stage),
-    )
-    .unwrap();
+    let source =
+        Source::open_with_progress(crate::test_originals().join("dp2-quattro.x3f"), |stage| {
+            loads.borrow_mut().push(stage)
+        })
+        .unwrap();
     assert_eq!(
         *loads.borrow(),
         [
@@ -1042,7 +1013,7 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
 #[test]
 #[ignore = "excluded: reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin"]
 fn the_colour_editor_renders_a_portrait_quattro() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");

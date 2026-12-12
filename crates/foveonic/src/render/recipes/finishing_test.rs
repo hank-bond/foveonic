@@ -39,11 +39,7 @@ fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -94,13 +90,8 @@ fn session_image(
 #[ignore = "gpu originals"]
 fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     use crate::render::BaseResponse;
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -167,13 +158,8 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -327,13 +313,8 @@ const SPEED_MAXIMUM_DIFFERENCE: f32 = 0.1;
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
@@ -447,13 +428,8 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
 #[ignore = "gpu originals"]
 fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure() {
     use crate::profile::Mode;
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let caps = crate::render::family_of(&source.metadata).unwrap();
     for policy in [
@@ -515,13 +491,8 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family
@@ -654,13 +625,8 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
 #[ignore = "gpu originals"]
 fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
     // A Monochrome patch keeps more filter context than the color guide's patch.
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let capabilities = crate::render::family_of(&source.metadata).unwrap();
     let mut basic = capabilities
@@ -710,13 +676,8 @@ fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut canonical_guide = None;
@@ -851,13 +812,8 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_rotated_regions_match_sampled_whole_view() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = family

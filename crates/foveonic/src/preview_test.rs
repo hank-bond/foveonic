@@ -430,7 +430,7 @@ fn jpeg_dimensions_must_match_the_container() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_classic_previews_decode_without_sensor_processing() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s"] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(
@@ -448,11 +448,7 @@ fn original_classic_previews_decode_without_sensor_processing() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_merrill_previews_decode_at_thumbnail_size() {
-    let preview = read(
-        &std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("merrill-hazy-coast.x3f"),
-    )
-    .unwrap();
+    let preview = read(&crate::test_originals().join("merrill-hazy-coast.x3f")).unwrap();
     assert_eq!(preview.native_extent, [4704, 3136]);
     assert!(preview.extent[0] < preview.native_extent[0]);
     assert_eq!(
@@ -464,7 +460,7 @@ fn original_merrill_previews_decode_at_thumbnail_size() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_bitmap_channels_match_same_file_jpeg() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     for name in ["sd14", "sd15", "dp1", "dp1s"] {
         let path = directory.join(format!("{name}.x3f"));
         let bytes = std::fs::read(&path).unwrap();
@@ -562,7 +558,7 @@ fn previews_share_versioned_rotation_with_sensor_metadata() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_quattro_preview_rotation_matches_camera_orientation() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     for (name, expected) in [("dp0-quattro", 0), ("dp2-quattro", 0), ("sd-quattro", 0)] {
         let preview = read(&directory.join(format!("{name}.x3f"))).unwrap();
         assert_eq!(preview.rotation, expected, "{name}");
@@ -597,7 +593,7 @@ fn version_four_thumbnail_uses_raw_header_geometry_before_rendering() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_quattro_thumbnails_preserve_raw_framing_and_orientation() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro", "sd-quattro-h"] {
         let preview = read(&root.join(format!("{name}.x3f"))).unwrap();
         assert!(

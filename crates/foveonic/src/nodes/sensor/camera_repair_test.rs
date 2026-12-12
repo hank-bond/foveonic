@@ -207,7 +207,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
 #[test]
 #[ignore = "gpu originals"]
 fn original_metadata_repair_dependency_phase_counts() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     for name in [
         "blue-parking-sign",
         "glossy-leaves-and-buds",
@@ -544,8 +544,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
         render::{Engine, Settings},
         source::Source,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("sunlit-red-flower.x3f");
+    let path = crate::test_originals().join("sunlit-red-flower.x3f");
     let source = Source::open(path).unwrap();
     let gpu = Context::test();
     let engine = Engine::from_device(

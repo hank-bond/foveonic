@@ -1,7 +1,6 @@
 {
   "schema_version": 2,
   "scope": "Ignored tests only. Ordinary workspace tests remain required separately. Classification is not execution or a release waiver.",
-  "classification": "Each ignored test's #[ignore] reason names its markers, or starts with \"excluded:\" and says why it stays outside every group. A group runs the tests of its suite whose markers are exactly its own.",
   "fixture_policy": "Use disposable full file copies, not source originals, file symlinks or hard links. All planned tests remain serial per adapter; tests marked alone run one per process.",
   "suites": [
     {

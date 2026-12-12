@@ -279,13 +279,13 @@ Each step's command, exit status, duration and log are recorded in `change-gate.
 
 ## Ignored Rust test inventory
 
-Each ignored test classifies itself: its `#[ignore = "..."]` reason is a list of markers from a fixed vocabulary, or starts with `excluded:` and says why the test stays outside the suite.
+Each ignored test classifies itself: its `#[ignore = "..."]` reason is a list of markers from a fixed vocabulary, or starts with `excluded:` and says why the test stays outside the suite. The markers say what the test's run provides, and a test may use less: a test that needs only a GPU but runs with the other GUI checks is marked `gpu originals`, because the interface's suite has no group for `gpu` alone.
 
 | Marker | Meaning |
 |---|---|
-| `gpu` | Needs a working GPU adapter. |
-| `exiftool` | Needs ExifTool. The test runs with `--nocapture`, so its export warnings stay visible. |
-| `originals` | Reads the [tracked originals](./specs/performance-diagnostics.md#reproducible-test-inputs) by name from `FOVEONIC_FIXTURE_DIR`. |
+| `gpu` | Runs on a host with a working GPU adapter. |
+| `exiftool` | Runs where ExifTool is installed, with `--nocapture`, so its export warnings stay visible. |
+| `originals` | Runs with the [tracked originals](./specs/performance-diagnostics.md#reproducible-test-inputs) in `FOVEONIC_FIXTURE_DIR`, which tests open by name through `foveonic::test_originals()`. |
 | `alone` | Runs in a process of its own. |
 | `macos`, `windows`, `linux` | Compiles only on that platform. |
 

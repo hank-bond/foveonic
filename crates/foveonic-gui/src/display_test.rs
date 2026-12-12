@@ -361,7 +361,7 @@ fn floating_egui_keeps_white_transparency_white() {
 /// while it configures a surface.
 ///
 /// A surface without a window needs a Core Animation layer, so the test
-/// exists only on macOS. The test inventory marks its group as macOS only.
+/// exists only on macOS.
 #[test]
 #[ignore = "gpu originals macos"]
 #[cfg(macos)]

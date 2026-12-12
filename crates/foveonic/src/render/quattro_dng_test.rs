@@ -4,11 +4,7 @@ use super::*;
 use crate::{dng, image::Space, source::Source};
 
 fn original() -> Source {
-    Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap()
+    Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap()
 }
 
 fn controls(source: &Source) -> Settings {

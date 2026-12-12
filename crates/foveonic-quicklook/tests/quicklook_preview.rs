@@ -5,8 +5,7 @@ use foveonic::render::EncodedImage;
 use std::path::PathBuf;
 
 fn photograph(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("FOVEONIC_FIXTURE_DIR"))
-        .join(name)
+    foveonic::test_originals().join(name)
 }
 
 #[test]

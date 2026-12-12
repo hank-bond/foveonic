@@ -7,7 +7,7 @@ use crate::{
     source::Source,
 };
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) fn fixture() -> Arc<Source> {
     let manifest: serde_json::Value = serde_json::from_str(include_str!(
@@ -21,11 +21,7 @@ pub(crate) fn fixture() -> Arc<Source> {
         .iter()
         .find(|entry| entry["file"] == name)
         .unwrap();
-    let path = PathBuf::from(
-        std::env::var_os("FOVEONIC_FIXTURE_DIR")
-            .expect("sync the declared example photographs and set FOVEONIC_FIXTURE_DIR"),
-    )
-    .join(name);
+    let path = crate::test_originals().join(name);
     assert_eq!(
         format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap())),
         entry["sha256"].as_str().unwrap(),
@@ -1108,7 +1104,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
 #[test]
 #[ignore = "gpu originals"]
 fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
-    let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::new().unwrap();
     let key = PhotoKey {
         photo: 1,

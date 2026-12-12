@@ -188,8 +188,7 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_result_outlives_source_and_another_render() {
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("merrill-hazy-coast.x3f");
+    let path = crate::test_originals().join("merrill-hazy-coast.x3f");
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.output_size = Some([64, 96]);
@@ -1010,7 +1009,7 @@ fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
 #[test]
 #[ignore = "gpu originals"]
 fn pattern_conditioning_runs_only_when_it_blends() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = Some(Default::default());
@@ -1067,7 +1066,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
 #[test]
 #[ignore = "gpu originals"]
 fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "");
@@ -1224,7 +1223,7 @@ fn color_dq_selection_is_auto_only_with_reconstruction_and_explicit_off_wins() {
 #[test]
 #[ignore = "gpu originals"]
 fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut s = Settings::new("Sunlight", "Standard");
@@ -1287,7 +1286,7 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
 #[test]
 #[ignore = "gpu originals"]
 fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -1311,7 +1310,7 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
 #[test]
 #[ignore = "gpu originals"]
 fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     for reconstruction in [false, true] {
@@ -1381,8 +1380,7 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
 #[ignore = "gpu originals"]
 fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
     let engine = Engine::test_executor();
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut source = Source::open(path).unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.repair = Some(super::RepairThreshold::Camera);
@@ -1435,7 +1433,7 @@ fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
 #[test]
 #[ignore = "gpu originals"]
 fn reconstruction_originals_stay_finite_across_noise_choices() {
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     for file in [
         "blue-parking-sign",
@@ -1536,7 +1534,7 @@ fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
 #[test]
 #[ignore = "gpu originals"]
 fn every_offered_choice_renders_and_another_cameras_is_kept_out() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let sources = ["blue-parking-sign", "sd-quattro", "sd14"]
         .map(|name| crate::source::Source::open(directory.join(format!("{name}.x3f"))).unwrap());
     let named = |choice: CameraChoice| -> std::collections::BTreeSet<String> {

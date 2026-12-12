@@ -23,11 +23,8 @@ fn response_tables_have_the_selected_finite_domain() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_dp_metadata_prepares_all_shared_color_stages() {
-    let source = crate::source::Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source =
+        crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let metadata = &source.metadata;
     let expected = [
         (metadata.width() / 2) as u32,
@@ -65,11 +62,8 @@ fn original_dp_metadata_prepares_all_shared_color_stages() {
 #[test]
 #[ignore = "gpu originals"]
 fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation() {
-    let source = crate::source::Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp2-quattro.x3f"),
-    )
-    .unwrap();
+    let source =
+        crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let metadata = &source.metadata;
     let recorded = super::super::hlp::recorded_balance(metadata).unwrap();
     let gains = &metadata.lists["WhiteBalanceGains"];

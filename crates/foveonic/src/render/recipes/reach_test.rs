@@ -353,7 +353,7 @@ enum Tight {
 #[test]
 #[ignore = "gpu originals"]
 fn every_operation_reads_no_further_than_its_footprints() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     let plain = || {
         let mut settings = Settings::new("Sunlight", "Standard");

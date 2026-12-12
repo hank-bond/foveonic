@@ -8,11 +8,7 @@ use crate::{
 };
 
 fn source() -> Source {
-    Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap()
+    Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap()
 }
 fn settings() -> Settings {
     let mut s = Settings::new("Sunlight", "Vivid");
@@ -124,14 +120,14 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
 #[test]
 #[ignore = "gpu originals"]
 fn quattro_monochrome_regional_matches_full() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     mixed_resolution_regional_matches_full(&root.join("dp2-quattro.x3f"));
 }
 
 #[test]
 #[ignore = "gpu originals"]
 fn tiger_monochrome_regional_matches_full() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     mixed_resolution_regional_matches_full(&root.join("sd-quattro-h.x3f"));
 }
 
@@ -330,7 +326,7 @@ fn dng_samples(bytes: &[u8]) -> Vec<u16> {
 #[ignore = "gpu originals"]
 fn mono_originals_keep_finite_neutral_samples_and_valid_metadata() {
     let engine = Engine::test_executor();
-    let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     for name in [
         "blue-parking-sign",
         "sunlit-red-flower",
@@ -479,11 +475,7 @@ fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
 #[ignore = "gpu originals"]
 fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     let source = std::sync::Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
+        Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap(),
     );
     let engine = Engine::test_executor();
     let family = crate::render::family_of(&source.metadata).unwrap();

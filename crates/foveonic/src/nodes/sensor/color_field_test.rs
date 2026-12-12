@@ -258,7 +258,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
         render::{Engine, Settings},
         source::Source,
     };
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let engine = Engine::new().unwrap();
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     // Public Merrill originals whose highlights clip, so crops mix clipped and healthy samples.

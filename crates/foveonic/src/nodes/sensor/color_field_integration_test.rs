@@ -9,8 +9,7 @@ use crate::{
 
 /// A public Merrill original with clipped highlights for the color field to recover.
 fn highlight_photo() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("sunlit-red-flower.x3f")
+    crate::test_originals().join("sunlit-red-flower.x3f")
 }
 
 fn session_layers(

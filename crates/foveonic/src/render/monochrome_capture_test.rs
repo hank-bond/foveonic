@@ -14,7 +14,7 @@ const FAMILIES: [(&str, &str); 2] = [
 ];
 
 fn original(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join(format!("{name}.x3f"))
+    crate::test_originals().join(format!("{name}.x3f"))
 }
 
 /// A disposable copy of a tracked original, read as a monochrome capture. The

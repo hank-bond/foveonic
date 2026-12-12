@@ -203,11 +203,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn every_catalogued_output_renders() {
-        let source = crate::source::Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("sd9.x3f"),
-        )
-        .unwrap();
+        let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         let names = outputs(Some(&source.metadata), &settings);

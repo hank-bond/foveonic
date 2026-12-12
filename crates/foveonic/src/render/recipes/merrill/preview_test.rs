@@ -316,7 +316,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = std::sync::Arc::new(Source::open(root.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
@@ -451,7 +451,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
         render::{Engine, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -512,7 +512,7 @@ fn speckle_inputs_share_the_requested_working_grid() {
         render::{Engine, MerrillSpeckleMethod, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     for divisor in [1, 2, 4, 8, 64, 1024] {
@@ -652,7 +652,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for (rotation, global_context) in [
         (0, false),
@@ -808,7 +808,7 @@ fn independent_groups_match_neutral_bypass_and_cached_refinement() {
         render::{Engine, NativePhoto, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = std::sync::Arc::new(Source::open(root.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -1013,7 +1013,7 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
         render::{ColorFieldApproach, Engine, HighlightMode, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("yellow-flowers-and-stroller.x3f")).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {

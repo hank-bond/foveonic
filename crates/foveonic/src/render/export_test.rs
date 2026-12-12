@@ -481,7 +481,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
 #[test]
 #[ignore = "gpu originals"]
 fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let engine = Engine::test_executor();
     let mut session =
         NativePhoto::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap());
@@ -830,7 +830,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
 #[ignore = "gpu originals"]
 fn every_family_renders_a_rectangle_as_a_patch() {
     use crate::inspection::Content;
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for (name, rectangles) in [
         ("blue-parking-sign.x3f", true),

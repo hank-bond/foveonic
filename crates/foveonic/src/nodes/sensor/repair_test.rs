@@ -154,8 +154,7 @@ fn leaf_camera_record_block_is_repaired_before_despeckle_with_independent_artifa
         render::{Engine, Settings},
         source::Source,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("glossy-leaves-and-buds.x3f");
+    let path = crate::test_originals().join("glossy-leaves-and-buds.x3f");
     let source = Source::open(path).unwrap();
     let gpu = Context::test();
     let engine = Engine::from_device(

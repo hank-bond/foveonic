@@ -113,9 +113,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
-    );
+    let root = crate::test_originals();
     for name in [
         "blue-parking-sign",
         "glossy-leaves-and-buds",
@@ -287,9 +285,8 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
         render::{Engine, Settings},
         source::Source,
     };
-    let root = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory");
-    let source =
-        Source::open(std::path::PathBuf::from(root).join("blue-parking-sign.x3f")).unwrap();
+    let root = crate::test_originals();
+    let source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
     let gpu = Context::test();
     let engine = Engine::from_device(
         gpu.executor().device.clone(),
@@ -875,9 +872,7 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
     // Full sensors span many detector blocks and banks with camera thresholds,
     // which the small synthetic chains above cannot reach.
     use crate::{inspection::Content, render::Settings, source::Source};
-    let root = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
-    );
+    let root = crate::test_originals();
     let engine = crate::render::Engine::new().unwrap();
     let gpu = engine.test_gpu();
     let settings = Settings::new("Sunlight", "Standard");
@@ -979,7 +974,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
         render::{Engine, MerrillSpeckleMethod, Rendering, Scale},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("low-light-speaker-and-desk.x3f")).unwrap();
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
@@ -1117,7 +1112,7 @@ fn reduced_flower_repair_preserves_yellow_detail() {
         render::{Engine, MerrillSpeckleMethod, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("yellow-flowers-and-stroller.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     for method in [

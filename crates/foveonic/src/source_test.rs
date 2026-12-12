@@ -204,8 +204,7 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
 #[test]
 #[ignore = "gpu originals"]
 fn decode_original_merrill_files() {
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("merrill-hazy-coast.x3f");
+    let path = crate::test_originals().join("merrill-hazy-coast.x3f");
     let started = web_time::Instant::now();
     let source = Source::open(&path).unwrap();
     let opened_ms = started.elapsed().as_secs_f64() * 1000.;
@@ -391,7 +390,7 @@ fn quattro_camera_labels_do_not_determine_processing_version() {
 #[test]
 #[ignore = "gpu originals"]
 fn decode_quattro_files_preserves_storage_and_capture_contracts() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
+    let directory = crate::test_originals();
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -449,7 +448,7 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_merrill_resolutions_render_color_and_monochrome() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = crate::render::Engine::new().unwrap();
     // Rendered extents at native and half scale. Native shows the photograph's
     // size; half scale holds the whole stored cells, so Medium keeps its stored
@@ -636,7 +635,7 @@ fn an_extent_turns_its_size_by_the_file_orientation() {
 #[test]
 #[ignore = "gpu originals"]
 fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
+    let directory = crate::test_originals();
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

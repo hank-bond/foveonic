@@ -446,8 +446,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
         render::{Engine, Settings},
         source::Source,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("sunlit-red-flower.x3f");
+    let path = crate::test_originals().join("sunlit-red-flower.x3f");
     let mut source = Source::open(path).unwrap();
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
     metadata.calibration.lists.clear(); // No WB/color choices are needed to inspect original flags.

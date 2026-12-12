@@ -9,7 +9,7 @@ use crate::{
     render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
     source::Source,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 const METHODS: [MerrillNoiseMethod; 2] = [
     MerrillNoiseMethod::MultiscaleRows,
@@ -17,7 +17,7 @@ const METHODS: [MerrillNoiseMethod; 2] = [
 ];
 
 fn fixture() -> Arc<Source> {
-    let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     Arc::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap())
 }
 
@@ -699,11 +699,8 @@ fn multiscale_regional_views_match_whole_frame() {
 fn monochrome_regional_views_match_whole_frame() {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
-        let mut source = Source::open(
-            PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap();
+        let mut source =
+            Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         Arc::make_mut(&mut source.metadata)
             .record
             .extent

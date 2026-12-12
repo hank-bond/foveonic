@@ -83,8 +83,7 @@ fn rejects_corrupt_recognized_adjustments() {
 #[test]
 #[ignore = "gpu originals"]
 fn original_header_choices_match_full_and_capture_readers() {
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("dp2-quattro.x3f");
+    let path = crate::test_originals().join("dp2-quattro.x3f");
     let mut file = std::fs::File::open(&path).unwrap();
     let properties = crate::x3f::capture::read(&mut file).unwrap();
     let capture = CaptureAdjustments::from_properties(&properties).unwrap();

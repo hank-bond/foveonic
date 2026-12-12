@@ -11,11 +11,7 @@ use crate::{
 #[ignore = "gpu originals"]
 fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
     let engine = Engine::test_executor();
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let settings = Settings::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix::diagonal([1. / 4095.; 3]);
@@ -96,11 +92,7 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
 #[ignore = "gpu originals"]
 fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
     let engine = Engine::test_executor();
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let settings = Settings::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix::diagonal([1.; 3]);
@@ -179,11 +171,7 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
 #[ignore = "gpu originals"]
 fn dng_dense_camera_encoding_full_frame() {
     let engine = Engine::test_executor();
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let settings = Settings::new("Sunlight", "Standard");
     let mut prepared = Prepared::new(&source.metadata, &settings).unwrap();
     prepared.mapping = Matrix([

@@ -15,11 +15,7 @@ fn inverse_preserves_nondiagonal_camera_matrix() {
 #[test]
 #[ignore = "gpu originals"]
 fn calibration_preparation_defers_color_metadata() {
-    let source = crate::source::Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("dp1s.x3f"),
-    )
-    .unwrap();
+    let source = crate::source::Source::open(crate::test_originals().join("dp1s.x3f")).unwrap();
     let original = prepare(&source.metadata, "Sunlight").unwrap();
     let mut metadata = (*source.metadata).clone();
     metadata.calibration.lists.remove("ColorModeCompensations");

@@ -382,8 +382,7 @@ mod tests {
         ))
         .unwrap();
         let entry = &manifest["files"][0];
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join(entry["file"].as_str().unwrap());
+        let path = foveonic::test_originals().join(entry["file"].as_str().unwrap());
         assert_eq!(
             format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap())),
             entry["sha256"].as_str().unwrap()
@@ -505,8 +504,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn smart_resolution_upgrades_cannot_reuse_coarser_unchanged_pixels() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
@@ -539,8 +537,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn whole_detail_stays_native_after_reduced_composition_changes() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let engine = Engine::new().unwrap();
         let verifier = engine.executor(foveonic::priority::Priority::Viewport);
         let worker = TestWorker::new(engine, egui::Context::default());
@@ -598,8 +595,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn crop_and_rotate_reuse_thumb_smart_fit_and_smart_full_without_numerical_dispatches() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         for policy in [ProcessingQuality::Speed, ProcessingQuality::Quality] {
             let engine = Engine::new().unwrap();
             let verifier = engine.executor(foveonic::priority::Priority::Viewport);
@@ -707,8 +703,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn a_new_full_zoom_pass_while_framing_is_active_is_numerical() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(Engine::new().unwrap(), egui::Context::default());
         let settings = Settings::new("Sunlight", "Standard");
         worker.submit(request(
@@ -749,8 +744,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn composition_keeps_pending_exposure_and_explicit_quality_changes_are_numerical() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         for (pass, policy, initially_framing) in [
             (Scale::new(8).unwrap(), ProcessingQuality::Speed, false),
             (Scale::NATIVE, ProcessingQuality::Quality, true),
@@ -855,7 +849,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn same_path_replacement_does_not_reactivate_old_reduced_metadata() {
-        let fixtures = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let fixtures = foveonic::test_originals();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("photo.x3f");
         std::fs::copy(fixtures.join("blue-parking-sign.x3f"), &path).unwrap();
@@ -921,8 +915,7 @@ mod completed_sampling_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn completed_finer_snapshots_seed_new_sampling_tasks_without_changing_inflight_matching() {
-        let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
         let worker = TestWorker::new(
             foveonic::render::Engine::new().unwrap(),
             eframe::egui::Context::default(),

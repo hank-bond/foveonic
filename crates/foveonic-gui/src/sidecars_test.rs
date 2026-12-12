@@ -324,8 +324,7 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     let directory = Directory::new();
     let path = directory.input("merrill.x3f");
     link_or_copy(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
         &path,
     );
     let mut session = session(true);

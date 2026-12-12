@@ -43,11 +43,7 @@ fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
 #[test]
 #[ignore = "gpu originals"]
 fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let metadata = source.metadata.clone();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let mut settings = Settings::new(
@@ -113,11 +109,7 @@ fn small_overview_keeps_framing_through_exposure_and_reconstruction_edits() {
 #[test]
 #[ignore = "gpu originals"]
 fn working_scale_survives_output_views_monochrome_and_inspection() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let cap = crate::render::family_of(&source.metadata).unwrap();
     let base = Settings::new(
         cap.default_white_balance(&source.metadata).unwrap(),
@@ -167,9 +159,9 @@ fn working_scale_survives_output_views_monochrome_and_inspection() {
 #[ignore = "gpu originals"]
 fn scaled_color_guides_match_fresh_edits_and_native_inspection_remains_explicit() {
     use crate::{nodes::finish::advanced_color, source::ProcessingFamily};
-    use std::{path::PathBuf, sync::Arc};
+    use std::sync::Arc;
 
-    let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let engine = Engine::test_executor();
     let verifier = engine.executor(crate::priority::Priority::Viewport);
     for (name, family) in [

@@ -1162,8 +1162,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("blue-parking-sign.x3f");
         std::fs::copy(
-            PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
+            foveonic::test_originals().join("blue-parking-sign.x3f"),
             &path,
         )
         .unwrap();
@@ -1276,8 +1275,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let unloaded = directory.path().join("blue-parking-sign.x3f");
         std::fs::copy(
-            PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
+            foveonic::test_originals().join("blue-parking-sign.x3f"),
             &unloaded,
         )
         .unwrap();

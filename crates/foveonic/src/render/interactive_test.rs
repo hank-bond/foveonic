@@ -37,11 +37,7 @@ fn assert_same_pixels(label: &str, actual: &[u8], expected: &[u8]) {
 #[test]
 #[ignore = "gpu originals"]
 fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     let settings = Settings::new("Sunlight", "Standard");
     let mut artifacts = engine
@@ -99,7 +95,7 @@ fn white_balance_patch_samples_linear_input_and_rejects_invalid_samples() {
 #[test]
 #[ignore = "gpu originals"]
 fn bright_neutral_patches_above_nominal_white_remain_sampleable() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     for (file, preset) in [
         ("blue-parking-sign.x3f", "Incandescent"),
@@ -200,7 +196,7 @@ fn recovery_threshold_changes_have_a_distinct_parameter_identity() {
 #[test]
 #[ignore = "gpu originals"]
 fn recovery_threshold_edits_match_fresh_outputs_and_keep_retained_images() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("sunlit-red-flower.x3f")).unwrap());
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -285,7 +281,7 @@ fn session_image_profiled(
 #[ignore = "gpu originals"]
 fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
     use crate::profile::{CopyReason, Mode};
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -337,7 +333,7 @@ fn a_repair_copies_its_input_only_for_an_owner_the_profile_names() {
 #[test]
 #[ignore = "gpu originals"]
 fn merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -372,7 +368,7 @@ fn merrill_sharpen_session_matches_fresh_for_auto_and_explicit_off() {
 #[test]
 #[ignore = "gpu originals"]
 fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let engine = Engine::test_executor();
     for name in [
         "blue-parking-sign",
@@ -567,8 +563,7 @@ fn active_inputs_match_fresh_outputs_and_keep_retained_images_immutable() {
 #[test]
 #[ignore = "gpu originals"]
 fn noise_and_texture_inputs_match_fresh_outputs() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(Source::open(path).unwrap());
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -621,8 +616,7 @@ fn noise_and_texture_inputs_match_fresh_outputs() {
 #[test]
 #[ignore = "gpu originals"]
 fn sessions_bind_inputs_to_engine_and_selective_roots() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut session = NativePhoto::new(Source::open(path).unwrap());
     let settings = Settings::new("Sunlight", "Standard");
     let first = Engine::test_executor();
@@ -690,11 +684,7 @@ fn sessions_bind_inputs_to_engine_and_selective_roots() {
 #[test]
 #[ignore = "gpu originals"]
 fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut session = NativePhoto::new(source);
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -775,8 +765,7 @@ fn exposure_edits_reuse_both_smart_grids_and_match_fresh() {
 #[test]
 #[ignore = "gpu originals"]
 fn texture_edits_reuse_filtering_and_match_fresh_images() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let source = std::sync::Arc::new(Source::open(path).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
@@ -902,7 +891,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
         nodes::sensor::{camera_repair, repair::Threshold},
         render::Keep,
     };
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     let source = Arc::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
@@ -1021,7 +1010,7 @@ fn edited_for_display(source: &Source, exposure: f32) -> Settings {
 #[test]
 #[ignore = "gpu originals"]
 fn a_render_on_reused_storage_matches_one_on_new_storage() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     for name in FAMILY_ORIGINALS {
         let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();
         let settings = edited_for_display(&source, 0.4);
@@ -1067,7 +1056,7 @@ const EXPECTED_KERNELS: [&str; 4] = [
 #[test]
 #[ignore = "gpu originals"]
 fn one_submission_is_at_most_one_operation_over_the_photo() {
-    let dir = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let dir = crate::test_originals();
     for name in FAMILY_ORIGINALS {
         let engine = Engine::new().unwrap();
         let source = Source::open(dir.join(format!("{name}.x3f"))).unwrap();

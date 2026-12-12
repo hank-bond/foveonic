@@ -107,11 +107,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
         render::{Engine, Settings},
         source::Source,
     };
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let settings = Settings::new("Sunlight", "Standard");
     let engine = Engine::new().unwrap();
     let values = engine

@@ -578,7 +578,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn newly_prepared_cancelled_sensor_data_remains_accounted_and_retries_without_reloading() {
-        let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let path = root.join("blue-parking-sign.x3f");
         let engine = Engine::new().unwrap();
         let cache = Cache::new();
@@ -664,7 +664,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn reduced_photo_switches_reprepare_and_native_promotion_match_fresh() {
-        let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let paths = [
             root.join("blue-parking-sign.x3f"),
             root.join("merrill-hazy-coast.x3f"),
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn native_photo_return_reuses_source_and_replacement_invalidates_both_grids() {
-        let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let root = foveonic::test_originals();
         let directory = tempfile::tempdir().unwrap();
         let a = directory.path().join("a.x3f");
         let b = directory.path().join("b.x3f");

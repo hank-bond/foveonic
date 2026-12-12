@@ -25,13 +25,8 @@ fn session_image(
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
-    let source = Arc::new(
-        Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap(),
-    );
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;
@@ -146,11 +141,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
 #[test]
 #[ignore = "gpu originals"]
 fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
-    let source = Source::open(
-        std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.photographic.tone_method = crate::render::PhotographicMethod::Universal;

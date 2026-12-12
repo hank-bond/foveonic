@@ -487,9 +487,8 @@ fn original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
     cache.control.lock().unwrap().settings = Settings::default();
-    let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let merrill = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let root = crate::test_originals();
+    let merrill = crate::test_originals().join("blue-parking-sign.x3f");
     for (path, family, available) in [
         (
             root.join("dp0-quattro.x3f"),

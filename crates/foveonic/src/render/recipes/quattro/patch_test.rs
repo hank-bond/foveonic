@@ -61,7 +61,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
 #[test]
 #[ignore = "excluded: reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin"]
 fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for name in ["dp2-quattro.x3f", "dp3-quattro-iso800.x3f"] {
         let source = Arc::new(Source::open(root.join(name)).unwrap());

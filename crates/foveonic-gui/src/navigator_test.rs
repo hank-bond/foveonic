@@ -244,7 +244,7 @@ fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channe
 }
 
 fn pinned(name: &str) -> PathBuf {
-    let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = foveonic::test_originals();
     let path = directory.join(name);
     let inputs: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/profiling/test_inputs.json")).unwrap();

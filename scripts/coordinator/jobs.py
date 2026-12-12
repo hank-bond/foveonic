@@ -170,6 +170,8 @@ def group_jobs(inventory, settings):
     def group_job(group, job_id, *stripe, **fields):
         def steps(host):
             return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), stack)]
+        # As the planner reads markers. The coordinator builds jobs before the tested revision's
+        # planner can run, so it does not import it.
         markers = frozenset(group['markers'])
         return Job(job_id, markers & ALL_PLATFORMS or ALL_PLATFORMS, markers & {'gpu'}, steps,
                    stages=('plan',), **fields)

@@ -149,8 +149,7 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
         render::{Engine, NativePhoto, Settings},
     };
     use std::sync::Arc;
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let mut source = source::Source::open(path).unwrap();
     let area = source.metadata.record.extent.window;
     let x = area[0] + 50;
@@ -228,11 +227,8 @@ fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     settings.parameters.processing_sections.noise = false;
     assert!(render(&engine, &mut session, &settings) == baseline);
     settings.parameters.processing_sections.noise = true;
-    let mut other = source::Source::open(
-        PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f"),
-    )
-    .unwrap();
+    let mut other =
+        source::Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     other.pixels = source.samples().into_owned().into();
     for serial in [Some("different-body"), None] {
         let properties = &mut Arc::make_mut(&mut other.metadata).record.properties;

@@ -8,8 +8,7 @@ use web_time::Instant;
 #[test]
 #[ignore = "gpu originals"]
 fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
     let destination = tempfile::tempdir().unwrap();
     let original = destination.path().join(path.file_name().unwrap());
@@ -273,8 +272,7 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
 #[test]
 #[ignore = "gpu originals"]
 fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source() {
-    let path =
-        PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("dp2-quattro.x3f");
+    let path = foveonic::test_originals().join("dp2-quattro.x3f");
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("rendered");
     let copied = directory.path().join("copied");
@@ -569,8 +567,7 @@ fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
 #[test]
 #[ignore = "gpu originals"]
 fn a_finished_export_has_the_render_thread_trim_what_it_left() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let destination = tempfile::tempdir().unwrap();
     let engine = Engine::new().unwrap();
     let render = crate::rendering::worker::Worker::new(

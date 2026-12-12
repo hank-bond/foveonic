@@ -205,8 +205,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         render::{NativePhoto, Settings},
     };
     let directory = tempfile::tempdir().unwrap();
-    let fixture = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let fixture = foveonic::test_originals().join("blue-parking-sign.x3f");
     let paths: Vec<_> = ["first", "second"]
         .into_iter()
         .map(|folder| {

@@ -415,8 +415,7 @@ fn restored_recipe_replays_exact_photographic_pixels() {
         render::{Engine, NativePhoto},
         source::Source,
     };
-    let input = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let input = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Source::open(input).unwrap();
     let engine = Engine::test_executor();
     let mut settings = edited();

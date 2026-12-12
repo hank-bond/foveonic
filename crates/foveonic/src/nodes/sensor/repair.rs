@@ -225,7 +225,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn originals_have_valid_camera_cutoffs_and_blue_sign_selects_two() {
-        let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+        let dir = crate::test_originals();
         for file in [
             "blue-parking-sign",
             "glossy-leaves-and-buds",
@@ -250,8 +250,7 @@ mod tests {
     #[test]
     #[ignore = "gpu originals"]
     fn camera_records_do_not_select_the_two_unlisted_red_speckles() {
-        let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-            .join("blue-parking-sign.x3f");
+        let path = crate::test_originals().join("blue-parking-sign.x3f");
         let source = crate::source::Source::open(path).unwrap();
         // Sensor positions and raw layers of a bolt and a white edge that despeckling corrects.
         let points = [
