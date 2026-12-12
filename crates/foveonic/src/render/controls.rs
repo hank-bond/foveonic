@@ -134,6 +134,10 @@ impl Skipped {
 }
 
 const UNLIMITED: f32 = f32::INFINITY;
+/// The recipe's one optional part: noise controls, which a recipe may lack.
+/// Classic offers it as a switch. Merrill and Quattro offer only its fields,
+/// and writing one into a recipe without the part fills it first.
+const NOISE: &str = "/reconstruction";
 const ALL: [ProcessingFamily; 3] = [Merrill, Quattro, Classic];
 const METHODS: &[(&str, &str)] = &[("reference", "reference"), ("universal", "universal")];
 const MONOCHROME: &[(&str, &str)] = &[("/rendering", "\"monochrome\"")];
@@ -347,7 +351,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("row-correction", "Reduce per-row sensor banding")]),
     control("/color_dq_gain", "ColorDQ gain", &offered([Merrill], Value::Automatic(0., UNLIMITED)))
         .flags(&[flag("color-dq-gain", "Override the ColorDQ gain. 0 turns it off")]),
-    control("/reconstruction", "noise reduction", &offered([Classic], Value::Present))
+    control(NOISE, "noise reduction", &offered([Classic], Value::Present))
         .flags(&[flag("reconstruction", "Classic noise processing. Other cameras use --no-noise and --no-detail-restoration")
             .form(Form::OnOff("true", "false"))]),
     control("/reconstruction/noise_enabled", "noise reduction", &offered([Merrill, Quattro], Value::Switch))
@@ -539,10 +543,9 @@ fn write(
     } else {
         kind.check(value).map_err(Why::Invalid)?;
     }
-    let noise = "/reconstruction";
-    if id.starts_with(&format!("{noise}/")) || (id == noise && value == &Json::Bool(true)) {
+    if id.starts_with(&format!("{NOISE}/")) || (id == NOISE && value == &Json::Bool(true)) {
         let part = recipe
-            .pointer_mut(noise)
+            .pointer_mut(NOISE)
             .expect("recipes hold noise controls");
         if part.is_null() {
             let defaults = family
@@ -550,7 +553,7 @@ fn write(
                 .map_err(|error| Why::Invalid(error.to_string()))?;
             *part = serde_json::to_value(defaults).expect("noise controls serialize");
         }
-        if id == noise {
+        if id == NOISE {
             return Ok(());
         }
     }
@@ -637,7 +640,7 @@ pub(super) fn validate(settings: &Settings, record: &MetadataSummary) -> Result<
                 )
             })?,
             // Whether an optional part is present is its family's own concern.
-            None if control.id == "/reconstruction" => {}
+            None if control.id == NOISE => {}
             None => {
                 if camera
                     .pointer(control.id)
