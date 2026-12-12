@@ -202,7 +202,6 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         export::{self, Output},
         importing::{ConflictPolicy, Identity},
         output::Format,
-        profile::Profile,
         render::{Engine, Settings},
     };
     let directory = tempfile::tempdir().unwrap();
@@ -309,20 +308,27 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     browser.files.clear();
     review.prepare_browse(&browser, None);
     let source = Arc::new(foveonic::source::Source::open(&fixture).unwrap());
-    let mut exporter =
-        export::Exporter::new(engine.executor(foveonic::priority::Priority::Viewport));
-    for (index, recipe) in recipes.iter().enumerate() {
-        let output = Output {
-            path: directory.path().join(format!("expected-{index}.tiff")),
-            format: Format::Tiff,
-            tiff_color_space: None,
-            encoding: Default::default(),
-            sections: Default::default(),
-            conflict: ConflictPolicy::Overwrite,
-        };
-        let plan = export::Export::plan(recipe, source.clone(), &fixture, &output).unwrap();
-        exporter.write(plan, &mut Profile::default()).unwrap();
-    }
+    let exports: Vec<_> = recipes
+        .iter()
+        .enumerate()
+        .map(|(index, recipe)| {
+            let output = Output {
+                path: directory.path().join(format!("expected-{index}.tiff")),
+                format: Format::Tiff,
+                tiff_color_space: None,
+                encoding: Default::default(),
+                sections: Default::default(),
+                conflict: ConflictPolicy::Overwrite,
+            };
+            export::Export::plan(recipe, &source.metadata, &fixture, &output).unwrap()
+        })
+        .collect();
+    export::Exporter::new(engine.executor(foveonic::priority::Priority::Viewport)).run(
+        &exports,
+        Default::default(),
+        |_| Ok(source.clone()),
+        |_, result, _| result.unwrap(),
+    );
     assert_eq!(review.worker.progress().completed, 0, "foreground must win");
     assert_eq!(
         fs::read(destination.join("photo.tiff")).unwrap(),

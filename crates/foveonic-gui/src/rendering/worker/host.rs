@@ -386,7 +386,7 @@ impl WorkerHost {
         engine.set_noise_calibration(export.calibration.clone());
         let path = export.export.photo();
         let resident = self.photos.resident(working, path, Resolution::Native);
-        let source = export.export.source().clone();
+        let source = export.source.clone();
         let mut acquire = |_: &std::path::Path, _: u64| Ok(Some(source.clone()));
         let loaded = self.photos.load_native(
             working,
@@ -1254,7 +1254,9 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
             Work::Export(export) => {
                 let result = match outcome {
                     Outcome::Rendered(artifacts, mut profile) => {
-                        export.export.encode(engine, artifacts, &mut profile)
+                        export
+                            .export
+                            .encode(engine, &export.source, artifacts, &mut profile)
                     }
                     // The request stays pending, so the next sync submits it again.
                     Outcome::NeedsOriginal => return,

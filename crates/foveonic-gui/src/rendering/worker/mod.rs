@@ -363,6 +363,8 @@ pub struct Worker {
 pub struct ExportRequest {
     pub(super) id: u64,
     pub(super) export: Arc<foveonic::export::Export>,
+    /// The original the export renders, loaded by the batch.
+    pub(super) source: Arc<foveonic::source::Source>,
     pub(super) calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
     pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
     reply: Mutex<Option<foveonic::platform::sync::mpsc::Sender<ExportResult>>>,
@@ -385,6 +387,7 @@ impl Exports {
     pub fn render(
         &self,
         export: Arc<foveonic::export::Export>,
+        source: Arc<foveonic::source::Source>,
         calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> foveonic::platform::sync::mpsc::Receiver<ExportResult> {
@@ -393,6 +396,7 @@ impl Exports {
         let request = Arc::new(ExportRequest {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             export,
+            source,
             calibration,
             cancelled,
             reply: Mutex::new(Some(reply)),
@@ -1282,9 +1286,10 @@ pub(crate) mod tests {
             conflict: foveonic::importing::ConflictPolicy::Rename,
             sections: Default::default(),
         };
+        let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
         let export = foveonic::export::Export::plan(
             &foveonic::render::Settings::new("Sunlight", "Standard"),
-            std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap()),
+            &source.metadata,
             &path,
             &output,
         )
@@ -1295,7 +1300,7 @@ pub(crate) mod tests {
             .demand(foveonic::priority::Priority::Viewport);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exports = worker.exports();
-        let answer = exports.render(std::sync::Arc::new(export), None, cancelled.clone());
+        let answer = exports.render(std::sync::Arc::new(export), source, None, cancelled.clone());
         exports.cancel(&cancelled);
         let result = answer
             .recv_timeout(std::time::Duration::from_secs(60))

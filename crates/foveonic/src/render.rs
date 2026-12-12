@@ -99,11 +99,18 @@ pub(crate) fn describe(
 }
 
 /// Read a photograph's summary without loading its sensor samples, so capture
-/// details appear while those are still loading. Calibration is decoded for the
-/// photograph's window and then dropped.
+/// details appear while those are still loading.
 pub fn read_summary(
     path: impl AsRef<std::path::Path>,
 ) -> crate::source::Result<crate::source::MetadataSummary> {
+    read_metadata(path).map(|metadata| metadata.record)
+}
+
+/// Read a photograph's metadata, calibration included, without loading its
+/// sensor samples. A full decode checks their format and geometry.
+pub fn read_metadata(
+    path: impl AsRef<std::path::Path>,
+) -> crate::source::Result<crate::source::Metadata> {
     let path = path.as_ref();
     let _scope = crate::diagnostics::scope_with(
         crate::diagnostics::Category::Io,
@@ -118,7 +125,7 @@ pub fn read_summary(
         let mut metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
         crate::source::mark_monochrome_capture(path, &mut metadata);
-        Ok(metadata.record)
+        Ok(metadata)
     })
 }
 

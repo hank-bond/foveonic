@@ -103,14 +103,6 @@ fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
         &["Sunlight", "Shade"],
         &["Standard", "Vivid"],
     ));
-    let source = Arc::new(Source {
-        origin: Default::default(),
-        metadata: Arc::new(metadata),
-        pixels: vec![0.; 3].into(),
-        storage: crate::source::SourceStorage::InterleavedRgb,
-        camf: vec![],
-        timings: vec![],
-    });
     let folder = tempfile::tempdir().unwrap();
     let output = Output {
         path: folder.path().join("photo.jpg"),
@@ -122,7 +114,7 @@ fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
     };
     let plan = |white_balance: &str| {
         let recipe = Settings::new(white_balance, "Standard");
-        Export::plan(&recipe, source.clone(), Path::new("photo.x3f"), &output)
+        Export::plan(&recipe, &metadata, Path::new("photo.x3f"), &output)
     };
     assert_eq!(
         plan("AutoLSP").err().unwrap().to_string(),

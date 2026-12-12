@@ -3,7 +3,6 @@
 use foveonic::{
     importing::ConflictPolicy,
     output::{EncodingOptions, Format},
-    profile::Profile,
     render::read_summary,
     render::{Engine, Settings},
     source::Source,
@@ -117,11 +116,14 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
         sections: Default::default(),
     };
     let export =
-        foveonic::export::Export::plan(&settings, std::sync::Arc::new(source), &local, &output)
-            .unwrap();
-    foveonic::export::Exporter::new(engine)
-        .write(export, &mut Profile::default())
-        .unwrap();
+        foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
+    let source = std::sync::Arc::new(source);
+    foveonic::export::Exporter::new(engine).run(
+        &[export],
+        Default::default(),
+        |_| Ok(source.clone()),
+        |_, result, _| result.unwrap(),
+    );
     let size = OUTPUT_SIZE;
     let tags = inspect(&destination);
     for (key, expected) in expected.as_object().unwrap() {

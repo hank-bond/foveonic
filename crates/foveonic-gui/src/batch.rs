@@ -1027,11 +1027,18 @@ const STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
 impl Renderer<'_> {
     /// Have the render thread render and encode `export`, cancelling it if
     /// the batch stops.
-    fn render(&self, export: &Arc<export::Export>) -> Result<export::Encoded> {
+    fn render(
+        &self,
+        export: &Arc<export::Export>,
+        source: &Arc<Source>,
+    ) -> Result<export::Encoded> {
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let answer =
-            self.exports
-                .render(export.clone(), self.calibration.clone(), cancelled.clone());
+        let answer = self.exports.render(
+            export.clone(),
+            source.clone(),
+            self.calibration.clone(),
+            cancelled.clone(),
+        );
         loop {
             match answer.recv_timeout(STOP_CHECK) {
                 Ok(result) => return result,
@@ -1056,10 +1063,10 @@ fn write_export(
 ) -> Result<()> {
     let mut profile = Profile::new(crate::timing::mode());
     let started = crate::timing::enabled().then(Instant::now);
-    let result = export::Export::plan(&photo.settings, source.clone(), &photo.path, output)
+    let result = export::Export::plan(&photo.settings, &source.metadata, &photo.path, output)
         .map(Arc::new)
         .and_then(|export| {
-            let encoded = renderer.render(&export);
+            let encoded = renderer.render(&export, source);
             export.publish(encoded, &mut profile)
         });
     if let Some(started) = started {

@@ -135,28 +135,16 @@ fn parse_export_options(
     Ok((options, rest))
 }
 
-/// Open one original, start from its camera defaults plus the options, and
-/// write it through the app's export path.
-fn export_photo(
-    exporter: &mut export::Exporter,
+/// Read one original's metadata, start from its camera defaults plus the
+/// options, and plan its export to `path`.
+fn plan_export(
     input: &Path,
     control_args: &[OsString],
     (path, format): (&Path, Format),
     options: ExportOptions,
-    mode: Mode,
-) -> Result<()> {
-    let source = open_source(input)?;
-    if mode.enabled() {
-        eprintln!(
-            "{}",
-            profile::report(
-                "source_load",
-                mode,
-                serde_json::json!({"source":input,"timings":source.load_timings(),"read_cache_state":"uncontrolled"})
-            )
-        );
-    }
-    let (settings, _, _) = options::parse_settings_for_camera(control_args, &source.metadata)?;
+) -> Result<export::Export> {
+    let metadata = foveonic::render::read_metadata(input)?;
+    let (settings, _, _) = options::parse_settings_for_camera(control_args, &metadata)?;
     let output = export::Output {
         path: path.to_owned(),
         format,
@@ -166,22 +154,26 @@ fn export_photo(
         conflict: options.conflict,
         sections: Default::default(),
     };
-    let mut profile = Profile::new(mode);
-    let before = exporter.engine().gpu_activity();
-    let start = web_time::Instant::now();
-    let plan = export::Export::plan(&settings, std::sync::Arc::new(source), input, &output)?;
-    exporter.write(plan, &mut profile)?;
+    export::Export::plan(&settings, &metadata, input, &output)
+}
+
+/// Print an export's profile when profiling.
+fn report_export(mode: Mode, input: &Path, export: &export::Export, profile: &Profile) {
     if mode.enabled() {
         eprintln!(
             "{}",
             profile::report(
                 "export",
                 mode,
-                serde_json::json!({"source":input,"destination":output.path,"settings":settings,"completed_ms":start.elapsed().as_secs_f64()*1000.,"profile":profile,"activity":exporter.engine().gpu_activity().since(before)})
+                serde_json::json!({"source":input,"destination":export.output().path,"profile":profile})
             )
         );
     }
-    Ok(())
+}
+
+/// Open the original an export names, as its job starts.
+fn open_original(export: &export::Export) -> Result<std::sync::Arc<Source>> {
+    open_source(export.photo()).map(std::sync::Arc::new)
 }
 
 fn open_source(input: &Path) -> Result<Source> {
@@ -257,15 +249,25 @@ fn run() -> Result<()> {
                 "command",
                 serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.encoding,"conflict":export_options.conflict}),
             );
-            let mut exporter = export::Exporter::new(session_engine(profiling)?);
-            export_photo(
-                &mut exporter,
-                Path::new(&path),
+            let input = Path::new(&path);
+            let planned = [plan_export(
+                input,
                 &control_args,
                 (&destination, format),
                 export_options,
+            )?];
+            let mut exporter = export::Exporter::new(session_engine(profiling)?);
+            let mut result = Ok(());
+            exporter.run(
+                &planned,
                 profiling,
-            )?;
+                open_original,
+                |_, finished, profile| {
+                    report_export(profiling, input, &planned[0], &profile);
+                    result = finished;
+                },
+            );
+            result?;
             eprintln!(
                 "Saved {} using {}: {}",
                 format.label(),
@@ -288,11 +290,14 @@ fn run() -> Result<()> {
             let inputs = batch_inputs(&inputs)?;
             let mut exporter = export::Exporter::new(session_engine(profiling)?);
             std::fs::create_dir_all(&destination)?;
+            let count = |index: usize| format!("[{}/{}]", index + 1, inputs.len());
+            // Every name is reserved before any photo renders, so photos that
+            // share a stem get distinct outputs whatever order they finish in.
             let mut reserved = foveonic::importing::Reserved::default();
             let mut failed = 0;
+            let mut planned = Vec::new();
             for (index, input) in inputs.iter().enumerate() {
-                let count = format!("[{}/{}]", index + 1, inputs.len());
-                let result = export::output_path(
+                let export = export::output_path(
                     input,
                     &destination,
                     format,
@@ -301,26 +306,33 @@ fn run() -> Result<()> {
                 )
                 .and_then(|output| {
                     reserved.insert(&output);
-                    // Each photo leaves the working set when written, so
-                    // memory does not grow with the number of files.
-                    export_photo(
-                        &mut exporter,
-                        input,
-                        &control_args,
-                        (&output, format),
-                        export_options,
-                        profiling,
-                    )
-                    .map(|()| output)
+                    plan_export(input, &control_args, (&output, format), export_options)
                 });
-                match result {
-                    Ok(output) => eprintln!("{count} {}", output.display()),
+                match export {
+                    Ok(export) => planned.push((index, export)),
                     Err(error) => {
                         failed += 1;
-                        eprintln!("{count} {}: {error}", input.display());
+                        eprintln!("{} {}: {error}", count(index), input.display());
                     }
                 }
             }
+            let (indices, exports): (Vec<_>, Vec<_>) = planned.into_iter().unzip();
+            exporter.run(
+                &exports,
+                profiling,
+                open_original,
+                |planned, result, profile| {
+                    let (index, export) = (indices[planned], &exports[planned]);
+                    report_export(profiling, &inputs[index], export, &profile);
+                    match result {
+                        Ok(()) => eprintln!("{} {}", count(index), export.output().path.display()),
+                        Err(error) => {
+                            failed += 1;
+                            eprintln!("{} {}: {error}", count(index), inputs[index].display());
+                        }
+                    }
+                },
+            );
             if failed > 0 {
                 return Err(format!("{failed} of {} photos failed", inputs.len()).into());
             }

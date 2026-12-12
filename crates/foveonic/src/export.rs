@@ -6,7 +6,7 @@ use crate::{
     importing::{ConflictPolicy, Reserved},
     inspection::{Artifact, Content},
     output::{EncodingOptions, Format},
-    profile::Profile,
+    profile::{Mode, Profile},
     render::{
         self, EncodedImage, Engine, ImageCache, Interruption, MemoryReservation, NativePhoto,
         Outcome, Outputs, PhotoKey, ProcessingSections, Purpose, Render, RenderProgress,
@@ -63,7 +63,6 @@ pub fn output_path(
 /// An export whose recipe and output were checked, for the scheduler to
 /// render, the rendering engine to encode, and `publish` to write.
 pub struct Export {
-    source: Arc<Source>,
     /// The photo's path, which names its working photo. An import renders
     /// its copy under the original's path.
     photo: PathBuf,
@@ -85,16 +84,16 @@ enum EncodedOutput {
 }
 
 impl Export {
-    /// Check `recipe` against the camera of `source`, the photo at `photo`,
-    /// and `output`, and report that the export started. A refused export is
-    /// reported here.
+    /// Check `recipe` against `metadata`, the camera of the photo at
+    /// `photo`, and `output`, and report that the export started. A refused
+    /// export is reported here. Planning needs no sensor samples, so a batch
+    /// can plan every photo before it renders any.
     pub fn plan(
         recipe: &Settings,
-        source: Arc<Source>,
+        metadata: &Metadata,
         photo: &Path,
         output: &Output,
     ) -> Result<Self> {
-        let metadata = &source.metadata;
         static NEXT_EXPORT: AtomicU64 = AtomicU64::new(1);
         let operation_id = format!("export-{}", NEXT_EXPORT.fetch_add(1, Ordering::Relaxed));
         let requested = support::settings_snapshot(recipe);
@@ -144,7 +143,6 @@ impl Export {
         match checked {
             Ok(()) => Ok(Self {
                 photo: photo.to_owned(),
-                source,
                 output: output.clone(),
                 settings,
                 context,
@@ -153,12 +151,12 @@ impl Export {
         }
     }
 
-    pub fn source(&self) -> &Arc<Source> {
-        &self.source
-    }
-
     pub fn photo(&self) -> &Path {
         &self.photo
+    }
+
+    pub fn output(&self) -> &Output {
+        &self.output
     }
 
     /// The render of the photo at `key` this export needs.
@@ -174,11 +172,12 @@ impl Export {
         }
     }
 
-    /// Convert what `render` produced to the output's colors and samples, on
-    /// the engine that rendered it.
+    /// Convert what `render` produced from `source` to the output's colors
+    /// and samples, on the engine that rendered it.
     pub fn encode(
         &self,
         engine: &Engine,
+        source: &Source,
         mut artifacts: Vec<Artifact>,
         profile: &mut Profile,
     ) -> Result<Encoded> {
@@ -189,7 +188,7 @@ impl Export {
         Ok(Encoded(match self.output.format {
             Format::Dng => EncodedOutput::Dng(Box::new(crate::dng::encode(
                 engine,
-                &self.source,
+                source,
                 &self.settings,
                 &image,
                 profile,
@@ -256,36 +255,41 @@ impl Export {
     }
 }
 
-/// Runs exports one at a time on a scheduler of its own, for the command
-/// line. Admission, freeing and the out-of-memory retry are the scheduler's,
-/// as for the app's exports.
+/// Runs a batch of exports on a scheduler of its own, for the command line.
+/// Admission, freeing and the out-of-memory retry are the scheduler's, as
+/// for the app's exports.
 pub struct Exporter {
     scheduler: Scheduler<Job>,
-    next_photo: u64,
 }
 
+/// One export, named by its index in the batch.
 struct Job {
-    photo: u64,
-    export: Arc<Export>,
+    index: u64,
+    /// The original, loaded when the job starts and kept for encoding.
+    source: Option<Arc<Source>>,
+    profile: Profile,
 }
 
 impl render::Job for Job {
     type Target = u64;
     fn target(&self) -> &u64 {
-        &self.photo
+        &self.index
     }
     fn purpose(&self) -> Purpose {
         Purpose::Export
     }
 }
 
-/// Opens each job's photo and encodes what it rendered.
-struct Host {
-    profile: Profile,
-    encoded: Option<Result<Encoded>>,
+/// Loads each job's original and encodes what it rendered.
+struct Host<'a> {
+    exports: &'a [Export],
+    open: &'a mut dyn FnMut(&Export) -> Result<Arc<Source>>,
+    mode: Mode,
+    /// Exports encoded or failed since the last tick, by index, with their profiles.
+    done: Vec<(u64, Result<Encoded>, Profile)>,
 }
 
-impl render::Host<Job> for Host {
+impl render::Host<Job> for Host<'_> {
     fn ready(&self, _: &WorkingSet, _: &Job, waiting: bool) -> bool {
         !waiting
     }
@@ -295,22 +299,37 @@ impl render::Host<Job> for Host {
         engine: &mut Engine,
         working: &mut WorkingSet,
         job: &mut Job,
-        _alone: bool,
+        alone: bool,
     ) -> Start {
-        // The only job is alone, so it may load its photo.
+        let export = &self.exports[job.index as usize];
         let key = PhotoKey {
-            photo: job.photo,
+            photo: job.index,
             resolution: Resolution::Native,
         };
         if !working.contains(key) {
-            let photo = NativePhoto::new(job.export.source.clone());
-            if let Err(error) = working.insert_native(job.photo, photo, engine, Purpose::Export) {
-                self.encoded = Some(Err(error));
+            // Loading beside other jobs could exceed what admission counted.
+            if !alone {
+                return Start::Deferred;
+            }
+            let source = match (self.open)(export) {
+                Ok(source) => source,
+                Err(error) => {
+                    let profile = std::mem::take(&mut job.profile);
+                    self.done.push((job.index, Err(error), profile));
+                    return Start::Finished;
+                }
+            };
+            job.profile.host.extend_from_slice(source.load_timings());
+            let photo = NativePhoto::new(source.clone());
+            if let Err(error) = working.insert_native(job.index, photo, engine, Purpose::Export) {
+                let profile = std::mem::take(&mut job.profile);
+                self.done.push((job.index, Err(error), profile));
                 return Start::Finished;
             }
+            job.source = Some(source);
         }
-        let mut render = job.export.render(key);
-        render.profile = Profile::new(self.profile.mode);
+        let mut render = export.render(key);
+        render.profile = Profile::new(self.mode);
         Start::Render(Box::new(render))
     }
 
@@ -322,17 +341,16 @@ impl render::Host<Job> for Host {
 
     fn yielded(&mut self, _: &Job) {}
 
-    fn finish(&mut self, engine: &mut Engine, job: Job, outcome: Outcome) {
-        self.encoded = Some(match outcome {
-            Outcome::Rendered(artifacts, profile) => {
-                self.profile.append(profile);
-                job.export.encode(engine, artifacts, &mut self.profile)
+    fn finish(&mut self, engine: &mut Engine, mut job: Job, outcome: Outcome) {
+        let encoded = match (outcome, &job.source) {
+            (Outcome::Rendered(artifacts, profile), Some(source)) => {
+                job.profile.append(profile);
+                self.exports[job.index as usize].encode(engine, source, artifacts, &mut job.profile)
             }
-            Outcome::Failed(error) => Err(error),
-            Outcome::Cancelled | Outcome::NeedsOriginal => {
-                Err("export render did not complete".into())
-            }
-        });
+            (Outcome::Failed(error), _) => Err(error),
+            _ => Err("export render did not complete".into()),
+        };
+        self.done.push((job.index, encoded, job.profile));
     }
 
     fn retained(&mut self) -> MemoryReservation {
@@ -344,7 +362,6 @@ impl Exporter {
     pub fn new(engine: Engine) -> Self {
         Self {
             scheduler: Scheduler::new(engine, None, ImageCache::default()),
-            next_photo: 0,
         }
     }
 
@@ -352,33 +369,59 @@ impl Exporter {
         self.scheduler.engine()
     }
 
-    /// Render, encode and publish `export`. The photo leaves the working set
-    /// afterwards, as nothing renders it again.
-    pub fn write(&mut self, export: Export, profile: &mut Profile) -> Result<()> {
-        let photo = self.next_photo;
-        self.next_photo += 1;
+    /// Submit every export as a job, and publish each as it finishes,
+    /// calling `finished` with its index, result and profile. A job opens
+    /// its original with `open` when it starts, and the photo leaves the
+    /// working set once rendered, so memory does not grow with the number
+    /// of exports.
+    pub fn run(
+        &mut self,
+        exports: &[Export],
+        mode: Mode,
+        mut open: impl FnMut(&Export) -> Result<Arc<Source>>,
+        mut finished: impl FnMut(usize, Result<()>, Profile),
+    ) {
+        for index in 0..exports.len() as u64 {
+            self.scheduler.submit(Job {
+                index,
+                source: None,
+                profile: Profile::new(mode),
+            });
+        }
         let mut host = Host {
-            profile: std::mem::take(profile),
-            encoded: None,
+            exports,
+            open: &mut open,
+            mode,
+            done: Vec::new(),
         };
-        let export = Arc::new(export);
-        self.scheduler.submit(Job {
-            photo,
-            export: export.clone(),
-        });
-        while self.scheduler.tick(&mut host) {}
-        let (_, working) = self.scheduler.engine_and_working();
-        let removed = working.remove(PhotoKey {
-            photo,
-            resolution: Resolution::Native,
-        });
-        // Every export that started reports its result, a failed release included.
-        let encoded = removed.and(
-            host.encoded
-                .unwrap_or_else(|| Err("export render did not finish".into())),
-        );
-        *profile = host.profile;
-        export.publish(encoded, profile)
+        loop {
+            let progressed = self.scheduler.tick(&mut host);
+            let done = std::mem::take(&mut host.done);
+            if !progressed && done.is_empty() {
+                break;
+            }
+            let (_, working) = self.scheduler.engine_and_working();
+            for (index, encoded, mut profile) in done {
+                let removed = working.remove(PhotoKey {
+                    photo: index,
+                    resolution: Resolution::Native,
+                });
+                // A failed release is reported as the export's result.
+                let index = index as usize;
+                let result = exports[index].publish(removed.and(encoded), &mut profile);
+                finished(index, result, profile);
+            }
+        }
+        // Every export reports a result, one the scheduler never ran included.
+        let stranded: Vec<_> = self.scheduler.queued().map(|job| job.index).collect();
+        self.scheduler.drop_jobs();
+        for index in stranded {
+            let mut profile = Profile::new(mode);
+            let index = index as usize;
+            let result =
+                exports[index].publish(Err("export render did not finish".into()), &mut profile);
+            finished(index, result, profile);
+        }
     }
 }
 
