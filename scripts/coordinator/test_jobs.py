@@ -140,7 +140,7 @@ class CatalogJobTests(unittest.TestCase):
         for group in inventory['groups']:
             self.assertEqual(JOBS[group['id']].change_gate, group.get('change_gate', False))
 
-    def test_platforms_and_needs_follow_the_driver_and_resource(self):
+    def test_platforms_and_needs_follow_the_driver_and_markers(self):
         self.assertEqual(JOBS['smoke-workspace'].platforms, frozenset({'macos', 'windows', 'linux'}))
         self.assertEqual(JOBS['scenario-initial'].platforms, frozenset({'macos', 'linux'}))
         self.assertEqual(JOBS['smoke-workspace'].needs, frozenset({'gpu', 'display', 'interactive_desktop'}))

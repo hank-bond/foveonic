@@ -117,7 +117,7 @@ class HostToolTests(unittest.TestCase):
         binary = self.work / 'test-binary'
         binary.write_text(f'#!{sys.executable}\n{PRINT_ARGUMENTS}')
         binary.chmod(0o755)
-        self.write_plan({'group': 'g', 'partition': 0, 'resource': 'gpu', 'tests': ['a', 'b', 'c'],
+        self.write_plan({'group': 'g', 'partition': 0, 'markers': ['gpu'], 'tests': ['a', 'b', 'c'],
                          'argv': [str(binary), 'a', 'b', 'c', '--ignored'], 'unset_environment': [],
                          'environment': {}, 'library_path': []})
         result = self.tool('group', 'g', '--stripe', '1/2')
@@ -193,7 +193,7 @@ class HostToolTests(unittest.TestCase):
         planner.mkdir(parents=True)
         for name in ('rust_test_inventory.py', 'file_hash.py'):
             shutil.copy(PROFILING / name, planner / name)
-        self.write_plan({'group': 'g', 'partition': 0, 'resource': 'gpu', 'tests': ['a'],
+        self.write_plan({'group': 'g', 'partition': 0, 'markers': ['gpu'], 'tests': ['a'],
                          'argv': ['missing-binary', 'a'], 'unset_environment': [], 'environment': {},
                          'library_path': []})
         result = self.tool('group', 'g', '--stripe', '3/6', environment=self.coordinated('g.4-of-6'))

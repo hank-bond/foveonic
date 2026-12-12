@@ -13,7 +13,7 @@ Leftovers from the [interactive rendering foundation](./archived/interactive-ren
 - [ ] One recipe build per patch. A patch builds once over the whole frame, then again on its rectangle.
 - [ ] Decoding straight into the GPU staging buffer. It needs `Source` to stop owning sensor planes and a Huffman decode into caller slices.
 - [ ] Budget costs from GPU timestamps. On the MacBook most drag work is never charged (95% on eight speckle photos), because completions are not seen promptly.
-- [ ] Running the process-footprint check. It is excluded and nothing runs it. The test inventory can now mark it as macOS-only, so it could join a group with one test per process.
+- [ ] Running the process-footprint check. It is excluded and nothing runs it. Its markers would be `gpu originals alone macos`, which needs a group of its own in the test inventory.
 - [ ] Pieces of the exploration's order not taken up: a per-job wanted cell, preparation reuse (run-ahead keyed on what it prepares, per-value camera-graph rebuilds in colour-editor drags) and the idle drawing rule.
 
 

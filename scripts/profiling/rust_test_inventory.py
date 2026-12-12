@@ -1,4 +1,4 @@
-"""Reconcile ignored Rust test capabilities and print pinned, serial libtest commands without running tests."""
+"""Group ignored Rust tests by the markers in their ignore reasons and print pinned, serial libtest commands without running tests."""
 
 import argparse
 import json
@@ -12,7 +12,6 @@ from file_hash import digest
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / 'rust_test_inventory.json'
-RESOURCES = {'gpu', 'gpu_sdk', 'exiftool', 'gpu_exiftool'}
 # Rust's target_os names for the platforms the app ships on.
 PLATFORMS = ('macos', 'windows', 'linux')
 HOST_PLATFORM = {'darwin': 'macos', 'win32': 'windows', 'linux': 'linux'}.get(sys.platform)
@@ -27,68 +26,38 @@ def _simple(value):
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]+', value) is not None
 
 
-def _platforms(row):
-    """The platforms a group or exclusion compiles on. Without a list, every one."""
-    platforms = row.get('platforms', list(PLATFORMS))
-    if (not isinstance(platforms, list) or not platforms
-            or len(platforms) != len(set(platforms)) or not set(platforms) <= set(PLATFORMS)):
-        raise ValueError('platforms must list distinct supported platforms')
-    return frozenset(platforms)
+def platforms(markers):
+    """The platforms a test or group compiles on: those its markers name, or every one."""
+    return frozenset(markers & set(PLATFORMS)) or frozenset(PLATFORMS)
 
 
 def validate_inventory(document):
-    """Reject ambiguous or incomplete declarations before discovering binaries or inputs."""
-    if document.get('schema_version') != 1:
+    """Reject ambiguous declarations before discovering binaries or inputs. Returns the suites by
+    test target, and the group for each suite and set of markers.
+    """
+    if document.get('schema_version') != 2:
         raise ValueError('unsupported Rust inventory schema')
-    suites, identities, groups = {}, set(), set()
+    suites, groups = {}, {}
     for suite in document['suites']:
         key = (suite['kind'], suite['target'])
-        if (not _simple(suite['id']) or suite['id'] in suites
-                or key in [s['key'] for s in suites.values()]):
+        if not _simple(suite['id']) or suite['id'] in suites.values() or key in suites:
             raise ValueError('inventory suite identities must be unique')
-        suites[suite['id']] = {'key': key, 'tests': {}}
+        suites[key] = suite['id']
+    ids = set()
     for group in document['groups']:
-        if (not _simple(group['id']) or group['id'] in groups
-                or group['suite'] not in suites or group['resource'] not in RESOURCES
-                or group['environment'] not in document['environments']
-                or not isinstance(group['one_test_per_process'], bool) or not group['tests']
-                or not isinstance(group.get('change_gate', False), bool)
-                or not group['markers'] or not set(group['markers']) <= MARKERS):
-            raise ValueError('invalid required test group')
-        groups.add(group['id'])
-        platforms = _platforms(group)
-        for name in group['tests']:
-            identity = (group['suite'], name)
-            if not isinstance(name, str) or not name or identity in identities:
-                raise ValueError('test classification must be unique and explicit')
-            identities.add(identity)
-            suites[group['suite']]['tests'][name] = platforms
-    for row in document['excluded']:
-        identity = (row['suite'], row['test'])
-        if (row['suite'] not in suites or not isinstance(row['test'], str) or not row['test']
-                or identity in identities or not row['reason'].strip()
-                or not row['requirements'].strip() or not row['source'].strip()):
-            raise ValueError('excluded tests need unique names, reasons and explicit dependencies')
-        identities.add(identity)
-        suites[row['suite']]['tests'][row['test']] = _platforms(row)
-    if not identities:
-        raise ValueError('inventory is empty')
+        rule = (group['suite'], frozenset(group['markers']))
+        if (not _simple(group['id']) or group['id'] in ids or group['suite'] not in suites.values()
+                or not group['markers'] or len(group['markers']) != len(rule[1]) or not rule[1] <= MARKERS
+                or rule in groups or not isinstance(group.get('change_gate', False), bool)):
+            raise ValueError(f"invalid test group: {group.get('id')}")
+        ids.add(group['id'])
+        groups[rule] = group
     for names in document['input_sets'].values():
         if not names or len(names) != len(set(names)) or any(Path(n).name != n for n in names):
             raise ValueError('fixture sets need unique source basenames')
-    for values in document['environments'].values():
-        for variable, binding in values.items():
-            if re.fullmatch(r'[A-Z][A-Z0-9_]*', variable) is None or len(binding) != 1:
-                raise ValueError('invalid environment binding')
-            if 'directory' in binding:
-                if binding['directory'] not in document['input_sets']:
-                    raise ValueError('unknown fixture set')
-            elif 'value' in binding:
-                if not isinstance(binding['value'], str) or not binding['value']:
-                    raise ValueError('literal environment values must be nonempty strings')
-            elif 'file' not in binding or binding['file'] not in document['input_sets']['standard']:
-                raise ValueError('unknown fixture file')
-    return suites
+    if not all(isinstance(prefix, str) and prefix for prefix in document['unset_prefixes']):
+        raise ValueError('unset prefixes must be nonempty strings')
+    return suites, groups
 
 
 LIBRARY_KINDS = {'lib', 'rlib', 'staticlib', 'cdylib', 'dylib'}
@@ -164,62 +133,54 @@ def discover(artifacts, runner=subprocess.run):
     return found
 
 
-def markers(reason):
+def markers(reason, test=''):
     """The markers an ignored test's reason names, or None when it is excluded."""
     if reason.startswith(EXCLUDED):
         if not reason[len(EXCLUDED):].strip():
-            raise ValueError('an excluded test needs a reason after "excluded:"')
+            raise ValueError(f'{test}: an excluded test needs a reason after "{EXCLUDED}"')
         return None
     words = reason.split()
     if not words or len(words) != len(set(words)) or not set(words) <= MARKERS:
-        raise ValueError(f'unrecognised ignore reason {reason!r}: name markers from {sorted(MARKERS)} '
-                         f'or start with "{EXCLUDED}"')
+        raise ValueError(f'{test}: unrecognised ignore reason {reason!r}: name markers from '
+                         f'{sorted(MARKERS)} or start with "{EXCLUDED}"')
     return frozenset(words)
 
 
-def reconcile(document, discovered, platform=HOST_PLATFORM):
-    """Match each suite's listing to the tests declared for the platform the binaries were built for."""
+def classify(document, discovered, platform=HOST_PLATFORM):
+    """Each group's tests on `platform`, in listing order, and the excluded tests. A test whose
+    reason names no group's markers, a group left without tests and a test listed on a platform its
+    markers do not name all fail.
+    """
     if platform not in PLATFORMS:
         raise ValueError(f'unsupported platform: {platform}')
-    suites = validate_inventory(document)
-    by_key = {}
+    suites, groups = validate_inventory(document)
+    listed, members, excluded, problems = set(), {}, [], []
     for row in discovered:
         key = (row['kind'], row['target'])
-        if key in by_key:
+        if key in listed:
             raise ValueError(f'duplicate discovered test target: {key}')
-        if len(row['ignored']) != len(set(row['ignored'])):
-            raise ValueError(f'duplicate discovered test: {key}')
-        by_key[key] = row
-    declared = {s['key'] for s in suites.values()}
-    for key, row in by_key.items():
-        if key not in declared and row['ignored']:
-            raise ValueError(f'unclassified ignored test target: {key}')
-    result = {}
-    for identity, suite in suites.items():
-        if suite['key'] not in by_key:
-            raise ValueError(f'missing compiler test target: {identity}')
-        row = by_key[suite['key']]
-        actual = set(row['ignored'])
-        expected = {name for name, platforms in suite['tests'].items() if platform in platforms}
-        unknown, missing = actual - expected, expected - actual
-        if unknown or missing:
-            raise ValueError(f'{identity}: unclassified={sorted(unknown)}; missing={sorted(missing)}')
-        result[identity] = row
-    differences = []
-    for group in document['groups']:
-        for name in group['tests']:
-            if name in by_key[suites[group['suite']]['key']]['ignored']:
-                reason = by_key[suites[group['suite']]['key']]['ignored'][name]
-                marked = markers(reason)
-                if marked != frozenset(group['markers']):
-                    differences.append(f"{group['suite']} {name}: {group['id']} expects {sorted(group['markers'])}, reason {reason!r}")
-    for row in document['excluded']:
-        reason = by_key[suites[row['suite']]['key']]['ignored'].get(row['test'])
-        if reason is not None and markers(reason) is not None:
-            differences.append(f"{row['suite']} {row['test']}: excluded, reason {reason!r}")
-    if differences:
-        raise ValueError('markers differ from the inventory:\n' + '\n'.join(differences))
-    return result
+        listed.add(key)
+        if key not in suites:
+            if row['ignored']:
+                raise ValueError(f'ignored tests in a test target the inventory does not name: {key}')
+            continue
+        for name, reason in row['ignored'].items():
+            marked = markers(reason, f'{suites[key]} {name}')
+            if marked is None:
+                excluded.append({'suite': suites[key], 'test': name, 'reason': reason[len(EXCLUDED):].strip()})
+            elif (suites[key], marked) not in groups:
+                problems.append(f"{suites[key]} {name}: no group has the markers {reason!r}")
+            elif platform not in platforms(marked):
+                problems.append(f'{suites[key]} {name}: marked {reason!r} but listed on {platform}')
+            else:
+                members.setdefault(groups[(suites[key], marked)]['id'], []).append(name)
+    if missing := set(suites) - listed:
+        raise ValueError(f'missing compiler test targets: {sorted(missing)}')
+    problems += [f"group {group['id']} has no tests" for group in groups.values()
+                 if platform in platforms(set(group['markers'])) and group['id'] not in members]
+    if problems:
+        raise ValueError('\n'.join(problems))
+    return members, excluded
 
 
 def input_hashes(document, definitions, external):
@@ -276,10 +237,11 @@ def library_path(executable):
     return [str(path.parent)]
 
 
-def libtest_arguments(executable, names, resource):
+def libtest_arguments(executable, names, markers):
     """A serial libtest command running exactly the named ignored tests."""
     arguments = [executable, *names, '--ignored', '--exact', '--test-threads=1']
-    if resource in ('exiftool', 'gpu_exiftool'):
+    # Keep ExifTool's export warnings visible in passing runs.
+    if 'exiftool' in markers:
         arguments.append('--nocapture')
     return arguments
 
@@ -302,45 +264,41 @@ def stripe(commands, selected):
         position += len(tests)
         if kept:
             narrowed.append({**command, 'tests': kept,
-                             'argv': libtest_arguments(command['argv'][0], kept, command['resource'])})
+                             'argv': libtest_arguments(command['argv'][0], kept, command['markers'])})
     return narrowed
 
 
 def command_plan(document, discovered, fixtures, environ=None, platform=HOST_PLATFORM):
     """Print ordinary serial libtest groups; this module never executes these commands."""
-    matched = reconcile(document, discovered, platform)
-    rules = document['unset_environment']
-    unset = sorted(set(rules['names']) | {name for name in (os.environ if environ is None else environ)
-                   if name.startswith(tuple(rules['prefixes'])) or name.endswith(tuple(rules['suffixes']))})
-    commands, groups = [], [g for g in document['groups'] if platform in _platforms(g)]
-    for group in groups:
-        artifact = matched[group['suite']]
-        environment = {}
-        for name, binding in document['environments'][group['environment']].items():
-            if 'directory' in binding:
-                environment[name] = fixtures[binding['directory']]['directory']
-            elif 'file' in binding:
-                environment[name] = str(Path(fixtures['standard']['directory']) / binding['file'])
-            else:
-                environment[name] = binding['value']
-        selections = [[name] for name in group['tests']] if group['one_test_per_process'] else [group['tests']]
-        for index, names in enumerate(selections):
-            commands.append({'group': group['id'], 'partition': index, 'resource': group['resource'],
+    members, excluded = classify(document, discovered, platform)
+    artifacts = {(row['kind'], row['target']): row for row in discovered}
+    suites = {suite['id']: (suite['kind'], suite['target']) for suite in document['suites']}
+    unset = sorted(name for name in (os.environ if environ is None else environ)
+                   if name.startswith(tuple(document['unset_prefixes'])))
+    commands = []
+    for group in document['groups']:
+        if group['id'] not in members:
+            continue
+        artifact, names = artifacts[suites[group['suite']]], members[group['id']]
+        environment = {'FOVEONIC_FIXTURE_DIR': fixtures['standard']['directory']} if 'originals' in group['markers'] else {}
+        selections = [[name] for name in names] if 'alone' in group['markers'] else [names]
+        for index, tests in enumerate(selections):
+            commands.append({'group': group['id'], 'partition': index, 'markers': group['markers'],
                              'change_gate': group.get('change_gate', False),
                              'serial_per_adapter': True, 'suite': group['suite'],
-                             'binary_sha256': artifact['binary_sha256'], 'tests': names,
-                             'argv': libtest_arguments(artifact['executable'], names, group['resource']),
+                             'binary_sha256': artifact['binary_sha256'], 'tests': tests,
+                             'argv': libtest_arguments(artifact['executable'], tests, group['markers']),
                              'unset_environment': unset, 'environment': environment,
                              'library_path': library_path(artifact['executable']),
                              'environment_order': 'unset first, then apply environment, then prepend library_path to PATH; preserve other host settings'})
-    return {'schema_version': 1, 'classification_complete': True, 'test_execution_performed': False,
+    return {'schema_version': 2, 'classification_complete': True, 'test_execution_performed': False,
             'scope': document['scope'], 'fixture_policy': document['fixture_policy'],
             'platform': platform,
-            'other_platform_groups': [g['id'] for g in document['groups'] if platform not in _platforms(g)],
-            'counts': {'required': sum(len(g['tests']) for g in groups),
-                       'excluded': len(document['excluded']), 'commands': len(commands)},
-            'discovered': discovered, 'fixtures': fixtures, 'commands': commands,
-            'excluded': document['excluded']}
+            'other_platform_groups': [g['id'] for g in document['groups']
+                                      if platform not in platforms(set(g['markers']))],
+            'counts': {'required': sum(map(len, members.values())), 'excluded': len(excluded),
+                       'commands': len(commands)},
+            'discovered': discovered, 'fixtures': fixtures, 'commands': commands, 'excluded': excluded}
 
 
 def main():
@@ -355,7 +313,6 @@ def main():
         document = json.loads(args.manifest.read_text())
         validate_inventory(document)
         found = discover(compiler_artifacts(args.compiler_json.read_text()))
-        reconcile(document, found)
         hashes = input_hashes(document, json.loads((HERE / 'test_inputs.json').read_text()),
                               json.loads((HERE / 'external_raw_samples.json').read_text()))
         fixtures = verify_inputs(document, hashes, {'standard': args.fixture_dir})

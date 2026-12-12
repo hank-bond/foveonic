@@ -25,9 +25,6 @@ NATIVE_NEEDS = frozenset({'gpu', 'display', 'interactive_desktop'})
 # A comparison times the app, so its host must be trusted for timing.
 COMPARE = 'compare'
 COMPARE_NEEDS = NATIVE_NEEDS | {'trusted_timing'}
-# Every GPU resource in the Rust inventory needs a working adapter.
-RESOURCE_NEEDS = {'gpu': frozenset({'gpu'}), 'gpu_sdk': frozenset({'gpu'}), 'gpu_exiftool': frozenset({'gpu'}),
-                  'exiftool': frozenset()}
 # The job and step of one command run by hand on a host.
 EXEC, EXEC_STEP = 'exec', 'command'
 # The selector that names every job marked for the change gate.
@@ -164,15 +161,17 @@ def fixed_jobs(settings):
 
 
 def group_jobs(inventory, settings):
-    """One job per ignored-test group of the Rust inventory, run from the host's test plan.
-    A sharded group's shards each run one stripe of its tests.
+    """One job per ignored-test group of the Rust inventory, run from the host's test plan. A group
+    marked `gpu` needs a working adapter, and one marked with platforms runs only there. A sharded
+    group's shards each run one stripe of its tests.
     """
     stack = {'RUST_MIN_STACK': settings['test_stack']}
 
     def group_job(group, job_id, *stripe, **fields):
         def steps(host):
             return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), stack)]
-        return Job(job_id, frozenset(group.get('platforms', ALL_PLATFORMS)), RESOURCE_NEEDS[group['resource']], steps,
+        markers = frozenset(group['markers'])
+        return Job(job_id, markers & ALL_PLATFORMS or ALL_PLATFORMS, markers & {'gpu'}, steps,
                    stages=('plan',), **fields)
     jobs = []
     for group in inventory['groups']:

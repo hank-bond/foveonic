@@ -123,7 +123,7 @@ Jobs come from the tested revision's own catalogs and the change gate's [setting
 - `rust-x3f`: the core crate's `x3f` unit tests in release mode, a short Rust check.
 - `rust-workspace`: the ordinary workspace tests in release mode.
 - `rust-renderer`: the renderer example's tests in release mode.
-- One job per group of the [ignored Rust test inventory](#ignored-rust-test-inventory), named by its group ID, on the group's platforms. GPU resources need `gpu`.
+- One job per group of the [ignored Rust test inventory](#ignored-rust-test-inventory), named by its group ID, on the platforms its markers name, or on every platform when they name none. A group marked `gpu` needs `gpu`.
 - One job per [acceptance catalog](../scripts/profiling/acceptance_cases.json) job, named by its ID, except the latency jobs, which time two builds against each other and are the workflows of [`compare`](#compare-two-builds). Every one needs `gpu`, `display` and `interactive_desktop`. Smoke jobs run on every platform, unless their catalog entry names `platforms`. `smoke-display-x11` names Linux and lists `WAYLAND_DISPLAY` under `unset_environment`, so its window opens through Xwayland; full, change-gate and domain runs of the acceptance runner leave it out on other platforms, and naming it with `--job` there fails. Scenario and slider jobs need Unix process groups, so they run on macOS and Linux only. A job the change gate narrows, such as the slider matrix, also has a `-change-gate` job with the gate's selection. Smoke jobs that need a Tiger, Dehaze or Quattro source get it from the prepared inputs' `smoke-sources.json`.
 
 Test groups and change-gate marks come from the catalogs.
@@ -279,7 +279,19 @@ Each step's command, exit status, duration and log are recorded in `change-gate.
 
 ## Ignored Rust test inventory
 
-The [capability inventory](../scripts/profiling/rust_test_inventory.json) is the single classification of ignored Rust checks, their required environment variants and the exclusions that stay outside the suite. Exclusions are timing and memory measurements, which are not correctness checks, and checks that need an original the test inputs lack. The [planner](../scripts/profiling/rust_test_inventory.py) reconciles it with compiler-reported executables and their actual ignored-test listings. Unknown, missing or duplicate names fail planning. A group or exclusion may list the `platforms` it compiles on. The planner expects those tests only in listings from that platform and names the other platforms' groups in its plan. The surface reconfiguration race test in `gui_correctness-standard-macos` needs a Core Animation layer, so it compiles only on macOS. Windows and Linux have no automated check for that race. A classification is not an execution result or a waiver. Ordinary workspace tests remain required separately.
+Each ignored test classifies itself: its `#[ignore = "..."]` reason is a list of markers from a fixed vocabulary, or starts with `excluded:` and says why the test stays outside the suite.
+
+| Marker | Meaning |
+|---|---|
+| `gpu` | Needs a working GPU adapter. |
+| `exiftool` | Needs ExifTool. The test runs with `--nocapture`, so its export warnings stay visible. |
+| `originals` | Reads the [tracked originals](./specs/performance-diagnostics.md#reproducible-test-inputs) by name from `FOVEONIC_FIXTURE_DIR`. |
+| `alone` | Runs in a process of its own. |
+| `macos`, `windows`, `linux` | Compiles only on that platform. |
+
+For example, `#[ignore = "gpu originals"]` or `#[ignore = "excluded: timing, not correctness"]`. Exclusions are timing measurements, which are not correctness checks, checks that need an original the test inputs lack, and a memory check that needs a group of its own.
+
+The [inventory](../scripts/profiling/rust_test_inventory.json) names the groups: each runs the ignored tests of one test target whose markers are exactly its own, and says whether the [change gate](#change-gate) runs it. The [planner](../scripts/profiling/rust_test_inventory.py) reads every compiled test target's ignored tests and their reasons from libtest's JSON listing, which is unstable, so it sets `RUSTC_BOOTSTRAP=1` for the listing only. A reason outside the vocabulary, markers no group has, a test listed on a platform its markers do not name, a group left without tests and ignored tests in a test target the inventory does not name all fail planning, so no ignored test goes unrun without saying why. The plan names the other platforms' groups. The surface reconfiguration race test in `gui_correctness-standard-macos` needs a Core Animation layer, so it compiles only on macOS. Windows and Linux have no automated check for that race. A classification is not an execution result or a waiver. Ordinary workspace tests remain required separately.
 
 Prepare the cached originals in a new output directory, then capture clean Cargo JSON stdout. The opt-in `--rust-fixtures` adds independent full-file copies of the inventory's exact standard set alongside the existing GUI/numerical declarations. It verifies every required cached input before creating output, rehashes the copies and writes `rust-fixtures.json` receipts with inventory provenance in `provenance.json`. Every required original comes from the example-photo release or the raw.pixls.us manifest, and must already be cached under its pinned inventory filename. This option adds no downloads and never substitutes another original.
 
@@ -294,7 +306,7 @@ python3 scripts/profiling/rust_test_inventory.py \
   --output .local/rust-test-plan.json
 ```
 
-The planner verifies source hashes before printing standard serial libtest commands and environment assignments. It runs listings only. Apply each command's environment removals before its explicit assignments, then prepend its `library_path` to `PATH`, as Cargo does when it runs a test. On Windows the staged DirectX shader compiler DLLs are found only through that path. Keep SDK checks in their declared separate processes. Source-copy membership and the additional originals' download provenance live in the inventory. Missing required inputs fail planning. Exclusions remain visible and must not become passes.
+The planner verifies source hashes before printing standard serial libtest commands and environment assignments. It runs listings only. Apply each command's environment removals before its explicit assignments, then prepend its `library_path` to `PATH`, as Cargo does when it runs a test. On Windows the staged DirectX shader compiler DLLs are found only through that path. Keep tests marked `alone` in their separate processes. Source-copy membership and the additional originals' download provenance live in the inventory. Missing required inputs fail planning. Exclusions remain visible and must not become passes.
 
 The release and RAW Pixls have no redistributable original from the Classic DP2, DP1 Quattro or DP3 Quattro, no Quattro above ISO 100 and no rotated Quattro. Tests that need one of these remain exclusions, and the high-ISO Quattro filter support and rotated Quattro previews lack an original-file check.
 
