@@ -75,7 +75,8 @@ All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones mos
 - **This Mac:** formatting, native and browser Clippy, the documentation index, the three Python suites, and the core and app unit tests after each tightening step.
 - **MacBook (M1 Pro):** `foveonic-gpu-originals` (sharded with media-box, 213 tests), `foveonic-gui-gpu-originals`, `foveonic-gui-gpu-macos`, `command_line-gpu-originals`, `smoke-editor`, `smoke-import`, `smoke-multi`, `smoke-workflow`, `smoke-keys` (copy and paste), `capture-save-exit` and the scenarios `lifecycle-journey`, `lifecycle-journey-monochrome-capture`, `background-edit` and `choice-journey`: all passed. `foveonic-gpu-originals-macos` failed only `a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more`, as on main. The three scenarios also passed at `bdd5295c`, before the tightening.
 - **media-box (RTX 3050):** Python suites, workspace tests, `foveonic-gpu`, `foveonic-gui-gpu`, `foveonic-gui-gpu-originals`, `foveonic-gui-originals`, `capture_export-gpu-exiftool-originals`, `command_line-gpu-originals`, `quicklook_preview-gpu-originals` and its three shards of `foveonic-gpu-originals`: all passed. Sharded, the group did not run out of GPU memory as it does unsharded.
-- **windows-box (Intel UHD 630):** WINDOWS_PLACEHOLDER
+- **windows-box (Intel UHD 630):** workspace tests and `capture_export-gpu-exiftool-originals` passed. `foveonic-gpu-originals` failed 119 of 213, 110 of them with "Parent device is lost"; every failure is either among main's 117 or, for two tests main's group does not run, the same device loss. `foveonic-gui-gpu-originals` failed only `continuous_drag_makes_progress_then_settles_with_matching_scopes` ("detail starved image publication"), as main does on this host. `command_line-gpu-originals` failed `convert_writes_beside_the_original_with_each_recipe`, new on this branch, twice in a row: the `defaults` conversion (Merrill monochrome defaults over three photos) loses the device after `preset:Mono` succeeded. Main has no such test and passes its three. This is the host's known device loss under Merrill renders, but it is reproducible and new coverage, so it is listed for the owner rather than waved through.
+- Commits after `58c0b086` change only this plan.
 
 ### Measurements
 
@@ -88,7 +89,7 @@ All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones mos
 - windows-box: the device is lost in 117 of 235 `foveonic-gpu-originals` tests on main (`3f385a4f`).
 - macOS `a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more` fails on main.
 - `classic_small_preview_originals_keep_controls_and_match_fresh_sessions` fails at `35ef91f5`, before the track.
-WINDOWS_PREEXISTING
+- windows-box `continuous_drag_makes_progress_then_settles_with_matching_scopes` fails on main (`3f385a4f`) too.
 
 ## Inventory
 
