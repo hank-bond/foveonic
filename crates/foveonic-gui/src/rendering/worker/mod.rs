@@ -1397,9 +1397,20 @@ pub(crate) mod tests {
         let report = window.report();
         let alone = report.peak_bytes - report.opened_bytes;
         drop(window);
-        worker.submit(whole_image(&path, 1));
+        // The photo view edits the recipe the batch exports, as the editor
+        // and the batch open a photo the same way.
+        let record = foveonic::render::read_metadata(&path).unwrap().record;
+        let (opened, _) = foveonic::render::taken_recipe(
+            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            &record,
+        )
+        .unwrap();
+        let mut view = whole_image(&path, 1);
+        view.settings = opened.clone();
+        worker.submit(view);
         receive(&worker).result.unwrap_rendered();
         let mut edited = whole_image(&path, 2);
+        edited.settings = opened;
         edited.settings.exposure = 0.5;
         worker.submit(edited);
         receive(&worker).result.unwrap_rendered();
