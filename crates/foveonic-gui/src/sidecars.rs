@@ -53,7 +53,8 @@ pub struct Resolved {
     pub settings: Settings,
 }
 /// A photo's saved recipe, or its source defaults when it has none, with a
-/// warning when the recipe could not be used. A malformed recipe opens with
+/// warning when the recipe could not be used and the choices the defaults
+/// left As Shot because the photo's camera does not offer them. A malformed recipe opens with
 /// defaults and the next edit replaces it. A recipe file that cannot be read
 /// also opens with defaults, but saving will not replace it.
 fn restore(
@@ -61,7 +62,7 @@ fn restore(
     defaults: &RecipeDefaults,
     enabled: bool,
     cache: &foveonic::disk_cache::Cache,
-) -> (Settings, Option<String>) {
+) -> (Settings, Option<String>, Vec<KeptChoice>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
             .str("source", &path.to_string_lossy())
@@ -113,26 +114,15 @@ fn restore(
     };
     // Only a missing recipe gets source defaults. Saved recipes,
     // including explicit neutral values, are complete edits.
-    let settings = saved.unwrap_or_else(|| {
-        let Some(Ok((settings, kept))) = cached
-            .map(|selection| selection.record)
-            .or_else(|| cache.metadata_summary(path).ok())
-            .map(|record| defaults.fit(&record))
-        else {
-            return Settings::default();
-        };
-        // Opening says nothing about these, so only the support log records them.
-        if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
-            foveonic::support::event(
-                foveonic::support::Level::Info,
-                "recipe.defaults_kept",
-                &message,
-                serde_json::json!({"source": path.to_string_lossy()}),
-            );
-        }
-        settings
-    });
-    (settings, warning)
+    if let Some(saved) = saved {
+        return (saved, warning, Vec::new());
+    }
+    let (settings, kept) = cached
+        .map(|selection| selection.record)
+        .or_else(|| cache.metadata_summary(path).ok())
+        .and_then(|record| defaults.fit(&record).ok())
+        .unwrap_or_default();
+    (settings, warning, kept)
 }
 
 struct Store {
@@ -206,7 +196,16 @@ impl Store {
                                 .u64("generation", generation)
                                 .str("source", &path.to_string_lossy());
                         });
-                    let (settings, warning) = restore(&path, &defaults, enabled, &cache);
+                    let (settings, warning, kept) = restore(&path, &defaults, enabled, &cache);
+                    // Opening says nothing about these, so only the support log records them.
+                    if let Some(message) = crate::multi_edit_runtime::kept_message(&kept) {
+                        foveonic::support::event(
+                            foveonic::support::Level::Info,
+                            "recipe.defaults_kept",
+                            &message,
+                            serde_json::json!({"source": path.to_string_lossy()}),
+                        );
+                    }
                     Reply::Resolved(generation, path, settings, warning)
                 }
                 Job::Save(path, settings) => {
