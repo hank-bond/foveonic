@@ -27,7 +27,7 @@ fn parameter_contract_rejects_invalid_radii_and_range_tables() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let model = [40.0, 45.0, 50.0, 0.02, 0.015, 0.025, 0.0, 0.0, 0.0];

@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn gpu_reference_guard_matches_profile_samples_in_both_modes() {
         use crate::{
             gpu::{

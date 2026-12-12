@@ -68,7 +68,7 @@ fn upload_validates_geometry_and_samples_without_allocating_gpu_resources() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn failed_browser_uploads_report_errors_release_registration_and_allow_other_photos() {
     let rs = crate::navigator::gpu_tests::state();
     install_upload_error_handler(&rs.device);
@@ -131,7 +131,7 @@ fn failed_browser_uploads_report_errors_release_registration_and_allow_other_pho
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn native_previews_preserve_gamut_and_filter_in_linear_light() {
     use foveonic::image::ColorSpace;
     for format in [
@@ -293,7 +293,7 @@ fn native_previews_preserve_gamut_and_filter_in_linear_light() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn thumbnail_quarter_turns_preserve_direction_and_linear_wide_colors() {
     let rs = crate::navigator::gpu_tests::state();
     // Two columns make clockwise and counterclockwise orientation unambiguous.

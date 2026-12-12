@@ -2945,7 +2945,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn a_node_is_planned_from_its_seed_until_it_runs_and_then_from_what_it_took() {
         use super::super::allocation::Basis;
         // A fresh device, so nothing has been learned.
@@ -3004,7 +3004,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn highlight_restorations_first_estimate_is_what_it_takes() {
         use crate::nodes::sensor::highlight_restoration::Prepared;
         let extent = [96, 64];
@@ -3103,7 +3103,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn every_render_allocation_is_charged_and_outputs_belong_to_their_declared_names() {
         use crate::{gpu_memory::Owner, nodes::sensor::calibration::ColorParams};
         // A fresh device, so its books hold only this test.
@@ -3228,7 +3228,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read() {
         use crate::nodes::color::packed_lab::{Direction, Prepared};
         let engine = Engine::new().unwrap();
@@ -3288,7 +3288,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn each_tick_waits_once_and_preserves_samples_and_progress() {
         let engine = Engine::new().unwrap();
         let (image, graph, target) = resumable_fixture(&engine);
@@ -3369,7 +3369,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn resumed_graph_preserves_signed_samples_progress_and_trailing_observations() {
         let engine = Engine::new().unwrap();
         let (image, graph, target) = resumable_fixture(&engine);
@@ -3425,7 +3425,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn cancellation_between_advancements_does_not_execute_the_next_operation() {
         let engine = Engine::new().unwrap();
         let (image, graph, target) = resumable_fixture(&engine);
@@ -3461,7 +3461,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU with timestamps"]
+    #[ignore = "gpu"]
     fn cancelled_graph_never_publishes_unresolved_shared_trace_indices() {
         let engine = Engine::new().unwrap();
         assert!(
@@ -3555,7 +3555,7 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn cached_main_and_missing_side_preserve_main_and_report_partial_publication() {
         let engine = Engine::new().unwrap();
         let extent = [8, 8];

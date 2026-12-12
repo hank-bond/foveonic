@@ -57,3 +57,12 @@ mod controls_test;
 mod gpu_test;
 #[cfg(test)]
 mod test_fixtures;
+
+/// The directory of tracked originals that ignored tests marked `originals` open by name.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_originals() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var_os("FOVEONIC_FIXTURE_DIR")
+            .expect("set FOVEONIC_FIXTURE_DIR to the tracked originals, as the test planner does"),
+    )
+}

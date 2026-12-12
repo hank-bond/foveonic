@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn chroma_limit_matches_a_separate_clamp_and_conversion() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for [width, height] in [[19_u32, 13_u32], [1, 1], [4, 3], [51, 27]] {
@@ -91,7 +91,7 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn neutralization_floors_exactly_the_pixels_its_packed_mask_recovers() {
     use crate::nodes::sensor::byte_mask;
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();

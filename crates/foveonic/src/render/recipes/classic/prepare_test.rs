@@ -13,9 +13,9 @@ fn inverse_preserves_nondiagonal_camera_matrix() {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_X3F original-file metadata"]
+#[ignore = "originals"]
 fn calibration_preparation_defers_color_metadata() {
-    let source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+    let source = crate::source::Source::open(crate::test_originals().join("dp1s.x3f")).unwrap();
     let original = prepare(&source.metadata, "Sunlight").unwrap();
     let mut metadata = (*source.metadata).clone();
     metadata.calibration.lists.remove("ColorModeCompensations");
@@ -431,7 +431,7 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening() {
     let metadata = std::sync::Arc::new(synthetic_metadata());
     let engine = crate::render::Engine::test_executor();

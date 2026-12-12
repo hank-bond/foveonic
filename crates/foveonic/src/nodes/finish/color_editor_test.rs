@@ -3,7 +3,7 @@ use super as color_editor;
 use crate::{color_space::ColorSpace, gpu::Context, profile::Profile};
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
     let gpu = Context::test();
     let extent = [24, 16];
@@ -116,7 +116,7 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_and_monochrome_share_the_same_chromaticity_preserving_gain() {
     let gpu = Context::test();
     let extent = [32, 24];
@@ -192,7 +192,7 @@ fn editor_controls_keep_monochrome_chromatic_values_inactive() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_editor_hue_saturation_neutral_and_monochrome_contracts() {
     let gpu = Context::test();
     let extent = [32, 8];
@@ -259,7 +259,7 @@ fn gpu_editor_hue_saturation_neutral_and_monochrome_contracts() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_editor_eight_ranges_leave_unselected_color_centers_unchanged() {
     let gpu = Context::test();
     let colors: [[f32; 3]; 8] = [
@@ -309,7 +309,7 @@ fn gpu_editor_eight_ranges_leave_unselected_color_centers_unchanged() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
     let gpu = Context::test();
     let extent = [5, 5];
@@ -345,7 +345,7 @@ fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_picker_neighborhood_stays_inside_the_active_crop() {
     let gpu = Context::test();
     let mut params =

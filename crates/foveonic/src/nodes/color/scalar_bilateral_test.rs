@@ -67,7 +67,7 @@ fn rejects_invalid_kernel_geometry_noise_and_tables() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn filtering_smooths_noise_within_each_side_of_an_edge_and_keeps_margins() {
     let input = step();
     let output = filter(&input, &prepared(1.));
@@ -91,7 +91,7 @@ fn filtering_smooths_noise_within_each_side_of_an_edge_and_keeps_margins() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn flat_input_and_zero_blend_leave_samples_unchanged() {
     let flat = vec![2500.; (EXTENT[0] * EXTENT[1]) as usize];
     assert_eq!(filter(&flat, &prepared(1.)), flat);

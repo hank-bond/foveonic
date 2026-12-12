@@ -77,7 +77,7 @@ fn crop_mapping_preserves_native_bypass_fixed_steps_and_rotations() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn photographic_gpu_resize_keeps_recorded_float_samples() {
     let fixture = fixture!("resize.json");
     let floats = |value: &serde_json::Value| -> Vec<f32> {
@@ -224,7 +224,7 @@ fn expected(pixels: &[f32], params: &EncodeParams) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons() {
     let gpu = Context::test();
     for (size, crop) in [
@@ -331,7 +331,7 @@ fn allocation_contract_covers_prepared_resize_branches_without_materializing_the
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let size = [53, 39];

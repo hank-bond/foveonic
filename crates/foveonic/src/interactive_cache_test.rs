@@ -58,7 +58,7 @@ fn retain_admission_value(cache: &mut Cache, name: &str, value: &Value, used: u6
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn existing_version_admission_keeps_its_original_buffer() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = admission_cache();
@@ -80,7 +80,7 @@ fn existing_version_admission_keeps_its_original_buffer() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn checkpoint_in_a_larger_recycled_buffer_counts_and_frees_what_it_holds() {
     const MIB: u64 = 1 << 20;
     // A fresh device: executors of the shared test device also share its spare.
@@ -138,7 +138,7 @@ pub(crate) fn optional_entries(
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn restart_inputs_are_not_optional_and_carry_their_edits_use() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = restart_inputs(&gpu, &["old", "newer"], 5);
@@ -156,7 +156,7 @@ fn restart_inputs_are_not_optional_and_carry_their_edits_use() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn each_image_keeps_one_version_and_its_own_restart_stages() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = admission_cache();
@@ -260,7 +260,7 @@ fn parameter_resource_attribution_matches_the_unique_inventory() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = Cache::default();
@@ -396,7 +396,7 @@ fn structural_hash_collision_still_checks_exact_parameters_and_output_roles() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn sensor_data_matches_across_scopes_and_is_invalidated_by_upstream_parameters() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = Cache::default();
@@ -513,7 +513,7 @@ fn verified_source_reload_reuses_identity_but_memory_and_engine_changes_do_not()
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label() {
     let gpu = crate::gpu::Gpu::test_executor();
     let mut cache = Cache::default();

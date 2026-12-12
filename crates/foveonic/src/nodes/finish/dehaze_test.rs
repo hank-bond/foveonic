@@ -103,7 +103,7 @@ fn floats(gpu: &Context, buffer: &ReadGuard) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
     let gpu = Context::test();
     let extent = [64, 48];
@@ -171,7 +171,7 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
     let gpu = Context::test();
     let values = [
@@ -265,7 +265,7 @@ fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dehaze_candidate_heap_matches_independent_spatial_selection() {
     let gpu = Context::test();
     let [width, height] = [96usize, 80usize];
@@ -324,7 +324,7 @@ fn dehaze_candidate_heap_matches_independent_spatial_selection() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dehaze_tiny_chromatic_gates_preserve_saturated_colors() {
     let gpu = Context::test();
     let input = gpu
@@ -471,7 +471,7 @@ fn camera_basis_normalizes_gain_and_rejects_invalid_calibration() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn camera_coordinates_control_candidate_selection_and_color_transport() {
     let gpu = Context::test();
     let matrix = [2., -1., 0., -1., 2., 0., 0., -1., 2.];
@@ -557,7 +557,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn camera_coordinate_response_matches_measured_points_and_retains_signed_samples() {
     let gpu = Context::test();
     let basis = Basis::new(
@@ -648,7 +648,7 @@ fn camera_coordinate_response_matches_measured_points_and_retains_signed_samples
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibration() {
     let gpu = Context::test();
     // Both policies cross histogram workgroup boundaries. Speed pools the offset crop.
@@ -683,7 +683,7 @@ fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibrat
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasses() {
     let gpu = Context::test();
     let samples = [
@@ -836,7 +836,7 @@ fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasse
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
     let gpu = Context::test();
     let basis = Basis::new(
@@ -901,7 +901,7 @@ fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn partitioned_estimate_matches_serial_for_ties_empty_and_saturation() {
     let gpu = Context::test();
     // Tiny overviews leave some partitions empty. The uneven overview checks
@@ -965,7 +965,7 @@ fn partitioned_estimate_matches_serial_for_ties_empty_and_saturation() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn partitioned_selection_resolves_equal_score_and_intensity_by_pixel_index() {
     let gpu = Context::test();
     let extent = [33, 5];
@@ -1144,7 +1144,7 @@ fn scalar_estimate_truth(
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dense_quality_selection_matches_sorted_cpu_truth_beyond_the_old_heap_capacity() {
     let gpu = Context::test();
     let extent = [128, 96];
@@ -1190,7 +1190,7 @@ fn dense_quality_selection_matches_sorted_cpu_truth_beyond_the_old_heap_capacity
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dense_selection_accumulates_more_than_one_u32_of_channel_codes_without_overflow() {
     let gpu = Context::test();
     let extent = [512, 256];
@@ -1260,7 +1260,7 @@ fn scalar_tail_color(samples: &[[u32; 3]], params: Estimate) -> [f64; 4] {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins() {
     let gpu = Context::test();
     let extent = [33, 7];
@@ -1323,7 +1323,7 @@ fn quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn quality_tail_sums_carry_past_32_bits_under_concurrent_lanes() {
     let gpu = Context::test();
     // 81,920 bright pixels in one score bin: a single partition's channel sums
@@ -1362,7 +1362,7 @@ fn quality_tail_sums_carry_past_32_bits_under_concurrent_lanes() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_ranks() {
     let gpu = Context::test();
     let extent = [33, 5];
@@ -1407,7 +1407,7 @@ fn quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_r
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn quality_tail_integer_sums_carry_before_fractional_boundary_weighting() {
     let gpu = Context::test();
     let extent = [512, 256];
@@ -1511,7 +1511,7 @@ fn quality_tail_partition_boundaries_cover_large_inputs_without_overflow() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn quality_tail_partition_counts_preserve_all_estimate_bits_against_sixteen() {
     let gpu = Context::test();
     let extent = [33, 7];
@@ -1574,7 +1574,7 @@ fn square_minimum_truth(pixels: &[[u32; 4]], extent: [u32; 2], radius: u32) -> V
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps() {
     let gpu = Context::test();
     for (extent, radii) in [
@@ -1644,7 +1644,7 @@ fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies() {
     let gpu = Context::test();
     let extent = [561, 153];

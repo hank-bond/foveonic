@@ -107,7 +107,7 @@ pub(crate) fn encode(v: f32) -> f32 {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback() {
     let (device, queue) = device();
     let source = device.create_texture(&wgpu::TextureDescriptor {
@@ -268,7 +268,7 @@ fn photographic_shader_preserves_extended_colors_and_retains_the_srgb_fallback()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn floating_egui_keeps_white_transparency_white() {
     let (device, queue) = device();
     let mut renderer = egui_wgpu::Renderer::new(
@@ -361,9 +361,9 @@ fn floating_egui_keeps_white_transparency_white() {
 /// while it configures a surface.
 ///
 /// A surface without a window needs a Core Animation layer, so the test
-/// exists only on macOS. The test inventory marks its group as macOS only.
+/// exists only on macOS.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu macos"]
 #[cfg(macos)]
 fn a_surface_reconfigure_racing_a_submission_keeps_its_work_done_callbacks() {
     use foveonic::platform::sync::{mpsc, Mutex};

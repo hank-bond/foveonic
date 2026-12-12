@@ -4,7 +4,7 @@ use super::*;
 use crate::{dng, image::Space, source::Source};
 
 fn original() -> Source {
-    Source::open(std::env::var_os("QUATTRO_X3F").expect("QUATTRO_X3F")).unwrap()
+    Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap()
 }
 
 fn controls(source: &Source) -> Settings {
@@ -33,7 +33,7 @@ fn samples(
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F; optional QUATTRO_DNG_REPORT retains boundary statistics"]
+#[ignore = "gpu originals"]
 fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
     let source = original();
     let engine = Engine::test_executor();
@@ -130,7 +130,7 @@ fn quattro_dng_base_separates_appearance_and_preserves_technical_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn quattro_monochrome_dng_freezes_mix_and_defers_inactive_appearance() {
     let source = original();
     let engine = Engine::test_executor();

@@ -268,7 +268,7 @@ fn reference_fine_axis(input: &[f32], p: Parameters, axis: usize) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise() {
     let gpu = Context::test();
     let p = parameters();
@@ -325,7 +325,7 @@ fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise()
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn reduced_bands_preserve_flat_fields_at_small_and_padded_extents() {
     use crate::render::{Scale, WorkingGrid};
     let gpu = Context::test();
@@ -371,7 +371,7 @@ fn reduced_bands_preserve_flat_fields_at_small_and_padded_extents() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn added_bands_exclude_shields_and_strength_scales_the_same_estimate() {
     let gpu = Context::test();
     let p = parameters();
@@ -442,7 +442,7 @@ fn added_bands_exclude_shields_and_strength_scales_the_same_estimate() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
     let gpu = Context::test();
     let p = parameters();
@@ -530,7 +530,7 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn compact_regions_retain_native_tile_phase_and_reflection() {
     let gpu = Context::test();
     let mut p = parameters();
@@ -580,7 +580,7 @@ fn compact_regions_retain_native_tile_phase_and_reflection() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn negative_layers_vary_continuously_near_zero_with_added_bands() {
     let gpu = Context::test();
     let p = parameters();
@@ -646,7 +646,7 @@ fn negative_layers_vary_continuously_near_zero_with_added_bands() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn fine_extra_strength_scales_bands_without_amplifying_clipping() {
     let gpu = Context::test();
     let p = parameters();

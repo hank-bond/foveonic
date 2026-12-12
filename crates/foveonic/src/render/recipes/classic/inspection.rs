@@ -201,9 +201,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires CLASSIC_X3F original and a GPU"]
+    #[ignore = "gpu originals"]
     fn every_catalogued_output_renders() {
-        let source = crate::source::Source::open(std::env::var("CLASSIC_X3F").unwrap()).unwrap();
+        let source = crate::source::Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
         let names = outputs(Some(&source.metadata), &settings);

@@ -50,7 +50,7 @@ fn regional_guide_identity_tracks_signal_basis_and_support_only() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn shadow_neutralization_preserves_brightness_and_protects_lights_and_strong_color() {
     let gpu = Context::test();
     let extent = [128, 64];

@@ -29,7 +29,7 @@ fn encode(gpu: &Gpu, trace: &mut GpuTrace, pipeline: &wgpu::ComputePipeline) {
 }
 
 #[test]
-#[ignore = "requires a GPU with timestamps, run serialized"]
+#[ignore = "gpu"]
 fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
     let gpu = Gpu::new().unwrap();
     assert!(gpu
@@ -156,7 +156,7 @@ fn manual_capture_resolves_on_normal_poll_without_a_foreground_gate_wait() {
 }
 
 #[test]
-#[ignore = "requires a GPU with timestamps, run serialized"]
+#[ignore = "gpu"]
 fn executor_clones_share_one_bounded_capture_query_budget() {
     let gpu = Gpu::new().unwrap();
     assert!(gpu

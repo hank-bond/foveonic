@@ -37,7 +37,7 @@ fn encode(value: f64, destination: TiffColorSpace) -> u16 {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn resized_tiff_defaults_to_photographic_sampling_before_destination_conversion() {
     let fixture = crate::test_fixtures::fixture!("resize.json");
     let floats = |v: &serde_json::Value| -> Vec<f32> {

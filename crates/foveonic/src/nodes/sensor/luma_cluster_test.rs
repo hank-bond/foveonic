@@ -21,7 +21,7 @@ fn batches_preserve_dependencies_through_the_donor_patch_halo() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn batched_repair_matches_catalogue_order() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let samples: Vec<f32> = (0..4096_u32)

@@ -29,7 +29,7 @@ fn packed_rows_start_on_a_new_word() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn expansion_packs_every_state_into_its_row_word() {
     let gpu = Context::test();
     let extent = [37, 9];

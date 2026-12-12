@@ -30,7 +30,7 @@ fn rejects_small_mismatched_and_non_finite_grids() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn constant_gains_scale_red_and_blue_and_keep_green() {
     let extent = [16, 8];
     let input: Vec<f32> = (0..16 * 8 * 3).map(|i| 100. + i as f32).collect();
@@ -51,7 +51,7 @@ fn constant_gains_scale_red_and_blue_and_keep_green() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gains_interpolate_between_knots_along_both_axes() {
     let extent = [16, 9];
     let input = vec![1000.; 16 * 9 * 3];

@@ -39,7 +39,7 @@ Follow [profiling requirements](../../docs/specs/profiling.md) and [measurement 
 - **[render_matrix.py](./render_matrix.py)** Record exact rendered samples across an explicit camera and preview matrix.
 - **[resources.py](./resources.py)** Sample settled macOS memory at explicit boundaries in an owned headless render run.
 - **[results.py](./results.py)** Report shared preview-scale assertions and exact image comparisons across test drivers.
-- **[rust_test_inventory.py](./rust_test_inventory.py)** Reconcile ignored Rust test capabilities and print pinned, serial libtest commands without running tests.
+- **[rust_test_inventory.py](./rust_test_inventory.py)** Group ignored Rust tests by the markers in their ignore reasons and print pinned, serial libtest commands without running tests.
 - **[scenario_checks.py](./scenario_checks.py)** Check declared scenario actions and intended edits independently of image replay.
 - **[scenario_memory.py](./scenario_memory.py)** Join a scenario's GPU memory log with its trace: per step and per node what admission estimated and what graphs allocated, held memory, device usage, and what admission's memory decisions cost.
 - **[scenarios.py](./scenarios.py)** Run declared real-app diagnostic scenarios with isolated inputs and shared Perfetto artifacts.

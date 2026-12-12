@@ -21,7 +21,7 @@ fn rejects_empty_levels_and_keeps_explicit_ratio_geometry() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
     let gpu = Context::test();
     let pixels: Vec<f32> = (0..8)

@@ -47,7 +47,7 @@ fn a_windowed_pool_keeps_whole_cells_from_the_windows_first_sample() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn a_windowed_pool_reads_no_sample_outside_its_window() {
     let gpu = Context::test();
     let (width, height, window, divisor) = (16_u32, 12_u32, [3, 2, 14, 11], 4);
@@ -74,7 +74,7 @@ fn a_windowed_pool_reads_no_sample_outside_its_window() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn pooling_preserves_means_coverage_and_source() {
     let gpu = Context::test();
     for divisor in [2, 4, 8] {
@@ -133,7 +133,7 @@ fn pooling_preserves_means_coverage_and_source() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
     let gpu = Context::test();
     for extent in [[1, 1], [17, 13]] {
@@ -236,7 +236,7 @@ fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn full_quattro_extreme_partial_cell_is_replicated_into_halo() {
     let gpu = Context::test();
     let extent = [2944, 1836];
@@ -273,7 +273,7 @@ fn full_quattro_extreme_partial_cell_is_replicated_into_halo() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo() {
     let gpu = Context::test();
     let extent = [2944, 1836];
@@ -343,7 +343,7 @@ fn area_noise_and_signed_rounding_follow_the_working_grid() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn signed_area_means_round_once_without_negative_bias() {
     let gpu = Context::test();
     for extent in [[8, 8], [9, 7]] {
@@ -375,7 +375,7 @@ fn signed_area_means_round_once_without_negative_bias() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn a_sensor_spike_reaches_one_logical_cell_with_one_dispatch() {
     let gpu = Context::test();
     let extent = [17_u32, 13];

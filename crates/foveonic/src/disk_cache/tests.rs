@@ -154,11 +154,10 @@ fn defaults_cache_every_family_with_ten_decimal_gigabytes_and_ignore_family_swit
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "originals"]
 fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_original_goes() {
     let fixture = Fixture::new();
-    let original = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let original = crate::test_originals().join("blue-parking-sign.x3f");
     fs::copy(original, &fixture.source).unwrap();
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());

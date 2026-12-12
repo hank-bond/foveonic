@@ -43,7 +43,7 @@ fn parameters() -> Parameters {
     }
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     let f = fixture!("reduced-filters.json");
     let gpu = Context::test();
@@ -165,7 +165,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     );
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn all_column_banding_presets_keep_their_windows_and_coefficients() {
     let fixture = fixture!("column-presets.json");
     let source = array(&fixture["input"]);
@@ -226,7 +226,7 @@ fn all_column_banding_presets_keep_their_windows_and_coefficients() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn column_conditioning_keeps_blocks_borders_gain_and_clamps() {
     let fixture = fixture!("column.json");
     let source = array(&fixture["input"]);
@@ -328,7 +328,7 @@ fn check(data: &[f32], fixture: &mut Value, name: &str, channels: usize, toleran
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();
@@ -445,7 +445,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn processing_tile_projection_keeps_overlap_ramps() {
     let gpu = Context::test();
     let mut p = parameters();
@@ -480,7 +480,7 @@ fn processing_tile_projection_keeps_overlap_ramps() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
     let gpu = Context::test();
     let mut p = parameters();
@@ -589,7 +589,7 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn edge_map_covers_recursive_mean_outer_column() {
     let gpu = Context::test();
     let mut p = parameters();
@@ -663,7 +663,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let mut p = parameters();

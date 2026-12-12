@@ -92,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn all_codes_select_their_channel_table_without_mutating_input() {
         let gpu = Context::test();
         let tables: Vec<f32> = (0..3 * TABLE_LENGTH).map(|v| v as f32 / 65536.).collect();

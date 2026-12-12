@@ -142,10 +142,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires GPU and QUATTRO_X3F"]
+    #[ignore = "gpu originals"]
     fn fixed_catalogue_preparation_reuses_shared_payloads_without_source_samples() {
         let source = Arc::new(
-            crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap(),
+            crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap(),
         );
         let weak = Arc::downgrade(&source);
         let metadata = source.metadata.clone();

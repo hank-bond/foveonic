@@ -141,7 +141,7 @@ fn a_named_output_size_resizes_the_whole_cells() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR originals and a GPU"]
+#[ignore = "gpu originals"]
 fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
     use crate::render::recipes::FamilyRecipe as _;
     use crate::{
@@ -150,7 +150,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
         render::{Engine, NativePhoto, Rendering},
         source::{ProcessingFamily, Source},
     };
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let engine = Engine::test_executor();
     let mut supported = 0;
     for file in std::fs::read_dir(directory).unwrap() {

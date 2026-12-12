@@ -16,10 +16,9 @@ fn copy_only(exports: &crate::rendering::worker::Exports) -> Renderer<'_> {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
     let destination = tempfile::tempdir().unwrap();
     let original = destination.path().join(path.file_name().unwrap());
@@ -279,9 +278,9 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source() {
-    let path = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
+    let path = foveonic::test_originals().join("dp2-quattro.x3f");
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("rendered");
     let copied = directory.path().join("copied");
@@ -493,7 +492,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
 }
 
 #[test]
-#[ignore = "explicit batch progress CPU profiling"]
+#[ignore = "excluded: timing, not correctness; CPU profile of batch progress"]
 fn batch_progress_profile() {
     use std::hint::black_box;
     for count in [1_000, 10_000, 50_000] {
@@ -574,10 +573,9 @@ fn dropping_the_worker_waits_for_its_thread_to_end() {
 /// An export renders on the render thread, which trims what it left when
 /// the job finishes. A failure is a hang.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
-    let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let destination = tempfile::tempdir().unwrap();
     let engine = foveonic::render::Engine::new().unwrap();
     let render = crate::rendering::worker::Worker::new(

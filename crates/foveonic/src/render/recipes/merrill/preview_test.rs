@@ -107,7 +107,7 @@ fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
     use crate::{gpu::Gpu, profile::Profile};
     let gpu = Gpu::test_executor();
@@ -309,14 +309,14 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_native() {
     use crate::{
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = std::sync::Arc::new(Source::open(root.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source.clone());
@@ -442,7 +442,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
     use crate::{
         graph::Operation,
@@ -451,7 +451,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
         render::{Engine, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -503,7 +503,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn speckle_inputs_share_the_requested_working_grid() {
     use crate::{
         graph::{DataType, Operation},
@@ -512,7 +512,7 @@ fn speckle_inputs_share_the_requested_working_grid() {
         render::{Engine, MerrillSpeckleMethod, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::test_executor();
     for divisor in [1, 2, 4, 8, 64, 1024] {
@@ -645,14 +645,14 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inputs() {
     use crate::{
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for (rotation, global_context) in [
         (0, false),
@@ -801,14 +801,14 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     use crate::{
         profile::{Mode, Profile},
         render::{Engine, NativePhoto, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = std::sync::Arc::new(Source::open(root.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -1004,7 +1004,7 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn color_field_recovery_inputs_share_the_sensor_working_grid() {
     use crate::{
         graph::{DataType, Operation},
@@ -1013,7 +1013,7 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
         render::{ColorFieldApproach, Engine, HighlightMode, Rendering, Scale, Settings},
         source::Source,
     };
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let source = Source::open(root.join("yellow-flowers-and-stroller.x3f")).unwrap();
     let engine = Engine::test_executor();
     for rendering in [Rendering::Color, Rendering::Monochrome] {

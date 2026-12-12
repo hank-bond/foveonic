@@ -108,7 +108,7 @@ fn run(
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn advanced_color_selects_guide_protects_neutrals_and_combines_lifts() {
     let gpu = Context::test();
     let range = Range {
@@ -151,7 +151,7 @@ fn advanced_color_selects_guide_protects_neutrals_and_combines_lifts() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn advanced_color_wraps_hue_and_preview_preserves_lightness() {
     let gpu = Context::test();
     let range = Range {
@@ -187,7 +187,7 @@ fn advanced_color_wraps_hue_and_preview_preserves_lightness() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn advanced_color_lightness_retains_chromatic_components_in_working_spaces() {
     let gpu = Context::test();
     let lab = |rgb: [f32; 3]| {

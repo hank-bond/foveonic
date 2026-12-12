@@ -525,7 +525,7 @@ fn a_lost_device_ends_admission_and_fails_waits() {
 /// holds the callback. A callback that kept its ledger, which holds the
 /// device, would keep the device alive once its executors were gone.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn dropping_every_executor_releases_the_ledger_with_callbacks_pending() {
     let gpu = super::super::Gpu::new().unwrap();
     let pending = gpu.ledger.mark();

@@ -56,7 +56,7 @@ fn start_key(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_completion() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -193,7 +193,7 @@ fn four_jobs_preserve_exact_outputs_and_report_progress_only_after_shared_comple
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn cancelled_peer_retries_without_source_while_unchanged_peer_commits() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -376,7 +376,7 @@ fn finish_jobs(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -462,7 +462,7 @@ fn native_regions_width_one_and_two_match_ordinary_pixels_and_geometry() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_cancelled_submission_retires_claim_and_preserves_peer_and_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -566,7 +566,7 @@ fn native_cancelled_submission_retires_claim_and_preserves_peer_and_retry() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_prepare_failure_and_early_cancel_release_claim_without_submission() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -631,7 +631,7 @@ fn native_prepare_failure_and_early_cancel_release_claim_without_submission() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -784,7 +784,7 @@ fn execution_inventory_deduplicates_two_live_graphs_caches_and_frontend_owners()
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_photographs_render_charges_every_allocation_and_profiles_its_peak_by_owner() {
     // A fresh device, so its books hold only this test.
     let engine = Engine::new().unwrap();

@@ -9,7 +9,7 @@ use crate::{
     render::{Engine, MerrillNoiseMethod, NativePhoto, Rendering, Scale, Settings},
     source::Source,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 const METHODS: [MerrillNoiseMethod; 2] = [
     MerrillNoiseMethod::MultiscaleRows,
@@ -17,7 +17,7 @@ const METHODS: [MerrillNoiseMethod; 2] = [
 ];
 
 fn fixture() -> Arc<Source> {
-    let directory = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     Arc::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap())
 }
 
@@ -80,7 +80,7 @@ fn assert_same(label: &str, actual: &[u8], expected: &[u8]) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -156,7 +156,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
     use crate::nodes::monochrome::Stage;
     use crate::render::MerrillBandingMethod;
@@ -375,7 +375,7 @@ fn final_directional_banding(operation: &Operation) -> bool {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -449,7 +449,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn directional_banding_controls_share_native_exports_and_cached_results() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -643,7 +643,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_regional_views_match_whole_frame() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -695,15 +695,12 @@ fn multiscale_regional_views_match_whole_frame() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn monochrome_regional_views_match_whole_frame() {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
-        let mut source = Source::open(
-            PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap();
+        let mut source =
+            Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
         Arc::make_mut(&mut source.metadata)
             .record
             .extent
@@ -770,7 +767,7 @@ fn monochrome_regional_views_match_whole_frame() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn speckle_method_threshold_and_size_cached_results_match_fresh() {
     let engine = Engine::test_executor();
     let source = fixture();
@@ -803,7 +800,7 @@ fn speckle_method_threshold_and_size_cached_results_match_fresh() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
     let engine = Engine::test_executor();
     let source = fixture();

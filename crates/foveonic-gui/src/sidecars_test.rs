@@ -319,11 +319,14 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
 }
 
 #[test]
-#[ignore = "requires MERRILL_X3F"]
+#[ignore = "originals"]
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     let directory = Directory::new();
     let path = directory.input("merrill.x3f");
-    link_or_copy(std::env::var_os("MERRILL_X3F").unwrap(), &path);
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &path,
+    );
     let mut session = session(true);
     let mut settings = load(&mut session, &path);
     assert!(settings.reconstruction.is_some());

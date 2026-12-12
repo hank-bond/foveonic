@@ -100,14 +100,14 @@ fn field_masks_with_clipping(
 }
 
 #[test]
-#[ignore = "requires GPU and MERRILL_X3F"]
+#[ignore = "gpu originals"]
 fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     use crate::{
         inspection::Content,
         render::{Engine, Settings},
         source::Source,
     };
-    let source = Source::open(std::env::var_os("MERRILL_X3F").unwrap()).unwrap();
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
     let settings = Settings::new("Sunlight", "Standard");
     let engine = Engine::new().unwrap();
     let values = engine
@@ -162,7 +162,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn pooled_original_clipping_overrides_below_threshold_means() {
     let gpu = Context::test();
     let n = 8u32;
@@ -211,7 +211,7 @@ fn pooled_original_clipping_overrides_below_threshold_means() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn filtered_numerical_input_does_not_become_repair_evidence() {
     let gpu = Context::test();
     let n = 128;

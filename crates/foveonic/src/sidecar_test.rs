@@ -408,15 +408,14 @@ fn sidecar_paths_preserve_non_utf8_filenames() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn restored_recipe_replays_exact_photographic_pixels() {
     use crate::{
         profile::Profile,
         render::{Engine, NativePhoto},
         source::Source,
     };
-    let input = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let input = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Source::open(input).unwrap();
     let engine = Engine::test_executor();
     let mut settings = edited();

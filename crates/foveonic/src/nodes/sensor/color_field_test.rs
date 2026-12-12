@@ -29,7 +29,7 @@ fn color_field_shaders_validate() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_matches_independent_cpu_recovery_equations() {
     let gpu = Context::test();
     let width = 48usize;
@@ -251,14 +251,14 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
     use crate::{
         inspection::Content,
         render::{Engine, Settings},
         source::Source,
     };
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let engine = Engine::new().unwrap();
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     // Public Merrill originals whose highlights clip, so crops mix clipped and healthy samples.
@@ -514,7 +514,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     use bytemuck::Zeroable;
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
@@ -583,7 +583,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
     let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
@@ -696,7 +696,7 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
     let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
@@ -824,7 +824,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
     let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
@@ -910,7 +910,7 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
     let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
@@ -1009,7 +1009,7 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_weights() {
     let gpu = Context::test();
     gpu.prepare_color_field().unwrap();
@@ -1113,7 +1113,7 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_regions() {
     let gpu = Context::test();
     let width = 40;

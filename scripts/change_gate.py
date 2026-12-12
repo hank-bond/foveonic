@@ -120,8 +120,7 @@ def run(gate, trace_processor):
         gate.run('inputs', [sys.executable, str(PROFILING / 'prepare_inputs.py'), '--offline',
                             '--rust-fixtures', '--directory', str(inputs)])
         gate.run('plan', [sys.executable, str(PROFILING / 'rust_test_inventory.py'),
-                          '--compiler-json', str(compiler), '--fixture-dir', str(fixtures / 'standard'),
-                          '--merrill-fixture-dir', str(fixtures / 'merrill_high_only'), '--output', str(plan)])
+                          '--compiler-json', str(compiler), '--fixture-dir', str(fixtures / 'standard'), '--output', str(plan)])
         for name, argv, environment in group_commands(json.loads(plan.read_text())):
             gate.run(name, argv, environment)
     finally:

@@ -6,7 +6,7 @@ fn rejects_incomplete_coefficients() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn rgb_column_correction_uses_three_coefficients_and_keeps_originals() {
     let gpu = Context::test();
     let values: Vec<f32> = (0..16 * 3 * 3).map(|i| i as f32 * 123.25 - 45.).collect();
@@ -29,7 +29,7 @@ fn rgb_column_correction_uses_three_coefficients_and_keeps_originals() {
     );
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn affine_column_correction_preserves_native_fused_rounding() {
     let gpu = Context::test();
     let extent = [16, 3];

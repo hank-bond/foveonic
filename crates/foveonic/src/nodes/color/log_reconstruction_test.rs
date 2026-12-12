@@ -46,7 +46,7 @@ fn log_decay_uses_native_physical_extent_and_ignores_allocation_padding() {
     }
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_log_reconstruction_keeps_its_bounded_output() {
     let f = fixture!("log-reconstruction.json");
     let gpu = Context::test();

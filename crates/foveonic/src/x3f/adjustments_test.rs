@@ -81,9 +81,9 @@ fn rejects_corrupt_recognized_adjustments() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F pointing to an acquired original"]
+#[ignore = "originals"]
 fn original_header_choices_match_full_and_capture_readers() {
-    let path = std::env::var_os("QUATTRO_X3F").unwrap();
+    let path = crate::test_originals().join("dp2-quattro.x3f");
     let mut file = std::fs::File::open(&path).unwrap();
     let properties = crate::x3f::capture::read(&mut file).unwrap();
     let capture = CaptureAdjustments::from_properties(&properties).unwrap();

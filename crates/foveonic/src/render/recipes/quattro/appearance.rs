@@ -388,10 +388,11 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires GPU and QUATTRO_X3F"]
+    #[ignore = "gpu originals"]
     fn warm_edits_reuse_photo_preparation_and_one_adaptive_basis() {
         use crate::render::{BaseResponse, PhotographicMethod, Scale, Settings};
-        let source = crate::source::Source::open(std::env::var_os("QUATTRO_X3F").unwrap()).unwrap();
+        let source =
+            crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
         let metadata = &source.metadata;
         let engine = Engine::test_executor();
         let mut settings = Settings::new("Sunlight", "Standard");
@@ -527,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "evaluates every exact curve at negative exposure; run in release"]
+    #[ignore = "slow"]
     fn sampled_curve_stays_within_tolerance_across_controls() {
         let worst = sampled_error(&[-2., -1.75, -1.3, 0., 0.7, 2.], &[-2., -0.5, 0., 0.5, 2.]);
         assert!(

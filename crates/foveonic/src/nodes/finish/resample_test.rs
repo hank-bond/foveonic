@@ -66,7 +66,7 @@ fn polyphase_metadata_keeps_all_reduced_and_restore_scales() {
     assert!(Prepared::new([1, 1], [32, 24], 1, 0.5).is_err());
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
     let gpu = Context::test();
     let f = fixture!("resample.json");

@@ -7,7 +7,7 @@ use crate::gpu::{
 };
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn flare_tiles_preserve_sequential_float_rounding() {
     for height in [34_u32, 514_u32, 2050_u32] {
         let width = 64_u32;
@@ -76,7 +76,7 @@ fn flare_tiles_preserve_sequential_float_rounding() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
     let gpu = Context::test();
     let values: Vec<f32> = (0..7 * 5 * 3).map(|i| (i - 60) as f32).collect();
@@ -109,7 +109,7 @@ fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
     let gpu = Context::test();
     let width = 17_u32;

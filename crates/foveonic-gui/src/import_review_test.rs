@@ -65,7 +65,7 @@ fn saved_hidden_choices_stop_being_pending_without_erasing_later_picks() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("destination");
@@ -101,7 +101,7 @@ use web_time::Instant;
 const HIDE_LATENCY: Duration = Duration::from_millis(250);
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn import_history_hides_files_while_rendering_holds_settings_back() {
     use foveonic::importing::{Disposition, History, Identity, Record};
     let source = tempfile::tempdir().unwrap();
@@ -155,7 +155,7 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     use foveonic::importing::{Disposition, History, Identity, Record};
     let source = tempfile::tempdir().unwrap();
@@ -195,7 +195,7 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_policy() {
     use crate::preferences::Organizer;
     use foveonic::{
@@ -205,8 +205,7 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
         render::{Engine, Settings},
     };
     let directory = tempfile::tempdir().unwrap();
-    let fixture = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let fixture = foveonic::test_originals().join("blue-parking-sign.x3f");
     let paths: Vec<_> = ["first", "second"]
         .into_iter()
         .map(|folder| {

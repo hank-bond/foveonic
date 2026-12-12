@@ -550,13 +550,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FOVEONIC_FIXTURE_DIR, no GPU"]
+    #[ignore = "originals"]
     fn uncompressed_file_preserves_samples_and_selected_profile_metadata() {
-        let source = crate::source::Source::open(
-            std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-                .join("blue-parking-sign.x3f"),
-        )
-        .unwrap();
+        let source =
+            crate::source::Source::open(crate::test_originals().join("blue-parking-sign.x3f"))
+                .unwrap();
         let settings = Settings::new("Sunlight", "Vivid");
         let prepared = Prepared::new(&source.metadata, &settings).unwrap();
         let profile = prepared.finish(2.).unwrap();

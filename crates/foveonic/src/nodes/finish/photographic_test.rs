@@ -27,7 +27,7 @@ fn samples(gpu: &crate::gpu::Context, buffer: &crate::gpu::ReadGuard) -> Vec<f32
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_photographic_tone_preserves_neutral_headroom_and_rgb_ratios() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();
@@ -63,7 +63,7 @@ fn gpu_photographic_tone_preserves_neutral_headroom_and_rgb_ratios() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_shared_spatial_operations_preserve_flats_and_keep_sources_immutable() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
@@ -118,7 +118,7 @@ fn gpu_shared_spatial_operations_preserve_flats_and_keep_sources_immutable() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_local_contrast_weights_fine_bands_above_broad_bands() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();
@@ -169,7 +169,7 @@ fn gpu_local_contrast_weights_fine_bands_above_broad_bands() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_contrast_extremes_are_monotone_and_preserve_black_and_white() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();
@@ -195,7 +195,7 @@ fn gpu_contrast_extremes_are_monotone_and_preserve_black_and_white() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_sharpening_threshold_and_halo_controls_have_independent_effects() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();
@@ -254,7 +254,7 @@ fn brightness_validates_persists_and_defaults_to_neutral() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_brightness_is_anchored_monotone_ratio_preserving_and_scale_independent() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();

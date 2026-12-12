@@ -51,7 +51,7 @@ fn scale_contract_requires_matching_even_half_resolution() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn residual_half_integer_lut_decisions_match_native_power_rounding() {
     // Three original-image pixels land near residual-LUT half-integers. Keep
     // exact source bits so input decimal rounding cannot move the decisions.

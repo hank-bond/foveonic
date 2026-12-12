@@ -1340,7 +1340,7 @@ fn organizer_view_reuses_layout_and_updates_after_inputs_change() {
 }
 
 #[test]
-#[ignore = "explicit CPU timing for organizer frames"]
+#[ignore = "excluded: timing, not correctness; CPU timing of organizer frames"]
 fn organizer_view_cpu_timing() {
     for count in [1_000, 10_000] {
         let mut fixture = Fixture::new(Organizer::List);
@@ -1411,7 +1411,7 @@ fn cached_review_counts_follow_overrides_and_history_changes() {
 }
 
 #[test]
-#[ignore = "explicit headless browser CPU profiling"]
+#[ignore = "excluded: timing, not correctness; CPU profile of the headless browser"]
 fn browser_cpu_profile() {
     use std::hint::black_box;
     use web_time::Instant;
@@ -1539,7 +1539,7 @@ fn browser_cpu_profile() {
 }
 
 #[test]
-#[ignore = "explicit local folder discovery profiling"]
+#[ignore = "excluded: timing, not correctness; profile of local folder discovery"]
 fn browser_discovery_profile() {
     use std::hint::black_box;
     use web_time::Instant;
@@ -1617,7 +1617,7 @@ fn full_selection_respects_exclusion_and_fallback_with_stale_highlights() {
 }
 
 #[test]
-#[ignore = "explicit folder snapshot installation profiling"]
+#[ignore = "excluded: timing, not correctness; profile of folder snapshot installation"]
 fn browser_snapshot_profile() {
     use web_time::Instant;
     for count in [1_000, 10_000] {

@@ -7,11 +7,9 @@ use crate::{
 };
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn wall_profile_keeps_original_output_without_timestamp_resolutions_or_historical_loading() {
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
-    );
+    let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let settings = Settings::new("Sunlight", "Standard");
@@ -58,9 +56,9 @@ fn wall_profile_keeps_original_output_without_timestamp_resolutions_or_historica
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let settings = Settings::new("Sunlight", "Standard");
@@ -150,9 +148,9 @@ fn node_observations_distinguish_executed_cached_and_pruned_outputs() {
 }
 
 #[test]
-#[ignore = "requires a GPU with timestamps and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn gpu_profile_attaches_shared_passes_to_the_node_that_submitted_them() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let source = Source::open(directory.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     assert!(
@@ -186,9 +184,9 @@ fn gpu_profile_attaches_shared_passes_to_the_node_that_submitted_them() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn session_node_phases_preserve_work_and_exact_pixels() {
-    let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let directory = crate::test_originals();
     let source =
         std::sync::Arc::new(Source::open(directory.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::new().unwrap();
@@ -262,12 +260,11 @@ fn session_node_phases_preserve_work_and_exact_pixels() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR, run serialized"]
+#[ignore = "gpu originals"]
 fn native_checkpoint_capture_preserves_warm_edit_work_and_pixels() {
     use crate::{diagnostics, inspection::Content, render::NativePhoto};
     use std::sync::Arc;
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("blue-parking-sign.x3f");
+    let path = crate::test_originals().join("blue-parking-sign.x3f");
     let source = Arc::new(Source::open(&path).unwrap());
     let engine = Engine::new().unwrap();
     let mut base = Settings::new("Sunlight", "Standard");

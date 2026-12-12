@@ -239,7 +239,7 @@ fn rejects_invalid_multiscale_metadata() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts() {
     let gpu = Context::test();
     let extent = [100, 86];
@@ -375,7 +375,7 @@ fn working_grid_projects_noise_support_and_calibration_identity() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
     let gpu = Context::test();
     let extent = [257, 193];
@@ -452,7 +452,7 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn calibrated_filter_handles_one_cell_and_replicated_padding() {
     let gpu = Context::test();
     for d in [4, 8, 64, 512] {

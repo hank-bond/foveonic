@@ -44,7 +44,7 @@ fn rejects_invalid_extent_gains_and_model() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn zero_noise_model_leaves_every_sample_unchanged() {
     let input = input();
     assert_eq!(run(&input, [0.; 9]), input);
@@ -73,7 +73,7 @@ fn nearest(fits: &[[f32; 3]; 3], x: f32, observed: f32) -> f32 {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn large_noise_moves_green_and_red_onto_the_nearest_curves_and_keeps_blue() {
     let input = input();
     let output = run(&input, [1e12, 1e12, 1e12, 0., 0., 0., 0., 0., 0.]);

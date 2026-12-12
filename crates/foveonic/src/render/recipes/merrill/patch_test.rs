@@ -76,7 +76,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
 }
 
 fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, Settings)]) {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for &rotation in rotations {
         let mut source = Source::open(root.join(name)).unwrap();
@@ -190,21 +190,21 @@ fn assert_patches_match(name: &str, rotations: &[u32], edits: &[(&'static str, S
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn high_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
     assert_patches_match("blue-parking-sign.x3f", &[0, 90], &edits());
     assert_patches_match("blue-parking-sign.x3f", &[180, 270], &edits()[..1]);
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn medium_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
     assert_patches_match("dp3-merrill-medium.x3f", &[0, 90, 180, 270], &edits()[..2]);
     assert_patches_match("dp3-merrill-medium.x3f", &[0], &edits());
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn low_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
     assert_patches_match("dp3-merrill-low.x3f", &[0, 270], &edits());
 }
@@ -213,7 +213,7 @@ fn low_resolution_patches_equal_the_whole_view_for_every_neighbourhood_edit() {
 /// and fine rotation, whose view maps each sample through the whole view's
 /// affine map, with and without an authored crop.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn patches_follow_an_authored_rotation() {
     let cropped = [0.1, 0.15, 0.85, 0.9];
     let full = crate::crop::Crop::default().bounds;

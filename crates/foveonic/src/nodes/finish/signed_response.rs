@@ -592,7 +592,7 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn signed_response_keeps_srgb16_output_for_signed_root_pixels() {
     use crate::test_fixtures::{self, fixture};
     use crate::{gpu::Context, profile::Profile};
@@ -666,7 +666,7 @@ mod response_tests;
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn linear_detail_preserves_signed_codes_and_headroom_without_photographic_tone() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();
@@ -707,7 +707,7 @@ fn linear_detail_preserves_signed_codes_and_headroom_without_photographic_tone()
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn pointwise_profile_response_matches_gpu_without_spatial_detail() {
     use crate::{gpu::Context, profile::Profile};
     let gpu = Context::test();

@@ -33,7 +33,7 @@ fn gpu_with_spare_for(pool: MemoryPool) -> Gpu {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn readers_block_writes_and_recycling_until_the_last_owner() {
     let gpu = Gpu::new().unwrap();
     let _scope = gpu.reuse_scope();
@@ -73,7 +73,7 @@ fn readers_block_writes_and_recycling_until_the_last_owner() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
     let gpu = Gpu::new().unwrap();
     let scope = gpu.reuse_scope();
@@ -110,7 +110,7 @@ fn recycled_storage_is_bound_at_the_requested_size_within_the_fit_limit() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn spare_survives_across_scopes_and_skips_small_storage() {
     let gpu = Gpu::new().unwrap();
     let first = gpu.reuse_scope();
@@ -141,7 +141,7 @@ fn spare_survives_across_scopes_and_skips_small_storage() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn spare_stays_within_the_jobs_own_high_water_mark() {
     let gpu = Gpu::new().unwrap();
     let _scope = gpu.reuse_scope();
@@ -158,7 +158,7 @@ fn spare_stays_within_the_jobs_own_high_water_mark() {
 /// Random requests, releases, jobs and trims against a model of the rules: what
 /// a request reuses, what is kept as spare, and when spare is freed.
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn random_storage_traffic_follows_the_recycling_rules() {
     const STEPS: usize = 600;
     // Sizes around the 1 MiB minimum and the 1.5 fit limit.
@@ -282,7 +282,7 @@ fn random_storage_traffic_follows_the_recycling_rules() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_node_rewrites_its_input_only_as_the_sole_owner() {
     let gpu = Gpu::test_executor();
     let values = [1_u32, 2, 3, 4];
@@ -311,7 +311,7 @@ fn a_node_rewrites_its_input_only_as_the_sole_owner() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn queued_read_precedes_guarded_overwrite_without_completion_fences() {
     let gpu = Gpu::test_executor();
     let mut source = gpu
@@ -336,7 +336,7 @@ fn queued_read_precedes_guarded_overwrite_without_completion_fences() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
     let gpu = Gpu::new().unwrap();
     let source = gpu.test_context().upload("input", &[1_f32; 3]).unwrap();
@@ -356,7 +356,7 @@ fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn output_storage_reuses_warm_spare_without_submitting_clear() {
     let gpu = Gpu::new().unwrap();
     let values = vec![9_u32; (MIB / 4) as usize];
@@ -389,7 +389,7 @@ fn output_storage_reuses_warm_spare_without_submitting_clear() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn idle_spare_trims_to_bound_when_last_scope_drops() {
     let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let chunk = 64 * MIB;
@@ -412,7 +412,7 @@ fn idle_spare_trims_to_bound_when_last_scope_drops() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn spare_outgrows_the_old_cap_and_idles_by_device_kind() {
     // More than the 512 MiB that once capped active spare.
     let chunk = 128 * MIB;
@@ -438,7 +438,7 @@ fn spare_outgrows_the_old_cap_and_idles_by_device_kind() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
     let gpu = gpu_with_spare_for(MemoryPool::Shared);
     let small = 48 * MIB;
@@ -480,7 +480,7 @@ fn oversized_tail_buffer_does_not_evict_smaller_warm_buffers_when_idle() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
     let gpu = Gpu::new().unwrap();
     let other = gpu.executor(crate::priority::Priority::Viewport);
@@ -508,7 +508,7 @@ fn upload_shared_reuses_live_table_across_executors_and_clears_on_drop_spare() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn cached_upload_skips_rebuild_on_hit_and_respects_key() {
     let gpu = Gpu::new().unwrap();
     let mut builds = 0_u32;
@@ -552,7 +552,7 @@ fn cached_upload_skips_rebuild_on_hit_and_respects_key() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
     let gpu = Gpu::new().unwrap();
 
@@ -650,7 +650,7 @@ fn upload_cache_prunes_dead_owners_respects_lru_labels_errors_and_drop_spare() {
 /// Cached uploads are resident, so they are counted with spare, and trimming
 /// frees the ones used longest ago first and spare before any of them.
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
     const VALUES: usize = 1024;
     let gpu = Gpu::new().unwrap();
@@ -705,7 +705,7 @@ fn cached_uploads_are_counted_and_trimmed_oldest_first_after_spare() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_request_no_spare_fits_releases_spare_before_asking_the_device() {
     let gpu = Gpu::new().unwrap();
     let _scope = gpu.reuse_scope();
@@ -728,7 +728,7 @@ fn a_request_no_spare_fits_releases_spare_before_asking_the_device() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn an_upload_whose_staging_fails_is_not_left_counted_as_held() {
     let gpu = Gpu::new().unwrap();
     let _scope = gpu.reuse_scope();

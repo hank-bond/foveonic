@@ -13,7 +13,7 @@ fn validates_sparse_context_and_finite_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
     let gpu = Context::test();
     let extent: [u32; 2] = [256, 128];

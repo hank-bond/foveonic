@@ -18,7 +18,7 @@ STEP_SECONDS = 3 * 60 * 60
 # A step whose terminal shows no progress, a change in its text's length or in its program status,
 # for this long is stopped too, so a hang is found in about half an hour rather than three. The
 # longest quiet stretch recorded is one GPU test under --test-threads=1: about 10 minutes on a Windows
-# host (core_synthetic-none stripe 4 of 6 took 550-654 s while the others took 4-14 s), and at most
+# host (one GPU group stripe of 6 took 550-654 s while the others took 4-14 s), and at most
 # 17 minutes on a Linux host, where that whole group takes that long. The slider matrix prints
 # nothing for up to 93 minutes but reports each case, seconds apart, as a program status.
 STALL_SECONDS = 30 * 60

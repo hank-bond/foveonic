@@ -186,7 +186,7 @@ mod tests {
     use crate::render::recipes::FamilyRecipe as _;
 
     #[test]
-    #[ignore = "requires GPU and TIGER_X3F metadata"]
+    #[ignore = "gpu originals"]
     fn tiger_fast_blue_repairs_phase_detection_pairs_before_reduction() {
         use crate::{
             profile::Profile,
@@ -196,7 +196,7 @@ mod tests {
         use std::sync::Arc;
 
         let engine = Engine::test_executor();
-        let mut source = Source::open(std::env::var_os("TIGER_X3F").unwrap()).unwrap();
+        let mut source = Source::open(crate::test_originals().join("sd-quattro-h.x3f")).unwrap();
         source.origin = Default::default();
         // Isolate phase-detection sites from unrelated factory defects in a flat field.
         Arc::make_mut(&mut source.metadata)

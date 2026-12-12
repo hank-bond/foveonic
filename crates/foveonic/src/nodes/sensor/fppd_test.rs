@@ -6,7 +6,7 @@ fn rejects_unowned_patch_context() {
     assert!(Prepared::new([40, 40], [11, 11, 16, 32], [1, 1], vec![1.; 2], true).is_ok());
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn sparse_chroma_and_all_paired_luma_branches() {
     let gpu = Context::test();
     let p = Prepared::new(

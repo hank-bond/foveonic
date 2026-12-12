@@ -1,7 +1,7 @@
 //! Checks boundary scope, immutable evidence, and continuous brightness through matrix cancellation.
 use super::*;
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_boundary_preserves_distant_samples_and_supported_luminance() {
     let gpu = Context::test();
     let width = 48usize;
@@ -131,7 +131,7 @@ fn gpu_color_field_boundary_preserves_distant_samples_and_supported_luminance() 
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_color_field_boundary_brightness_is_continuous_through_zero() {
     let gpu = Context::test();
     let width = 48usize;

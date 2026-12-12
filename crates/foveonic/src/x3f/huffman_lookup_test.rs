@@ -234,7 +234,7 @@ fn split_plane_preserves_the_declared_sample_end_and_first_damage() {
 }
 
 #[test]
-#[ignore = "requires DECODER_RESEARCH_FILES, optional DECODER_RESEARCH_REPEATS, serial test execution"]
+#[ignore = "excluded: timing, not correctness; reads DECODER_RESEARCH_FILES"]
 fn profile_original_loading() {
     let paths: Vec<PathBuf> =
         std::env::split_paths(&std::env::var_os("DECODER_RESEARCH_FILES").unwrap()).collect();

@@ -30,7 +30,7 @@ fn samples(gpu: &Context, image: &ReadGuard) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_perceptual_grading_preserves_neutral_and_normalized_overlaps() {
     let gpu = Context::test();
     let extent = [129, 1];
@@ -68,7 +68,7 @@ fn gpu_perceptual_grading_preserves_neutral_and_normalized_overlaps() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_perceptual_monochrome_matches_color_editor_and_keeps_signed_values_finite() {
     let gpu = Context::test();
     let extent = [16, 8];
@@ -182,7 +182,7 @@ fn lab(rgb: &[f32], space: ColorSpace) -> [f64; 3] {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_perceptual_boost_stays_in_working_gamut_and_preserves_hue_and_lightness() {
     let gpu = Context::test();
     let mut patches = Vec::new();
@@ -266,7 +266,7 @@ fn gpu_perceptual_boost_stays_in_working_gamut_and_preserves_hue_and_lightness()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_perceptual_boost_favors_muted_colors_and_combines_controls_once() {
     let gpu = Context::test();
     let space = ColorSpace::Srgb;
@@ -359,7 +359,7 @@ fn gpu_perceptual_boost_favors_muted_colors_and_combines_controls_once() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_saturation_contrast_spreads_or_compresses_colorfulness_without_reviving_gray() {
     let gpu = Context::test();
     let patches = [0.3, 0.2, 0.2, 0.6, 0.01, 0.01, 0.2, 0.2, 0.2];
@@ -408,7 +408,7 @@ fn gpu_saturation_contrast_spreads_or_compresses_colorfulness_without_reviving_g
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_negative_saturation_reduces_vivid_colors_preferentially_and_reaches_gray() {
     let gpu = Context::test();
     let patches = [0.3, 0.2, 0.2, 0.6, 0.01, 0.01, 0.6, 0., 0.];
@@ -458,7 +458,7 @@ fn gpu_negative_saturation_reduces_vivid_colors_preferentially_and_reaches_gray(
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_two_slider_curve_keeps_colorfulness_order_and_bounds_neutral_amplification() {
     let gpu = Context::test();
     let mut patches = Vec::new();
@@ -510,7 +510,7 @@ fn gpu_two_slider_curve_keeps_colorfulness_order_and_bounds_neutral_amplificatio
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_saturation_policy_is_shared_by_global_basic_and_advanced_ranges() {
     use super::super::{advanced_color, color_editor};
     let gpu = Context::test();

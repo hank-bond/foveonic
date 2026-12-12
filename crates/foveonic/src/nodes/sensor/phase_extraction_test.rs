@@ -13,7 +13,7 @@ fn cell_extents_preserve_odd_sizes_and_reject_overflow() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn triplets_preserve_signed_rgb_and_blue_without_phase_averaging_or_clipping() {
     let gpu = Context::test();
     let samples = [-4., 12., 17001., 41., 36., -9., 1024., 2048., 3072.];
@@ -47,7 +47,7 @@ fn triplets_preserve_signed_rgb_and_blue_without_phase_averaging_or_clipping() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn packed_cells_preserve_spatial_phases_and_rgb_average() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for [width, height] in [[1, 1], [3, 5], [8, 6], [9, 17]] {
@@ -109,7 +109,7 @@ fn calibration_parameters_require_finite_positive_scale_and_cap() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn calibrated_signed_values_and_mono_cap_match_scalar_equations() {
     let gpu = Context::test();
     let samples = [
@@ -159,7 +159,7 @@ fn channel_gains_require_finite_positive_values() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn channel_calibration_preserves_native_rounding_gain_caps_and_source_samples() {
     let gpu = Context::test();
     for [width, height] in [[3, 5], [18, 9]] {
@@ -222,7 +222,7 @@ fn channel_calibration_preserves_native_rounding_gain_caps_and_source_samples() 
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn channel_calibration_rounds_scaled_values_before_split_gain() {
     let gpu = Context::test();
     let values = [

@@ -210,7 +210,7 @@ fn queued(scheduler: &Scheduler<TestJob>) -> Vec<&'static str> {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn one_job_per_photo_and_loading_waits_until_alone() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -234,7 +234,7 @@ fn one_job_per_photo_and_loading_waits_until_alone() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn waiting_job_stays_queued_until_ready() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost {
@@ -249,7 +249,7 @@ fn waiting_job_stays_queued_until_ready() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn lowering_the_target_retires_the_newest_submitted_job() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -270,7 +270,7 @@ fn lowering_the_target_retires_the_newest_submitted_job() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn exclusive_job_starts_after_admitted_jobs_finish() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -287,7 +287,7 @@ fn exclusive_job_starts_after_admitted_jobs_finish() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn higher_tier_demand_retires_every_lower_tier_job() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -313,7 +313,7 @@ fn higher_tier_demand_retires_every_lower_tier_job() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn width_cap_limits_jobs_running_together() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -356,7 +356,7 @@ fn needed_by_two_edits() -> u64 {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn admission_releases_working_photos_nothing_needs_to_render_together() {
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
@@ -402,7 +402,7 @@ fn admission_releases_working_photos_nothing_needs_to_render_together() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn admission_keeps_cache_that_could_not_make_room() {
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
@@ -438,7 +438,7 @@ fn admission_keeps_cache_that_could_not_make_room() {
 /// A job put back for lack of memory counts as one wait when it is admitted,
 /// however often it was tried meanwhile.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_job_that_waited_for_memory_counts_once_when_admitted() {
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
@@ -473,7 +473,7 @@ fn a_job_that_waited_for_memory_counts_once_when_admitted() {
 /// waiting jobs again, building their graphs and draining the GPU every tick;
 /// six DP3 Merrill tiles abandoned 793 admissions in one owner capture.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
     let needed = needed_by_two_edits();
     let mut scheduler = learned_scheduler();
@@ -502,7 +502,7 @@ fn a_drag_that_takes_turns_retries_a_job_only_when_memory_changes() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn newer_job_for_a_running_target_waits_behind_queued_targets() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -519,7 +519,7 @@ fn newer_job_for_a_running_target_waits_behind_queued_targets() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn speculative_peer_never_drops_cached_images() {
     const CACHED_BYTES: u64 = 1 << 50;
     // An edit peer in the same state drops the cached image to run, which shows
@@ -556,7 +556,7 @@ fn speculative_peer_never_drops_cached_images() {
 /// delivered only after its work has retired. Delivering the final image
 /// submits nothing, so nothing is unfinished at delivery.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -584,7 +584,7 @@ fn jobs_finishing_in_one_tick_wait_once_and_deliver_retired_work() {
 /// still waits for submitted work at most once: nothing waits after a
 /// submission to time it.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_cold_tick_waits_at_most_once() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -604,7 +604,7 @@ fn a_cold_tick_waits_at_most_once() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn multi_job_tick_keeps_work_in_flight_and_settles_on_retirement() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -645,7 +645,7 @@ fn fail_allocations(scheduler: &mut Scheduler<TestJob>, count: u32) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
     for (shortages, rendered) in [(1, true), (2, false)] {
         let events = test_events::start();
@@ -688,7 +688,7 @@ fn a_job_out_of_gpu_memory_retries_once_and_then_fails() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -715,7 +715,7 @@ fn a_job_retried_after_a_gpu_memory_shortage_runs_alone() {
 /// fails too, the job fails, and the photo keeps none of the stages either
 /// attempt stored.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn a_job_whose_gpu_work_failed_runs_once_more_and_keeps_none_of_its_stages() {
     for failing_starts in [1, 2] {
@@ -772,7 +772,7 @@ fn stored_bytes(scheduler: &Scheduler<TestJob>, photo: u64) -> Vec<Vec<u8>> {
 /// ownership, which a stored stage never gives, so an edit whose work fails
 /// leaves every earlier stage holding exactly what it held.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn a_failed_edit_leaves_earlier_stages_unchanged() {
     let mut scheduler = scheduler();
@@ -799,7 +799,7 @@ fn a_failed_edit_leaves_earlier_stages_unchanged() {
 /// a failed one stored. With the first job's work failing, both are still
 /// delivered, one after the other.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn jobs_for_one_photo_take_turns_when_one_fails() {
     let mut scheduler = scheduler();
@@ -835,7 +835,7 @@ const STALL_ITERATIONS: u32 = 1 << 26;
 /// finish when it ran after the GPU failure tests; then the test fails at
 /// its first check instead of proving nothing.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example; stalls the GPU for seconds"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn a_command_buffer_the_driver_aborts_fails_only_its_job_which_runs_once_more() {
     let run = |stalling| {
@@ -959,7 +959,7 @@ fn noise_edits() -> (Settings, Settings) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() {
     let key = |photo| PhotoKey {
         photo,
@@ -1035,7 +1035,7 @@ fn admission_keeps_an_editing_photos_finishing_input_while_it_fits_the_target() 
 /// running jobs do not hold is released, editing photos' optional stages
 /// included: the device is short, and the target does not describe it.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
     let mut scheduler = scheduler();
     scheduler.set_eviction_protected([1, 2].map(|photo| PhotoKey {
@@ -1063,7 +1063,7 @@ fn running_out_of_gpu_memory_releases_editing_photos_optional_stages() {
 /// so it must hold nothing back: whole images and idle preparation behind it
 /// still run.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
     let events = test_events::start();
     let mut scheduler = scheduler();
@@ -1099,7 +1099,7 @@ fn a_lone_speculative_job_short_of_free_memory_holds_nothing_back() {
 /// waits, as for its original, steps nothing and arms no rest, so it does
 /// not hold run-ahead work for as long as it waits.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn only_a_viewport_tick_that_steps_arms_the_viewport_rest() {
     let mut scheduler = scheduler();
     let gate = scheduler.engine().priority();
@@ -1216,7 +1216,7 @@ fn photo_bytes(working: &WorkingSet, photo: u64) -> u64 {
 /// as when another program takes GPU memory, and runs beside it again once
 /// the budget grows.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn the_gpu_limit_follows_the_budget_between_admissions() {
     let events = test_events::start();
     let mut scheduler = scheduler();
@@ -1258,7 +1258,7 @@ fn the_gpu_limit_follows_the_budget_between_admissions() {
 /// frees spare storage too, though releasing the photo made the room: a
 /// full device cannot place a request no spare buffer fits.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -1305,7 +1305,7 @@ fn the_first_job_releases_cache_to_fit_the_gpu_limit() {
 /// A job that cannot fit the GPU limit even with every cache released runs
 /// alone, so nothing waits forever, and nothing joins it.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_job_too_large_for_the_limit_runs_alone() {
     let events = test_events::start();
     let mut scheduler = scheduler();
@@ -1328,7 +1328,7 @@ fn a_job_too_large_for_the_limit_runs_alone() {
 /// which needs no walk, and releases from one walk. Nothing here is
 /// releasable, so trimming takes no step that would walk again.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits() {
     use crate::render::memory::WALKS;
     let walks_to_admit = |over_the_limit: bool| {
@@ -1365,7 +1365,7 @@ fn a_lone_job_over_the_limit_walks_what_is_held_once_more_than_one_that_fits() {
 /// counts as used: a job waits when it fills the
 /// GPU limit, though the engine itself holds little.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn memory_the_engine_does_not_hold_counts_as_used() {
     let mut scheduler = scheduler();
     let mut host = RecordingHost::default();
@@ -1395,7 +1395,7 @@ fn memory_the_engine_does_not_hold_counts_as_used() {
 /// editing photo's optional GPU stages stay while only system memory is
 /// short, and go when GPU memory is.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_shortfall_releases_only_from_its_side() {
     let mut scheduler = scheduler();
     protect(&mut scheduler, &[1]);
@@ -1474,7 +1474,7 @@ fn added_by_an_edit() -> u64 {
 /// never runs out of memory. The leftover's spare fits the edit, so this
 /// does not show that freeing spare is needed.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
     let added = added_by_an_edit();
     let mut scheduler = scheduler();
@@ -1506,7 +1506,7 @@ fn a_lone_job_over_the_limit_releases_what_it_can_before_it_runs() {
 /// released is in use until submitted work retires, and the failed
 /// attempt's storage returns as spare after the failure.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_job_out_of_gpu_memory_retries_with_released_memory_freed() {
     // Spare a fresh buffer replaces is freed before it and counted until its
     // work retires, so the peak varies by about a buffer with when that work
@@ -1540,7 +1540,7 @@ fn a_job_out_of_gpu_memory_retries_with_released_memory_freed() {
 /// not count against the GPU limit, as it does not count against the
 /// target: a job that fits beside everything else releases no cache for it.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn spare_storage_does_not_count_against_the_gpu_limit() {
     let events = test_events::start();
     let mut scheduler = scheduler();

@@ -56,7 +56,7 @@ fn level_two_blend() -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn filtered_restoration_retains_the_original_blue_guide() {
     // Separate original/filtered blue inputs are essential: filtering the
     // signed guide changes its RGB output.
@@ -125,7 +125,7 @@ fn requires_finite_bounded_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn same_size_averages_each_cell_and_preserves_rgb_packing() {
     let gpu = Context::test();
     let [w, h] = [8_u32, 8_u32];

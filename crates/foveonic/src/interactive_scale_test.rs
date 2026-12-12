@@ -8,9 +8,10 @@ use crate::{
 };
 
 #[test]
-#[ignore = "requires GPU and SESSION_SCALE_X3F"]
+#[ignore = "gpu originals"]
 fn session_scale_switch_diagnostic() {
-    let source = Arc::new(Source::open(std::env::var_os("SESSION_SCALE_X3F").unwrap()).unwrap());
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
     let family = crate::render::family_of(&source.metadata).unwrap();
     let engine = Engine::new().unwrap();
     for look in ["camera", "camera-auto-haze", "natural-auto-haze"] {

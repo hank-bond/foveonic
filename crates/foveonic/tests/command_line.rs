@@ -13,12 +13,7 @@ const RECIPE: [&str; 6] = ["--wb", "Sunlight", "--mode", "Standard", "--size", "
 
 /// The example photograph, checked against its maintained identity.
 fn photo() -> PathBuf {
-    let path = std::env::var_os("FOVEONIC_FIXTURE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/example-photographs")
-        })
-        .join(PHOTO);
+    let path = foveonic::test_originals().join(PHOTO);
     let definitions: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/profiling/test_inputs.json")).unwrap();
     let bytes = fs::read(&path)
@@ -50,7 +45,7 @@ fn names(directory: &Path) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "requires a GPU and the example photographs"]
+#[ignore = "gpu originals"]
 fn batch_suffixes_conflicts_and_continues_past_failures() {
     let root = tempfile::tempdir().unwrap();
     let mut inputs = Vec::new();
@@ -93,7 +88,7 @@ fn batch_suffixes_conflicts_and_continues_past_failures() {
 }
 
 #[test]
-#[ignore = "requires a GPU and the example photographs"]
+#[ignore = "gpu originals"]
 fn render_writes_dng_and_refuses_an_existing_output_unless_told_to_overwrite() {
     let root = tempfile::tempdir().unwrap();
     let input = photo();
@@ -127,7 +122,7 @@ fn render_writes_dng_and_refuses_an_existing_output_unless_told_to_overwrite() {
 }
 
 #[test]
-#[ignore = "requires a GPU and the example photographs"]
+#[ignore = "gpu originals"]
 fn profiling_an_export_reports_its_render_and_encode_stages() {
     let root = tempfile::tempdir().unwrap();
     let output = root.path().join("photo.jpg");

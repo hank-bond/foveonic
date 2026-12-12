@@ -18,7 +18,7 @@ fn inputs_require_finite_models_and_complete_conditioning_tables() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let model: [f64; 9] = [25.0, 30.0, 20.0, 0.01, 0.01, 0.01, 0.0, 0.0, 0.0];

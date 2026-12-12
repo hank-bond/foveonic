@@ -34,7 +34,7 @@ class Repository:
         return None if shown.returncode else shown.stdout
 
     def extract(self, revision, path, directory):
-        """Write the files under `path` at `revision` into `directory`, keeping their paths."""
+        """Write the files `path` matches at `revision` into `directory`, keeping their paths."""
         archive = subprocess.run(['git', 'archive', '--format=tar', revision, path], cwd=self.root,
                                  capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:

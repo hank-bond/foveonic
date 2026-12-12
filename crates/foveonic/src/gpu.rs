@@ -1565,7 +1565,7 @@ mod scheduling_tests {
     use std::time::Duration;
 
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn compact_sensor_upload_preserves_every_unsigned_code() {
         let gpu = Gpu::test_executor();
         // More than one widening row and one copy chunk, ending in half a word.
@@ -1586,7 +1586,7 @@ mod scheduling_tests {
     }
 
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn planar_sensor_upload_interleaves_channels_across_chunks() {
         let gpu = Gpu::test_executor();
         // Each plane spans more than one copy chunk. An odd length starts the
@@ -1615,7 +1615,7 @@ mod scheduling_tests {
     /// held the shared side of that lock stopped the display for the whole
     /// write, which under memory pressure lasted seconds.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn sensor_uploads_leave_the_device_free_for_a_present() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         // A present may wait this share of the time the host takes to write
@@ -1689,7 +1689,7 @@ mod scheduling_tests {
     }
 
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn cancelled_compact_upload_does_not_allocate() {
         let gpu = Gpu::new().unwrap();
         let gate = Arc::new(crate::priority::Gate::default());
@@ -1706,7 +1706,7 @@ mod scheduling_tests {
     }
 
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn background_readback_yields_to_foreground_and_preserves_samples() {
         let gpu = Gpu::new().unwrap();
         let expected = [0x12345678_u32, 0xfedcba98, 7, 0];
@@ -1765,7 +1765,7 @@ mod scheduling_tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn background_executor_yields_submissions_and_keeps_activity_separate() {
         let foreground = Gpu::new().unwrap();
         let background = foreground.executor(crate::priority::Priority::Viewport);
@@ -1883,7 +1883,7 @@ mod scheduling_tests {
     /// the device receives nothing, until the motion is lifted or reaches
     /// its end.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn nothing_is_submitted_while_a_photo_view_is_moving() {
         const TIERS: [Priority; 3] = [Priority::Viewport, Priority::Thumbnail, Priority::Export];
         let gpu = Gpu::new().unwrap();
@@ -1917,7 +1917,7 @@ mod scheduling_tests {
     /// motion holds work that is already under way, not only work that has
     /// yet to start.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn a_job_under_way_submits_nothing_more_once_a_photo_view_moves() {
         const TIERS: [Priority; 4] = [
             Priority::Viewport,
@@ -1984,7 +1984,7 @@ mod scheduling_tests {
     /// viewport and auxiliary work submit and finish. New thumbnails and
     /// exports submit nothing until the scroll is lifted or reaches its end.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn a_browser_scroll_holds_thumbnails_and_exports_but_not_the_photo_view() {
         const PROCEED: [Priority; 2] = [Priority::Viewport, Priority::Auxiliary];
         const WAIT: [Priority; 2] = [Priority::Thumbnail, Priority::Export];
@@ -2029,7 +2029,7 @@ mod scheduling_tests {
     /// With a photo view moving and the browser scrolling, a tier waits if
     /// either holds it. Ending one leaves the other's tiers held.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn with_both_motions_in_force_a_tier_waits_if_either_holds_it() {
         let gpu = Gpu::new().unwrap();
         let gate = gpu.priority();
@@ -2148,7 +2148,7 @@ mod scheduling_tests {
     /// nothing older. This bounds the work a frame can queue behind, not the
     /// time that work takes.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn lower_tier_work_keeps_at_most_two_submissions_unfinished() {
         const MOST_UNFINISHED: usize = 2;
         const SUBMISSIONS: usize = 64;
@@ -2198,7 +2198,7 @@ mod scheduling_tests {
     /// tier: a browser scroll holds a Thumbnail tick, and viewport work's rest
     /// holds a Speculative one.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn a_lower_tier_tick_without_a_context_is_held_by_its_tier() {
         for (motion, tier) in [
             (Motion::BrowserScroll, Priority::Thumbnail),
@@ -2234,7 +2234,7 @@ mod scheduling_tests {
     /// the viewport tick's, so viewport work's rest, which holds the
     /// Speculative work being retired, must not hold it.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn retiring_lower_tier_work_waits_at_the_tier_of_the_tick() {
         const STALL_ITERATIONS: u32 = 1 << 20;
         let gpu = Arc::new(Gpu::new().unwrap());
@@ -2267,7 +2267,7 @@ mod scheduling_tests {
     /// of its own at most: demand must never let it flood the queue ahead of
     /// the work that outranks it.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn a_lower_tier_tick_keeps_its_bound_while_higher_demand_lasts() {
         const MOST_UNFINISHED: usize = 2;
         const SUBMISSIONS: usize = 64;
@@ -2292,7 +2292,7 @@ mod scheduling_tests {
     /// A tick leaves its own work in flight and waits for the tick before
     /// it. Completing with a finished job's last submission waits for it.
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn a_tick_keeps_its_work_in_flight_until_a_job_finishes() {
         let gpu = Gpu::new().unwrap();
         let gate = Arc::new(crate::priority::Gate::default());
@@ -2330,7 +2330,7 @@ mod scheduling_tests {
     /// that retires the submission advances. Each round polls without pause,
     /// so a fence value read ahead of the count would be seen.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu macos"]
     #[cfg(macos)]
     fn a_failed_submission_is_marked_failed_before_it_retires() {
         const ROUNDS: usize = 300;
@@ -2361,7 +2361,7 @@ mod scheduling_tests {
     /// A readback whose copy did not run fails instead of returning what the
     /// staging buffer held. The next readback of the same storage succeeds.
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu macos"]
     #[cfg(macos)]
     fn a_readback_whose_copy_failed_fails() {
         let gpu = Gpu::new().unwrap();
@@ -2413,7 +2413,7 @@ mod pipeline_tests {
     /// Engines build pipelines on first use, so a test must build every one
     /// to catch a shader the GPU rejects.
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn every_kernel_pipeline_builds() {
         let lazy = Gpu::new().unwrap();
         let mut built = 0;

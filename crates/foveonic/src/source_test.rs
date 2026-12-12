@@ -202,59 +202,50 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR pointing to original Merrill X3Fs"]
+#[ignore = "originals"]
 fn decode_original_merrill_files() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
-    let mut files: Vec<_> = std::fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| is_x3f(path))
-        .collect();
-    files.sort();
-    assert!(!files.is_empty(), "fixture directory contains no X3Fs");
-    for path in files {
-        let started = web_time::Instant::now();
-        let source = Source::open(&path).unwrap();
-        let opened_ms = started.elapsed().as_secs_f64() * 1000.;
-        assert_eq!(
-            crate::render::read_summary(&path).unwrap(),
-            source.metadata.record
-        );
-        let timings = source.load_timings();
-        assert_eq!(timings[0].stage, "file read");
-        assert_eq!(timings[1].stage, "X3F decode wall");
-        assert!(timings[0].milliseconds + timings[1].milliseconds <= opened_ms);
-        let planes = timings
-            .iter()
-            .find(|timing| timing.stage == "sensor planes wall")
-            .unwrap();
-        assert!(planes.milliseconds <= timings[1].milliseconds);
-        eprintln!(
-            "SOURCE-LOAD file_read_ms={:.3} decode_ms={:.3} source_open_ms={opened_ms:.3} cache_state=uncontrolled path={}",
-            timings[0].milliseconds,
-            timings[1].milliseconds,
-            path.display()
-        );
-        assert_eq!(source.pixels.len(), SENSOR_WIDTH * SENSOR_HEIGHT * 3);
-        assert!(source
-            .samples()
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=4095.0).contains(value)));
-        assert!(!source.camf.is_empty());
-        assert!(!source.metadata.matrices.is_empty());
-        assert!(!source.metadata.lists.is_empty());
-        assert_eq!(
-            source.metadata.fixed::<4>("ActiveImageArea").unwrap().len(),
-            4
-        );
-        println!(
-            "decoded {}: {} samples, {} matrices, {} lists",
-            path.display(),
-            source.pixels.len(),
-            source.metadata.matrices.len(),
-            source.metadata.lists.len()
-        );
-    }
+    let path = crate::test_originals().join("merrill-hazy-coast.x3f");
+    let started = web_time::Instant::now();
+    let source = Source::open(&path).unwrap();
+    let opened_ms = started.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(
+        crate::render::read_summary(&path).unwrap(),
+        source.metadata.record
+    );
+    let timings = source.load_timings();
+    assert_eq!(timings[0].stage, "file read");
+    assert_eq!(timings[1].stage, "X3F decode wall");
+    assert!(timings[0].milliseconds + timings[1].milliseconds <= opened_ms);
+    let planes = timings
+        .iter()
+        .find(|timing| timing.stage == "sensor planes wall")
+        .unwrap();
+    assert!(planes.milliseconds <= timings[1].milliseconds);
+    eprintln!(
+        "SOURCE-LOAD file_read_ms={:.3} decode_ms={:.3} source_open_ms={opened_ms:.3} cache_state=uncontrolled path={}",
+        timings[0].milliseconds,
+        timings[1].milliseconds,
+        path.display()
+    );
+    assert_eq!(source.pixels.len(), SENSOR_WIDTH * SENSOR_HEIGHT * 3);
+    assert!(source
+        .samples()
+        .iter()
+        .all(|value| value.is_finite() && (0.0..=4095.0).contains(value)));
+    assert!(!source.camf.is_empty());
+    assert!(!source.metadata.matrices.is_empty());
+    assert!(!source.metadata.lists.is_empty());
+    assert_eq!(
+        source.metadata.fixed::<4>("ActiveImageArea").unwrap().len(),
+        4
+    );
+    println!(
+        "decoded {}: {} samples, {} matrices, {} lists",
+        path.display(),
+        source.pixels.len(),
+        source.metadata.matrices.len(),
+        source.metadata.lists.len()
+    );
 }
 
 #[test]
@@ -397,9 +388,9 @@ fn quattro_camera_labels_do_not_determine_processing_version() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_FIXTURE_DIR pointing to original Quattro X3Fs"]
+#[ignore = "originals"]
 fn decode_quattro_files_preserves_storage_and_capture_contracts() {
-    let directory = std::env::var_os("QUATTRO_FIXTURE_DIR").expect("set QUATTRO_FIXTURE_DIR");
+    let directory = crate::test_originals();
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -453,9 +444,9 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill HI, MED and LOW originals"]
+#[ignore = "gpu originals"]
 fn original_merrill_resolutions_render_color_and_monochrome() {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = crate::render::Engine::new().unwrap();
     // Rendered extents at native and half scale. Native shows the photograph's
     // size; half scale holds the whole stored cells, so Medium keeps its stored
@@ -640,9 +631,9 @@ fn an_extent_turns_its_size_by_the_file_orientation() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR pointing to original X3Fs of each family"]
+#[ignore = "originals"]
 fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
-    let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
+    let directory = crate::test_originals();
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();

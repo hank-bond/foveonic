@@ -12,7 +12,7 @@ fn rejects_invalid_parameters() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn signed_ramps_match_wide_integer_gain() {
     let gpu = Context::test();
     // Complete signed input coverage includes fractional negatives, clipping

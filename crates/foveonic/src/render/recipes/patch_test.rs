@@ -96,7 +96,7 @@ pub(super) fn assert_picks_match(
 /// and fine rotation, whose view maps each sample through the whole view's
 /// affine map, with and without an authored crop.
 pub(super) fn assert_patches_follow_an_authored_rotation(cases: &[(&str, u8, f64, [f64; 4])]) {
-    let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let root = crate::test_originals();
     let engine = Engine::test_executor();
     for &(name, turns, degrees, crop) in cases {
         let source = Arc::new(Source::open(root.join(name)).unwrap());

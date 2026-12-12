@@ -182,7 +182,7 @@ fn merrill() -> Value {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_preserve_merrill_capture_after_geometry_edits() {
     for format in Format::ALL {
         run(format, "blue-parking-sign.x3f", merrill(), (1, 100));
@@ -190,7 +190,7 @@ fn all_formats_preserve_merrill_capture_after_geometry_edits() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_preserve_classic_capture_after_geometry_edits() {
     for format in Format::ALL {
         run(
@@ -203,7 +203,7 @@ fn all_formats_preserve_classic_capture_after_geometry_edits() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_preserve_quattro_capture_after_geometry_edits() {
     for format in Format::ALL {
         run(
@@ -216,7 +216,7 @@ fn all_formats_preserve_quattro_capture_after_geometry_edits() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_keep_descriptive_quattro_lens_names() {
     for format in Format::ALL {
         run(
@@ -229,7 +229,7 @@ fn all_formats_keep_descriptive_quattro_lens_names() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_preserve_quattro_h_capture_after_geometry_edits() {
     for format in Format::ALL {
         run(
@@ -242,7 +242,7 @@ fn all_formats_preserve_quattro_h_capture_after_geometry_edits() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_reject_malformed_sd15_comment() {
     for format in Format::ALL {
         run(
@@ -255,7 +255,7 @@ fn all_formats_reject_malformed_sd15_comment() {
 }
 
 #[test]
-#[ignore = "uses cached example X3Fs, GPU and ExifTool; see docs/testing-coverage.md"]
+#[ignore = "gpu exiftool originals"]
 fn all_formats_preserve_dp1s_standard_metering() {
     for format in Format::ALL {
         run(

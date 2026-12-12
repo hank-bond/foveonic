@@ -216,11 +216,11 @@ fn preparation(m: &Metadata) -> Result<Option<Prepared>> {
 }
 
 #[test]
-#[ignore = "requires GPU and CLASSIC_X3F"]
+#[ignore = "gpu originals"]
 fn source_free_statistics_survive_engine_eviction_and_reject_changed_descriptors() {
     use crate::render::source_preparation::SourcePreparation;
     use std::sync::Arc;
-    let source = Arc::new(Source::open(std::env::var_os("CLASSIC_X3F").unwrap()).unwrap());
+    let source = Arc::new(Source::open(crate::test_originals().join("sd9.x3f")).unwrap());
     let weak = Arc::downgrade(&source);
     let metadata = source.metadata.clone();
     let origin = source.origin().clone();

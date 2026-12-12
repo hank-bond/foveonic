@@ -25,10 +25,10 @@ fn off_recording_does_not_evaluate_fields_or_change_context() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR with Classic, Merrill and Quattro originals"]
+#[ignore = "originals"]
 fn original_decoding_preserves_samples_and_metadata_while_recording() {
     let _serial = TEST.lock().unwrap();
-    let fixtures = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
+    let fixtures = crate::test_originals();
     let temporary = tempfile::tempdir().unwrap();
     let recorder = Recorder::new();
     for (index, name) in [
@@ -419,7 +419,7 @@ fn capture_transition_never_blocks_emission_or_accepts_an_old_generation() {
 }
 
 #[test]
-#[ignore = "CPU-only diagnostic microbenchmark, run with --release --nocapture"]
+#[ignore = "excluded: timing, not correctness; CPU only, run with --release --nocapture"]
 fn disabled_and_enabled_recording_overhead() {
     let _serial = TEST.lock().unwrap();
     let temporary = tempfile::tempdir().unwrap();

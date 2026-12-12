@@ -112,7 +112,7 @@ fn donor_budget_uses_the_working_extent_and_preserves_quality() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
     let gpu = Context::test();
     let [w, h] = [65u32, 47u32];
@@ -165,7 +165,7 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
     let gpu = Context::test();
     let count = 64 * 128;
@@ -223,7 +223,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
     let gpu = Context::test();
     let around = |value: f32| {
@@ -294,7 +294,7 @@ fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
     let gpu = Context::test();
     let rgb: Vec<f32> = (0..8192)
@@ -439,15 +439,14 @@ fn camera_saturation_maps_preserve_original_positions_and_validate_coverage() {
     assert!(saturation(&m).is_err());
 }
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_provenance() {
     use crate::{
         inspection::Content,
         render::{Engine, Settings},
         source::Source,
     };
-    let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
-        .join("sunlit-red-flower.x3f");
+    let path = crate::test_originals().join("sunlit-red-flower.x3f");
     let mut source = Source::open(path).unwrap();
     let metadata = std::sync::Arc::make_mut(&mut source.metadata);
     metadata.calibration.lists.clear(); // No WB/color choices are needed to inspect original flags.
@@ -506,7 +505,7 @@ fn highlight_density_inspection_skips_photographic_prefix_and_retains_original_p
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_highlight_restoration_keeps_saturation_and_density() {
     let f = fixture!("highlight.json");
     let w = f["width"].as_u64().unwrap() as u32;
@@ -587,7 +586,7 @@ fn reduced_sensor_padding_keeps_highlight_halo_inside_the_original() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn preview_original_clipping_survives_averaging() {
     use crate::{
         nodes::sensor::pool,
