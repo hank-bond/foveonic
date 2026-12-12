@@ -20,10 +20,12 @@ fn point(x:u32,y:u32)->u32 { return y*params.shape.x+x; }
 fn rgb_only()->bool { return params.controls.w!=0.; }
 fn feature_count()->u32 { return select(6u, 3u, rgb_only()); }
 fn phase_position(p:vec2<u32>,phase:u32)->u32 { return (p.y*2u+phase/2u)*params.shape.x*2u+p.x*2u+phase%2u; }
-fn on_grid(p:vec2<u32>)->bool { return p.x%16u==0u && p.y%4u==0u; }
+// The sampling grid; GRID_X and GRID_Y in sparse_repair.rs size its buffers.
+const GRID=vec2(16u,4u);
+fn on_grid(p:vec2<u32>)->bool { return all(p%GRID==vec2(0u)); }
 fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=16u && p.x+1u<params.shape.x && p.y>=4u; }
-fn grid_cell(p:vec2<u32>)->u32 { return (p.y/4u)*params.offsets.w+p.x/16u; }
-fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+3u)/4u); }
+fn grid_cell(p:vec2<u32>)->u32 { return (p.y/GRID.y)*params.offsets.w+p.x/GRID.x; }
+fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+GRID.y-1u)/GRID.y); }
 fn hot(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cell(p)]; }
 fn mask_bits(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cells()+grid_cell(p)]; }
 fn interior(p:vec2<u32>)->bool { return p.x>0u && p.y>0u && p.x+1u<params.shape.x && p.y+1u<params.shape.y; }
@@ -105,6 +107,7 @@ fn hot_rgb(p:vec2<u32>) {
     if params.shape.w!=0u||!saturated {store_rgb(i,corrected);}
 }
 fn fill_mask(p:vec2<u32>) {
+    if !on_grid(p) {return;}
     var mask=hot(p);
     if p.y>=4u && p.y+4u<params.shape.y && p.x>0u && p.x+1u<params.shape.x && selected(p) {
         var count=0u;
@@ -261,7 +264,7 @@ fn smooth_blue(p:vec2<u32>) {
 fn sparse_repair(@builtin(global_invocation_id) id:vec3<u32>) {
     let phase=params.shape.z;
     if phase==7u {density_bucket(id.x,id.y);return;}
-    let p=select(id.xy,id.xy*vec2(16u,4u),params.offsets.z!=0u);
+    let p=select(id.xy,id.xy*GRID,params.offsets.z!=0u);
     if any(p>=params.shape.xy) {return;}
     let i=point(p.x,p.y);let n=params.offsets.x;
     if phase==0u {if i==0u {atomicStore(&scratch.eligible,0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}if on_grid(p) {defects[grid_cell(p)]=0u;defects[grid_cells()+grid_cell(p)]=0u;}}
