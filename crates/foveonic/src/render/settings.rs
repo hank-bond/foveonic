@@ -266,8 +266,12 @@ impl Settings {
         std::borrow::Cow::Owned(effective)
     }
     /// Photographic values without viewport or output-job policy.
+    #[cfg(test)]
     pub fn photographic_recipe(&self) -> Self {
-        super::edits::snapshot(self)
+        Self {
+            parameters: Default::default(),
+            ..self.clone()
+        }
     }
 
     pub fn new(white_balance: impl Into<String>, color_mode: impl Into<String>) -> Self {

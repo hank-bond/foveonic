@@ -104,7 +104,17 @@ impl Section {
             {
                 Self::Sharpening
             }
-            _ if ["/despeckle", "/row_correction"].into_iter().any(under) => speckles,
+            _ if [
+                "/despeckle",
+                "/row_correction",
+                "/merrill_speckles",
+                "/neutralize_shadows",
+            ]
+            .into_iter()
+            .any(under) =>
+            {
+                speckles
+            }
             _ if [
                 "/corrections_enabled",
                 "/dehaze",
@@ -135,8 +145,6 @@ impl Section {
                 "/reconstruction",
                 "/merrill_noise_method",
                 "/merrill_banding",
-                "/merrill_speckles",
-                "/neutralize_shadows",
                 "/color_dq_gain",
                 "/monochrome/noise",
                 "/monochrome/banding",

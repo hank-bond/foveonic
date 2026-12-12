@@ -578,11 +578,15 @@ fn main() -> Result<()> {
                 foveonic::render::camera_settings(&source.metadata.record, None)?
             };
             let controls = options::parse(&run.controls)?;
-            let (mut base, _) = foveonic::render::controls::apply(
+            let (mut base, skipped) = foveonic::render::controls::apply(
                 &controls.entries,
                 &initial,
                 &source.metadata.record,
             );
+            // A case must measure the recipe it names.
+            if let Some(kept) = skipped.iter().find(|skipped| skipped.why.reported()) {
+                return Err(format!("the photo did not take {kept}").into());
+            }
             base.parameters.dehaze_estimate = run.gui_analysis && base.dehaze_auto();
             if !controls.paths.is_empty() || controls.profiling != Mode::Off {
                 return Err("render options must contain only photographic controls. Select profiling with the runner's --mode".into());

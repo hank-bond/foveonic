@@ -154,8 +154,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             paths,
             profiling: mode,
         } = options::parse(&controls)?;
-        let (mut settings, _) =
+        let (mut settings, skipped) =
             foveonic::render::camera_settings_with(&entries, &source.metadata.record)?;
+        // A case must measure the recipe it names.
+        if let Some(kept) = skipped.iter().find(|skipped| skipped.why.reported()) {
+            return Err(format!("the photo did not take {kept}").into());
+        }
         if thumb {
             working_scale = foveonic::render::family_of(&source.metadata)?.thumb_scale();
         }

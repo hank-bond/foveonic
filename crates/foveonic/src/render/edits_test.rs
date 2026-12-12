@@ -116,7 +116,7 @@ fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
         ]
         .into(),
     );
-    let (applied, skipped) = defaults.fit(&metadata.record).unwrap();
+    let (applied, skipped) = defaults.opening(None, &metadata.record).unwrap();
     assert_eq!(applied.white_balance, crate::render::AS_SHOT);
     assert_eq!(applied.color_mode, "Vivid");
     assert_eq!(applied.exposure, 0.5);
@@ -137,5 +137,43 @@ fn entries_choose_the_rendering_of_the_camera_defaults() {
     assert_eq!(
         settings,
         camera_settings(&metadata.record, Some(crate::render::Rendering::Monochrome)).unwrap()
+    );
+}
+
+/// A saved recipe the editor never opened exports as the editor would open
+/// it: what the camera refuses stays the camera's, so validation passes,
+/// and a recipe the photo's own editing built comes back unchanged.
+#[test]
+fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
+    let metadata = Metadata::synthetic(
+        ProcessingFamily::Merrill,
+        [1, 1],
+        [
+            ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+            ("WB_DESC".into(), "Sunlight".into()),
+        ]
+        .into(),
+    )
+    .calibrated(crate::source::Calibration::offering(
+        &["Sunlight", "Shade"],
+        &["Standard", "Vivid"],
+    ));
+    let camera = camera_settings(&metadata.record, None).unwrap();
+    let saved = Settings {
+        white_balance: "Tungsten".into(),
+        exposure: 0.5,
+        monochrome_smoothness: Some(0.25),
+        ..camera.clone()
+    };
+    assert!(saved.validate_for_camera(&metadata).is_err());
+    let (taken, skipped) = taken_recipe(&saved, &metadata.record).unwrap();
+    taken.validate_for_camera(&metadata).unwrap();
+    assert_eq!(taken.exposure, 0.5);
+    assert_eq!(taken.white_balance, camera.white_balance);
+    assert_eq!(taken.monochrome_smoothness, camera.monochrome_smoothness);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(
+        taken_recipe(&taken, &metadata.record).unwrap(),
+        (taken, vec![])
     );
 }

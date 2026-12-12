@@ -37,6 +37,26 @@ pub fn camera_settings_with(
     Ok(super::controls::apply(entries, &camera, record))
 }
 
+/// What a photo takes of `recipe`: its family's entries over its camera's
+/// defaults, with the entries it did not take. How the render is done
+/// stays the recipe's, since it is no control. A recipe the photo's own
+/// editing built comes back unchanged.
+pub fn taken_recipe(
+    recipe: &Settings,
+    record: &MetadataSummary,
+) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+    let (taken, skipped) =
+        camera_settings_with(&super::controls::entries(recipe, record.family), record)?;
+    let parameters = recipe.parameters.clone();
+    Ok((
+        Settings {
+            parameters,
+            ..taken
+        },
+        skipped,
+    ))
+}
+
 /// Derive numeric control values and context-dependent reset values from camera metadata.
 /// The returned pair is `(numeric_values, reset_values)`. Both are editing
 /// snapshots, not authored or executable recipes. Automatic choices remain in
@@ -89,13 +109,6 @@ pub fn numeric_settings(
     Ok((numeric, reset))
 }
 
-pub(super) fn snapshot(settings: &Settings) -> Settings {
-    Settings {
-        parameters: Default::default(),
-        ..settings.clone()
-    }
-}
-
 /// Each camera family's default entries, which a photo without saved edits
 /// starts from over its camera's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,11 +131,21 @@ impl Defaults {
     /// A photo's settings before any edit: its camera's defaults, then
     /// these defaults.
     pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
-        self.fit(record).map(|(settings, _)| settings)
+        self.opening(None, record).map(|(settings, _)| settings)
     }
-    /// `for_record`, with the entries the photo did not take.
-    pub fn fit(&self, record: &MetadataSummary) -> crate::source::Result<(Settings, Vec<Skipped>)> {
-        camera_settings_with(self.entries(record.family), record)
+    /// A photo's settings as it opens, for editing or export alike: the
+    /// entries of its saved recipe for its family, or these defaults
+    /// without one, over its camera's defaults. Also returns the entries
+    /// the photo did not take.
+    pub fn opening(
+        &self,
+        saved: Option<&Settings>,
+        record: &MetadataSummary,
+    ) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+        match saved {
+            Some(saved) => taken_recipe(saved, record),
+            None => camera_settings_with(self.entries(record.family), record),
+        }
     }
 }
 

@@ -138,9 +138,6 @@ pub(crate) fn set_default(
     settings: &foveonic::render::Settings,
     family: foveonic::source::ProcessingFamily,
 ) {
-    if scope == Scope::All {
-        defaults.clear();
-    }
     defaults.retain(|id, _| !scope.holds(id, family));
     defaults.extend(scope.entries(settings, family));
 }

@@ -268,7 +268,7 @@ impl State {
                     .add_enabled(
                         !save.name.trim().is_empty(),
                         egui::Button::new(if library.preset(save.name.trim()).is_some() {
-                            "Replace"
+                            "Add to"
                         } else {
                             "Save"
                         }),

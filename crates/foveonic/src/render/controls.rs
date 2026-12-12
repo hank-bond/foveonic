@@ -1,5 +1,8 @@
 //! Describes every editing control: its id in the saved recipe, the camera families that offer it, the values it takes, a label and its command-line flags. Applies a map of control values to a photo.
 
+use super::recipes::quattro::{
+    EXPOSURE_RANGE as QUATTRO_EXPOSURE, SHARPENING_RANGE as QUATTRO_SHARPENING,
+};
 use super::{Settings, AS_SHOT};
 use crate::noise::TextureControls;
 use crate::source::{CameraOffers, MetadataSummary, ProcessingFamily, Result};
@@ -105,6 +108,21 @@ impl std::fmt::Display for Why {
             Self::CameraDoesNotOffer => f.write_str("is not available on this camera"),
             Self::Invalid(why) => f.write_str(why),
         }
+    }
+}
+
+impl Why {
+    /// Whether to tell the person: the photo kept its own value for a
+    /// choice it could have taken. Controls its family lacks and ids this
+    /// version does not know are never shown for the photo, so they are not.
+    pub fn reported(&self) -> bool {
+        matches!(self, Self::CameraDoesNotOffer | Self::Invalid(_))
+    }
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} {}", self.label(), self.value, self.why)
     }
 }
 
@@ -217,7 +235,7 @@ pub const CONTROLS: &[Control] = &[
     control("/exposure", "exposure", &[
         (Merrill, Value::Number(-UNLIMITED, UNLIMITED)),
         (Classic, Value::Number(-UNLIMITED, UNLIMITED)),
-        (Quattro, Value::Number(-2., 2.)),
+        (Quattro, Value::Number(QUATTRO_EXPOSURE[0], QUATTRO_EXPOSURE[1])),
     ]).flags(&[flag("exposure", "Exposure in stops. Turns automatic exposure off").also(&[("/exposure_auto", "false")])]),
     control("/exposure_auto", "automatic exposure", &offered(ALL, Value::Switch))
         .flags(&[flag("auto-exposure", "Undo the capture's exposure compensation per photo")]),
@@ -284,7 +302,7 @@ pub const CONTROLS: &[Control] = &[
     control("/sharpen_amount", "sharpening", &[
         (Merrill, Value::Automatic(0., UNLIMITED)),
         (Classic, Value::Automatic(0., UNLIMITED)),
-        (Quattro, Value::Automatic(-2., 2.)),
+        (Quattro, Value::Automatic(QUATTRO_SHARPENING[0], QUATTRO_SHARPENING[1])),
     ]).flags(&[flag("sharpen", "The camera's sharpening amount")
         .form(Form::Custom { form: "auto|off|AMOUNT", parse: sharpen })]),
     control("/tone_enabled", "Tone section", &offered(ALL, Value::Switch))
@@ -462,8 +480,7 @@ pub fn apply(
     let mut recipe = recipe(settings);
     let mut skipped = Vec::new();
     for (id, value) in entries {
-        let written = write(&mut recipe, id, value, settings, record, family);
-        if let Err(why) = written {
+        if let Err(why) = write(&mut recipe, id, value, settings, record, family) {
             skipped.push(Skipped {
                 id: id.clone(),
                 value: value.clone(),
@@ -474,18 +491,21 @@ pub fn apply(
     match read(recipe, settings) {
         Ok(applied) => (applied, skipped),
         // Each entry passed its own checks, so only a combination the engine
-        // refuses gets here. The photo then keeps its settings.
-        Err(error) => (
-            settings.clone(),
-            entries
+        // refuses gets here. The photo then keeps its settings, and the
+        // entries it would have taken carry the engine's reason.
+        Err(error) => {
+            let refused: Vec<_> = entries
                 .iter()
+                .filter(|(id, _)| !skipped.iter().any(|skip| &skip.id == *id))
                 .map(|(id, value)| Skipped {
                     id: id.clone(),
                     value: value.clone(),
                     why: Why::Invalid(error.to_string()),
                 })
-                .collect(),
-        ),
+                .collect();
+            skipped.extend(refused);
+            (settings.clone(), skipped)
+        }
     }
 }
 
@@ -685,7 +705,9 @@ impl Control {
     }
 
     /// The values any family takes, so a flag is checked before any photo's
-    /// family is known. Each photo then takes only its family's.
+    /// family is known. Where families take different kinds of value, as
+    /// Classic's repair takes fewer, the first family's kind stands for all.
+    /// Each photo then takes only its own family's.
     fn widest(&self) -> Value {
         let (_, first) = self.offers[0];
         self.offers[1..]

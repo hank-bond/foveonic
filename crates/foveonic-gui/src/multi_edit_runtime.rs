@@ -35,14 +35,20 @@ pub type Kept = (PathBuf, Skipped);
 pub fn kept_message(kept: &[Kept]) -> Option<String> {
     let mut photos = BTreeMap::<_, BTreeSet<_>>::new();
     for (path, skipped) in kept {
+        if !skipped.why.reported() {
+            continue;
+        }
         let value = match &skipped.value {
             serde_json::Value::String(text) => foveonic::render::option_label(text).to_owned(),
+            // A whole value, such as a curve, means nothing written out.
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                "the pasted value".to_owned()
+            }
             value => value.to_string(),
         };
         let why = match &skipped.why {
-            Why::CameraDoesNotOffer => "is not available on".to_owned(),
             Why::Invalid(why) => format!("{why} on"),
-            Why::NotOffered | Why::Unknown => continue,
+            _ => "is not available on".to_owned(),
         };
         // Sentences follow the table's order, as the panel shows controls.
         let place = controls::CONTROLS
@@ -1459,7 +1465,7 @@ mod tests {
     /// Loaded photos take a paste at once, and the writer gives it to the
     /// rest. One whose summary cannot be read keeps its settings.
     #[test]
-    fn a_paste_reaches_loaded_photos_now_and_unloaded_photos_through_the_writer() {
+    fn a_paste_reaches_loaded_photos_now_and_leaves_an_unreadable_unloaded_photo_as_it_was() {
         let mut runtime = runtime();
         let mut sidecars = session();
         let loaded = PathBuf::from("a.x3f");

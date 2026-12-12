@@ -34,12 +34,10 @@ fn entry(id: &str, value: Json) -> Entries {
     [(id.to_owned(), value)].into()
 }
 
-/// The recipe fields no control edits, and why. Every other field of the
-/// saved recipe is some control's or inside one.
-const NOT_CONTROLS: &[(&str, &str)] = &[];
-
+/// Every field of the saved recipe is some control's or inside one, so
+/// apply and validation reach all of it.
 #[test]
-fn every_recipe_field_is_a_control_or_listed_with_its_reason() {
+fn every_recipe_field_is_a_control() {
     fn leaves(value: &Json, pointer: String, found: &mut Vec<String>) {
         match value {
             Json::Object(object) if !object.is_empty() => {
@@ -73,8 +71,7 @@ fn every_recipe_field_is_a_control_or_listed_with_its_reason() {
     leaves(&recipe(&settings), String::new(), &mut fields);
     for field in fields {
         assert!(
-            CONTROLS.iter().any(|control| within(&field, control.id))
-                || NOT_CONTROLS.iter().any(|(id, _)| within(&field, id)),
+            CONTROLS.iter().any(|control| within(&field, control.id)),
             "{field} is no control's"
         );
     }

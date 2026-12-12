@@ -15,8 +15,8 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
     Ok((f64::from(scaled) + 0.1) as u8)
 }
 
-const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
-const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+pub(in crate::render) const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
+pub(in crate::render) const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
 
 /// Validate the supported photographic and reconstruction controls.
 pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()> {

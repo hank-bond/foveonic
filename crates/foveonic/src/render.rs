@@ -140,7 +140,8 @@ pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
 pub use edits::{
-    camera_settings, camera_settings_with, numeric_settings, Defaults as RecipeDefaults,
+    camera_settings, camera_settings_with, numeric_settings, taken_recipe,
+    Defaults as RecipeDefaults,
 };
 pub use family::{family, family_of, option_label, standard_replaces_recorded_color_mode, Family};
 

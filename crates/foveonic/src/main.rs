@@ -25,7 +25,9 @@ published only once complete.
 
 Each photograph starts from its camera's defaults, as in the app, and the
 editing options below change them. A photo takes the options its camera
-offers and skips the rest, which --verbose lists.
+offers. It keeps its camera's value for a choice its camera lacks or a value
+out of its range, and says so, and --verbose also lists options its camera
+architecture does not have.
 
 Output options:
   --format FORMAT           Batch format: tiff (default), jpeg, png, jxl or dng
@@ -44,7 +46,7 @@ Output options:
   --adaptive-highlight-limit N, --adaptive-white-limit N
                             Adaptive tone caps for both profiles, each 0..1
   --profile MODE            off (default), wall, or synchronized gpu diagnostics
-  --verbose                 Say which options a photo's camera did not take
+  --verbose                 Also list options a photo's camera architecture lacks
   --help                    Show this help
 
 Editing options:";
@@ -217,16 +219,14 @@ fn plan_export(
     ))
 }
 
-/// Say which entries a photo did not take.
-fn report_skipped(input: &Path, skipped: &[controls::Skipped]) {
-    for entry in skipped {
-        eprintln!(
-            "{}: kept the camera's {}: {} {}",
-            input.display(),
-            entry.label(),
-            entry.value,
-            entry.why
-        );
+/// Say which entries a photo did not take: those the person needs to know
+/// about always, and with `verbose` every one.
+fn report_skipped(input: &Path, skipped: &[controls::Skipped], verbose: bool) {
+    for entry in skipped
+        .iter()
+        .filter(|entry| verbose || entry.why.reported())
+    {
+        eprintln!("{}: kept the camera's {entry}", input.display());
     }
 }
 
@@ -253,9 +253,7 @@ fn export_all(
             .and_then(|path| plan_export(input, entries, (&path, format), options));
         match export {
             Ok((export, skipped)) => {
-                if options.verbose {
-                    report_skipped(input, &skipped);
-                }
+                report_skipped(input, &skipped, options.verbose);
                 // A photo that failed planning writes nothing, so its name stays free.
                 reserved.insert(&export.output().path);
                 planned.push((index, export));
@@ -726,9 +724,15 @@ mod script_command_lines {
         });
         for (label, args) in lines.into_iter().chain(flags) {
             let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-            super::parse_export_options(args.iter().cloned())
-                .and_then(|(_, editing)| super::options::parse(&editing))
-                .unwrap_or_else(|error| panic!("{label} {args:?}: {error}"));
+            // The profiling examples parse their cases' options alone, so
+            // those cannot hold the command line's output options.
+            let parsed = if label == "test_inputs.json" {
+                super::options::parse(&args)
+            } else {
+                super::parse_export_options(args.iter().cloned())
+                    .and_then(|(_, editing)| super::options::parse(&editing))
+            };
+            parsed.unwrap_or_else(|error| panic!("{label} {args:?}: {error}"));
         }
     }
 }

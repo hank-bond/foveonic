@@ -318,6 +318,56 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
     }
 }
 
+/// A paste onto photos whose settings have not loaded reaches each through
+/// the writer once its summary is read, and each takes what its family
+/// offers.
+#[test]
+#[ignore = "originals"]
+fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
+    let directory = Directory::new();
+    let merrill = directory.input("merrill.x3f");
+    let quattro = directory.input("quattro.x3f");
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &merrill,
+    );
+    link_or_copy(foveonic::test_originals().join("dp2-quattro.x3f"), &quattro);
+    let mut session = session(true);
+    let pasted: foveonic::render::controls::Entries = [
+        ("/exposure".into(), serde_json::json!(0.5)),
+        (
+            "/merrill_noise_method".into(),
+            serde_json::json!("multiscale_rows"),
+        ),
+    ]
+    .into();
+    session.fit(merrill.clone(), pasted.clone());
+    session.fit(quattro.clone(), pasted);
+    wait(&mut session, "the writer fitted nothing", |session| {
+        !session.fitting()
+    });
+    let (fitted, kept) = session.take_fitted();
+    assert_eq!(fitted, [merrill.clone(), quattro.clone()].into());
+    assert!(
+        kept.iter().all(|(_, skipped)| !skipped.why.reported()),
+        "{kept:?}"
+    );
+    let merrill_settings = load(&mut session, &merrill);
+    let quattro_settings = load(&mut session, &quattro);
+    assert_eq!(
+        (merrill_settings.exposure, quattro_settings.exposure),
+        (0.5, 0.5)
+    );
+    assert_eq!(
+        merrill_settings.merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::MultiscaleRows
+    );
+    assert_eq!(
+        quattro_settings.merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::default()
+    );
+}
+
 /// A saved recipe opens with the controls its photo's family offers, over
 /// the camera's defaults, whatever else it holds.
 #[test]
@@ -357,15 +407,19 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
         "viewing must not create a recipe"
     );
 
+    // Merrill stores off as controls with noise and detail disabled.
     let mut session = self::session(true);
-    settings.reconstruction = None;
+    let off = settings.reconstruction.as_mut().unwrap();
+    off.noise_enabled = false;
+    off.detail_enabled = false;
+    let off = settings.reconstruction;
     session.apply(path.clone(), settings);
     drop(session);
     let saved = fs::read(sidecar::path(&path)).unwrap();
-    assert_eq!(sidecar::decode(&saved).unwrap().reconstruction, None);
+    assert_eq!(sidecar::decode(&saved).unwrap().reconstruction, off);
 
     let mut session = self::session(true);
-    assert_eq!(load(&mut session, &path).reconstruction, None);
+    assert_eq!(load(&mut session, &path).reconstruction, off);
     drop(session);
     assert_eq!(fs::read(sidecar::path(&path)).unwrap(), saved);
 }

@@ -851,10 +851,13 @@ impl<'a> PhotoExport<'a> {
         if !outputs.is_empty() {
             self.phase = "plan-export";
             let metadata = foveonic::render::read_metadata(&self.photo.path)?;
+            // A sidecar the editor never opened exports as the editor would
+            // open it, so the batch never refuses what the editor shows.
+            let (settings, _) =
+                foveonic::render::taken_recipe(&self.photo.settings, &metadata.record)?;
             for (path, format) in &outputs {
                 let file = self.output.file(path.clone(), *format);
-                let export =
-                    export::Export::plan(&self.photo.settings, &metadata, &self.original, &file)?;
+                let export = export::Export::plan(&settings, &metadata, &self.original, &file)?;
                 self.exports.push(Arc::new(export));
             }
         }

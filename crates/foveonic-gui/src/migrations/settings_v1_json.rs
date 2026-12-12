@@ -99,7 +99,6 @@ const CONTROLS: &[(&str, &str)] = &[
     ("/merrill_banding/method", "M"),
     ("/merrill_banding/rows", "M"),
     ("/merrill_banding/columns", "M"),
-    ("/reconstruction", "C"),
 ];
 
 /// The editor section of a control for a family in this format, by the

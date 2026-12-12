@@ -48,7 +48,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[json_file.rs](./json_file.rs)** Reads whole JSON files within a size limit and replaces them atomically.
 - **[lib.rs](./lib.rs)** Shares X3F decoding and GPU photo processing between photographic and DNG exports.
 - **[main.rs](./main.rs)** Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
-- **[options.rs](./options.rs)** Shares photographic CLI option parsing between conversion and the completed-processing profiler.
+- **[options.rs](./options.rs)** Parses a command line's editing flags once into control entries, for conversion and the profiling examples.
 - **[output.rs](./output.rs)** Packages photographic RGB samples with destination colors and shared capture metadata.
 - **[preview.rs](./preview.rs)** Decodes embedded bitmap and JPEG previews while retaining their declared colors at RGB16 precision.
 - **[preview_color.rs](./preview_color.rs)** Preserves embedded display colors from camera metadata and JPEG profiles in declared RGB16 spaces.
