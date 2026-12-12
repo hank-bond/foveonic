@@ -77,8 +77,7 @@ fn batch_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
 #[derive(Clone, Copy)]
 struct ExportOptions {
     format: Option<Format>,
-    encoding: foveonic::output::EncodingOptions,
-    conflict: ConflictPolicy,
+    output: export::OutputOptions,
 }
 
 fn parse_export_options(
@@ -87,8 +86,10 @@ fn parse_export_options(
     use foveonic::output::{BitDepth, TiffCompression};
     let mut options = ExportOptions {
         format: None,
-        encoding: Default::default(),
-        conflict: ConflictPolicy::Rename,
+        output: export::OutputOptions {
+            conflict: ConflictPolicy::Rename,
+            ..Default::default()
+        },
     };
     let mut rest = Vec::new();
     let mut args = args;
@@ -101,28 +102,28 @@ fn parse_export_options(
                 .map_err(|_| "export option must be text".into())
         };
         match flag {
-            "--jxl-lossless" => options.encoding.jxl_lossless = true,
-            "--jxl-lossy" => options.encoding.jxl_lossless = false,
+            "--jxl-lossless" => options.output.encoding.jxl_lossless = true,
+            "--jxl-lossy" => options.output.encoding.jxl_lossless = false,
             "--format" => options.format = Some(Format::from_name(&next_value()?)?),
             "--conflict" => {
-                options.conflict = match next_value()?.as_str() {
+                options.output.conflict = match next_value()?.as_str() {
                     "rename" => ConflictPolicy::Rename,
                     "overwrite" => ConflictPolicy::Overwrite,
                     _ => return Err("conflict must be rename or overwrite".into()),
                 }
             }
-            "--jpeg-quality" => options.encoding.jpeg_quality = next_value()?.parse()?,
+            "--jpeg-quality" => options.output.encoding.jpeg_quality = next_value()?.parse()?,
             "--png-depth" => {
-                options.encoding.png_depth = match next_value()?.as_str() {
+                options.output.encoding.png_depth = match next_value()?.as_str() {
                     "8" => BitDepth::Eight,
                     "16" => BitDepth::Sixteen,
                     _ => return Err("PNG depth must be 8 or 16".into()),
                 }
             }
-            "--jxl-quality" => options.encoding.jxl_quality = next_value()?.parse()?,
-            "--jxl-effort" => options.encoding.jxl_effort = next_value()?.parse()?,
+            "--jxl-quality" => options.output.encoding.jxl_quality = next_value()?.parse()?,
+            "--jxl-effort" => options.output.encoding.jxl_effort = next_value()?.parse()?,
             "--tiff-compression" => {
-                options.encoding.tiff_compression = match next_value()?.as_str() {
+                options.output.encoding.tiff_compression = match next_value()?.as_str() {
                     "none" => TiffCompression::None,
                     "lzw" => TiffCompression::Lzw,
                     "zip" | "deflate" => TiffCompression::Zip,
@@ -148,11 +149,11 @@ fn plan_export(
     let output = export::Output {
         path: path.to_owned(),
         format,
-        encoding: options.encoding,
-        // The TIFF space is an output preference, as in the app.
-        tiff_color_space: settings.parameters.tiff_color_space,
-        conflict: options.conflict,
-        sections: Default::default(),
+        options: export::OutputOptions {
+            // The TIFF space is an output preference, as in the app.
+            tiff_color_space: settings.parameters.tiff_color_space,
+            ..options.output
+        },
     };
     export::Export::plan(&settings, &metadata, input, &output)
 }
@@ -171,7 +172,7 @@ fn export_all(
     mut report: impl FnMut(usize, Result<PathBuf>),
 ) -> Result<String> {
     // Fail on bad encoder choices once, before any photo opens.
-    options.encoding.validate(format)?;
+    options.output.encoding.validate(format)?;
     let mut exporter = export::Exporter::new(session_engine(profiling)?);
     let mut reserved = foveonic::importing::Reserved::default();
     let mut planned = Vec::new();
@@ -277,7 +278,7 @@ fn run() -> Result<()> {
             }
             foveonic::support::update_context(
                 "command",
-                serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.encoding,"conflict":export_options.conflict}),
+                serde_json::json!({"command":"render","source":Path::new(&path).to_string_lossy(),"destination":destination.to_string_lossy(),"format":format,"encoding":export_options.output.encoding,"conflict":export_options.output.conflict}),
             );
             let mut result = Ok(());
             let adapter = export_all(
@@ -318,7 +319,7 @@ fn run() -> Result<()> {
                         input,
                         &destination,
                         format,
-                        export_options.conflict,
+                        export_options.output.conflict,
                         reserved,
                     )
                 },
@@ -692,9 +693,9 @@ fn encoding_flags_leave_photographic_options_and_inputs_intact() {
         "-0.5",
     ];
     let (options, rest) = parse_export_options(args.into_iter().map(OsString::from)).unwrap();
-    let encoding = options.encoding;
+    let encoding = options.output.encoding;
     assert_eq!(options.format, Some(foveonic::output::Format::Jxl));
-    assert_eq!(options.conflict, ConflictPolicy::Rename);
+    assert_eq!(options.output.conflict, ConflictPolicy::Rename);
     assert_eq!(encoding.jxl_quality, 92);
     assert_eq!(encoding.jxl_effort, 9);
     assert!(!encoding.jxl_lossless);
@@ -710,7 +711,7 @@ fn encoding_flags_leave_photographic_options_and_inputs_intact() {
     )
     .unwrap();
     assert_eq!(options.format, Some(foveonic::output::Format::Dng));
-    assert_eq!(options.conflict, ConflictPolicy::Overwrite);
+    assert_eq!(options.output.conflict, ConflictPolicy::Overwrite);
     for args in [
         vec!["--format", "avif"],
         vec!["--png-depth", "10"],

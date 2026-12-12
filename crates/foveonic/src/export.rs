@@ -22,12 +22,18 @@ use std::{
     },
 };
 
-/// One file to write. The encoding, TIFF space and sections are output
-/// preferences: they apply to this file only and never edit the recipe.
+/// One file to write.
 #[derive(Clone)]
 pub struct Output {
     pub path: PathBuf,
     pub format: Format,
+    pub options: OutputOptions,
+}
+
+/// How a batch writes its files. These are output preferences: they apply
+/// to the files only and never edit the recipe.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OutputOptions {
     pub encoding: EncodingOptions,
     pub tiff_color_space: Option<TiffColorSpace>,
     pub conflict: ConflictPolicy,
@@ -98,12 +104,13 @@ impl Export {
         let operation_id = format!("export-{}", NEXT_EXPORT.fetch_add(1, Ordering::Relaxed));
         let requested = support::settings_snapshot(recipe);
         let mut settings = recipe.for_export();
-        settings.parameters.processing_sections = output.sections;
-        settings.parameters.tiff_color_space = output.tiff_color_space;
+        let options = output.options;
+        settings.parameters.processing_sections = options.sections;
+        settings.parameters.tiff_color_space = options.tiff_color_space;
         let checked = settings.validate_for_camera(metadata).and_then(|()| {
-            output.encoding.validate(output.format)?;
+            options.encoding.validate(output.format)?;
             // Rename never replaces a file, so an existing destination fails before the render.
-            if output.conflict == ConflictPolicy::Rename && output.path.exists() {
+            if options.conflict == ConflictPolicy::Rename && output.path.exists() {
                 return Err(format!("output already exists: {}", output.path.display()).into());
             }
             Ok(())
@@ -127,8 +134,8 @@ impl Export {
             destination: Some(output.path.to_string_lossy().into_owned()),
             settings: Some(
                 serde_json::json!({"requested":requested,"effective":support::settings_snapshot(&settings),
-                "format":output.format.extension(),"encoding":output.encoding,"conflict":output.conflict,
-                "sections":output.sections,"tiff_color_space":output.tiff_color_space,
+                "format":output.format.extension(),"encoding":options.encoding,"conflict":options.conflict,
+                "sections":options.sections,"tiff_color_space":options.tiff_color_space,
                 "camera":metadata.record.properties.get("CAMMODEL"),
                 "extent":[metadata.width(),metadata.height()]}),
             ),
@@ -194,7 +201,11 @@ impl Export {
                 profile,
             )?)),
             format => EncodedOutput::Image {
-                image: engine.encode(&image, self.output.encoding.native_jxl(format), profile)?,
+                image: engine.encode(
+                    &image,
+                    self.output.options.encoding.native_jxl(format),
+                    profile,
+                )?,
                 metadata: image.metadata.clone(),
             },
         }))
@@ -234,10 +245,8 @@ impl Export {
         let mut phase = "render";
         let result = encoded.and_then(|encoded| {
             phase = "write-output";
-            crate::importing::write_output(
-                &output.path,
-                output.conflict,
-                |temporary| match &encoded.0 {
+            crate::importing::write_output(&output.path, output.options.conflict, |temporary| {
+                match &encoded.0 {
                     EncodedOutput::Dng(dng) => dng.write(temporary, profile),
                     EncodedOutput::Image { image, metadata } => {
                         let mut file =
@@ -246,7 +255,7 @@ impl Export {
                             &mut file,
                             image,
                             output.format,
-                            output.encoding,
+                            output.options.encoding,
                             metadata,
                             profile,
                         )?;
@@ -254,8 +263,8 @@ impl Export {
                             file.into_inner().map_err(|error| error.into_error())?,
                         )?)
                     }
-                },
-            )
+                }
+            })
         });
         context.phase = Some(phase.into());
         trace::event(trace::Category::Io, "export.result", |fields| {

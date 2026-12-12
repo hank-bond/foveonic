@@ -361,10 +361,12 @@ impl Review {
                 } else {
                     vec![settings.format]
                 },
-                tiff_color_space: settings.tiff_color_space,
-                encoding: settings.encoding,
-                sections: settings.sections(),
-                conflict: settings.conflict,
+                options: foveonic::export::OutputOptions {
+                    tiff_color_space: settings.tiff_color_space,
+                    encoding: settings.encoding,
+                    sections: settings.sections(),
+                    conflict: settings.conflict,
+                },
             },
         }) {
             self.submitted_decisions = submitted_decisions;

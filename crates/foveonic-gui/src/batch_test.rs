@@ -1,6 +1,7 @@
 //! Checks frozen batch exports, copy-only imports, failures, and source-side write isolation.
 
 use super::*;
+use foveonic::importing::ConflictPolicy;
 use foveonic::priority::Priority;
 use std::time::Duration;
 use web_time::Instant;
@@ -39,10 +40,12 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     let renderer = copy_only(&exports);
     let mut output = Output {
         formats: vec![],
-        tiff_color_space: None,
-        encoding: Default::default(),
-        sections: Default::default(),
-        conflict: ConflictPolicy::Overwrite,
+        options: foveonic::export::OutputOptions {
+            tiff_color_space: None,
+            encoding: Default::default(),
+            sections: Default::default(),
+            conflict: ConflictPolicy::Overwrite,
+        },
     };
     let error = import_photo(
         &renderer,
@@ -86,7 +89,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         Some(settings.clone())
     );
     photo.settings.exposure = 1.25;
-    output.conflict = ConflictPolicy::Rename;
+    output.options.conflict = ConflictPolicy::Rename;
     let renamed = import_photo(
         &renderer,
         &photo,
@@ -332,10 +335,12 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         },
         output: Output {
             formats: Format::ALL.to_vec(),
-            tiff_color_space: output_space,
-            encoding,
-            sections: Default::default(),
-            conflict: ConflictPolicy::Rename,
+            options: foveonic::export::OutputOptions {
+                tiff_color_space: output_space,
+                encoding,
+                sections: Default::default(),
+                conflict: ConflictPolicy::Rename,
+            },
         },
     }));
     requested.exposure = 1.35;
@@ -361,10 +366,12 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     let dng = export::Output {
         path: directory.path().join("expected.dng"),
         format: Format::Dng,
-        encoding,
-        tiff_color_space: output_space,
-        conflict: ConflictPolicy::Rename,
-        sections: Default::default(),
+        options: foveonic::export::OutputOptions {
+            encoding,
+            tiff_color_space: output_space,
+            conflict: ConflictPolicy::Rename,
+            sections: Default::default(),
+        },
     };
     let plan = export::Export::plan(&frozen, &source.metadata, &path, &dng).unwrap();
     export::Exporter::new(engine.executor(Priority::Viewport)).run(
@@ -429,10 +436,12 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         &copied,
         &Output {
             formats: vec![],
-            tiff_color_space: None,
-            encoding: Default::default(),
-            sections: Default::default(),
-            conflict: ConflictPolicy::Rename,
+            options: foveonic::export::OutputOptions {
+                tiff_color_space: None,
+                encoding: Default::default(),
+                sections: Default::default(),
+                conflict: ConflictPolicy::Rename,
+            },
         },
         &mut importing::Reserved::default(),
         |_| Ok(()),
@@ -462,10 +471,12 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         &copied,
         &Output {
             formats: vec![],
-            tiff_color_space: None,
-            encoding: Default::default(),
-            sections: Default::default(),
-            conflict: ConflictPolicy::Rename,
+            options: foveonic::export::OutputOptions {
+                tiff_color_space: None,
+                encoding: Default::default(),
+                sections: Default::default(),
+                conflict: ConflictPolicy::Rename,
+            },
         },
         &mut importing::Reserved::default(),
         |_| Err("cannot publish history".into()),
@@ -594,10 +605,12 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
         operation: Operation::Browse,
         output: Output {
             formats: vec![Format::Tiff],
-            tiff_color_space: None,
-            encoding: Default::default(),
-            sections: Default::default(),
-            conflict: ConflictPolicy::Rename,
+            options: foveonic::export::OutputOptions {
+                tiff_color_space: None,
+                encoding: Default::default(),
+                sections: Default::default(),
+                conflict: ConflictPolicy::Rename,
+            },
         },
     }));
     while worker.summary().running {

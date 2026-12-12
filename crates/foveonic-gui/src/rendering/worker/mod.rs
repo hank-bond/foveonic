@@ -1254,10 +1254,12 @@ pub(crate) mod tests {
             operation: crate::batch::Operation::Browse,
             output: crate::batch::Output {
                 formats: vec![foveonic::output::Format::Jpeg],
-                tiff_color_space: None,
-                encoding: Default::default(),
-                sections: Default::default(),
-                conflict: foveonic::importing::ConflictPolicy::Rename,
+                options: foveonic::export::OutputOptions {
+                    tiff_color_space: None,
+                    encoding: Default::default(),
+                    sections: Default::default(),
+                    conflict: foveonic::importing::ConflictPolicy::Rename,
+                },
             },
         }));
         while batch.summary().running {
@@ -1281,10 +1283,12 @@ pub(crate) mod tests {
         let output = foveonic::export::Output {
             path: directory.path().join("photo.jpg"),
             format: foveonic::output::Format::Jpeg,
-            encoding: Default::default(),
-            tiff_color_space: None,
-            conflict: foveonic::importing::ConflictPolicy::Rename,
-            sections: Default::default(),
+            options: foveonic::export::OutputOptions {
+                encoding: Default::default(),
+                tiff_color_space: None,
+                conflict: foveonic::importing::ConflictPolicy::Rename,
+                sections: Default::default(),
+            },
         };
         let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
         let export = foveonic::export::Export::plan(

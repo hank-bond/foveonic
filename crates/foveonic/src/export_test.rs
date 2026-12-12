@@ -107,10 +107,12 @@ fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
     let output = Output {
         path: folder.path().join("photo.jpg"),
         format: Format::Jpeg,
-        encoding: Default::default(),
-        tiff_color_space: None,
-        conflict: ConflictPolicy::Rename,
-        sections: Default::default(),
+        options: OutputOptions {
+            encoding: Default::default(),
+            tiff_color_space: None,
+            conflict: ConflictPolicy::Rename,
+            sections: Default::default(),
+        },
     };
     let plan = |white_balance: &str| {
         let recipe = Settings::new(white_balance, "Standard");

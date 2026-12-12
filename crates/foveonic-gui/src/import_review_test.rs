@@ -315,10 +315,12 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
             let output = Output {
                 path: directory.path().join(format!("expected-{index}.tiff")),
                 format: Format::Tiff,
-                tiff_color_space: None,
-                encoding: Default::default(),
-                sections: Default::default(),
-                conflict: ConflictPolicy::Overwrite,
+                options: foveonic::export::OutputOptions {
+                    tiff_color_space: None,
+                    encoding: Default::default(),
+                    sections: Default::default(),
+                    conflict: ConflictPolicy::Overwrite,
+                },
             };
             export::Export::plan(recipe, &source.metadata, &fixture, &output).unwrap()
         })

@@ -10,7 +10,7 @@ use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
     disk_cache::Cache,
-    importing::{self, ConflictPolicy, Disposition, History, Identity, Record},
+    importing::{self, Disposition, History, Identity, Record},
     profile::Profile,
     render::Settings,
     source::Result,
@@ -76,23 +76,7 @@ pub struct Batch {
 }
 pub struct Output {
     pub formats: Vec<Format>,
-    pub encoding: foveonic::output::EncodingOptions,
-    pub tiff_color_space: Option<foveonic::render::TiffColorSpace>,
-    pub conflict: ConflictPolicy,
-    pub sections: foveonic::render::ProcessingSections,
-}
-impl Output {
-    /// The file this batch writes at `path` in `format`.
-    fn file(&self, path: PathBuf, format: Format) -> export::Output {
-        export::Output {
-            path,
-            format,
-            tiff_color_space: self.tiff_color_space,
-            encoding: self.encoding,
-            sections: self.sections,
-            conflict: self.conflict,
-        }
-    }
+    pub options: export::OutputOptions,
 }
 pub enum Operation {
     Browse,
@@ -643,7 +627,7 @@ fn run_batch(
         phase: Some("prepare-batch".into()),
         destination: Some(batch.destination.to_string_lossy().into_owned()),
         settings: Some(
-            serde_json::json!({"photos":batch.photos.len(),"formats":batch.output.formats.iter().map(|f|f.extension()).collect::<Vec<_>>(),"conflict":batch.output.conflict}),
+            serde_json::json!({"photos":batch.photos.len(),"formats":batch.output.formats.iter().map(|f|f.extension()).collect::<Vec<_>>(),"conflict":batch.output.options.conflict}),
         ),
         ..Default::default()
     };
@@ -799,11 +783,25 @@ fn export_photo(
         source_loaded(&photo.path, &source, None);
         for &format in &output.formats {
             phase = "choose-output-path";
-            let path =
-                export::output_path(&photo.path, destination, format, output.conflict, reserved)?;
+            let path = export::output_path(
+                &photo.path,
+                destination,
+                format,
+                output.options.conflict,
+                reserved,
+            )?;
             reserved.insert(&path);
             phase = "write-output";
-            write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
+            write_export(
+                renderer,
+                &source,
+                photo,
+                &export::Output {
+                    path: path.clone(),
+                    format,
+                    options: output.options,
+                },
+            )?;
             published.push(path.clone());
             record(&path);
         }
@@ -859,7 +857,7 @@ fn import_photo(
             &originals,
             destination,
             &extensions,
-            output.conflict,
+            output.options.conflict,
             reserved,
         )?;
         let original = originals.join(&name);
@@ -876,13 +874,18 @@ fn import_photo(
         }
 
         phase = "copy-original";
-        importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
+        importing::copy_original(
+            &photo.path,
+            &original,
+            &photo.identity,
+            output.options.conflict,
+        )?;
         published.push(original.clone());
         published_artifact(&operation_id, &photo.path, &original, "original");
         phase = "write-sidecar";
         let recipe = foveonic::sidecar::encode(&photo.settings)?;
         fs::create_dir_all(sidecar.parent().ok_or("sidecar has no parent")?)?;
-        importing::write_output(&sidecar, output.conflict, |temporary| {
+        importing::write_output(&sidecar, output.options.conflict, |temporary| {
             fs::write(temporary, &recipe)?;
             Ok(())
         })?;
@@ -905,7 +908,16 @@ fn import_photo(
             source_loaded(&photo.path, &source, Some(&original));
             for (&format, path) in formats.iter().zip(rendered) {
                 phase = "write-output";
-                write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
+                write_export(
+                    renderer,
+                    &source,
+                    photo,
+                    &export::Output {
+                        path: path.clone(),
+                        format,
+                        options: output.options,
+                    },
+                )?;
                 published.push(path);
             }
         }
@@ -947,7 +959,7 @@ fn photo_context(
         settings: Some(
             serde_json::json!({"frozen_recipe":support::settings_snapshot(&photo.settings),"source_identity":photo.identity,"rating":photo.rating,
             "formats":output.formats.iter().map(|format|format.extension()).collect::<Vec<_>>(),
-            "encoding":output.encoding,"conflict":output.conflict,"sections":output.sections,"tiff_color_space":output.tiff_color_space,
+            "encoding":output.options.encoding,"conflict":output.options.conflict,"sections":output.options.sections,"tiff_color_space":output.options.tiff_color_space,
             "published":published.iter().map(|path|path.to_string_lossy()).collect::<Vec<_>>(),
             "history_committed":phase=="save-import-history" && published.last().is_some_and(|p|*p==History::path(destination))}),
         ),

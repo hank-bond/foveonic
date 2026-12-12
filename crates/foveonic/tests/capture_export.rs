@@ -107,13 +107,15 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     let output = foveonic::export::Output {
         path: destination.clone(),
         format,
-        encoding: EncodingOptions {
-            jxl_effort: 1,
-            ..Default::default()
+        options: foveonic::export::OutputOptions {
+            encoding: EncodingOptions {
+                jxl_effort: 1,
+                ..Default::default()
+            },
+            tiff_color_space: None,
+            conflict: ConflictPolicy::Rename,
+            sections: Default::default(),
         },
-        tiff_color_space: None,
-        conflict: ConflictPolicy::Rename,
-        sections: Default::default(),
     };
     let export =
         foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
