@@ -12,7 +12,7 @@ read_when: "Read first when entering the repository."
 - Do not assume access to the owner's files outside this repository, other checkouts, or private projects. Ask for required external inputs.
 - Keep changes within approved scope. Do not commit, publish, install, or make generated output the default without explicit approval. Work is reviewed before commit.
 - At the end of each implementation slice, kick off an independent review subagent to review code design, cleanliness and idiomatic Rust. Address its findings before closing the slice. Make each functional change available for owner testing before proceeding to the next slice.
-- Give independent review and stress-test agents the agreed behavior, code and evidence without steering them toward a preferred design. Favor simplicity and coherent ownership. Reproduce suspected problems with behavioral tests before adding defensive production logic.
+- Give independent review and stress-test agents the agreed behavior, code and evidence without steering them toward a preferred design. Agreed behavior means what the application does under its specifications; the implementation's design, including existing code the change builds on, stays open to criticism. Favor simplicity and coherent ownership. Reproduce suspected problems with behavioral tests before adding defensive production logic.
 - Keep responses concise. Use plain language and include contrasts only when needed to prevent significant confusion.
 - Reserve "Reference" and "reference implementation" for each camera architecture's original processing approach in repository prose, source summaries, and filenames. Label other approaches by their function.
 
@@ -24,7 +24,7 @@ read_when: "Read first when entering the repository."
 - Comment only to explain a non-obvious choice: the why, not the what.
 - Name things precisely for what the code actually does.
 - Name configuration values and magic numbers as visible constants or settings instead of inlining them.
-- Work in two passes, tick then tock. Tick: drive the problem or request to a working resolution by whatever means it takes. Tock: with that working result as the functional reference, rework it until it is the best way to reach the same state: simplest, smallest and clearest, without code golf. Check the tock against the tick's behaviour and evidence. Tock passes often find tangible improvements in speed, memory or reliability, so a slice is not finished until its tock is done.
+- Work in two passes, tick then tock. Tick: drive the problem or request to a working resolution by whatever means it takes. Tock: with that working result as the functional reference, rework it until it is the best way to reach the same state: simplest, smallest and clearest, without code golf. Judge simplicity against the whole application and its planned work, not only within the change: ask whether the change adds a second owner of an existing concept, or whether the code it builds on is what should change, and raise that with the owner rather than working around it. Check the tock against the tick's behaviour and evidence. Tock passes often find tangible improvements in speed, memory or reliability, so a slice is not finished until its tock is done.
 - Build the smallest useful end-to-end slice first, then add processing stages incrementally.
 - Keep scope grounded in Merrill X3F requirements.
 - Defer advanced logging and production hardening to a dedicated later phase.
