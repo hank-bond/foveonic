@@ -121,6 +121,64 @@ What stays hand-kept, checked by the release step in [releases](../docs/releases
 - Combined entries and the fields an entry also sets.
 - The GUI panels' own inline ranges. Moving them onto the table is a later slice, not part of this track.
 
+### Control audit
+
+Every recipe field as of `37403397`, from the families' `owns_field`, `clear_own_controls`, `reject_own_controls` and `normalize`, `adjusts_field`, `Scope::apply`, `Settings::validate_values`, `validate_for_camera` and the app's panels. M is Merrill, Q Quattro, C Classic. A family offers a field when its panel edits it, or, where no panel does, when its `normalize` keeps an edited value. Section is the editor section that holds the field today. Fields in no section are copied only by whole-recipe paste, presets and defaults.
+
+| Id | Offered by | Values | Section | Needs or sets | Flag |
+|---|---|---|---|---|---|
+| `/crop`, `/rotation` | all | whole value | none, paste only | | not offered |
+| `/rendering` | all | color, monochrome | none | | `--rendering` |
+| `/color_mode` | all | a mode the camera offers, or As Shot | none | | `--mode` |
+| `/white_balance` | all | a preset the camera offers, or As Shot | White balance | | `--wb` |
+| `/white_balance_bias/warmth`, `/tint` | all | -1..1 | White balance | | `--warmth`, `--tint` |
+| `/white_balance_bias/neutral` | all | whole value | White balance | | not offered |
+| `/monochrome/mix` | M, Q | whole value | Mix | flag selects monochrome | `--mono-mix` |
+| `/exposure` | all | finite. Q -2..2 | Tone | flag turns automatic exposure off | `--exposure` |
+| `/exposure_auto`, `/exposure_auto_compensation` | all | switch, bracket/dial/both | Tone | | yes |
+| `/tone_enabled` and the other four section switches | all | switch | their section | | `--tone-section` and others |
+| `/prevent_color_clipping` | all | switch | none | | yes |
+| `/tone/contrast`, `/shadows`, `/highlights` | all | -2..2 | Tone | | yes |
+| `/tonal_ranges/*` (four) | all | -1..1 | Tone | | yes |
+| `/photographic/tone_method`, `/base_response`, `/brightness`, `/local_contrast` | all | choices, -1..1 | Tone | | yes |
+| `/saturation` | all | 0 or more | Saturation | | yes |
+| `/photographic/saturation_method`, `/perceptual/saturation`, `/contrast`, `/bands/{0,1,2}/saturation` | all | choice, -1..2, -1..1 | Saturation | | yes |
+| `/photographic/color_editor/bands` | all | whole value | Color range | | `--color-sensitivity` writes lightness only |
+| `/photographic/color_editor/master`, `/advanced` | all | whole value | Color range | | not offered |
+| `/photographic/sharpening/*` (five) | all | choice and ranges | Sharpening | | yes |
+| `/sharpen_amount` | all | Auto or 0 or more. Q -2..2 | Sharpening | | `--sharpen` |
+| `/dehaze/amount` | all | -100..100 | Corrections | | `--dehaze` |
+| `/dehaze/shadow` | all | Auto or a color | Corrections | | `--haze-color` |
+| `/color_dq_gain` | M | Auto or 0 or more | Noise | | yes |
+| `/repair` | M, C | M: off, camera or a manual cutoff. C: off or camera | Corrections | | `--repair`, `--repair-badness` |
+| `/despeckle` | M, C | switch | M: Noise. C: Corrections | | yes |
+| `/row_correction` | M | switch | Noise | | yes |
+| `/merrill_speckles/*` (three), `/neutralize_shadows/*` (four) | M | choices and ranges | Noise | | not offered (research controls) |
+| `/merrill_noise_method` | M | three methods | Noise | needs `/reconstruction` | yes |
+| `/merrill_banding/enabled`, `/method` | M | switch, two methods | Noise | method flag turns it on | `--merrill-banding-method` |
+| `/merrill_banding/rows`, `/columns` | M | whole value | Noise | | not offered (curve editor) |
+| `/highlight_restoration` | M, C | switch | Corrections | | yes |
+| `/highlight_threshold_ev`, `/highlight_mode`, `/color_field/*` (two) | M | Auto or -2..2, choices, 0..1 | Corrections | | `--highlight-mode` writes mode and approach |
+| `/highlight_amount` | Q | Auto or 0..1 | Corrections | | yes |
+| `/reconstruction` | C | on or off | Noise | | `--reconstruction` |
+| `/reconstruction/noise_enabled`, `/chroma`, `/luminance` | M, Q | switch, 0..4 | Noise | needs `/reconstruction`, filled with the family's defaults | yes |
+| `/reconstruction/banding` | M | 0..4 | Noise | needs `/reconstruction` | yes |
+| `/reconstruction/detail` | Q | 0..1 | Noise | needs `/reconstruction` | `--smooth-crisp` |
+| `/reconstruction/detail_enabled` | M, Q | switch | M: Detail. Q: Noise | needs `/reconstruction` | yes |
+| `/reconstruction/texture/*` (four) | M | ranges | Detail | needs `/reconstruction` | yes |
+| `/monochrome/noise` | M, Q | 0..4 | Noise | flag selects monochrome | yes |
+| `/monochrome/banding` | M | 0..4 | Noise | flag selects monochrome | yes |
+| `/monochrome/detail_enabled`, `/texture/*` | M (Q keeps detail_enabled) | switch, ranges | Detail | | not offered |
+| `/monochrome_smoothness` | Q | Auto or 0..1 | Noise | flag selects monochrome | yes |
+
+Findings:
+
+- The family lists disagreed. Quattro's `owns_field` named only `/monochrome_smoothness`, while its `clear_own_controls` also cleared `/highlight_amount`. Merrill's covered `/merrill_*`, `/color_field` and two highlight fields, but not `/neutralize_shadows`, `/despeckle` or `/row_correction`, which Quattro resets and Classic refuses. So with a Quattro and a Merrill photo edited together, Highlight recovery or Neutralize shadows stayed enabled for the photo whose family then reset the edit.
+- Quattro keeps `/repair`, `/despeckle` and `/highlight_restoration` only while the batch's Corrections section is off, an artifact of checking processing settings. Its panel offers none of them, so the audit counts them as not offered.
+- Classic stores noise off as no controls and refuses any other noise values, so it offers `/reconstruction` as a switch and none of its leaves. Merrill and Quattro offer the leaves and not the switch.
+- The section a field sits in depends on the family only for the Noise and Corrections split (`noise_holds_speckles`) and for `/reconstruction/detail_enabled`.
+- Render parameters the command line wrote through the table (`--tiff-color-space`, `--size`, `--adaptive-*-limit`) are not recipe fields.
+
 ## Behavior users would notice
 
 - `export-dng` is removed. `render INPUT OUTPUT.dng` writes a DNG through the same path as every other format.
@@ -179,13 +237,32 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 - **Output options stay hand-written.** They edit the output rather than the recipe, there are seven, and nothing in the app names them by pointer, so a table would add a second mechanism for no check.
 - **`--detail-restoration`, not `--detail`.** `--detail` once set a different Merrill control and was removed. Reusing it would give an old command line a silently different meaning, while an unknown flag fails loudly.
 - **The stale `--detail 0.97` leaves the highlight-correction help asset.** The command line refused it, so the recorded arguments could not reproduce the images. The images predate that flag's removal and are unchanged.
-- **New flags are switches and sliders the app already shows**: the five section switches, `--noise`, `--detail-restoration`, `--no-reconstruction`, `--no-auto-exposure`, `--brightness`, `--warmth` and `--tint`. Merrill research controls (speckle method and shadow neutralization) and the banding curves stay app-only and are listed in the table's `NOT_OFFERED`.
+- **New flags are switches and sliders the app already shows**: the five section switches, `--noise`, `--detail-restoration`, `--no-reconstruction`, `--no-auto-exposure`, `--brightness`, `--warmth` and `--tint`. Merrill research controls (speckle method and shadow neutralization) and the banding curves stay app-only: they are table controls without flags.
 - **`--no-reconstruction` is Classic's off.** Only Classic stores off as no noise controls. Merrill restores missing controls to its defaults and Quattro reads them from the file, so on those cameras the flag is refused with a pointer to `--no-noise` and `--no-detail-restoration`, which is how their recipes store off.
 - **GUI slider ranges stay inline in this track.** Moving them onto the table touches every panel and per-family range. The release review and the pointer coverage test keep them in line meanwhile.
 
 - **The app's batch opens each original before submitting its exports; the command line opens in the job's start.** The app's render thread serves only the photo view's plan, and an import must render from the copy it has just written, so the batch opens the original (after copying, for an import) and then submits. At most two photos are open at once, which bounds the batch's memory. The alternative is a source-ready handle on the export request so the batch submits every job at plan time and the render thread opens originals by path; that is a second way to load a source on the render thread. Left for the owner.
 - **Import history is recorded once all of a photo's files are complete**, in the batch thread, and saved after each photo, as before. A photo whose copy or export failed is not recorded and stays picked for retry.
 - **A batch reads every photo's metadata while planning**, before any photo renders, so names are reserved up front and a photo that cannot be planned fails before others write. On a card this adds one header read per photo to the time before the first export starts. Not timed yet; see the final checks.
+
+Control entries (2026-12-12), taken overnight while the owner was away:
+
+- **Settings move to `settings.v2.json`**, with a migration step from `settings.v1.json`. Presets and defaults held whole recipes keyed by family and scope, and now hold entries, so a 0.11.1 file would read with a different meaning. Alternative: keep the name and convert on load, which the migrations spec forbids.
+- **The `settings-v1.json` fixture is derived, not saved by 0.11.1.** It is `unversioned-settings.json` with the two keys 0.11.1 changed (`memory_cache_bytes` null for Automatic, the disk cache's prefetch keys dropped). The spec asks for a file saved by the release's own code. Replace it with one saved by the 0.11.1 app before release.
+- **Converted presets merge by name where they agree**, and otherwise each becomes `Name (Family Scope)`, such as `Soft (Quattro Tone)`. Merging them all would let one family's values overwrite another's for the controls they share. Alternative: always suffix, which multiplies menu entries for presets saved once per family.
+- **Converted defaults**: a family's whole-editor defaults, then its section defaults over them, become its one set of entries, as 0.11.1 applied them.
+- **A preset is listed in a section's menu when all its entries belong to that section for the photo's family**, and in the top menu otherwise. The Finder preview lists top-menu presets. The section is derived from the entries rather than stored. Alternative: store the section with the preset, which is a second copy of what the entries say.
+- **Applying a preset reaches every editing target**, each taking the entries its family holds in the preset's section. Before, a section preset applied to targets of the preset's family only.
+- **Out-of-range values are skipped, not clamped**, and the photo keeps its own value with a status message. A Quattro exposure recorded beyond ±2 still opens at its limit, since that is the camera's own value, not a pasted one.
+- **Controls a family does not offer are skipped silently.** The panel never shows them, so naming them would only confuse. Choices the camera lacks and out-of-range values are reported.
+- **Opening a photo no longer saves a fitted recipe.** Loading applies the saved recipe's family entries over the camera's defaults and logs what it skipped. The file changes at the next edit.
+- **A Merrill or Quattro recipe saved without noise controls opens with the camera's.** They store off as controls with noise disabled, and `null` (0.3.0 to 0.4.0's off) already became the family's defaults once the app read the summary, then was saved. Now the writer gives the same settings on load and does not save them. The sidecar test that read `null` straight from the writer checks the family's own off form instead.
+- **A photo whose summary cannot be read keeps its settings on paste**, since there is no family to take entries for. Its render reports why it cannot be read.
+- **Validation is stricter for fields a family does not offer**: they must keep the camera's defaults. A Merrill recipe holding a non-default Quattro `/reconstruction/detail` is now refused by `validate_for_camera`. Apply never produces one, so only a hand-edited recipe reaches this.
+- **The clipboard holds `{"foveonic_settings": 1, "entries": {...}}`**, the copied photo's family entries. 0.11.1's clipboard recipes do not paste. Alternative: accept a whole recipe as well, which is a second paste path.
+- **The command line skips a `--wb` or `--mode` the camera does not offer, or a value outside the photo's range,** rather than refusing the batch, and says so on stderr. Options the camera architecture lacks, such as `--no-reconstruction` on Merrill, are skipped silently unless `--verbose` is given. A value outside every family's range still fails while parsing. `--auto-exposure` gained `--no-auto-exposure` from the table's switch form.
+- **Saving under an existing preset name adds to it**, and the button says "Add to". A section saved under a name another section's preset holds turns it into a whole-editor preset in the top menu. Alternative: refuse a name already used by a preset of another section.
+- **The changelog gained an `## Unreleased` section.** No section exists past 0.11.1, and the release workflow reads one named by version, so it is renamed at release. The export-path slices' own user-visible changes are not in it yet.
 
 ## Progress and findings
 
@@ -232,3 +309,24 @@ The owner asked for judgment calls to be recorded here rather than held for answ
   - Each host's handling of a render's outcome moved into `Export::finish`. The command line's export jobs are exclusive, as the app's are. The output choices are one `OutputOptions`.
   - The import smoke's processing steps now wait for their batch. An export yields to the photo view, so a Browse batch could still run when the smoke asked for the import, which was then refused.
   - Not done, for the owner: the app's batch still submits one export at a time. Submitting a whole batch needs the render thread to open originals by path, which conflicts with importing from the copy just written, and changes when import history is committed. Also open: one core apply for pointer edits shared with the app's multi-edit, moving the test-only DNG writer's tests onto `Exporter`, and parsing command-line flags once per batch.
+- 2026-12-12: control entries landed (`adb0fcc8`), from the [control audit](#control-audit). Decisions are under [decisions](#decisions-taken-for-the-owner-to-check).
+  - The table in `render::controls` lists every recipe field's control: its id, the families that offer it and the values each takes, a label and its flags. `controls::apply` gives a photo the entries its family offers and returns the rest with their reasons. Paste, presets, family defaults, resets, sidecar loading and the command line go through it. `validate_for_camera` checks ranges and offering from the table.
+  - Gone: `owns_field`, `clear_own_controls`, `reject_own_controls`, `adjusts_field`, `fit_to_photo`, `clear_other_families`, `color_dq_adjustable`, `noise_adjustable`, `Family::validate`, the core `Scope`/`Section`/`DefaultRecipe`, and the hand-written command-line value parser.
+  - The paste bug: pasting a Quattro recipe onto a Merrill photo reset its Merrill controls, because the Quattro side cleared them before the Merrill side fitted. Test: `pasting_another_familys_recipe_keeps_the_photos_own_family_controls`.
+  - The editor owns its sections (`editor/sections.rs`): which section holds a control for a family, and which menu lists a preset. Presets are a name and entries, and defaults are entries per family. Settings move to `settings.v2.json`, and the `settings_v1_json` step converts 0.11.1's library with its own frozen copy of the controls and sections.
+  - The command line parses flags once per batch. `--tiff-color-space`, `--size` and the adaptive limits are output options in `main.rs`, and `--verbose` lists what each photo skipped.
+  - Found while testing: recipe values are single precision, so JSON read from settings gave 0.30000001192092896 where a saved file says 0.3, and a family's 0.3 lower bound refused its own 0.3. Recipes now go to JSON through their text, and ranges are checked in single precision. A Quattro exposure recorded beyond ±2 opens at its limit, as before, now clamped where the capture defaults are read.
+  - Independent review findings fixed:
+    - The app's batch exported a sidecar the editor never opened as saved, so it could refuse what the editor showed. Opening and batch planning now both build settings through `render::taken_recipe` (`a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own`).
+    - One rule, `Why::reported`, says which skipped entries a person is told about. The command line now always reports a choice the camera lacks or a value out of range, and `--verbose` adds controls the family lacks. The profiling examples refuse a case whose photo did not take a reported option, and the parse test checks profiling cases as the examples parse them. The examples' check for an output size went, since their options can no longer set one.
+    - A combination the engine refuses reports only the entries the photo would have taken. A whole value such as a curve is not written out in the status line.
+    - The table takes Quattro's exposure and sharpening ranges from the family's constants.
+    - New originals test: a paste onto photos whose settings have not loaded gives each what its family offers (`a_paste_onto_unloaded_photos_gives_each_what_its_family_offers`).
+    - Smaller fixes: the save dialog says "Add to" for an existing name, since saving merges. `set_default` lost a redundant clear, and the test-only recipe snapshot became test code. The migration table lost a duplicate row. The speckle and shadow controls go through one section rule. The specs now say what the code does.
+  - Review findings left, for the owner:
+    - **Speed is not measured.** `validate_for_camera`, which the status bar runs every frame, now goes through JSON twice and walks about 90 pointers. `apply` reads the whole recipe back once per whole-value entry, on every paste and every photo open. This needs `coordinate.py compare` against main for opening, switching and editing, which this run was not allowed to do. If it shows, cache the status bar's check by recipe.
+    - Quattro's `validate_photographic`/`normalize_photographic` and Classic's `normalize` remain on the render path as hand-written lists beside the table. They refuse what the table refuses, plus Quattro's quirk of keeping corrections only while that section is off. Removing them changes what rendering accepts, so it is a separate step.
+    - `apply` fills missing noise controls by matching `/reconstruction`. The table could mark optional parts instead, but this is its only one.
+    - `Change::Apply.within` filters a preset's entries by each target's family. It matters only for presets merged across families, where a section can hold different controls per family, as `/despeckle` does. It is kept so a Tone preset never reaches another section on any photo.
+    - `RecipeDefaults` stays a public map wrapper that callers reach into.
+  - Production lines (non-test Rust in `crates/*/src`): 124,253 before, 124,856 after, +603. About 330 are the migration step and about 200 the editor's sections, which moved out of core and gained preset listing. Core's table grew by about 350 with the families and values, and the family lists, edits and the old parser lost about 1,250.

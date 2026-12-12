@@ -5,6 +5,18 @@ kind: reference
 
 # Changelog
 
+## Unreleased
+
+### Behavior changes
+
+- **Breaking:** Settings are saved in `settings.v2.json`. Presets and family defaults hold the values of the controls they were saved from, so one preset can hold Merrill and Quattro values and saving under an existing name adds to it. Settings from 0.11.1 and earlier are brought over on request, as before. 0.11.1 does not read the new file.
+- Pasting settings, applying a preset or a default gives each photo only the controls its camera architecture offers, and says which values a photo kept because its camera does not take them. A batch export of a photo whose saved recipe holds such a value uses the camera's value, as the editor shows it, instead of failing.
+- Command line: `--tiff-color-space`, `--size` and the adaptive tone limits are listed with the output options. A white balance or color mode a photo's camera does not offer, or a value outside its range, no longer stops a batch: the photo keeps its camera's value and the command line says so. `--verbose` also lists options a photo's camera architecture does not have.
+
+### Bug fixes
+
+- Pasting a Quattro recipe onto a Merrill photo no longer resets the Merrill photo's noise and detail controls.
+
 ## 0.11.1
 
 ### New functionality
