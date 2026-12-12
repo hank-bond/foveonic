@@ -363,18 +363,19 @@ pub struct Worker {
 pub struct ExportRequest {
     pub(super) id: u64,
     pub(super) export: Arc<foveonic::export::Export>,
-    /// The original the export renders, loaded by the batch.
+    /// The original the export renders, opened by the batch.
     pub(super) source: Arc<foveonic::source::Source>,
     pub(super) calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
     pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
-    reply: Mutex<Option<foveonic::platform::sync::mpsc::Sender<ExportResult>>>,
+    answer: Mutex<Option<Answer>>,
 }
 pub type ExportResult = foveonic::source::Result<foveonic::export::Encoded>;
+type Answer = Box<dyn FnOnce(ExportResult) + Send>;
 impl ExportRequest {
     /// Answer the request. Later answers are dropped.
     pub(super) fn answer(&self, result: ExportResult) {
-        if let Some(reply) = self.reply.lock().unwrap().take() {
-            let _ = reply.send(result);
+        if let Some(answer) = self.answer.lock().unwrap().take() {
+            answer(result);
         }
     }
 }
@@ -382,24 +383,25 @@ impl ExportRequest {
 #[derive(Clone)]
 pub struct Exports(std::sync::Weak<(Mutex<Pending>, Condvar)>);
 impl Exports {
-    /// Render `export`. Setting `cancelled` abandons it. The answer is an
-    /// error if the render thread has gone.
+    /// Render `export` as an Export job, and call `answer` with its result
+    /// once. Setting `cancelled` abandons it. The answer is an error if the
+    /// render thread has gone.
     pub fn render(
         &self,
         export: Arc<foveonic::export::Export>,
         source: Arc<foveonic::source::Source>,
         calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
-    ) -> foveonic::platform::sync::mpsc::Receiver<ExportResult> {
+        answer: impl FnOnce(ExportResult) + Send + 'static,
+    ) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
         let request = Arc::new(ExportRequest {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             export,
             source,
             calibration,
             cancelled,
-            reply: Mutex::new(Some(reply)),
+            answer: Mutex::new(Some(Box::new(answer))),
         });
         match self.0.upgrade() {
             Some(pending) => {
@@ -410,7 +412,6 @@ impl Exports {
             }
             None => request.answer(Err("the render thread has stopped".into())),
         }
-        answer
     }
     /// A handle with no render thread, whose exports all fail.
     #[cfg(test)]
@@ -1301,7 +1302,14 @@ pub(crate) mod tests {
             .demand(foveonic::priority::Priority::Viewport);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exports = worker.exports();
-        let answer = exports.render(std::sync::Arc::new(export), source, None, cancelled.clone());
+        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
+        exports.render(
+            std::sync::Arc::new(export),
+            source,
+            None,
+            cancelled.clone(),
+            move |result| drop(reply.send(result)),
+        );
         exports.cancel(&cancelled);
         let result = answer
             .recv_timeout(std::time::Duration::from_secs(60))
