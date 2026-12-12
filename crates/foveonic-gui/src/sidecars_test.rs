@@ -37,12 +37,17 @@ impl Drop for Directory {
     }
 }
 /// A photo's settings as the editing runtime resolves them.
+/// The photo's settings as the editor opens them, with the summary the
+/// editor reads first. A file that is no photo has none.
 fn load(session: &mut Session, path: &std::path::Path) -> Settings {
+    let record = foveonic::render::read_metadata(path)
+        .ok()
+        .map(|metadata| metadata.record);
     session.resolve_settings(&[path.to_path_buf()]);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         session.receive();
-        if let Some(reply) = session.take_resolved(|_| true, |_| None).pop() {
+        if let Some(reply) = session.take_resolved(|_| true, |_| record.as_ref()).pop() {
             assert_eq!(reply.path, path);
             return reply.settings;
         }
