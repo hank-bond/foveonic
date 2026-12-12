@@ -13,7 +13,7 @@ use crate::{
 // The sampling grid, GRID in sparse_repair.wgsl.
 const GRID_X: u32 = 16;
 const GRID_Y: u32 = 4;
-const WORKGROUP: u32 = 8;
+pub(crate) const WORKGROUP: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
