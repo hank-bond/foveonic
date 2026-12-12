@@ -8,7 +8,7 @@ A photo editor for Sigma X3F files, focused on speed, flexibility, and attractiv
 
 ## What you can do
 
-- Work with Sigma's older SD and DP cameras, Merrill, Quattro, and Quattro H.
+- Work with Sigma's older SD and DP cameras, Merrill cameras and the original SD1, Quattro, and Quattro H.
 - Adjust exposure, colour, highlights, noise, and detail while keeping your original files untouched. Edits save automatically alongside your photographs.
 - Start with Natural or Strong adaptive tone, bring out detail with dehaze, and save crops with preset or custom aspect ratios. Straighten a horizon or rotate freehand, with automatic cropping to keep corners inside the photograph.
 - Rate, search and compare photographs, save editing presets, and adjust a subject's colour by dragging directly on the image.
