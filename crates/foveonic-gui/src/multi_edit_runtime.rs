@@ -188,17 +188,18 @@ impl Runtime {
         sidecars.resolve_settings(&missing);
         true
     }
-    /// Load resolved settings once each photo's summary is read. The writer
-    /// already built them for the family it gives.
+    /// Load resolved settings once each photo's summary is read, opened for
+    /// the family it gives.
     pub fn resolve<'a>(
         &mut self,
         summary: impl Fn(&Path) -> Summary<'a>,
         sidecars: &mut sidecars::Session,
     ) {
         // Replies for photos no longer held are taken too, and dropped.
-        let replies = sidecars.take_resolved(|path| {
-            !self.photos.contains_key(path) || !matches!(summary(path), Summary::Pending)
-        });
+        let replies = sidecars.take_resolved(
+            |path| !self.photos.contains_key(path) || !matches!(summary(path), Summary::Pending),
+            |path| summary(path).read(),
+        );
         for reply in replies {
             let Some(photo) = self.photos.get_mut(&reply.path) else {
                 continue;
@@ -1552,9 +1553,9 @@ mod tests {
         runtime.forget_settings(&mut sidecars);
         assert!(!runtime.ready(), "settings reload before editing resumes");
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
+        let merrill = summary("SIGMA DP2 Merrill");
         while !runtime.ready() {
             sidecars.receive();
-            let merrill = summary("SIGMA DP2 Merrill");
             runtime.resolve(|_| Summary::Read(&merrill), &mut sidecars);
             assert!(
                 web_time::Instant::now() < deadline,
@@ -1563,10 +1564,11 @@ mod tests {
             foveonic::platform::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_ne!(runtime.settings(&a), Some(&edited));
+        let camera = foveonic::render::camera_settings(&merrill, None).unwrap();
         assert_eq!(
             runtime.settings(&a),
-            Some(&Settings::default()),
-            "a session without recipes reloads defaults, the engine's for a file it cannot read"
+            Some(&camera),
+            "a session without recipes reloads the camera's defaults"
         );
     }
 

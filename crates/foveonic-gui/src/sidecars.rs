@@ -37,13 +37,13 @@ struct Fit {
 struct Pending {
     saves: BTreeMap<PathBuf, Settings>,
     fits: VecDeque<Fit>,
-    resolve: VecDeque<(u64, PathBuf, RecipeDefaults)>,
+    resolve: VecDeque<(u64, PathBuf)>,
     stop: bool,
 }
 enum Reply {
     Saved(PathBuf, Settings, Result<(), String>),
     Fitted(PathBuf, Settings, Vec<Skipped>),
-    Resolved(u64, PathBuf, Settings, Option<String>),
+    Resolved(u64, PathBuf, Option<Settings>, Option<String>),
 }
 /// Whether a drag may still be changing settings, so their files should
 /// wait. A window that lost focus may never see the button released, so it
@@ -56,19 +56,17 @@ pub struct Resolved {
     pub path: PathBuf,
     pub settings: Settings,
 }
-/// A photo's settings: its saved recipe's controls for the photo's family,
-/// or its family defaults when it has none, over its camera's defaults. A
-/// warning says when the recipe could not be used. A malformed recipe opens
-/// with defaults and the next edit replaces it. A recipe file that cannot be
-/// read also opens with defaults, but saving will not replace it. A photo
-/// whose summary cannot be read has no family and opens with its recipe as
-/// saved, or with the engine's defaults.
-fn restore(
-    path: &std::path::Path,
-    defaults: &RecipeDefaults,
-    enabled: bool,
-    cache: &foveonic::disk_cache::Cache,
-) -> (Settings, Option<String>) {
+/// What a resolution found for a photo: settings the session holds, or the
+/// recipe its file holds, if any, still to be opened for the photo.
+enum Found {
+    Settings(Settings),
+    Recipe(Option<Settings>),
+}
+/// A photo's saved recipe, if it has one, with a warning when the recipe
+/// could not be used. A malformed recipe opens with defaults and the next
+/// edit replaces it. A recipe file that cannot be read also opens with
+/// defaults, but saving will not replace it.
+fn restore(path: &std::path::Path, enabled: bool) -> (Option<Settings>, Option<String>) {
     let _restore = trace::scope_with(trace::Category::Cpu, "sidecars.restore", |fields| {
         fields
             .str("source", &path.to_string_lossy())
@@ -108,18 +106,30 @@ fn restore(
             }
         }
     };
-    let Ok(record) = cache.metadata_summary(path) else {
-        return (saved.unwrap_or_default(), warning);
-    };
-    match foveonic::render::camera_settings_with(
-        &defaults.opening(saved.as_ref(), record.family),
-        &record,
-    ) {
-        Ok((settings, skipped)) => {
+    (saved, warning)
+}
+
+/// A photo's settings: its saved recipe's controls for the photo's family,
+/// or its family defaults when it has none, over its camera's defaults. A
+/// photo whose summary cannot be read has no family and opens with its
+/// recipe as saved, or with the engine's defaults.
+fn open(
+    path: &std::path::Path,
+    saved: Option<Settings>,
+    defaults: &RecipeDefaults,
+    record: Option<&foveonic::source::MetadataSummary>,
+) -> Settings {
+    match record.map(|record| {
+        foveonic::render::camera_settings_with(
+            &defaults.opening(saved.as_ref(), record.family),
+            record,
+        )
+    }) {
+        Some(Ok((settings, skipped))) => {
             log_kept(path, skipped);
-            (settings, warning)
+            settings
         }
-        Err(_) => (saved.unwrap_or_default(), warning),
+        _ => saved.unwrap_or_default(),
     }
 }
 
@@ -156,7 +166,7 @@ impl Store {
                 // Boxed so the queue's job stays small beside resolutions.
                 Save(PathBuf, Box<Settings>),
                 Fit(Box<Fit>),
-                Resolve(u64, PathBuf, RecipeDefaults),
+                Resolve(u64, PathBuf),
             }
             let job = {
                 let (lock, wake) = &*slot;
@@ -172,8 +182,8 @@ impl Store {
                     Job::Save(path, Box::new(settings))
                 } else if let Some(fit) = state.fits.pop_front() {
                     Job::Fit(Box::new(fit))
-                } else if let Some((generation, path, defaults)) = state.resolve.pop_front() {
-                    Job::Resolve(generation, path, defaults)
+                } else if let Some((generation, path)) = state.resolve.pop_front() {
+                    Job::Resolve(generation, path)
                 } else {
                     break;
                 }
@@ -186,17 +196,19 @@ impl Store {
                         current,
                         defaults,
                     } = *fit;
-                    let current =
-                        current.unwrap_or_else(|| restore(&path, &defaults, enabled, &cache).0);
+                    let record = cache.metadata_summary(&path).ok();
+                    let current = current.unwrap_or_else(|| {
+                        open(&path, restore(&path, enabled).0, &defaults, record.as_ref())
+                    });
                     // A photo whose summary cannot be read has no family to
                     // take entries for, so it keeps its settings.
-                    let (settings, kept) = match cache.metadata_summary(&path) {
-                        Ok(record) => controls::apply(&entries, &current, &record),
-                        Err(_) => (current, Vec::new()),
+                    let (settings, kept) = match &record {
+                        Some(record) => controls::apply(&entries, &current, record),
+                        None => (current, Vec::new()),
                     };
                     Reply::Fitted(path, settings, kept)
                 }
-                Job::Resolve(generation, path, defaults) => {
+                Job::Resolve(generation, path) => {
                     let _context = trace::enabled().then(|| {
                         trace::enter(crate::timing::context_for(
                             0,
@@ -211,8 +223,8 @@ impl Store {
                                 .u64("generation", generation)
                                 .str("source", &path.to_string_lossy());
                         });
-                    let (settings, warning) = restore(&path, &defaults, enabled, &cache);
-                    Reply::Resolved(generation, path, settings, warning)
+                    let (saved, warning) = restore(&path, enabled);
+                    Reply::Resolved(generation, path, saved, warning)
                 }
                 Job::Save(path, settings) => {
                     let _context = trace::enabled().then(|| {
@@ -287,7 +299,7 @@ pub struct Session {
     memory_only: bool,
     requested: BTreeMap<PathBuf, Settings>,
     resolve_generation: u64,
-    resolved: Vec<Resolved>,
+    resolved: Vec<(PathBuf, Found)>,
     /// Entries for each photo that the writer has not applied yet, the first
     /// on the writer and the rest waiting to be applied over its result. The
     /// photo's settings wait for them all.
@@ -341,12 +353,10 @@ impl Session {
         let mut pending = VecDeque::new();
         for path in paths {
             if let Some(settings) = self.requested_settings(path).cloned() {
-                self.resolved.push(Resolved {
-                    path: path.clone(),
-                    settings,
-                });
+                self.resolved
+                    .push((path.clone(), Found::Settings(settings)));
             } else {
-                pending.push_back((self.resolve_generation, path.clone(), self.defaults.clone()));
+                pending.push_back((self.resolve_generation, path.clone()));
             }
         }
         let (lock, wake) = &*self.store.pending;
@@ -396,21 +406,32 @@ impl Session {
         )
     }
     /// Resolved settings for the photos `ready` accepts, with any edit recorded
-    /// since a read finished in place of what it read. The rest wait, as do
-    /// photos whose recipe the writer is still fitting.
-    pub fn take_resolved(&mut self, ready: impl Fn(&std::path::Path) -> bool) -> Vec<Resolved> {
-        let (mut taken, waiting) = std::mem::take(&mut self.resolved)
+    /// since a read finished in place of what it read. A read recipe opens
+    /// with the summary `record` gives, which the caller has already read,
+    /// so the writer never reads it again. The rest wait, as do photos whose
+    /// recipe the writer is still fitting.
+    pub fn take_resolved<'a>(
+        &mut self,
+        ready: impl Fn(&std::path::Path) -> bool,
+        record: impl Fn(&std::path::Path) -> Option<&'a foveonic::source::MetadataSummary>,
+    ) -> Vec<Resolved> {
+        let (taken, waiting) = std::mem::take(&mut self.resolved)
             .into_iter()
-            .partition::<Vec<_>, _>(|reply| {
-                !self.fitting.contains_key(&reply.path) && ready(&reply.path)
-            });
+            .partition::<Vec<_>, _>(|(path, _)| !self.fitting.contains_key(path) && ready(path));
         self.resolved = waiting;
-        for reply in &mut taken {
-            if let Some(settings) = self.requested_settings(&reply.path) {
-                reply.settings.clone_from(settings);
-            }
-        }
         taken
+            .into_iter()
+            .map(|(path, found)| {
+                let settings = match (self.requested_settings(&path), found) {
+                    (Some(settings), _) => settings.clone(),
+                    (None, Found::Settings(settings)) => settings,
+                    (None, Found::Recipe(saved)) => {
+                        open(&path, saved, &self.defaults, record(&path))
+                    }
+                };
+                Resolved { path, settings }
+            })
+            .collect()
     }
 
     /// Collect finished resolutions, fits and saves. An older resolution is ignored.
@@ -421,7 +442,7 @@ impl Session {
     }
     fn handle(&mut self, reply: Reply) {
         match reply {
-            Reply::Resolved(generation, path, settings, warning)
+            Reply::Resolved(generation, path, saved, warning)
                 if generation == self.resolve_generation =>
             {
                 if let Some(warning) = warning {
@@ -438,7 +459,7 @@ impl Session {
                             .str("source", &path.to_string_lossy());
                     },
                 );
-                self.resolved.push(Resolved { path, settings });
+                self.resolved.push((path, Found::Recipe(saved)));
             }
             Reply::Fitted(path, settings, kept) => {
                 self.apply(path.clone(), settings);

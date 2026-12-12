@@ -42,7 +42,7 @@ fn load(session: &mut Session, path: &std::path::Path) -> Settings {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         session.receive();
-        if let Some(reply) = session.take_resolved(|_| true).pop() {
+        if let Some(reply) = session.take_resolved(|_| true, |_| None).pop() {
             assert_eq!(reply.path, path);
             return reply.settings;
         }
@@ -124,9 +124,58 @@ fn an_edit_recorded_after_a_read_finishes_replaces_what_was_read() {
     let mut pasted = Settings::new("Sunlight", "Standard");
     pasted.exposure = 0.7;
     session.apply(a.clone(), pasted.clone());
-    let taken = session.take_resolved(|_| true);
+    let taken = session.take_resolved(|_| true, |_| None);
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].settings, pasted);
+}
+
+/// Settings open with the summary the caller has read, which these fake
+/// photos' files could not give, so the writer never reads it again.
+#[test]
+fn read_recipes_open_for_the_summary_the_caller_gives() {
+    let directory = Directory::new();
+    let [saved_path, fresh_path] = ["saved.x3f", "fresh.x3f"].map(|name| directory.input(name));
+    let saved = Settings {
+        exposure: 0.3,
+        merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+        ..Default::default()
+    };
+    sidecar::save(&saved_path, &saved).unwrap();
+    let properties = [
+        ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+        ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
+    ]
+    .into();
+    let quattro = MetadataSummary::new(properties, Default::default()).unwrap();
+    let mut session = session(true);
+    session.resolve_settings(&[saved_path.clone(), fresh_path.clone()]);
+    wait(&mut session, "the reads did not finish", |session| {
+        session.resolved.len() == 2
+    });
+    let opened: BTreeMap<_, _> = session
+        .take_resolved(|_| true, |_| Some(&quattro))
+        .into_iter()
+        .map(|resolved| (resolved.path, resolved.settings))
+        .collect();
+    let defaults = foveonic::render::RecipeDefaults::default();
+    assert_eq!(
+        opened[&saved_path],
+        foveonic::render::camera_settings_with(
+            &defaults.opening(Some(&saved), quattro.family),
+            &quattro
+        )
+        .unwrap()
+        .0
+    );
+    assert_eq!(
+        opened[&saved_path].merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::Reference,
+        "a Quattro photo does not take a Merrill noise method"
+    );
+    assert_eq!(
+        opened[&fresh_path],
+        capture_defaults(quattro.clone()).unwrap()
+    );
 }
 
 #[test]
@@ -525,7 +574,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let deadline = Instant::now() + Duration::from_secs(5);
     let resolved = loop {
         session.receive();
-        let replies = session.take_resolved(|_| true);
+        let replies = session.take_resolved(|_| true, |_| None);
         if !replies.is_empty() {
             break replies;
         }
@@ -540,7 +589,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     edited.exposure = 1.7;
     session.apply(b.clone(), edited.clone());
     session.resolve_settings(std::slice::from_ref(&b));
-    let resolved = session.take_resolved(|_| true);
+    let resolved = session.take_resolved(|_| true, |_| None);
     assert_eq!(resolved[0].settings, edited);
     drop(session);
     assert_eq!(sidecar::load(&b).unwrap().settings(), Some(saved));
