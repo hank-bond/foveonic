@@ -188,6 +188,14 @@ On main the driver refused phase extraction five times (one 86 MiB RGB buffer an
 
 Keep the policy unchanged. The next question is how much spare storage is reusable by the incoming sensor buffers when the lone job is admitted. Lowering the later highlight peak did not prevent an earlier allocation from failing.
 
+**Why the incoming buffers miss spare (2026-12-12, from the code; the shortage also happens on main, so it predates this branch).** No existing rule frees that spare before the new photo allocates:
+
+- Admission reads the device through `Gpu::memory_now`, which subtracts spare on the premise that the next render allocates out of it. A job that fits the GPU limit only because spare counts as free is admitted without releasing any. `make_room`, which frees every spare buffer, runs only for a lone job over the limit by estimate or after a shortage.
+- When the first job of an idle engine starts, `Recycler::scope` raises the high-water mark to everything held plus spare, so `hold_new` frees nothing for that job's fresh buffers.
+- `Recycler::take` reuses a spare buffer only if it is at most half again as large as the request. The sensor upload (171 MiB) and the phase extraction buffers (86 and 114 MiB) of a photo from another family or size usually find none, so they are fresh allocations beside 1.5 GiB of spare.
+
+Making that spare reusable means releasing spare that admission counts as free whenever a fresh allocation needs the room, using the device's live usage. That is the second bound left open under [spare up to the target](#spare-up-to-the-target-2026-12-10), so it is the owner's decision and was not implemented here. The retry recovers each shortage.
+
 ## Learned per-node estimates (2026-12-10)
 
 Follows the [owner decisions](#owner-decisions-2026-12-09-and-2026-12-10). Admission keeps its structure: what is held and the remaining estimated peaks of running jobs, against the target and the live GPU limit. Only each node's numbers change. Spare credit and the release order stay as they are; the 512 MiB spare cap stayed too until [spare up to the target](#spare-up-to-the-target-2026-12-10) removed it. What is learned is read from the allocator's attribution, so nodes need no code to learn, and buffer reuse stays behind the node's context.
