@@ -78,10 +78,11 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
         .iter()
         .all(|v| v.is_finite()));
 
-    // Unopened older sidecars can reach batch export before GUI normalization.
-    // Their retired Merrill residual value cannot select another algorithm.
+    // An older sidecar's retired Merrill residual value cannot select another
+    // algorithm: a batch exports it as the editor opens it, without the value.
     let mut older = settings.clone();
     older.reconstruction.as_mut().unwrap().detail = 0.42;
+    let (older, _) = crate::render::taken_recipe(&older, &source.metadata.record).unwrap();
     let migrated = prepare_base(&engine, &source, &older, &mut Profile::default()).unwrap();
     assert_eq!(engine.readback_image(&migrated).unwrap(), pixels);
     drop(migrated);
