@@ -13,7 +13,12 @@ const RECIPE: [&str; 6] = ["--wb", "Sunlight", "--mode", "Standard", "--size", "
 
 /// The example photograph, checked against its maintained identity.
 fn photo() -> PathBuf {
-    let path = foveonic::test_originals().join(PHOTO);
+    // The library's test helper is not built for this crate's own integration tests.
+    let path = PathBuf::from(
+        std::env::var_os("FOVEONIC_FIXTURE_DIR")
+            .expect("set FOVEONIC_FIXTURE_DIR to the tracked originals, as the test planner does"),
+    )
+    .join(PHOTO);
     let definitions: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/profiling/test_inputs.json")).unwrap();
     let bytes = fs::read(&path)
