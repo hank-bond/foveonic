@@ -3,7 +3,7 @@
 use super::{lru, previews, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
-    render, sidecar,
+    sidecar,
     source::{MetadataSummary, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -13,13 +13,13 @@ const THUMBNAIL_SIDE: u32 = 256;
 const MAX_SELECTION_BYTES: u64 = 4 * 1024 * 1024;
 // Bump when the record, a family's extent, how a family names a recorded
 // choice or which choices a camera offers changes.
-const FORMAT_VERSION: u32 = 8;
+const FORMAT_VERSION: u32 = 9;
 const CHECKSUM_BYTES: usize = size_of::<u32>();
 
+/// The recipe is not kept here: its one owner is the sidecar.
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
     pub record: crate::source::MetadataSummary,
-    pub settings: Option<render::Settings>,
     pub thumbnail: Option<Preview>,
 }
 
@@ -31,39 +31,18 @@ struct Record {
 }
 
 impl Cache {
-    /// An entry is served under the identity it was last verified against, and
-    /// a saved recipe not yet written into it takes precedence. No source file
-    /// is opened or statted.
+    /// The photo's entry, if its original still has the identity the entry was
+    /// written under. The original's metadata is checked; its contents are not read.
     pub fn selection(&self, path: &Path) -> Option<Selection> {
-        let (identity, settings, recipe) = {
-            let control = self.control.lock().unwrap();
-            (
-                control.identities.get(path)?.clone(),
-                control.settings.clone(),
-                control.recipe_updates.get(path).cloned(),
-            )
-        };
-        let mut selection = read(&self.root, &identity, &settings).ok()?;
-        if let Some(recipe) = recipe {
-            selection.settings = Some(recipe);
-        }
-        // Policy changes and clearing can invalidate the snapshot while its
-        // local metadata is being read.
-        if self.control.lock().unwrap().identities.get(path) != Some(&identity) {
-            return None;
-        }
-        super::mark_used(&location(&self.root, &identity));
-        Some(selection)
+        self.entry(&self.check(path)?)
     }
 
-    /// Called after a successful sidecar save. Keep selection and preview fingerprints current.
-    pub fn saved_settings(&self, path: &Path, settings: &render::Settings) {
-        let mut control = self.control.lock().unwrap();
-        control
-            .recipe_updates
-            .insert(path.to_owned(), settings.clone());
-        drop(control);
-        let _ = self.writer.try_send(super::Command::Maintain);
+    /// The entry written under this just-checked identity.
+    pub(super) fn entry(&self, identity: &Identity) -> Option<Selection> {
+        let settings = self.control.lock().unwrap().settings.clone();
+        let selection = read(&self.root, identity, &settings).ok()?;
+        super::mark_used(&location(&self.root, identity));
+        Some(selection)
     }
 }
 
@@ -103,9 +82,6 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
     if record.version != FORMAT_VERSION || &record.identity != identity {
         return Err("obsolete cached selection".into());
     }
-    if let Some(recipe) = &record.selection.settings {
-        recipe.validate_values()?;
-    }
     if let Some(thumb) = &record.selection.thumbnail {
         if thumb.extent.iter().any(|v| *v == 0 || *v > THUMBNAIL_SIDE)
             || thumb.rgb.len() != thumb.extent[0] as usize * thumb.extent[1] as usize * 3
@@ -129,16 +105,14 @@ pub(super) fn prepare(
     identity: &Identity,
     record: &MetadataSummary,
     settings: &Settings,
-    nearby: &[std::path::PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let prepared = prepare_assets(path, identity, record)?;
-    publish(root, path, prepared, settings, nearby, current)
+    publish(root, path, prepared, settings, current)
 }
 
 pub(super) struct PreparedSelection {
     identity: Identity,
-    recipe: Option<render::Settings>,
     preview: Option<previews::PreparedPreview>,
     record: PreparedRecord,
 }
@@ -149,7 +123,8 @@ pub(super) fn prepare_assets(
     identity: &Identity,
     record: &MetadataSummary,
 ) -> Result<PreparedSelection> {
-    let recipe = recorded_recipe(path)?;
+    // Only the embedded preview is keyed by the recipe; its publication checks it again.
+    let recipe = sidecar::load(path)?.settings();
     let small = crate::preview::read(path).ok();
     crate::priority::checkpoint_or_cancel()?;
     let large = crate::preview::read_full(path)
@@ -175,12 +150,10 @@ pub(super) fn prepare_assets(
     crate::priority::checkpoint_or_cancel()?;
     let selection = Selection {
         record: record.clone(),
-        settings: recipe.clone(),
         thumbnail,
     };
     Ok(PreparedSelection {
         identity: identity.clone(),
-        recipe,
         preview,
         record: prepare_record(identity, selection)?,
     })
@@ -191,68 +164,24 @@ pub(super) fn publish(
     path: &Path,
     prepared: PreparedSelection,
     settings: &Settings,
-    nearby: &[std::path::PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let PreparedSelection {
         identity,
-        recipe,
         preview,
         record,
     } = prepared;
     if !current() {
         return Ok(());
     }
-    let snapshot_current = || {
-        current()
-            && Identity::read(path).is_ok_and(|now| now == identity)
-            && recorded_recipe(path).is_ok_and(|now| now == recipe)
-    };
+    let snapshot_current = || current() && Identity::read(path).is_ok_and(|now| now == identity);
     if !snapshot_current() {
-        return Err("source or saved recipe changed during cache preparation".into());
+        return Err("source changed during cache preparation".into());
     }
     if let Some(preview) = preview {
-        previews::publish(root, preview, settings, nearby, current)?;
+        previews::publish(root, preview, settings, current)?;
     }
-    publish_record(root, &identity, record, settings, nearby, &snapshot_current)
-}
-
-/// The recipe a cached selection records. A selection cannot say that its
-/// recipe was malformed, so such a photo stays uncached and readers that fall
-/// back to the sidecar report the recipe.
-pub(super) fn recorded_recipe(path: &Path) -> Result<Option<render::Settings>> {
-    match sidecar::load(path)? {
-        sidecar::Saved::Malformed(error) => Err(error),
-        saved => Ok(saved.settings()),
-    }
-}
-
-pub(super) fn update_recipe(
-    root: &Path,
-    identity: &Identity,
-    recipe: Option<render::Settings>,
-    settings: &Settings,
-    nearby: &[std::path::PathBuf],
-    current: &impl Fn() -> bool,
-) -> Result<()> {
-    let mut selection = read(root, identity, settings)?;
-    if selection.settings == recipe {
-        return Ok(());
-    }
-    selection.settings = recipe;
-    write(root, identity, selection, settings, nearby, current)
-}
-
-fn write(
-    root: &Path,
-    identity: &Identity,
-    selection: Selection,
-    settings: &Settings,
-    nearby: &[std::path::PathBuf],
-    current: &impl Fn() -> bool,
-) -> Result<()> {
-    let record = crate::decode_pool::cpu(|| prepare_record(identity, selection))?;
-    publish_record(root, identity, record, settings, nearby, current)
+    publish_record(root, &identity, record, settings, &snapshot_current)
 }
 
 struct PreparedRecord {
@@ -278,7 +207,6 @@ fn publish_record(
     identity: &Identity,
     record: PreparedRecord,
     settings: &Settings,
-    nearby: &[std::path::PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let PreparedRecord { json, checksum } = record;
@@ -287,8 +215,7 @@ fn publish_record(
         return Err("cached selection exceeds limit or was superseded".into());
     }
     let destination = location(root, identity);
-    if !lru::reserve(root, &destination, bytes, settings.max_bytes, nearby)? {
-        // Callers must keep the newer in-memory recipe until it reaches disk.
+    if !lru::reserve(root, &destination, bytes, settings.max_bytes)? {
         return Err("cached selection admission skipped".into());
     }
     fs::create_dir_all(root)?;

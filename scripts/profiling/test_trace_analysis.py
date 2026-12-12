@@ -201,9 +201,9 @@ class TraceAnalysisTests(unittest.TestCase):
         self.assertTrue(result['behavior_valid'])
         self.assertEqual(result['steps'][0]['photographic_dispatch_count'], 0)
 
-    def test_unrelated_prefetch_is_separate_but_a_retained_photo_reread_fails(self):
+    def test_unrelated_cache_write_is_separate_but_a_retained_photo_reread_fails(self):
         rows = scenario()
-        unrelated = (1, 'source.read.complete', {'task': 0, 'purpose': 'selection-prefetch', 'photo': 999,
+        unrelated = (1, 'source.read.complete', {'task': 0, 'purpose': 'selection-store', 'photo': 999,
                                               'storage': 'original', 'bytes': 100, 'complete': True})
         result = analyze_tables(tables(rows + [unrelated]), {'complete': True})
         self.assertTrue(result['behavior_valid'])
@@ -216,7 +216,7 @@ class TraceAnalysisTests(unittest.TestCase):
             self.assertFalse(analyze_tables(tables(rows + [reread]), {'complete': True})['behavior_valid'])
 
     def test_unrelated_noncoordinator_reads_do_not_depend_on_purpose_names(self):
-        for purpose in ('selection-prefetch', 'other-background-work'):
+        for purpose in ('selection-store', 'other-background-work'):
             with self.subTest(purpose=purpose):
                 read = (1, 'source.read.complete', {'task': 0, 'purpose': purpose,
                         'photo': 999, 'storage': 'original', 'bytes': 0,
@@ -230,7 +230,7 @@ class TraceAnalysisTests(unittest.TestCase):
                                                {'complete': True})['behavior_valid'])
 
     def test_reader_cancelled_before_io_is_distinct_from_failed_or_incomplete_io(self):
-        fields = {'task': 0, 'photo': 1, 'purpose': 'selection-prefetch',
+        fields = {'task': 0, 'photo': 1, 'purpose': 'selection-store',
                   'storage': 'original', 'bytes': 0, 'read_operations': 0,
                   'read_errors': 0, 'complete': False}
         rows = scenario() + [(1, 'source.read.complete', fields)]

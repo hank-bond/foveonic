@@ -22,6 +22,10 @@ use web_time::Instant;
 
 /// How long a slider step waits for its control to scroll into view.
 const SLIDER_REVEAL_TIMEOUT: Duration = Duration::from_secs(2);
+// How long priming waits for an opened photo's cache entry before opening it again,
+// and how often it opens a photo before leaving the scenario to time out.
+const PRIME_ENTRY_WAIT: Duration = Duration::from_secs(10);
+const PRIME_OPENS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -74,6 +78,25 @@ impl Case {
             )
     }
 }
+/// Write each photo's disk cache entry the way the app does, by opening it.
+fn prime_disk_cache(cache: Arc<foveonic::disk_cache::Cache>, paths: Vec<PathBuf>) {
+    foveonic::platform::thread::spawn(move || {
+        for path in paths {
+            // A busy cache writer drops an entry, so open again until it is there.
+            for _ in 0..PRIME_OPENS {
+                if cache.selection(&path).is_some() {
+                    break;
+                }
+                let _ = cache.open(&path, |_| {});
+                let deadline = Instant::now() + PRIME_ENTRY_WAIT;
+                while cache.selection(&path).is_none() && Instant::now() < deadline {
+                    foveonic::platform::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    });
+}
+
 fn default_folder_mode() -> FolderMode {
     FolderMode::Import
 }
@@ -736,9 +759,7 @@ impl Scenario {
                     return;
                 }
                 if self.config.name != Case::Initial && self.config.disk_cache_bytes > 0 {
-                    app.worker
-                        .cache
-                        .prefetch_window(self.paths.clone(), self.paths.first().cloned());
+                    prime_disk_cache(app.worker.cache.clone(), self.paths.clone());
                 }
                 self.phase = Phase::PrimingDisk;
             }
@@ -1646,8 +1667,8 @@ impl Scenario {
     /// Reused slider sessions without a disk cache clear and select every target
     /// on the frame the folder listing lands, before any render submits. Waiting
     /// for the default single-photo render would only compute an image that gets
-    /// dropped. Disk-cached sessions still wait because PrimingDisk prefetches to
-    /// disk after the folder render.
+    /// dropped. Disk-cached sessions still wait because PrimingDisk opens every
+    /// photo to write its disk cache entry after the folder render.
     fn awaits_folder_render(&self) -> bool {
         self.session.is_none() || self.config.disk_cache_bytes > 0
     }

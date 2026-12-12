@@ -1,4 +1,4 @@
-//! Checks selection records, source identity, read-ahead without decoding and LRU eviction.
+//! Checks selection records, source identity checked at use, and LRU eviction.
 
 use super::*;
 use crate::source::{Metadata, MetadataSummary};
@@ -111,18 +111,10 @@ impl Fixture {
             &identity,
             &self.record(),
             &settings,
-            &[],
             &|| true,
         )
         .unwrap();
-        {
-            let mut control = cache.control.lock().unwrap();
-            control.settings = settings;
-            control.watched = vec![self.source.clone()];
-            control
-                .identities
-                .insert(self.source.clone(), identity.clone());
-        }
+        cache.control.lock().unwrap().settings = settings;
         (cache, foreground, identity)
     }
 }
@@ -133,22 +125,22 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn obsolete_decode_thread_preference_does_not_limit_processing_workers() {
-    let legacy: Settings =
-        serde_json::from_str(r#"{"enabled":true,"max_bytes":10000000000,"decode_threads":1}"#)
-            .unwrap();
+fn obsolete_decode_thread_and_read_ahead_preferences_still_load() {
+    let legacy: Settings = serde_json::from_str(
+        r#"{"enabled":true,"max_bytes":10000000000,"decode_threads":1,"prefetch_behind":2,"prefetch_ahead":5}"#,
+    )
+    .unwrap();
     assert_eq!(legacy, Settings::default());
-    assert!(serde_json::to_value(legacy)
-        .unwrap()
-        .get("decode_threads")
-        .is_none());
+    let saved = serde_json::to_value(legacy).unwrap();
+    for retired in ["decode_threads", "prefetch_behind", "prefetch_ahead"] {
+        assert!(saved.get(retired).is_none(), "{retired}");
+    }
 }
 
 #[test]
 fn defaults_cache_every_family_with_ten_decimal_gigabytes_and_ignore_family_switches() {
     let settings = Settings::default();
     assert_eq!(settings.max_bytes, 10_000_000_000);
-    assert_eq!((settings.prefetch_behind, settings.prefetch_ahead), (3, 7));
     assert!(settings.active());
     let retired: Settings = serde_json::from_str(
         r#"{"max_bytes":5,"family_choices":{"Classic":false},"classic":false}"#,
@@ -163,60 +155,39 @@ fn defaults_cache_every_family_with_ten_decimal_gigabytes_and_ignore_family_swit
 
 #[test]
 #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
-fn complete_selection_uses_only_local_cache_when_the_original_and_sidecar_are_unavailable() {
+fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_original_goes() {
     let fixture = Fixture::new();
     let original = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
     fs::copy(original, &fixture.source).unwrap();
-    let recipe = crate::render::Settings::new("Sunlight", "Standard");
-    crate::sidecar::save(&fixture.source, &recipe).unwrap();
     let cache = Cache::at(fixture.root.join("cache"));
     cache.configure(Settings::default());
-    let shown = fixture.root.join("shown.x3f");
-    cache.prefetch_window(vec![shown.clone(), fixture.source.clone()], Some(shown));
+    crate::source::watch_decodes(std::slice::from_ref(&fixture.source));
+    let source = cache.open(&fixture.source, |_| {}).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while cache.selection(&fixture.source).is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "complete cache preparation timed out"
-        );
+        assert!(Instant::now() < deadline, "opening wrote no entry");
         crate::platform::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(crate::source::decodes(&fixture.source), Some(1));
     let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     let selection = cache.selection(&fixture.source).unwrap();
-    assert_eq!(selection.settings, Some(recipe.clone()));
+    assert_eq!(selection.record, source.metadata.record);
     assert!(selection.thumbnail.is_some());
-    let preview = cache.preview(&fixture.source).unwrap();
-    fs::rename(&fixture.source, fixture.root.join("removed.x3f")).unwrap();
-    fs::rename(
-        crate::sidecar::path(&fixture.source),
-        fixture.root.join("removed.json"),
-    )
-    .unwrap();
+    assert!(cache.preview(&fixture.source).is_some());
     assert_eq!(
         cache.metadata_summary(&fixture.source).unwrap(),
         selection.record
     );
-    assert_eq!(
-        cache.selection(&fixture.source).unwrap().settings,
-        Some(recipe)
-    );
-    assert_eq!(cache.preview(&fixture.source).unwrap().rgb, preview.rgb);
-    fs::rename(fixture.root.join("removed.x3f"), &fixture.source).unwrap();
-    let source = cache.open(&fixture.source, |_| {}).unwrap();
-    assert_eq!(source.metadata.record, selection.record);
+    assert_eq!(crate::source::decodes(&fixture.source), Some(1));
     fs::rename(&fixture.source, fixture.root.join("removed.x3f")).unwrap();
-    let mut changed = crate::render::Settings::new("Shade", "Vivid");
-    changed.exposure = 0.5;
-    cache.saved_settings(&fixture.source, &changed);
-    assert_eq!(
-        cache.selection(&fixture.source).unwrap().settings,
-        Some(changed)
-    );
+    assert!(cache.selection(&fixture.source).is_none());
+    assert!(cache.preview(&fixture.source).is_none());
+    assert!(cache.source_origin(&fixture.source).is_none());
 }
 
 #[test]
-fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget() {
+fn a_prepared_selection_defers_publication_and_rechecks_source_policy_and_budget() {
     let fixture = Fixture::new();
     let root = fixture.root.join("prepared");
     let record = fixture.record();
@@ -230,33 +201,12 @@ fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget
         &fixture.source,
         selection,
         &Settings::default(),
-        &[],
         &|| false,
     )
     .unwrap();
     assert!(
         !root.exists(),
         "cancelled or over-budget preparation must not publish"
-    );
-
-    let stale = prepare_selection();
-    let recipe = crate::render::Settings {
-        exposure: 0.5,
-        ..Default::default()
-    };
-    crate::sidecar::save(&fixture.source, &recipe).unwrap();
-    assert!(super::selection::publish(
-        &root,
-        &fixture.source,
-        stale,
-        &Settings::default(),
-        &[],
-        &|| true
-    )
-    .is_err());
-    assert!(
-        !root.exists(),
-        "a stale recipe must be rejected before publication"
     );
 
     // No record fits in one byte.
@@ -269,7 +219,6 @@ fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget
         &fixture.source,
         prepare_selection(),
         &too_small,
-        &[],
         &|| true
     )
     .is_err());
@@ -280,16 +229,31 @@ fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget
         &fixture.source,
         prepare_selection(),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
-    let selection = super::selection::read(&root, &identity, &Settings::default()).unwrap();
-    assert_eq!(selection.settings, Some(recipe));
+    assert!(super::selection::read(&root, &identity, &Settings::default()).is_ok());
+
+    let stale = prepare_selection();
+    fs::write(&fixture.source, b"an original replaced during preparation").unwrap();
+    let replaced = fixture.root.join("replaced");
+    assert!(super::selection::publish(
+        &replaced,
+        &fixture.source,
+        stale,
+        &Settings::default(),
+        &|| true
+    )
+    .is_err());
+    assert!(
+        !replaced.exists(),
+        "a replaced original must be rejected before publication"
+    );
 }
 
+/// Records hold no recipe, so an edit saved while one is written must not lose it.
 #[test]
-fn sidecar_change_during_publication_rejects_prepared_selection() {
+fn a_sidecar_change_during_publication_keeps_the_record() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
@@ -313,26 +277,19 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
         }
         true
     };
-    assert!(super::selection::publish(
+    super::selection::publish(
         &root,
         &fixture.source,
         prepared,
         &Settings::default(),
-        &[],
-        &current
+        &current,
     )
-    .is_err());
+    .unwrap();
     assert!(
         changed.get(),
         "the sidecar must change while a companion file is being written"
     );
-    assert!(
-        !root
-            .join(identity.name())
-            .with_extension("metadata")
-            .exists(),
-        "a stale selection record must not be published"
-    );
+    assert!(super::selection::read(&root, &identity, &Settings::default()).is_ok());
 }
 
 #[test]
@@ -382,238 +339,54 @@ fn background_writes_obey_budget_changes_disable_and_clear() {
 }
 
 #[test]
-fn reading_ahead_yields_to_foreground_and_follows_sidecar_and_source_changes() {
+fn an_opened_photo_entry_is_written_once_foreground_work_finishes() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));
-    super::selection::prepare(
-        &cache.root,
-        &fixture.source,
-        &Identity::read(&fixture.source).unwrap(),
-        &fixture.record(),
-        &Settings::default(),
-        &[],
-        &|| true,
-    )
-    .unwrap();
-    let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
     cache.configure(Settings::default());
-    let shown = fixture.root.join("shown.x3f");
-    let window = vec![shown.clone(), fixture.source.clone()];
-    // Each selection change starts a new pass over the neighbours.
-    let pass = |selected: Option<PathBuf>| {
-        cache.prefetch_window(window.clone(), None);
-        cache.prefetch_window(window.clone(), selected);
-    };
-    pass(Some(shown.clone()));
-    crate::platform::thread::sleep(Duration::from_millis(30));
+    let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
+    cache
+        .writer
+        .send(Command::Store {
+            path: fixture.source.clone(),
+            identity: Identity::read(&fixture.source).unwrap(),
+            record: Box::new(fixture.record()),
+        })
+        .unwrap();
+    crate::platform::thread::sleep(Duration::from_millis(50));
     assert!(
         cache.selection(&fixture.source).is_none(),
-        "reading ahead must yield to foreground work"
+        "cache writes wait for foreground work"
     );
     drop(foreground);
-    let wait = |done: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done() {
-            assert!(Instant::now() < deadline);
-            crate::platform::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    wait(&|| cache.selection(&fixture.source).is_some());
-    let external_recipe = crate::render::Settings::new("Shade", "Vivid");
-    crate::sidecar::save(&fixture.source, &external_recipe).unwrap();
-    pass(Some(shown.clone()));
-    wait(&|| {
-        cache
-            .selection(&fixture.source)
-            .is_some_and(|s| s.settings.as_ref() == Some(&external_recipe))
-    });
-    fs::write(&fixture.source, b"edited original at same location").unwrap();
-    pass(Some(shown.clone()));
-    wait(&|| cache.selection(&fixture.source).is_none());
-    cache.configure(Settings {
-        enabled: false,
-        ..Settings::default()
-    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cache.selection(&fixture.source).is_none() {
+        assert!(Instant::now() < deadline, "the entry was not written");
+        crate::platform::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// No list of trusted photos: any photo's entry serves once its original's
+/// identity is read again and matches, and each check updates the identity
+/// the display compares its images with.
+#[test]
+fn an_entry_serves_only_while_its_original_keeps_the_identity_it_was_written_under() {
+    let fixture = Fixture::new();
+    let (cache, _foreground, identity) = fixture.ready_cache();
+    assert!(cache.source_origin(&fixture.source).is_none());
+    assert!(cache.selection(&fixture.source).is_some());
+    let origin = |identity: Identity| Some(crate::source::SourceOrigin::File(identity));
+    assert_eq!(cache.source_origin(&fixture.source), origin(identity));
+    fs::write(&fixture.source, b"a different original at the same path").unwrap();
+    assert!(cache.selection(&fixture.source).is_none());
     assert!(
-        cache.root.read_dir().unwrap().next().is_some(),
-        "a disabled cache retains disposable entries"
+        cache.metadata_summary(&fixture.source).is_err(),
+        "the old record must not stand in for a replaced original"
     );
-    cache.clear();
-    wait(&|| cache.status().entries == 0);
-}
-
-#[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR and MERRILL_X3F"]
-fn original_folder_read_ahead_waits_for_foreground_and_decodes_nothing() {
-    let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
-    let fixture = Fixture::new();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let quattro = root.join("dp0-quattro.x3f");
-    let merrill = PathBuf::from(std::env::var_os("MERRILL_X3F").unwrap());
-    let classic = root.join("sd15.x3f");
-    let foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-    cache.configure(Settings::default());
-    crate::source::watch_decodes(&[quattro.clone(), merrill.clone(), classic.clone()]);
-    // Merrill is shown, so reading ahead covers Quattro and Classic.
-    cache.prefetch_window(
-        vec![merrill.clone(), quattro.clone(), classic.clone()],
-        Some(merrill.clone()),
-    );
-    crate::platform::thread::sleep(Duration::from_millis(150));
-    assert_eq!(cache.status().entries, 0);
-    assert!(!cache.root.exists());
-    drop(foreground);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while cache.selection(&quattro).is_none() || cache.selection(&classic).is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "folder prefetch did not finish: {:?}",
-            cache.status()
-        );
-        crate::platform::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        cache.selection(&merrill).is_none(),
-        "the shown photo is not read ahead"
-    );
-    let classic_entry = cache.selection(&classic).unwrap();
-    assert_eq!(
-        classic_entry.record,
-        crate::render::read_summary(&classic).unwrap()
-    );
-    assert!(classic_entry.thumbnail.is_some());
-    for path in [&quattro, &merrill, &classic] {
-        assert_eq!(
-            crate::source::decodes(path),
-            Some(0),
-            "reading ahead decodes nothing: {}",
-            path.display()
-        );
-    }
-    assert!(cache.status().bytes <= DEFAULT_BUDGET);
-}
-
-#[test]
-fn reading_ahead_follows_browser_order_after_the_shown_photo() {
-    let fixture = Fixture::new();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-    let paths = [
-        "card/a.x3f",
-        "card/DCIM/100SIGMA/a.x3f",
-        "card/DCIM/101SIGMA/a.x3f",
-    ]
-    .map(PathBuf::from)
-    .to_vec();
-    cache.prefetch_window(paths.clone(), paths.first().cloned());
-    let state = cache.control.lock().unwrap();
-    // The display reads the shown photo; reading ahead starts after it.
-    assert_eq!(
-        state.queue.iter().collect::<Vec<_>>(),
-        paths[1..].iter().collect::<Vec<_>>()
-    );
-    assert_eq!(state.nearby, paths);
-    assert_eq!(state.watched, paths);
-}
-
-#[test]
-#[ignore = "requires QUATTRO_X3F"]
-fn foreground_open_holds_reading_ahead_then_it_resumes_in_browser_order() {
-    let original = PathBuf::from(std::env::var_os("QUATTRO_X3F").unwrap());
-    let fixture = Fixture::new();
-    let [shown, first, second] = ["shown", "a", "b"].map(|name| {
-        let path = fixture.root.join(format!("{name}.x3f"));
-        link_or_copy(&original, &path);
-        path
-    });
-    crate::source::watch_decodes(&[shown.clone(), first.clone(), second.clone()]);
-    let cache = Cache::at(fixture.root.join("cache"));
-    cache.configure(Settings::default());
-    let active = cache.priority().demand(crate::priority::Priority::Viewport);
-    cache.prefetch_window(
-        vec![shown.clone(), first.clone(), second.clone()],
-        Some(shown.clone()),
-    );
-    let opened = cache.open(&shown, |_| {}).unwrap();
-    assert!(!cache.status().reading_ahead);
-    assert_eq!(
-        cache
-            .control
-            .lock()
-            .unwrap()
-            .queue
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        [first.clone(), second.clone()]
-    );
-    drop(active);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while ![&shown, &first, &second]
-        .iter()
-        .all(|path| cache.selection(path).is_some())
-    {
-        assert!(
-            Instant::now() < deadline,
-            "reading ahead did not resume: {:?}",
-            cache.status()
-        );
-        crate::platform::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(
-        [&shown, &first, &second].map(|path| crate::source::decodes(path)),
-        [Some(1), Some(0), Some(0)],
-        "only the shown photo decodes; its entry comes from that open"
-    );
-    drop(opened);
-}
-
-#[test]
-fn selection_replaces_the_window_without_restarting_a_finished_or_cleared_pass() {
-    let fixture = Fixture::new();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-    cache.configure(Settings::default());
-    let files: Vec<_> = (0..40).map(|i| PathBuf::from(format!("{i}.x3f"))).collect();
-    cache.prefetch_window(files.clone(), Some(files[10].clone()));
-    {
-        let mut state = cache.control.lock().unwrap();
-        assert_eq!(state.queue.len(), 10);
-        assert_eq!(state.queue.front(), Some(&files[11]));
-        assert_eq!(state.watched, files);
-        state.queue.clear(); // The controller has completed this pass.
-    }
-    cache.prefetch_window(files.clone(), Some(files[10].clone()));
-    assert!(cache.control.lock().unwrap().queue.is_empty());
-    cache.prefetch_window(files.clone(), Some(files[20].clone()));
-    {
-        let state = cache.control.lock().unwrap();
-        assert_eq!(state.queue.len(), 10);
-        assert_eq!(state.queue.front(), Some(&files[21]));
-        assert!(state.queue.iter().all(|p| files[17..=27].contains(p)));
-    }
-    cache.clear();
-    cache.prefetch_window(files.clone(), Some(files[20].clone()));
-    assert!(cache.control.lock().unwrap().queue.is_empty());
-    cache.prefetch_window(files.clone(), None);
-    assert!(cache.control.lock().unwrap().queue.is_empty());
-    cache.prefetch_window(files.clone(), Some(files[20].clone()));
-    cache.configure(Settings {
-        prefetch_behind: 0,
-        prefetch_ahead: 1,
-        ..Settings::default()
-    });
-    assert_eq!(
-        cache
-            .control
-            .lock()
-            .unwrap()
-            .queue
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        files[21..22]
-    );
+    let replaced = Identity::read(&fixture.source).unwrap();
+    assert_eq!(cache.source_origin(&fixture.source), origin(replaced));
+    fs::remove_file(&fixture.source).unwrap();
+    assert!(cache.selection(&fixture.source).is_none());
+    assert!(cache.source_origin(&fixture.source).is_none());
 }
 
 pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
@@ -675,62 +448,40 @@ pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
 }
 
 #[test]
-fn a_malformed_recipe_is_never_recorded_in_a_cached_selection() {
+fn a_photo_with_a_malformed_recipe_still_gets_its_record() {
     let fixture = Fixture::new();
-    let recorded = || super::selection::recorded_recipe(&fixture.source);
-    assert_eq!(
-        recorded().unwrap(),
-        None,
-        "a missing recipe records defaults"
-    );
     fs::create_dir_all(crate::sidecar::path(&fixture.source).parent().unwrap()).unwrap();
     fs::write(crate::sidecar::path(&fixture.source), b"malformed").unwrap();
-    assert!(recorded().is_err(), "readers must find and report it");
+    let (cache, _foreground, _identity) = fixture.ready_cache();
+    assert!(cache.selection(&fixture.source).is_some());
 }
 
 #[test]
-fn a_summary_takes_its_extent_from_the_selection_record_while_offline() {
+fn a_summary_takes_its_extent_from_the_selection_record() {
     let fixture = Fixture::new();
     let (cache, _foreground, _identity) = fixture.ready_cache();
-    fs::remove_file(&fixture.source).unwrap();
     let extent = cache.metadata_summary(&fixture.source).unwrap().extent;
     assert_eq!(extent.orientation, 90);
     assert_eq!(extent.window, [0, 0, 8, 6]);
     assert_eq!(extent.shown(), [6, 8]);
 }
 
-/// Summaries last while their folder is open, whatever rows a filter shows,
-/// and go when another folder opens, even one without photos.
+/// Summaries and identities last while their folder is open, and go when
+/// another folder opens, even one without photos.
 #[test]
-fn a_summary_lasts_while_its_folder_is_open() {
+fn a_summary_and_identity_last_while_their_folder_is_open() {
     let fixture = Fixture::new();
-    let cache = Cache::at(fixture.root.join("cache"));
-    let _foreground = cache.priority().demand(crate::priority::Priority::Viewport);
-    let hidden = fixture.source.clone();
-    let shown = fixture.root.join("other.x3f");
-    let record = fixture.record();
-    cache.folder_opened(|path| path == hidden || path == shown);
-    cache.remember_summary(&hidden, Identity::read(&hidden).unwrap(), &record);
-    cache.prefetch_window(vec![hidden.clone(), shown.clone()], None);
-    // A filter hides the photo, then every row.
-    cache.prefetch_window(vec![shown], None);
-    cache.prefetch_window(Vec::new(), None);
-    assert!(cache
-        .control
-        .lock()
-        .unwrap()
-        .summaries
-        .contains_key(&hidden));
+    let (cache, _foreground, _identity) = fixture.ready_cache();
+    let photo = fixture.source.clone();
+    cache.folder_opened(|path| path == photo);
+    cache.metadata_summary(&photo).unwrap();
+    assert!(cache.source_origin(&photo).is_some());
+    cache.folder_opened(|path| path == photo);
+    assert!(cache.control.lock().unwrap().summaries.contains_key(&photo));
+    assert!(cache.source_origin(&photo).is_some());
     cache.folder_opened(|_| false);
     assert!(cache.control.lock().unwrap().summaries.is_empty());
-}
-
-/// A second path to the same photograph. Hard links cannot cross
-/// filesystems, as when the temporary folder is on a separate filesystem under Linux.
-fn link_or_copy(original: impl AsRef<std::path::Path>, path: &std::path::Path) {
-    if std::fs::hard_link(&original, path).is_err() {
-        std::fs::copy(original, path).unwrap();
-    }
+    assert!(cache.source_origin(&photo).is_none());
 }
 
 #[test]
@@ -750,77 +501,20 @@ fn startup_removes_the_cache_folders_of_earlier_boots() {
 }
 
 #[test]
-fn opening_a_replaced_shown_photo_stops_serving_its_old_entry() {
+fn opening_a_replaced_photo_reports_its_new_identity() {
     let fixture = Fixture::new();
     let (cache, _foreground, _identity) = fixture.ready_cache();
     assert!(cache.selection(&fixture.source).is_some());
     fs::write(&fixture.source, b"a different original at the same path").unwrap();
     // The synthetic original cannot decode, but its identity is read first.
     assert!(cache.open(&fixture.source, |_| {}).is_err());
-    assert!(cache.selection(&fixture.source).is_none());
-    assert!(cache.source_origin(&fixture.source).is_none());
-}
-
-#[test]
-fn a_failed_entry_write_stops_serving_the_shown_photo_old_entry() {
-    let fixture = Fixture::new();
-    let (cache, foreground, identity) = fixture.ready_cache();
-    drop(foreground);
-    fs::create_dir_all(crate::sidecar::path(&fixture.source).parent().unwrap()).unwrap();
-    fs::write(crate::sidecar::path(&fixture.source), b"malformed").unwrap();
-    cache
-        .writer
-        .send(Command::Store {
-            path: fixture.source.clone(),
-            identity,
-            record: Box::new(fixture.record()),
-        })
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while cache.selection(&fixture.source).is_some() {
-        assert!(Instant::now() < deadline, "the old entry is still served");
-        crate::platform::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[test]
-fn an_outside_sidecar_edit_replaces_an_in_app_recipe_once_written() {
-    let fixture = Fixture::new();
-    let (cache, foreground, identity) = fixture.ready_cache();
-    drop(foreground);
-    let in_app = crate::render::Settings::new("Shade", "Vivid");
-    cache.saved_settings(&fixture.source, &in_app);
-    let settings = Settings::default();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !cache.control.lock().unwrap().recipe_updates.is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the in-app recipe was not written"
-        );
-        crate::platform::thread::sleep(Duration::from_millis(10));
-    }
     assert_eq!(
-        super::selection::read(&cache.root, &identity, &settings)
-            .unwrap()
-            .settings,
-        Some(in_app)
+        cache.source_origin(&fixture.source),
+        Some(crate::source::SourceOrigin::File(
+            Identity::read(&fixture.source).unwrap()
+        ))
     );
-    // An editor elsewhere changes the sidecar, and reading ahead copies it.
-    let outside = crate::render::Settings::new("Sunlight", "Standard");
-    crate::sidecar::save(&fixture.source, &outside).unwrap();
-    let shown = fixture.root.join("shown.x3f");
-    cache.prefetch_window(vec![shown.clone(), fixture.source.clone()], Some(shown));
-    while cache
-        .selection(&fixture.source)
-        .and_then(|selection| selection.settings)
-        != Some(outside.clone())
-    {
-        assert!(
-            Instant::now() < deadline,
-            "reading ahead did not copy the outside recipe"
-        );
-        crate::platform::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(cache.selection(&fixture.source).is_none());
 }
 
 #[test]
@@ -832,16 +526,7 @@ fn a_browsed_record_outlives_an_unused_one_under_eviction() {
     let unused = Identity::read(&other).unwrap();
     let record = fixture.record();
     let settings = Settings::default();
-    super::selection::prepare(
-        &cache.root,
-        &other,
-        &unused,
-        &record,
-        &settings,
-        &[],
-        &|| true,
-    )
-    .unwrap();
+    super::selection::prepare(&cache.root, &other, &unused, &record, &settings, &|| true).unwrap();
     let entry = |identity: &Identity| cache.root.join(identity.name()).with_extension("metadata");
     // The browsed record is the older one until it is used.
     for (identity, age) in [(&browsed, 1), (&unused, 2)] {
@@ -854,20 +539,9 @@ fn a_browsed_record_outlives_an_unused_one_under_eviction() {
     }
     assert!(cache.selection(&fixture.source).is_some());
     let room_for_one = fs::metadata(entry(&browsed)).unwrap().len();
-    prune(&cache.root, room_for_one, &[]).unwrap();
+    prune(&cache.root, room_for_one).unwrap();
     assert!(entry(&browsed).exists());
     assert!(!entry(&unused).exists());
-}
-
-#[test]
-fn entries_outside_the_neighbourhood_are_forgotten() {
-    let fixture = Fixture::new();
-    let (cache, _foreground, _identity) = fixture.ready_cache();
-    assert!(cache.source_origin(&fixture.source).is_some());
-    let elsewhere = vec![PathBuf::from("other-card/a.x3f")];
-    cache.prefetch_window(elsewhere.clone(), elsewhere.first().cloned());
-    assert!(cache.source_origin(&fixture.source).is_none());
-    assert!(cache.selection(&fixture.source).is_none());
 }
 
 #[test]

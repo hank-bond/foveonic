@@ -52,7 +52,7 @@
       "flag": "SMART",
       "terminal": "cache-reopen",
       "minimum": 2,
-      "evidence": "Asserts current regional output, retained texture reuse, crop transitions, read-ahead readiness and delivered settings. Requires a second source for the read-ahead check.",
+      "evidence": "Asserts current regional output, retained texture reuse, crop transitions, the shown photo's cache entry and delivered settings.",
       "disk_cache_bytes": 1073741824
     },
     {
@@ -660,7 +660,7 @@
       ],
       "checks": [
         "Asserts selected processing quality and automatic working resolution, frame identity and region behavior through zoom and editing.",
-        "Asserts current regional output, retained texture reuse, crop transitions, read-ahead readiness and delivered settings.",
+        "Asserts current regional output, retained texture reuse, crop transitions, the shown photo's cache entry and delivered settings.",
         "Asserts crop settings, framing and regional geometry.",
         "Asserts rotation settings, framing, quality transitions and retained image behavior.",
         "Native journey result and declared checks; integration requires a build and scenario runner supporting this name."

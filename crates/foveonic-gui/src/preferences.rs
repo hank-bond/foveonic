@@ -1169,8 +1169,6 @@ mod preview_tests {
             disk_cache: foveonic::disk_cache::Settings {
                 enabled: false,
                 max_bytes: 5_000_000_000,
-                prefetch_behind: 2,
-                prefetch_ahead: 5,
             },
             ..Default::default()
         };

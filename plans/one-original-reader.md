@@ -14,7 +14,7 @@ One owner reads originals. Today the display's open, the disk cache writer, read
 
 - **Read-through reader.** One interface for everything taken from an original, asked for by part: the metadata record, the thumbnail, the camera preview and the sections for decoding. A hit returns the cached part, with the source identity checked once per request in one place. A miss reads from the source into one immutable buffer (`Arc<[u8]>`), returns it, and hands the same `Arc` to the disk cache writer, with no copy and no second read. Derived parts, such as the prepared display preview, are get-or-compute under the source identity. Nothing returns or caches mutable data. Consumers decode into their own buffers.
 - **No early camera JPEG and no ordered sections.** Owner decision, 2026-12-05, after measuring the owner's card (below). A warm card delivers a whole original in about 0.3 s, so a Speed render arrives about as soon as a prepared camera JPEG would, and preparing the JPEG slows that render. The reader reads in file order. The `work/ordered-read` prototype is not merged.
-- **Read-ahead becomes low-priority reads through the reader, or goes entirely.** The rule for which cache entries are trusted without a stat, and in what order entries are evicted, is decided with it, since the read-ahead neighbourhood decides both today. The "Look behind" and "Look ahead" settings go with read-ahead.
+- **Read-ahead goes entirely.** Owner decision, 2026-12-11, on the measurements under "Removing read-ahead". The "Look behind" and "Look ahead" settings go with it. Every cache entry is used only after re-checking its original's identity at use, and eviction is plain least-recently-used.
 - **The double read goes.** The open hands the bytes it already read to the cache writer. Today `selection::prepare` rereads the thumbnail and the camera JPEG (about 8.5 MB on Merrill) from the original after each open.
 - **The status bar's read and render colours ship with this.** The progress bar fills light blue while the original is read and a darker blue while it renders. Prototype: local branch `fix/status-colours` (c6cafa7), which also updates the interactive rendering specification.
 - **Metadata naming.** The part is called "metadata (record, calibration)". The record is what is stored and browsed. Reading the record today pulls the whole compressed CAMF section (about 1.9 MB on Merrill and Quattro). Survey which record facts truly need CAMF and take the rest from PROP or Exif.
@@ -22,7 +22,7 @@ One owner reads originals. Today the display's open, the disk cache writer, read
 ## Open conditions
 
 - [x] Measure on the owner's real SD card on macOS, including the cost of waking an idle card. See "Owner's card" below.
-- [ ] Decide the trust and eviction rule that replaces the read-ahead neighbourhood, for example the shown photo only, or LRU only.
+- [x] Decide the trust and eviction rule that replaces the read-ahead neighbourhood: re-check identity at use for every entry, plain LRU (owner, 2026-12-11).
 - [ ] Survey CAMF use by the metadata record.
 
 ## Section order in originals
@@ -79,4 +79,26 @@ Findings:
 
 ## Removing read-ahead
 
-It deletes roughly 350 production lines and 300 test lines: `disk_cache/window.rs`, the prefetch pass and queue in `disk_cache/worker.rs`, the neighbourhood settings and control in `disk_cache/mod.rs`, the browser's prefetch ordering, the settings panel's behind and ahead controls and status line, their preferences, about eight read-ahead tests, and the "Reading ahead" section of the disk cache specification with its mentions in browser previews and the `disk_cache` summary. The neighbourhood also decides which entries are trusted without a stat, the eviction priority (`lru::prune(nearby)`) and which summaries are kept, so its replacement is an owner decision, not a deletion.
+Measured on broken-screen-macbook-pro (2026-12-11), read-ahead on (3 behind, 7 ahead) against off: render latency on SSD and on an emulated 40 MB/s source was within noise for Merrill and Quattro. Its embedded-preview stand-in never appeared before the render either way. Capture details appeared in 8–9 ms either way, because the folder pass reads them, and cached previews appeared equally. Each neighbour cost 1.3–1.5 s of CPU and 9–14 MB of reads, and passes rarely completed.
+
+Agreed behaviour (owner, 2026-12-11):
+
+- Remove the neighbourhood queue and pass, the Look behind and Look ahead settings and preferences, the status line, the browser's prefetch ordering, their tests and specification text. Opening a photo still writes its own entry.
+- Use an entry only after re-checking its original's identity at use, a metadata check. One rule, no neighbourhood special case. A recipe edited outside the app is still picked up.
+- Evict in plain least-recently-used order for now. Eviction by value comes later.
+- Saved preferences holding the removed counts still load.
+- `latency-warm-disk-8` primes the cache by opening its photos.
+
+Progress on `work/remove-read-ahead`:
+
+- [x] Specification: [disk cache](../docs/specs/disk-cache.md), [browser previews](../docs/specs/browser-previews.md) and the scheduling and architecture mentions.
+- [x] Behavioural tests for trust at use, outside recipe edits and LRU eviction.
+- [x] Remove read-ahead, its settings, status and browser ordering.
+- [x] Tock and independent review.
+- [x] Checks and comparison with main (broken-screen-macbook-pro, 2026-12-11): fmt, native and browser Clippy, workspace and Python suites, the touched disk-cache and worker ignored tests, 16 native smoke jobs, the warm-disk scenario and the lifecycle journey passed. `latency-warm-disk-8`, `latency-cached-switch-8`, `latency-browse-warm-edit-8` and `latency-initial-1`, with peak memory, were all within noise of main.
+
+Discoveries:
+
+- Selection records copied the saved recipe, and only reading ahead refreshed that copy from the sidecar. Without it an outside edit would never reach the record, so records no longer hold the recipe: readers take it from the sidecar, its one owner, at a cost of one small file read per use. This also removes the pending-recipe updates the app's own saves needed, and a record is no longer lost when the recipe changes or is malformed while it is written.
+- The verified identities the cache keeps also serve the display's replaced-original check (`source_origin`). Read-ahead refreshed them for neighbours. Now every identity check at use refreshes them, and they last while their folder is open.
+- With read-ahead gone, nothing in production starts a new speculative epoch (`Gate::interrupt_speculative`), so it is now test-only. Viewport demand still interrupts speculative work. Whether the epoch itself can go is left for a later look.

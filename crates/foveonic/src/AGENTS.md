@@ -14,7 +14,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 
 ### Directories
 
-- **[disk_cache/](./disk_cache/AGENTS.md)** The disk cache groups selection records and display previews, shared disk eviction and bounded background read-ahead.
+- **[disk_cache/](./disk_cache/AGENTS.md)** The disk cache groups selection records and display previews of opened photos, their identity checks at use and shared least-recently-used eviction.
 - **[dng/](./dng/AGENTS.md)** DNG export owns camera-coordinate storage, ordered presentation composition, and uncompressed TIFF-based packaging.
 - **[gpu/](./gpu/AGENTS.md)** GPU internals register node shaders and protect storage ownership and recycling.
 - **[graph/](./graph/AGENTS.md)** Graph operations define supported node parameters, typed ports, cache keys, and named output dependencies.

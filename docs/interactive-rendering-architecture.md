@@ -128,7 +128,7 @@ Each worker loop applies memory, stop and clear commands, syncs the coordinator'
 
 The shared gate orders viewport demand, navigator/scopes, browser thumbnails, requested batch processing, then optional background work. Full-image continuation is a speculative job. It runs only in free memory and yields when any higher tier has demand. It does not count as foreground busy state or restart foreground progress. The persistent Settings option “Complete full images while idle” disables this continuation while preserving explicit whole-image requests and compatible cached results. Optional continuation does not initiate source acquisition. Missing retained sources leave it unserved until useful work restores them.
 
-A paused batch keeps its progress. The disk cache's read-ahead is invalidated by a foreground epoch change and retries later. These policies share the gate while retaining their distinct lifecycles.
+A paused batch keeps its progress. Disk cache writes yield to foreground work at their checkpoints. These policies share the gate while retaining their distinct lifecycles.
 
 Regional Current intent now includes an independently requested reduced `Preview` target. After regional admission the coordinator publishes it regardless of the native-completion setting. Active photographic preview demand uses navigator/scope priority, and other photo previews use thumbnail priority. The existing source loader carries this priority through shared acquisition, cancellation, retry and same-path promotion. Source diagnostics retain the original producer context when acquisition is shared or promoted.
 

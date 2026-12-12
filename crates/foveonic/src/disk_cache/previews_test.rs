@@ -57,10 +57,7 @@ fn preview_reuse_updates_recency_and_keeps_read_only_entries_usable() {
     cache.control.lock().unwrap().settings = Settings::default();
     let write = fixture.write(true, [100; 3]);
     let key = write.header.key.clone();
-    write_checked(cache.directory(), write, &Settings::default(), &[], &|| {
-        true
-    })
-    .unwrap();
+    write_checked(cache.directory(), write, &Settings::default(), &|| true).unwrap();
     let path = key.location(cache.directory());
     let original = fs::read(&path).unwrap();
     File::options()
@@ -137,7 +134,7 @@ fn user_defaults_invalidate_only_unsaved_rendered_previews_and_protect_them_from
     let mut write = fixture.write(true, [110, 150, 210]);
     write.header.key.default_recipe = fingerprint;
     let key = write.header.key.clone();
-    write_checked(&root, write, &Settings::default(), &[], &|| true).unwrap();
+    write_checked(&root, write, &Settings::default(), &|| true).unwrap();
     let destination = key.location(&root);
     assert!(read(&destination, &key, &Settings::default()).is_ok());
     let bytes = fs::read(&destination).unwrap();
@@ -145,7 +142,6 @@ fn user_defaults_invalidate_only_unsaved_rendered_previews_and_protect_them_from
         &root,
         fixture.write(false, [10, 20, 30]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -158,7 +154,6 @@ fn user_defaults_invalidate_only_unsaved_rendered_previews_and_protect_them_from
         &root,
         fixture.write(false, [10, 20, 30]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -177,10 +172,7 @@ fn preview_storage_retains_sixteen_bit_samples_and_each_declared_gamut() {
         write.preview.color_space = space;
         write.header.color_space = space;
         let expected = write.preview.clone();
-        write_checked(cache.directory(), write, &Settings::default(), &[], &|| {
-            true
-        })
-        .unwrap();
+        write_checked(cache.directory(), write, &Settings::default(), &|| true).unwrap();
         let actual = cache.preview(&fixture.source).unwrap();
         assert_eq!(actual.rgb, expected.rgb);
         assert_eq!(actual.color_space, space);
@@ -198,13 +190,12 @@ fn separately_prepared_preview_keeps_container_bytes_and_revalidates_publication
         &direct,
         fixture.write(true, [41, 83, 157]),
         &settings,
-        &[],
         &|| true,
     )
     .unwrap();
     let prepared = crate::decode_pool::cpu(|| prepare(fixture.write(true, [41, 83, 157]))).unwrap();
     assert!(!deferred.exists());
-    publish(&deferred, prepared, &settings, &[], &|| true).unwrap();
+    publish(&deferred, prepared, &settings, &|| true).unwrap();
     assert_eq!(
         fs::read(key.location(&direct)).unwrap(),
         fs::read(key.location(&deferred)).unwrap()
@@ -212,14 +203,14 @@ fn separately_prepared_preview_keeps_container_bytes_and_revalidates_publication
 
     let cancelled = fixture.root.join("cancelled");
     let prepared = crate::decode_pool::cpu(|| prepare(fixture.write(true, [1, 2, 3]))).unwrap();
-    publish(&cancelled, prepared, &settings, &[], &|| false).unwrap();
+    publish(&cancelled, prepared, &settings, &|| false).unwrap();
     assert!(!cancelled.exists());
     let prepared = crate::decode_pool::cpu(|| prepare(fixture.write(true, [1, 2, 3]))).unwrap();
     let too_small = Settings {
         max_bytes: 1,
         ..settings.clone()
     };
-    publish(&cancelled, prepared, &too_small, &[], &|| true).unwrap();
+    publish(&cancelled, prepared, &too_small, &|| true).unwrap();
     assert!(!cancelled.exists());
     let prepared = crate::decode_pool::cpu(|| prepare(fixture.write(true, [1, 2, 3]))).unwrap();
     sidecar::save(
@@ -230,7 +221,7 @@ fn separately_prepared_preview_keeps_container_bytes_and_revalidates_publication
         },
     )
     .unwrap();
-    publish(&cancelled, prepared, &settings, &[], &|| true).unwrap();
+    publish(&cancelled, prepared, &settings, &|| true).unwrap();
     assert!(
         !cancelled.exists(),
         "recipe changes must invalidate prepared preview bytes"
@@ -247,7 +238,6 @@ fn preview_reuses_only_the_same_source_and_recipe_and_obeys_policy() {
         cache.directory(),
         fixture.write(true, [20, 80, 140]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -282,11 +272,50 @@ fn preview_reuses_only_the_same_source_and_recipe_and_obeys_policy() {
         cache.directory(),
         fixture.write(true, [30, 90, 150]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
     fs::write(&fixture.source, b"changed source").unwrap();
+    assert!(cache.preview(&fixture.source).is_none());
+}
+
+/// The selection record does not stand in for the sidecar, so a recipe saved
+/// by another editor stops an older preview at its next use.
+#[test]
+fn an_outside_recipe_edit_stops_an_older_preview_beside_a_selection_record() {
+    let fixture = Fixture::new();
+    let cache = Cache::at(fixture.root.join("cache"));
+    cache.control.lock().unwrap().settings = Settings::default();
+    write_checked(
+        cache.directory(),
+        fixture.write(false, [20, 80, 140]),
+        &Settings::default(),
+        &|| true,
+    )
+    .unwrap();
+    let record = Metadata::synthetic(
+        ProcessingFamily::Quattro,
+        [8, 6],
+        [("CAMMODEL".into(), "SIGMA dp0 Quattro".into())].into(),
+    )
+    .record;
+    super::super::selection::prepare(
+        cache.directory(),
+        &fixture.source,
+        &Identity::read(&fixture.source).unwrap(),
+        &record,
+        &Settings::default(),
+        &|| true,
+    )
+    .unwrap();
+    assert!(cache.selection(&fixture.source).is_some());
+    assert!(cache.preview(&fixture.source).is_some());
+    sidecar::save(
+        &fixture.source,
+        &crate::render::Settings::new("Shade", "Vivid"),
+    )
+    .unwrap();
+    assert!(cache.selection(&fixture.source).is_some());
     assert!(cache.preview(&fixture.source).is_none());
 }
 
@@ -299,7 +328,6 @@ fn late_embedded_and_stale_recipe_jobs_cannot_replace_rendered_previews() {
         &root,
         fixture.write(true, [100, 150, 200]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -308,7 +336,6 @@ fn late_embedded_and_stale_recipe_jobs_cannot_replace_rendered_previews() {
         &root,
         fixture.write(false, [10, 20, 30]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -319,7 +346,7 @@ fn late_embedded_and_stale_recipe_jobs_cannot_replace_rendered_previews() {
         &crate::render::Settings::new("Shade", "Vivid"),
     )
     .unwrap();
-    write_checked(&root, stale, &Settings::default(), &[], &|| true).unwrap();
+    write_checked(&root, stale, &Settings::default(), &|| true).unwrap();
     assert_eq!(fs::read(key.location(&root)).unwrap(), bytes);
 }
 
@@ -331,7 +358,6 @@ fn previews_share_the_selection_budget_and_clear_policy() {
         &root,
         fixture.write(true, [100; 3]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -349,25 +375,18 @@ fn previews_share_the_selection_budget_and_clear_policy() {
         max_bytes: bytes + 100,
         ..Settings::default()
     };
-    write_checked(
-        &root,
-        fixture.write(true, [120; 3]),
-        &settings,
-        &[],
-        &|| true,
-    )
-    .unwrap();
+    write_checked(&root, fixture.write(true, [120; 3]), &settings, &|| true).unwrap();
     assert!(!selection.exists());
     assert!(key.location(&root).exists());
     assert!(
-        prune(&root, settings.max_bytes, &[])
+        prune(&root, settings.max_bytes)
             .unwrap()
             .iter()
             .map(|e| e.1)
             .sum::<u64>()
             <= settings.max_bytes
     );
-    assert!(prune(&root, 0, &[]).unwrap().is_empty());
+    assert!(prune(&root, 0).unwrap().is_empty());
     assert!(!key.location(&root).exists());
 }
 
@@ -489,7 +508,6 @@ fn original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs() {
             &path,
             family,
             &Settings::default(),
-            &[],
             &|| true,
         )
         .unwrap();
@@ -517,7 +535,7 @@ fn calibration_identity_invalidates_rendered_previews_but_keeps_embedded_preview
     let mut write = fixture.write(true, [40, 80, 120]);
     write.header.key.calibration = Some("user-one".into());
     let key = write.header.key.clone();
-    write_checked(&root, write, &Settings::default(), &[], &|| true).unwrap();
+    write_checked(&root, write, &Settings::default(), &|| true).unwrap();
     assert!(read(&key.location(&root), &key, &Settings::default()).is_ok());
     let mut different = key.clone();
     for calibration in [None, Some("user-two".into())] {
@@ -529,7 +547,6 @@ fn calibration_identity_invalidates_rendered_previews_but_keeps_embedded_preview
         &root,
         fixture.write(false, [40, 80, 120]),
         &Settings::default(),
-        &[],
         &|| true,
     )
     .unwrap();
@@ -542,10 +559,7 @@ fn obsolete_processing_previews_are_rejected() {
     let cache = Cache::at(fixture.root.join("cache"));
     let write = fixture.write(true, [20, 80, 140]);
     let key = write.header.key.clone();
-    write_checked(cache.directory(), write, &Settings::default(), &[], &|| {
-        true
-    })
-    .unwrap();
+    write_checked(cache.directory(), write, &Settings::default(), &|| true).unwrap();
     let destination = key.location(cache.directory());
     let current = fs::read(&destination).unwrap();
     for old in [b"FOVPRE11", b"FOVPRE12", b"FOVPRE13"] {

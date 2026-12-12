@@ -69,14 +69,6 @@ fn restore(
             .str("source", &path.to_string_lossy())
             .bool("sidecar_enabled", enabled);
     });
-    let cached = cache.selection(path);
-    trace::event(
-        trace::Category::Cache,
-        "sidecars.selection_snapshot",
-        |fields| {
-            fields.bool("hit", cached.is_some());
-        },
-    );
     let report = |error: &(dyn std::error::Error + 'static)| {
         foveonic::support::report_error(
             "sidecar.load",
@@ -90,8 +82,6 @@ fn restore(
     };
     let (saved, warning) = if !enabled {
         (None, None)
-    } else if let Some(cached) = &cached {
-        (cached.settings.clone(), None)
     } else {
         match sidecar::load(path) {
             Ok(sidecar::Saved::Malformed(error)) => {
@@ -118,9 +108,9 @@ fn restore(
     if let Some(saved) = saved {
         return (saved, warning, Vec::new());
     }
-    let (settings, kept) = cached
-        .map(|selection| selection.record)
-        .or_else(|| cache.metadata_summary(path).ok())
+    let (settings, kept) = cache
+        .metadata_summary(path)
+        .ok()
         .and_then(|record| defaults.fit(&record).ok())
         .unwrap_or_default();
     (settings, warning, kept)
@@ -242,9 +232,6 @@ impl Store {
                     trace::event(trace::Category::Io, "sidecars.save_result", |fields| {
                         fields.bool("success", result.is_ok());
                     });
-                    if result.is_ok() {
-                        cache.saved_settings(&path, &settings);
-                    }
                     if let Err(error) = &result {
                         eprintln!("Cannot save edits for {}: {error}", path.display());
                     }

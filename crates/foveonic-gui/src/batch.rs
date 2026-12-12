@@ -534,27 +534,20 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
             }
         };
         let settings = (|| -> Result<Settings> {
-            if let Some(selection) = cache.selection(&path) {
-                selection
-                    .settings
-                    .map(Ok)
-                    .unwrap_or_else(|| scan.defaults.for_record(&selection.record))
-            } else {
-                let saved = foveonic::sidecar::load(&path)?;
-                if let foveonic::sidecar::Saved::Malformed(error) = &saved {
-                    scan_failure(
-                        "load-editing-settings-using-defaults",
-                        &path,
-                        scan.generation,
-                        error.as_ref(),
-                    );
-                    result.errors.push(format!("{}: {error}", path.display()));
-                }
-                saved
-                    .settings()
-                    .map(Ok)
-                    .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
+            let saved = foveonic::sidecar::load(&path)?;
+            if let foveonic::sidecar::Saved::Malformed(error) = &saved {
+                scan_failure(
+                    "load-editing-settings-using-defaults",
+                    &path,
+                    scan.generation,
+                    error.as_ref(),
+                );
+                result.errors.push(format!("{}: {error}", path.display()));
             }
+            saved
+                .settings()
+                .map(Ok)
+                .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
         })()
         .map_err(|error| {
             scan_failure(

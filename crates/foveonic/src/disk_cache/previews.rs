@@ -41,9 +41,13 @@ impl Key {
         self.source == other.source && self.recipe == other.recipe
     }
     fn read(path: &Path) -> Result<Self> {
+        Self::for_source(Identity::read(path)?, path)
+    }
+    /// The key of the original with this identity and its sidecar's recipe now.
+    fn for_source(source: Identity, path: &Path) -> Result<Self> {
         Ok(Self {
             calibration: None,
-            source: Identity::read(path)?,
+            source,
             default_recipe: None,
             recipe: sidecar::load(path)?
                 .settings()
@@ -97,37 +101,20 @@ impl Cache {
     }
 
     fn preview_key(&self, path: &Path) -> Result<Key> {
-        let defaults = self.control.lock().unwrap().photo_defaults.clone();
-        if let Some(selection) = self.selection(path) {
-            let source = self
-                .control
-                .lock()
-                .unwrap()
-                .identities
-                .get(path)
-                .cloned()
-                .ok_or("selection invalidated")?;
-            return Ok(Key {
-                calibration: self.calibration_for(selection.record.family),
-                source,
-                default_recipe: default_key(
-                    &defaults,
-                    &selection.record,
-                    selection.settings.is_none(),
-                )?,
-                recipe: selection
-                    .settings
-                    .as_ref()
-                    .map(sidecar::encode)
-                    .transpose()?,
-            });
-        }
-        let mut key = Key::read(path)?;
-        if self.control.lock().unwrap().noise_calibration.is_some() {
-            key.calibration = self.calibration_for(self.metadata_summary(path)?.family);
+        let (defaults, calibrated) = {
+            let control = self.control.lock().unwrap();
+            (
+                control.photo_defaults.clone(),
+                control.noise_calibration.is_some(),
+            )
+        };
+        let source = self.check(path).ok_or("original unavailable")?;
+        let mut key = Key::for_source(source.clone(), path)?;
+        if calibrated {
+            key.calibration = self.calibration_for(self.summary_for(path, &source)?.family);
         }
         if key.recipe.is_none() && !defaults.is_empty() {
-            key.default_recipe = default_key(&defaults, &self.metadata_summary(path)?, true)?;
+            key.default_recipe = default_key(&defaults, &self.summary_for(path, &source)?, true)?;
         }
         Ok(key)
     }
@@ -326,7 +313,6 @@ fn embedded(
     path: &Path,
     family: ProcessingFamily,
     settings: &Settings,
-    nearby: &[PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let key = Key::read(path)?;
@@ -356,25 +342,13 @@ fn embedded(
         },
         preview,
     };
-    write_checked(root, write, settings, nearby, current)
-}
-
-pub(super) fn location(root: &Path, path: &Path) -> Result<PathBuf> {
-    // Eviction needs only the source identity, never its editing recipe.
-    Ok(root
-        .join(Identity::read(path)?.name())
-        .with_extension("preview"))
+    write_checked(root, write, settings, current)
 }
 
 pub(super) fn store(root: &Path, write: PendingPreview, control: &Mutex<Control>) -> Result<()> {
-    let (settings, generation, nearby, defaults) = {
+    let (settings, defaults) = {
         let state = control.lock().unwrap();
-        (
-            state.settings.clone(),
-            state.generation,
-            state.nearby.clone(),
-            state.photo_defaults.clone(),
-        )
+        (state.settings.clone(), state.photo_defaults.clone())
     };
     if write.header.rendered && write.header.key.recipe.is_none() {
         let expected = if defaults.configured(write.header.family) {
@@ -397,12 +371,9 @@ pub(super) fn store(root: &Path, write: PendingPreview, control: &Mutex<Control>
             return Ok(());
         }
     }
-    write_checked(root, write, &settings, &nearby, &|| {
+    write_checked(root, write, &settings, &|| {
         let state = control.lock().unwrap();
-        !state.clear
-            && state.generation == generation
-            && state.settings == settings
-            && state.photo_defaults == defaults
+        !state.clear && state.settings == settings && state.photo_defaults == defaults
     })
 }
 
@@ -410,7 +381,6 @@ fn write_checked(
     root: &Path,
     write: PendingPreview,
     settings: &Settings,
-    nearby: &[PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     if !current() || !settings.active() {
@@ -428,7 +398,7 @@ fn write_checked(
         return Ok(());
     }
     let prepared = crate::decode_pool::cpu(|| prepare(write))?;
-    publish(root, prepared, settings, nearby, current)
+    publish(root, prepared, settings, current)
 }
 
 pub(super) struct PreparedPreview {
@@ -486,7 +456,6 @@ pub(super) fn publish(
     root: &Path,
     prepared: PreparedPreview,
     settings: &Settings,
-    nearby: &[PathBuf],
     current: &impl Fn() -> bool,
 ) -> Result<()> {
     let PreparedPreview {
@@ -516,7 +485,7 @@ pub(super) fn publish(
     }
     fs::create_dir_all(root)?;
     crate::priority::checkpoint_or_cancel()?;
-    if !current() || !lru::reserve(root, &destination, bytes, settings.max_bytes, nearby)? {
+    if !current() || !lru::reserve(root, &destination, bytes, settings.max_bytes)? {
         return Ok(());
     }
     let temporary = root.join(format!(
