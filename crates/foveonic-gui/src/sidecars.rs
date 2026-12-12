@@ -126,16 +126,9 @@ fn restore(
     (settings, warning, kept)
 }
 
-/// Record in the support log what an opening photo's settings quietly changed
-/// from what its file or the user defaults named. Opening says nothing about
-/// these, so only the support log does.
-fn log_opened(
-    path: &std::path::Path,
-    settings: &Settings,
-    kept: Vec<KeptChoice>,
-    cache: &foveonic::disk_cache::Cache,
-) {
-    let source = serde_json::json!({"source": path.to_string_lossy()});
+/// Record in the support log the choices the user defaults left As Shot as
+/// a photo opens. Opening says nothing about these, so only the log does.
+fn log_defaults_kept(path: &std::path::Path, kept: Vec<KeptChoice>) {
     let kept: Vec<_> = kept
         .into_iter()
         .map(|choice| (path.to_owned(), choice))
@@ -145,29 +138,7 @@ fn log_opened(
             foveonic::support::Level::Info,
             "recipe.defaults_kept",
             &message,
-            source.clone(),
-        );
-    }
-    let Ok(record) = cache.metadata_summary(path) else {
-        return;
-    };
-    if settings.color_mode == foveonic::render::AS_SHOT
-        && foveonic::render::family(record.family).color_mode_active(settings)
-        && foveonic::render::standard_replaces_recorded_color_mode(&record)
-    {
-        let recorded = record
-            .choices
-            .color_mode
-            .shown()
-            .unwrap_or("an unnamed mode");
-        foveonic::support::event(
-            foveonic::support::Level::Warning,
-            "recipe.as_shot_color_mode_replaced",
-            &format!(
-                "{}: As Shot color mode uses Standard in place of the recorded {recorded}, which the camera does not offer",
-                path.display()
-            ),
-            source,
+            serde_json::json!({"source": path.to_string_lossy()}),
         );
     }
 }
@@ -244,7 +215,7 @@ impl Store {
                                 .str("source", &path.to_string_lossy());
                         });
                     let (settings, warning, kept) = restore(&path, &defaults, enabled, &cache);
-                    log_opened(&path, &settings, kept, &cache);
+                    log_defaults_kept(&path, kept);
                     Reply::Resolved(generation, path, settings, warning)
                 }
                 Job::Save(path, settings) => {
@@ -328,7 +299,7 @@ pub struct Session {
     /// on the writer and the rest waiting to be fitted over its result. The
     /// photo's settings wait for them all.
     fitting: BTreeMap<PathBuf, VecDeque<Settings>>,
-    fitted: Vec<PathBuf>,
+    fitted: BTreeSet<PathBuf>,
     /// Choices kept by the edits that wait for the fits, reported with them.
     kept: Vec<Kept>,
 }
@@ -346,7 +317,7 @@ impl Session {
             resolve_generation: 0,
             resolved: Vec::new(),
             fitting: BTreeMap::new(),
-            fitted: Vec::new(),
+            fitted: BTreeSet::new(),
             kept: Vec::new(),
         }
     }
@@ -422,7 +393,7 @@ impl Session {
     /// The photos given a fitted recipe since the last call, with the
     /// choices kept, once every queued recipe is fitted so they are
     /// reported together.
-    pub fn take_fitted(&mut self) -> (Vec<PathBuf>, Vec<Kept>) {
+    pub fn take_fitted(&mut self) -> (BTreeSet<PathBuf>, Vec<Kept>) {
         if self.fitting() {
             return Default::default();
         }
@@ -478,7 +449,7 @@ impl Session {
             }
             Reply::Fitted(path, settings, kept) => {
                 self.apply(path.clone(), settings);
-                self.fitted.push(path.clone());
+                self.fitted.insert(path.clone());
                 self.kept
                     .extend(kept.into_iter().map(|choice| (path.clone(), choice)));
                 let queued = self.fitting.get_mut(&path).unwrap();

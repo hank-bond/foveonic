@@ -53,6 +53,27 @@ pub fn kept_message(kept: &[Kept]) -> Option<String> {
     (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
+/// Says that an opening photo's settings render As Shot's color mode as
+/// Standard in place of the mode its file recorded, when they do.
+fn standard_color_mode_message(
+    path: &Path,
+    settings: &Settings,
+    record: &MetadataSummary,
+) -> Option<String> {
+    let as_shot = settings.color_mode == foveonic::render::AS_SHOT
+        && foveonic::render::family(record.family).color_mode_active(settings);
+    if !as_shot || !foveonic::render::standard_replaces_recorded_color_mode(record) {
+        return None;
+    }
+    let path = path.display();
+    Some(match record.choices.color_mode.shown() {
+        Some(recorded) => format!(
+            "{path}: As Shot color mode uses Standard in place of the recorded {recorded}, which the camera does not offer"
+        ),
+        None => format!("{path}: As Shot color mode uses Standard because the file records no mode the camera names"),
+    })
+}
+
 #[derive(Default)]
 struct Photo {
     settings: Option<Settings>,
@@ -166,10 +187,20 @@ impl Runtime {
                 continue;
             }
             let mut settings = reply.settings;
-            if summary(&reply.path).read().is_some_and(|summary| {
-                foveonic::render::family(summary.family).normalize(&mut settings)
-            }) {
-                sidecars.apply(reply.path, settings.clone());
+            if let Some(record) = summary(&reply.path).read() {
+                if foveonic::render::family(record.family).normalize(&mut settings) {
+                    sidecars.apply(reply.path.clone(), settings.clone());
+                }
+                // The person sees Standard's look without being told, so only
+                // the support log says the recorded mode was not used.
+                if let Some(message) = standard_color_mode_message(&reply.path, &settings, record) {
+                    foveonic::support::event(
+                        foveonic::support::Level::Warning,
+                        "recipe.as_shot_color_mode_replaced",
+                        &message,
+                        serde_json::json!({"source": reply.path.to_string_lossy()}),
+                    );
+                }
             }
             photo.settings = Some(settings);
         }
@@ -406,13 +437,14 @@ impl Runtime {
             summary_of,
             sidecars,
         );
-        if !unloaded.is_empty() {
+        let fits = !unloaded.is_empty();
+        for path in unloaded {
+            sidecars.fit(path, recipe.clone());
+        }
+        if fits {
             // The paste reports its kept choices together, once the writer
             // has fitted the photos it fits.
             sidecars.report_with_fitted(std::mem::take(&mut edited.kept));
-        }
-        for path in unloaded {
-            sidecars.fit(path, recipe.clone());
         }
         edited
     }
@@ -904,7 +936,7 @@ mod tests {
         .record
     }
     /// The photos the writer fitted a recipe for, once it has.
-    fn fitted(sidecars: &mut sidecars::Session) -> (Vec<PathBuf>, Vec<Kept>) {
+    fn fitted(sidecars: &mut sidecars::Session) -> (BTreeSet<PathBuf>, Vec<Kept>) {
         let deadline = web_time::Instant::now() + web_time::Duration::from_secs(5);
         loop {
             sidecars.receive();
@@ -1152,7 +1184,7 @@ mod tests {
         };
         paste(&mut sidecars, "AutoLSP", "Cinema", 0.5);
         let (first, kept) = fitted(&mut sidecars);
-        assert_eq!(first, std::slice::from_ref(&path));
+        assert_eq!(first, BTreeSet::from([path.clone()]));
         assert_eq!(
             kept_message(&kept).unwrap(),
             "Kept the current white balance on 1 photo: AutoLSP is not available on its camera. \
@@ -1197,6 +1229,42 @@ mod tests {
             foveonic::sidecar::load(&path).unwrap().settings(),
             Some(settings)
         );
+    }
+
+    /// An opening photo rendering As Shot's color mode as Standard in place of
+    /// its recorded mode says which, and one using the recorded mode says nothing.
+    #[test]
+    fn opening_says_when_as_shot_color_mode_stands_in_standard() {
+        let record = |mode: &str| {
+            Metadata::synthetic(
+                ProcessingFamily::Merrill,
+                [1, 1],
+                [
+                    ("CAMMODEL".into(), "SIGMA DP2 Merrill".into()),
+                    ("CM_DESC".into(), mode.into()),
+                ]
+                .into(),
+            )
+            .calibrated(foveonic::source::Calibration::offering(
+                &["Sunlight"],
+                &["Standard"],
+            ))
+            .record
+        };
+        let path = Path::new("a.x3f");
+        let as_shot = Settings::new("Sunlight", foveonic::render::AS_SHOT);
+        assert_eq!(
+            standard_color_mode_message(path, &as_shot, &record("Vivid")).unwrap(),
+            "a.x3f: As Shot color mode uses Standard in place of the recorded Vivid, which the camera does not offer"
+        );
+        assert!(standard_color_mode_message(path, &as_shot, &record("Standard")).is_none());
+        let monochrome = Settings {
+            rendering: foveonic::render::Rendering::Monochrome,
+            ..as_shot.clone()
+        };
+        assert!(standard_color_mode_message(path, &monochrome, &record("Vivid")).is_none());
+        let named = Settings::new("Sunlight", "Standard");
+        assert!(standard_color_mode_message(path, &named, &record("Vivid")).is_none());
     }
 
     /// A paste to loaded and unloaded photos reports its kept choices once
@@ -1246,7 +1314,7 @@ mod tests {
         );
 
         let (fitted_paths, kept) = fitted(&mut sidecars);
-        assert_eq!(fitted_paths, [unloaded]);
+        assert_eq!(fitted_paths, BTreeSet::from([unloaded]));
         assert_eq!(
             kept_message(&kept).unwrap(),
             "Kept the current white balance on 2 photos: AutoLSP is not available on their cameras."
