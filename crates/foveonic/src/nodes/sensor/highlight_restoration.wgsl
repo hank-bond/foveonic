@@ -31,8 +31,11 @@ fn highlight_classify(@builtin(global_invocation_id) id:vec3<u32>){
  work[cells*DIRECTIONAL_MARKER+n]=min(1.,fma(work[cells*LOW_CAMERA_MARKER+n],ring,directional));
 }
 fn is_directional(index:u32)->bool{return work[p.shape.z*DIRECTIONAL_MARKER+index]!=0.;}
-
-// Find both anchors on the line. A run that reaches the edge keeps its source.
+// Fill a directional pixel linearly between the nearest anchors on its line,
+// then match the source brightness. A run that reaches the edge keeps its
+// source. Most runs cross a clipped rim and are short; a run along a straight
+// edge costs each of its pixels at most one line length, no more than a
+// per-line sweep.
 fn interpolate_pixel(pixel:vec2<u32>,source:vec3<f32>,vertical:bool)->vec3<f32>{
  let length=select(p.shape.x,p.shape.y,vertical);
  let stride=select(1u,p.shape.x,vertical);
