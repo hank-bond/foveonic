@@ -278,6 +278,10 @@ impl render::Job for Job {
     fn purpose(&self) -> Purpose {
         Purpose::Export
     }
+    /// One export runs at a time, so each loads its photo alone.
+    fn exclusive(&self) -> bool {
+        true
+    }
 }
 
 /// Loads each job's original and encodes what it rendered.
@@ -299,7 +303,7 @@ impl render::Host<Job> for Host<'_> {
         engine: &mut Engine,
         working: &mut WorkingSet,
         job: &mut Job,
-        alone: bool,
+        _alone: bool,
     ) -> Start {
         let export = &self.exports[job.index as usize];
         let key = PhotoKey {
@@ -307,10 +311,6 @@ impl render::Host<Job> for Host<'_> {
             resolution: Resolution::Native,
         };
         if !working.contains(key) {
-            // Loading beside other jobs could exceed what admission counted.
-            if !alone {
-                return Start::Deferred;
-            }
             let source = match (self.open)(export) {
                 Ok(source) => source,
                 Err(error) => {
@@ -412,16 +412,8 @@ impl Exporter {
                 finished(index, result, profile);
             }
         }
-        // Every export reports a result, one the scheduler never ran included.
-        let stranded: Vec<_> = self.scheduler.queued().map(|job| job.index).collect();
-        self.scheduler.drop_jobs();
-        for index in stranded {
-            let mut profile = Profile::new(mode);
-            let index = index as usize;
-            let result =
-                exports[index].publish(Err("export render did not finish".into()), &mut profile);
-            finished(index, result, profile);
-        }
+        // Exclusive jobs always start alone, so every queued job ran.
+        debug_assert!(self.scheduler.queued().next().is_none());
     }
 }
 
