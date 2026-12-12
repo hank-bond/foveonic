@@ -145,7 +145,7 @@ fn monochrome_basis_requires_no_color_metadata() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F; prepares camera bases without using the GPU"]
+#[ignore = "gpu originals"]
 fn original_camera_bases_prepare_for_every_balance() {
     let source = crate::source::Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

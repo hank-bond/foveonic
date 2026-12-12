@@ -80,7 +80,7 @@ fn assert_same(label: &str, actual: &[u8], expected: &[u8]) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -156,7 +156,7 @@ fn multiscale_cached_switches_and_inactive_bypasses_match_fresh() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
     use crate::nodes::monochrome::Stage;
     use crate::render::MerrillBandingMethod;
@@ -375,7 +375,7 @@ fn final_directional_banding(operation: &Operation) -> bool {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -449,7 +449,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn directional_banding_controls_share_native_exports_and_cached_results() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -643,7 +643,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn multiscale_regional_views_match_whole_frame() {
     let source = fixture();
     let engine = Engine::test_executor();
@@ -695,7 +695,7 @@ fn multiscale_regional_views_match_whole_frame() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn monochrome_regional_views_match_whole_frame() {
     let engine = Engine::test_executor();
     for rotation in [0, 90, 180, 270] {
@@ -770,7 +770,7 @@ fn monochrome_regional_views_match_whole_frame() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn speckle_method_threshold_and_size_cached_results_match_fresh() {
     let engine = Engine::test_executor();
     let source = fixture();
@@ -803,7 +803,7 @@ fn speckle_method_threshold_and_size_cached_results_match_fresh() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
     let engine = Engine::test_executor();
     let source = fixture();

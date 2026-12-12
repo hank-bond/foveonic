@@ -36,7 +36,7 @@ fn rejects_invalid_quadrants_bins_and_boundaries() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn each_pixel_uses_the_matrix_of_its_chroma_quadrant_and_ratio_bin() {
     let gpu = Context::test();
     // Odd quadrants bin by |u| and even ones by |v|, each as a share of

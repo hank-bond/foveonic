@@ -37,7 +37,7 @@ fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a supported X3F"]
+#[ignore = "gpu originals"]
 fn gpu_tone_method_ignores_inactive_edits_in_the_rendered_result() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -91,7 +91,7 @@ fn session_image(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     use crate::render::BaseResponse;
     let source = Arc::new(
@@ -165,7 +165,7 @@ fn gpu_adaptive_regions_use_whole_analysis_and_match_whole_pixels() {
     }
 }
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a supported X3F"]
+#[ignore = "gpu originals"]
 fn gpu_shared_finishing_original_color_mono_cache_and_dng() {
     let source = Arc::new(
         Source::open(
@@ -325,7 +325,7 @@ const SPEED_CORNER_MEAN_DIFFERENCE: f64 = 0.03;
 const SPEED_MAXIMUM_DIFFERENCE: f32 = 0.1;
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
     let source = Arc::new(
         Source::open(
@@ -444,7 +444,7 @@ fn gpu_adaptive_hdr_cold_regions_pan_and_continue_to_whole() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure() {
     use crate::profile::Mode;
     let source = Arc::new(
@@ -513,7 +513,7 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     let source = Arc::new(
         Source::open(
@@ -651,7 +651,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
     // A Monochrome patch keeps more filter context than the color guide's patch.
     let source = Arc::new(
@@ -708,7 +708,7 @@ fn gpu_monochrome_color_editor_regions_match_whole_pixels() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent() {
     let source = Arc::new(
         Source::open(
@@ -849,7 +849,7 @@ fn gpu_merrill_color_sensitivity_matches_baked_dng_and_keeps_guide_independent()
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a regional-capable X3F"]
+#[ignore = "gpu originals"]
 fn gpu_rotated_regions_match_sampled_whole_view() {
     let source = Arc::new(
         Source::open(

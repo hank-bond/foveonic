@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu originals"]
     fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
         let worker = super::Worker::new(
             foveonic::render::Engine::new().unwrap(),
@@ -1092,7 +1092,7 @@ pub(crate) mod tests {
     /// A device left behind by each worker exhausts GPU memory in a process
     /// that runs many of them, as the GUI tests do.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn dropping_a_worker_that_rendered_releases_its_device() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -1131,7 +1131,7 @@ pub(crate) mod tests {
     /// storage on the device the render thread shares. The render thread is
     /// idle then, so only the export's request makes it trim.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn storage_an_export_leaves_is_trimmed_when_it_ends() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -1175,7 +1175,7 @@ pub(crate) mod tests {
     /// photo. It stays through a trim while one is shown or loading, with or
     /// without work, and goes when none is.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is() {
         use crate::rendering::coordinator::Photos;
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1219,7 +1219,7 @@ pub(crate) mod tests {
     /// Demand at the cache's gate must wake GPU work a motion holds, which
     /// waits at the device's gate.
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu originals"]
     fn the_cache_and_the_device_follow_one_gate() {
         let engine = foveonic::render::Engine::new().unwrap();
         let gate = engine.priority();
@@ -1228,7 +1228,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn a_trim_asked_for_during_motion_waits_for_it_to_end() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1263,7 +1263,7 @@ pub(crate) mod tests {
     /// and leaves run-ahead work until the scroll rests. Here the view is a
     /// zoomed region and the run-ahead work is the rest of that photo.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1295,7 +1295,7 @@ pub(crate) mod tests {
     /// queue GPU work between an edit's rounds. Here the viewport work is a
     /// zoomed region and the run-ahead work is the rest of that photo.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn run_ahead_work_waits_until_viewport_work_rests() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -1333,7 +1333,7 @@ pub(crate) mod tests {
     /// lasts, so a frame never waits on rendering. Completing is the proof:
     /// a call that waited would hang the test.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn the_frame_path_returns_while_rendering_is_held() {
         const FAR: std::time::Duration = std::time::Duration::from_secs(3600);
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1372,7 +1372,7 @@ pub(crate) mod tests {
         receive(&worker).result.unwrap_rendered();
     }
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn worker_coalesces_identical_requests_and_rejects_table_inspection() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -1483,7 +1483,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn comparison_frames_pair_operation_inputs_with_the_same_configuration() {
         use foveonic::{image::Space, render::Settings};
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1602,7 +1602,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR; prints completed slider feedback timings"]
+    #[ignore = "excluded: timing, not correctness; needs a GPU and FOVEONIC_FIXTURE_DIR"]
     fn slider_feedback_benchmark() {
         let path = std::env::var_os("FOVEONIC_SLIDER_X3F")
             .map(std::path::PathBuf::from)
@@ -1654,7 +1654,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn continuous_drag_makes_progress_then_settles_with_matching_scopes() {
         // Opt-in diagnostics run this test alone, keeping GPU waits out of normal checks.
         let _capture = if std::env::var_os("FOVEONIC_PROFILE").is_some() {
@@ -1849,7 +1849,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn viewport_scope_jobs_reuse_the_displayed_image_and_settle_on_latest_region() {
         let engine = foveonic::render::Engine::new().unwrap();
         let worker = TestWorker::new(engine, eframe::egui::Context::default());
@@ -1946,7 +1946,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn mixed_native_and_reduced_edits_preserve_warm_native_work() {
         use foveonic::{inspection::Content, render::Settings};
         use std::sync::atomic::Ordering;
@@ -2050,7 +2050,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn photo_selection_retains_native_and_reduced_history_until_explicit_clear() {
         use std::sync::atomic::Ordering;
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
@@ -2109,7 +2109,7 @@ pub(crate) mod tests {
     /// for its original starts at least twice: the owner's trace had 1526
     /// render_queue events for 1142 tasks.
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn a_patch_that_waits_for_its_original_logs_its_queue_time_once() {
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let worker = TestWorker::new(
@@ -2155,7 +2155,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn shared_source_consumption_resumes_current_before_and_pick() {
         use crate::editor::Rendition;
         use std::sync::atomic::Ordering;
@@ -2248,7 +2248,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn speculative_whole_yields_to_new_foreground_then_completes() {
         use crate::editor::Rendition;
         use std::time::Duration;
@@ -2336,7 +2336,7 @@ pub(crate) mod tests {
     /// writes their cache entries, with no decoded copy kept on disk. Nothing
     /// reads the other photos ahead.
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn browsing_and_selection_changes_decode_only_displayed_photos() {
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let folder = tempfile::tempdir().unwrap();
@@ -2422,7 +2422,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn latest_multi_edit_batch_delivers_every_target_at_thumb() {
         let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let paths = [
@@ -2504,7 +2504,7 @@ pub(crate) mod tests {
     /// repaired. At Speed the recipe fails while the reduced photo is prepared,
     /// which is the case issue 8 left without values.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn a_failed_current_render_still_brings_the_editing_values() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("sd-quattro.x3f");
@@ -2527,7 +2527,7 @@ pub(crate) mod tests {
     /// Issue 8: a Quattro shot in monochrome, switched to Color with As Shot
     /// choices, renders in the editor at Speed and Quality.
     #[test]
-    #[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn a_monochrome_capture_renders_in_color_with_as_shot_choices() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("sd-quattro-monochrome.x3f");
@@ -2729,7 +2729,7 @@ pub(crate) mod tests {
     /// Prints one line per work kind, view and width cap. `FOVEONIC_GROUP_WIDTHS`
     /// limits the family, so a caller can sample one cap's peak memory per process.
     #[test]
-    #[ignore = "timing experiment: requires GPU, an uncontended host and FOVEONIC_FIXTURE_DIR with every camera family"]
+    #[ignore = "excluded: timing, not correctness; needs a GPU, an uncontended host and FOVEONIC_FIXTURE_DIR with every camera family"]
     fn group_latency_by_width() {
         let widths: Vec<usize> = std::env::var("FOVEONIC_GROUP_WIDTHS")
             .map(|widths| widths.split(',').map(|w| w.parse().unwrap()).collect())
@@ -2750,7 +2750,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Classic, Merrill, Quattro and Quattro H originals"]
+    #[ignore = "gpu originals"]
     fn every_family_renders_identically_at_every_width() {
         for quality in [ProcessingQuality::Quality, ProcessingQuality::Speed] {
             let (serial, widest) = family_renders(1, quality);
@@ -2801,7 +2801,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn speculative_whole_image_waits_for_free_memory_and_keeps_the_edited_region_warm() {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
@@ -2855,7 +2855,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn before_render_keeps_the_current_edit_warm() {
         use std::sync::atomic::Ordering;
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
@@ -2898,7 +2898,7 @@ mod color_pick_tests {
     use super::*;
     use crate::rendering::request::RequestId;
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE"]
+    #[ignore = "gpu originals"]
     fn original_color_pick_reuses_loaded_photo_and_keeps_creative_hsl_out_of_the_guide() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");

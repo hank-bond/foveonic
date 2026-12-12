@@ -173,7 +173,7 @@ fn step(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn same_photo_is_rejected_before_validation_profile_or_session_mutation() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -223,7 +223,7 @@ fn same_photo_is_rejected_before_validation_profile_or_session_mutation() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn an_edit_replaces_its_stages_and_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -297,7 +297,7 @@ fn stages_for_a_whole_image_edit(patch_between: bool) -> usize {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn an_edited_patch_keeps_the_stages_its_whole_image_restarts_from() {
     assert_eq!(
         stages_for_a_whole_image_edit(true),
@@ -306,7 +306,7 @@ fn an_edited_patch_keeps_the_stages_its_whole_image_restarts_from() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
     let engine = Engine::new().unwrap();
     let mut whole = settings();
@@ -351,7 +351,7 @@ fn editing_a_patch_and_its_whole_image_keeps_no_earlier_values() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -381,7 +381,7 @@ fn job_stopped_between_steps_retires_the_step_it_left_in_flight() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_under_soft_overage() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -448,7 +448,7 @@ fn session_execution_matches_ordinary_pixels_geometry_and_completed_progress_und
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -514,7 +514,7 @@ fn live_graph_shares_one_inventory_with_sessions_and_frontend() {
 /// The cache may restart from any stage it kept, in a recycled or rewritten
 /// buffer, so every completed render is compared with a fresh one.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn random_edits_views_cancels_and_trims_match_fresh_renders() {
     const STEPS: usize = 30;
     let engine = Engine::new().unwrap();
@@ -635,7 +635,7 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn cancellation_failure_and_unfinished_retirement_restore_profile_and_allow_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -702,7 +702,7 @@ fn cancellation_failure_and_unfinished_retirement_restore_profile_and_allow_retr
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn rejected_preparation_preserves_profile_and_releases_claim_for_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -801,7 +801,7 @@ fn overflowing_reservation_is_unknown() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_input() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -889,7 +889,7 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings_and_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -1024,7 +1024,7 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_outputs() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -1106,7 +1106,7 @@ fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_out
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Classic, Merrill, Quattro and Quattro H originals"]
+#[ignore = "gpu originals"]
 fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
     let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::new().unwrap();
@@ -1203,7 +1203,7 @@ fn did_not_run<T>(result: crate::source::Result<T>) -> bool {
 /// preparation keeps no sensor data from it, and an export encodes nothing
 /// from it.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
     let engine = Engine::new().unwrap();
@@ -1247,7 +1247,7 @@ fn a_graph_whose_work_did_not_run_is_not_kept_or_encoded() {
 /// A native render run alone, as a color pick is, keeps none of the stages
 /// it stored when its GPU work did not run.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals macos"]
 #[cfg(macos)]
 fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
     let engine = Engine::new().unwrap();
@@ -1270,7 +1270,7 @@ fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
 /// Once a photo has rendered, rendering it again is planned from what each
 /// node kind took, so each kind's largest run fits its largest plan.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
     let engine = Engine::new().unwrap();
     let source = fixture();

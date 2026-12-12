@@ -24,7 +24,7 @@ fn consistent(gpu: &Gpu) -> Totals {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn released_bytes_stay_in_flight_until_their_work_retires() {
     let gpu = Gpu::new().unwrap();
     let test = gpu.test_context();
@@ -56,7 +56,7 @@ fn released_bytes_stay_in_flight_until_their_work_retires() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn scratch_a_node_let_go_counts_to_it_at_a_later_peak_until_its_work_retires() {
     let gpu = Gpu::new().unwrap();
     let first = gpu.node_context("first", &[], 0, [1, 1]);
@@ -88,7 +88,7 @@ fn scratch_a_node_let_go_counts_to_it_at_a_later_peak_until_its_work_retires() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn staging_stays_counted_until_the_submission_that_carries_it_retires() {
     let gpu = Gpu::new().unwrap();
     let window = gpu.memory_window();
@@ -116,7 +116,7 @@ fn staging_stays_counted_until_the_submission_that_carries_it_retires() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn staging_that_no_submission_follows_is_freed_by_the_next_wait() {
     // What a sensor upload cancelled between its chunks leaves: a queued
     // copy and nothing that submits it.
@@ -135,7 +135,7 @@ fn staging_that_no_submission_follows_is_freed_by_the_next_wait() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_window_reports_each_owners_peak_and_what_it_held_at_the_overall_peak() {
     let gpu = Gpu::new().unwrap();
     let window = gpu.memory_window();
@@ -161,7 +161,7 @@ fn a_window_reports_each_owners_peak_and_what_it_held_at_the_overall_peak() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn the_device_reports_plausible_memory() {
     // Usage moves by the allocator's blocks, not by buffers: on DX12 a
     // buffer is placed in a heap of `DX12_MEMORY_BLOCK_BYTES`, and a block
@@ -226,7 +226,7 @@ fn the_device_reports_plausible_memory() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
@@ -252,7 +252,7 @@ fn an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn parameters_readback_and_timing_report_full_memory_instead_of_panicking() {
     use std::sync::atomic::Ordering::Relaxed;
     let gpu = Gpu::new().unwrap();
@@ -306,7 +306,7 @@ fn learning_keeps_the_most_for_its_size_and_scales_it_linearly() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_finished_node_run_is_learned_for_its_declared_outputs_and_input_pixels() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
@@ -341,7 +341,7 @@ fn a_finished_node_run_is_learned_for_its_declared_outputs_and_input_pixels() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_run_that_passes_an_input_on_is_not_learned() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
@@ -367,7 +367,7 @@ fn a_run_that_passes_an_input_on_is_not_learned() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn a_run_that_rewrites_its_only_input_is_learned_as_writing_its_output() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
@@ -390,7 +390,7 @@ fn a_run_that_rewrites_its_only_input_is_learned_as_writing_its_output() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn runs_of_one_kind_beside_each_other_learn_only_their_own_memory() {
     let gpu = Gpu::new().unwrap();
     // An earlier run, over a larger input, whose scratch is still in flight.

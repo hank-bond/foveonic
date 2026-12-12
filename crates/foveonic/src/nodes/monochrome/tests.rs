@@ -132,7 +132,7 @@ fn mono_shaders_declare_only_their_guarded_output_writable() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn dedicated_filters_keep_their_fixture_output() {
     let fixture = fixture!("monochrome.json");
     let values = |key: &str| {
@@ -298,7 +298,7 @@ fn rolling_histogram(source: &[f32], borders: &[f32], prepared: &Prepared) -> Ve
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs() {
     let gpu = Context::test();
     let mut prepared = prepared(83, 344);
@@ -365,7 +365,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn pure_layer_mixing_precedes_noise_and_color_conversion() {
     let gpu = Context::test();
     let mut prepared = prepared(64, 80);
@@ -397,7 +397,7 @@ fn pure_layer_mixing_precedes_noise_and_color_conversion() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means() {
     let gpu = Context::test();
     let prepared = prepared(64, 64);

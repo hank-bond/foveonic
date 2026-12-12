@@ -17,7 +17,7 @@ fn rejects_singular_projection_and_invalid_geometry() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn directional_contrast_reduces_channels_after_neighbor_terms() {
     // Actual source patch whose mathematical directional contrasts tie. ARM
     // rounds each channel's four terms before reducing RGB; a twelve-term
@@ -116,7 +116,7 @@ fn batches_preserve_neighbor_and_duplicate_dependencies() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn parallel_batches_match_serial_record_order_exactly() {
     let extent = [40, 40];
     let gpu = Context::test();

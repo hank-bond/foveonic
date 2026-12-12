@@ -83,7 +83,7 @@ fn rejects_invalid_controls() {
     assert!(Prepared::new([32, 32], c).is_err());
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
     let gpu = Context::test();
     let mut c = controls();
@@ -116,7 +116,7 @@ fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_range_constant_and_deterministic_diffusion() {
     let gpu = Context::test();
     let input = vec![100_f32; 32 * 32 * 3];
@@ -144,7 +144,7 @@ fn gpu_range_constant_and_deterministic_diffusion() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     let gpu = Context::test();
     let mut c = controls();
@@ -241,7 +241,7 @@ fn shader_contract_validates() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn disabled_filter_retains_spatial_samples_and_floating_color() {
     let gpu = Context::test();
     let mut c = controls();
@@ -262,7 +262,7 @@ fn disabled_filter_retains_spatial_samples_and_floating_color() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
     let fixture = fixture!("range-reduction.json");
     let w = fixture["width"].as_u64().unwrap() as u32;
@@ -320,7 +320,7 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let extent = [320_u32, 240_u32];

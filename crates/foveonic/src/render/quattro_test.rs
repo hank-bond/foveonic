@@ -67,7 +67,7 @@ fn raw_catalogue_does_not_require_calibration_fields() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn planes_keep_their_extents_and_retained_siblings() {
     let engine = Engine::test_executor();
     let settings = Settings::new("", "");
@@ -191,7 +191,7 @@ fn planes_keep_their_extents_and_retained_siblings() {
 /// The memory plan sizes each output as the render does. The blue plane has
 /// twice the colour grid's width and height, and the nodes reading it keep it.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn blue_plane_outputs_are_planned_at_their_rendered_size() {
     let engine = Engine::test_executor();
     let source = supported_source();
@@ -250,7 +250,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn original_quattro_planes_have_independent_geometry() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -297,7 +297,7 @@ fn original_quattro_planes_have_independent_geometry() {
 }
 
 #[test]
-#[ignore = "requires a GPU and QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn complete_color_photograph_and_tiff() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -375,7 +375,7 @@ fn complete_color_photograph_and_tiff() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
     use std::hash::{Hash, Hasher};
     let source = Source::open(
@@ -440,7 +440,7 @@ fn photographic_edits_preserve_reconstruction_and_cached_defaults() {
 }
 
 #[test]
-#[ignore = "requires a DP Quattro QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn selected_recorded_balance_keeps_identity_shading_inspectable() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -485,7 +485,7 @@ fn selected_recorded_balance_keeps_identity_shading_inspectable() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn every_camera_white_balance_renders_and_restores_defaults() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -544,7 +544,7 @@ fn every_camera_white_balance_renders_and_restores_defaults() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
     use std::hash::{Hash, Hasher};
     let source = Source::open(
@@ -657,7 +657,7 @@ fn noise_and_detail_keep_factory_corrections_and_exposure_independent() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F and a GPU"]
+#[ignore = "gpu originals"]
 fn missing_white_balance_uses_the_recorded_file_choice() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -694,7 +694,7 @@ fn missing_white_balance_uses_the_recorded_file_choice() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn preparation_can_stop_before_later_calibration() {
     let engine = Engine::test_executor();
     let source = supported_source();
@@ -720,7 +720,7 @@ fn preparation_can_stop_before_later_calibration() {
 }
 
 #[test]
-#[ignore = "requires GPU, FOVEONIC_FIXTURE_DIR and optional QUATTRO_FULL_GOLDENS"]
+#[ignore = "gpu originals"]
 fn original_fast_previews_match_fresh_renders_through_quality_and_edit_changes() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -828,7 +828,7 @@ fn supported_preview_policy_survives_photographic_control_normalization() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_panning() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -962,7 +962,7 @@ fn regional_quattro_processing_matches_full_crops_after_fast_overview_and_pannin
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn progress_observers_report_real_load_and_render_boundaries_without_changing_pixels() {
     use std::cell::RefCell;
     let loads = RefCell::new(Vec::new());
@@ -1040,7 +1040,7 @@ fn progress_observers_report_real_load_and_render_boundaries_without_changing_pi
 /// grid is turned against the sensor. The colour editor's guide shares that
 /// turned grid, and the edit renders.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "excluded: reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin"]
 fn the_colour_editor_renders_a_portrait_quattro() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(root.join("dp3-quattro-iso800.x3f")).unwrap();

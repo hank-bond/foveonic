@@ -61,7 +61,7 @@ fn device_loss_reports_name_the_last_submitted_stages_oldest_first() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks() {
     let gpu = Gpu::test_executor();
     let before = gpu.activity();
@@ -93,7 +93,7 @@ fn activity_counts_engine_owned_transfers_and_not_device_copies_as_readbacks() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn shader_black_calibration_and_orientation() {
     let gpu = Gpu::test_executor();
     let mut params = CalibrationParams {

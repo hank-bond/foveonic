@@ -107,7 +107,7 @@ fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
     use crate::{gpu::Gpu, profile::Profile};
     let gpu = Gpu::test_executor();
@@ -309,7 +309,7 @@ fn native_regions_support_color_monochrome_and_camera_rotations() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_native() {
     use crate::{
         profile::{Mode, Profile},
@@ -442,7 +442,7 @@ fn reduced_render_matches_cached_edits_and_keeps_full_images_and_inspection_nati
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
     use crate::{
         graph::Operation,
@@ -503,7 +503,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn speckle_inputs_share_the_requested_working_grid() {
     use crate::{
         graph::{DataType, Operation},
@@ -645,7 +645,7 @@ fn regional_views_keep_native_crop_and_all_four_rotations() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inputs() {
     use crate::{
         profile::{Mode, Profile},
@@ -801,7 +801,7 @@ fn regional_detail_matches_full_and_continues_without_repeating_whole_sensor_inp
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn independent_groups_match_neutral_bypass_and_cached_refinement() {
     use crate::{
         profile::{Mode, Profile},
@@ -1004,7 +1004,7 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn color_field_recovery_inputs_share_the_sensor_working_grid() {
     use crate::{
         graph::{DataType, Operation},

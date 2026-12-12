@@ -576,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn newly_prepared_cancelled_sensor_data_remains_accounted_and_retries_without_reloading() {
         let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let path = root.join("blue-parking-sign.x3f");
@@ -662,7 +662,7 @@ mod tests {
         assert!(photos.working.is_empty());
     }
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn reduced_photo_switches_reprepare_and_native_promotion_match_fresh() {
         let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let paths = [
@@ -816,7 +816,7 @@ mod tests {
         assert_eq!(engine.cached_preparation_bytes(), 0);
     }
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn native_photo_return_reuses_source_and_replacement_invalidates_both_grids() {
         let root = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let directory = tempfile::tempdir().unwrap();

@@ -1038,7 +1038,7 @@ fn exif_color_declarations_match_each_destination_space() {
 }
 
 #[test]
-#[ignore = "requires ExifTool, no GPU or originals"]
+#[ignore = "exiftool"]
 fn encoding_options_have_clean_capture_exif() {
     let directory = tempfile::tempdir().unwrap();
     let mut choices = Vec::new();

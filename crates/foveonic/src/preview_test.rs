@@ -428,7 +428,7 @@ fn jpeg_dimensions_must_match_the_container() {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_SAMPLE_DIR"]
+#[ignore = "gpu originals"]
 fn original_classic_previews_decode_without_sensor_processing() {
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s"] {
@@ -446,7 +446,7 @@ fn original_classic_previews_decode_without_sensor_processing() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn original_merrill_previews_decode_at_thumbnail_size() {
     let preview = read(
         &std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -462,7 +462,7 @@ fn original_merrill_previews_decode_at_thumbnail_size() {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_SAMPLE_DIR"]
+#[ignore = "gpu originals"]
 fn original_bitmap_channels_match_same_file_jpeg() {
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in ["sd14", "sd15", "dp1", "dp1s"] {
@@ -560,7 +560,7 @@ fn previews_share_versioned_rotation_with_sensor_metadata() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_SAMPLE_DIR"]
+#[ignore = "gpu originals"]
 fn original_quattro_preview_rotation_matches_camera_orientation() {
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for (name, expected) in [("dp0-quattro", 0), ("dp2-quattro", 0), ("sd-quattro", 0)] {
@@ -595,7 +595,7 @@ fn version_four_thumbnail_uses_raw_header_geometry_before_rendering() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR with Quattro originals"]
+#[ignore = "gpu originals"]
 fn original_quattro_thumbnails_preserve_raw_framing_and_orientation() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro", "sd-quattro-h"] {

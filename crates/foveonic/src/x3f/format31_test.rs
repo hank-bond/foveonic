@@ -17,7 +17,7 @@ fn rejects_unestablished_formats_and_geometry() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn packed_sensor_matches_serial_planes() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("dp2-quattro.x3f");

@@ -155,7 +155,7 @@ fn shield_shader_and_metadata_validate() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn native_shield_predictions_match_robust_independent_profiles_in_both_states() {
     let gpu = Context::test();
     let extent = [4712, 26];

@@ -1278,7 +1278,7 @@ mod tests {
         assert_ne!(first.diagnostic_id(), id);
     }
     #[test]
-    #[ignore = "requires a working GPU adapter"]
+    #[ignore = "gpu"]
     fn exact_output_probe_preserves_planning_and_rejects_missing_or_changed_ancestry() {
         let gpu = crate::gpu::Gpu::test_executor();
         let (graph, root) = graph_for_detail(1.);
@@ -1520,7 +1520,7 @@ mod tests {
         assert_eq!(cache.produced[&WHOLE_EDIT].restart, completed);
     }
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn pressure_keeps_restart_inputs_and_the_complete_graph_identity() {
         let gpu = crate::gpu::Gpu::test_executor();
         let (mut graph, root) = graph_for_detail(1.);
@@ -1869,7 +1869,7 @@ mod tests {
         assert_eq!(b.changed_parameters(&c), vec!["neutralize-shadows"]);
     }
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn cached_aliases_count_one_allocation() {
         let gpu = crate::gpu::Gpu::test_executor();
         let buffer = gpu
@@ -1903,7 +1903,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn cached_edit_boundary_does_not_refill_evicted_upstream_checkpoints() {
         use crate::{
             color_space::ColorSpace, graph::Operation, nodes::finish::photographic::Params,

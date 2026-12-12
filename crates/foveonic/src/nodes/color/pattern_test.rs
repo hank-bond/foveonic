@@ -36,7 +36,7 @@ fn only_a_nonzero_blend_with_a_nonzero_blend_threshold_conditions_ratios() {
     assert!(!blends([0., 0.1, 0.65, 0.]));
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
     let f = fixture!("pattern.json");
     let source = array(&f["input"]);

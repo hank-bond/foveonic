@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let extent = [17, 13];
@@ -57,7 +57,7 @@ fn doubled(mask: &[u32], half: [u32; 2], x: u32, y: u32) -> u32 {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn detail_is_damped_exactly_where_its_packed_mask_is_set() {
     use crate::nodes::sensor::byte_mask;
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();

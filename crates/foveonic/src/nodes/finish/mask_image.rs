@@ -72,7 +72,7 @@ mod tests {
     use crate::nodes::sensor::byte_mask;
 
     #[test]
-    #[ignore = "requires GPU"]
+    #[ignore = "gpu"]
     fn each_pixel_shows_whether_its_own_byte_is_set() {
         let gpu = Context::test();
         // A width that is not a whole number of words.

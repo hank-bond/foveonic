@@ -141,7 +141,7 @@ fn merges_locations_across_conditions_without_crossing_camera_identity() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn learned_repairs_follow_serial_switches_bypasses_and_cached_rendering() {
     use crate::{
         inspection::Content,

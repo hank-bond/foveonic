@@ -41,7 +41,7 @@ fn rejects_empty_extent_and_non_finite_matrix() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn neutral_codes_have_centered_chroma_and_increasing_lightness() {
     let gpu = Context::test();
     let grays: Vec<f32> = [512_f32, 2048., 8192., 16383.]
@@ -62,7 +62,7 @@ fn neutral_codes_have_centered_chroma_and_increasing_lightness() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn inverse_restores_rgb_codes_converted_forward() {
     let gpu = Context::test();
     let rgb: Vec<f32> = (0..64)

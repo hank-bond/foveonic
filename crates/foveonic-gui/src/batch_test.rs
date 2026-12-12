@@ -6,7 +6,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -271,7 +271,7 @@ fn history_matching_and_hidden_identity_do_not_require_a_usable_editing_recipe()
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F"]
+#[ignore = "gpu originals"]
 fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source() {
     let path =
         PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap()).join("dp2-quattro.x3f");
@@ -481,7 +481,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
 }
 
 #[test]
-#[ignore = "explicit batch progress CPU profiling"]
+#[ignore = "excluded: timing, not correctness; CPU profile of batch progress"]
 fn batch_progress_profile() {
     use std::hint::black_box;
     for count in [1_000, 10_000, 50_000] {
@@ -549,7 +549,7 @@ fn progress_summary_tracks_status_without_history() {
 /// The thread's engine can hold the last handles to shared pipelines.
 /// Released after `main` returns, they drop while the driver unloads.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
     let cache = Arc::new(Cache::new());
     let worker = Worker::new(
@@ -567,7 +567,7 @@ fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
 /// device the render thread shares. When it ends it asks that thread, which
 /// is idle and owns trimming, to trim. A failure is a hang.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn a_finished_export_has_the_render_thread_trim_what_it_left() {
     let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");

@@ -52,7 +52,7 @@ pub(crate) fn apply(
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn gain_transfer_preserves_signed_samples_and_handles_zero_luminance() {
         let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
         let source = [

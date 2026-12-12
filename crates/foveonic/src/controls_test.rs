@@ -15,7 +15,7 @@ fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
     let fixture = fixture!("sharpen.json");
     let array = |v: &serde_json::Value| {
@@ -124,7 +124,7 @@ fn code(value: f32, route: u32) -> u16 {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
     let gpu = Gpu::test_executor();
     let pixels: Vec<f32> = (0..20)
@@ -213,7 +213,7 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn shader_color_dq_matches_signed_lookup_math() {
     let gpu = Gpu::test_executor();
     let table = crate::nodes::color::color_dq::table([8., 12., 16.]).unwrap();
@@ -273,7 +273,7 @@ fn shader_color_dq_matches_signed_lookup_math() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
     let gpu = Gpu::test_executor();
     let extent = [17_u32, 17];

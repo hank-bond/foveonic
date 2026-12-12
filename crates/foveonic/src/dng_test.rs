@@ -42,7 +42,7 @@ fn export_shader_has_valid_guarded_entry_points_without_hardware() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     let engine = Engine::test_executor();
     let source = Source::open(
@@ -162,7 +162,7 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
 }
 
 #[test]
-#[ignore = "requires a GPU and CLASSIC_X3F, optionally CLASSIC_DNG_DIR for reader validation"]
+#[ignore = "gpu originals"]
 fn classic_dng_defers_appearance_and_preserves_editable_samples() {
     let engine = Engine::test_executor();
     let source = Source::open(
@@ -348,7 +348,7 @@ fn classic_dng_defers_appearance_and_preserves_editable_samples() {
 }
 
 #[test]
-#[ignore = "requires a GPU and CLASSIC_X3F, optionally CLASSIC_DNG_DIR for reader validation"]
+#[ignore = "gpu originals"]
 fn classic_monochrome_dng_bakes_mixture_and_defers_response() {
     let engine = Engine::test_executor();
     let source = Source::open(

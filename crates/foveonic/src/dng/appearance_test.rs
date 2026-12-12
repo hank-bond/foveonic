@@ -258,7 +258,7 @@ fn profile_curve_compensation_retains_highlights_before_reader_clipping() {
 }
 
 #[test]
-#[ignore = "requires a GPU and CLASSIC_X3F; optionally CLASSIC_DNG_DIR for metrics"]
+#[ignore = "gpu originals"]
 fn classic_original_profile_appearance_residuals() {
     use crate::{dng, profile::Profile, render::Engine, source::Source};
     let source = Source::open(

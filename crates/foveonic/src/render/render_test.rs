@@ -28,7 +28,7 @@ fn saturation_matrices_preserve_gray() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
     let engine = Engine::test_executor();
     let original = [
@@ -186,7 +186,7 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn original_result_outlives_source_and_another_render() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("merrill-hazy-coast.x3f");
@@ -300,7 +300,7 @@ fn original_result_outlives_source_and_another_render() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     let engine = Engine::test_executor();
     let mut scalar = image(&engine, &[0.; 18]);
@@ -361,7 +361,7 @@ fn half_to_f32(bits: u16) -> f32 {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn display_textures_hold_the_same_view_in_half_floats() {
     let engine = Engine::test_executor();
     let pixels: Vec<f32> = (0..18).map(|i| i as f32 * 0.37 - 1.2).collect();
@@ -399,7 +399,7 @@ fn display_textures_hold_the_same_view_in_half_floats() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
     let engine = Engine::test_executor();
     let mut buffer = image(
@@ -572,7 +572,7 @@ fn current_buffer_scopes_track_signed_values_and_oriented_columns() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn viewport_scopes_use_oriented_region_and_crop_relative_columns() {
     let engine = Engine::test_executor();
     let mut buffer = image(
@@ -649,7 +649,7 @@ fn viewport_scopes_use_oriented_region_and_crop_relative_columns() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn interpolated_waveforms_conserve_weight_reduce_column_beats_and_track_sub_bin_levels() {
     let engine = Engine::test_executor();
     let scale = crate::scopes::DENSITY_SCALE;
@@ -754,7 +754,7 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn retained_results_survive_storage_recycling() {
     // Large enough for the recycler to keep its storage as spare.
     const EXTENT: [u32; 2] = [320, 300];
@@ -840,7 +840,7 @@ fn retained_results_survive_storage_recycling() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
     let scale_rgb = |factor| calibration::ColorParams {
         source: [99, 99, 0, 0],
@@ -1008,7 +1008,7 @@ fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn pattern_conditioning_runs_only_when_it_blends() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::new().unwrap();
@@ -1065,7 +1065,7 @@ fn pattern_conditioning_runs_only_when_it_blends() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
@@ -1222,7 +1222,7 @@ fn color_dq_selection_is_auto_only_with_reconstruction_and_explicit_off_wins() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
@@ -1285,7 +1285,7 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
@@ -1309,7 +1309,7 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
@@ -1378,7 +1378,7 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
     let engine = Engine::test_executor();
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -1433,7 +1433,7 @@ fn camera_repair_matches_manual_cutoff_and_sensor_inspection_skips_selection() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn reconstruction_originals_stay_finite_across_noise_choices() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -1480,7 +1480,7 @@ fn reconstruction_originals_stay_finite_across_noise_choices() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
     let engine = Engine::test_executor();
     let pixels: Vec<f32> = (0..12)
@@ -1534,7 +1534,7 @@ fn color_pick_uses_cropped_rotated_guide_coordinates_and_small_readback() {
 /// Each camera renders every choice it offers, and a choice another camera
 /// names but it does not offer is kept out before rendering.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn every_offered_choice_renders_and_another_cameras_is_kept_out() {
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let sources = ["blue-parking-sign", "sd-quattro", "sd14"]

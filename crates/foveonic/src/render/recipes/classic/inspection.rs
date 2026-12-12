@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires CLASSIC_X3F original and a GPU"]
+    #[ignore = "gpu originals"]
     fn every_catalogued_output_renders() {
         let source = crate::source::Source::open(
             std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

@@ -570,7 +570,7 @@ fn alternating_photos_reuse_both_curves_with_bounded_weak_ownership() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Merrill files"]
+#[ignore = "gpu originals"]
 fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     use crate::{
         image::RenderedImage,

@@ -111,7 +111,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
     let root = std::path::PathBuf::from(
         std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("fixture directory"),
@@ -162,7 +162,7 @@ fn corrections_are_independent_and_enabled_by_default() {
     );
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
     let f = fixture!("despeckle.json");
     let source = floats(&f["input"]);
@@ -224,7 +224,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
     );
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects() {
     let metadata = metadata();
     let factors = [4.6_f32, 2.2, 1.6];
@@ -280,7 +280,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() {
     use crate::{
         inspection::Content,
@@ -368,7 +368,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -426,7 +426,7 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -473,7 +473,7 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -552,7 +552,7 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_uses_smallest_detected_radius_for_every_layer() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -591,7 +591,7 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_uses_original_highlight_codes_after_calibration() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -649,7 +649,7 @@ fn compact_uses_original_highlight_codes_after_calibration() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() {
     use crate::render::{MerrillSpeckleControls, MerrillSpeckleMethod};
     let gpu = Context::test();
@@ -788,7 +788,7 @@ fn serial_replay(
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
     let gpu = Context::test();
     let width = 64;
@@ -870,7 +870,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
     // Full sensors span many detector blocks and banks with camera thresholds,
     // which the small synthetic chains above cannot reach.
@@ -936,7 +936,7 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn unequal_speckle_banks_include_the_last_detector_block() {
     let gpu = Context::test();
     let (width, height) = (64, 72);
@@ -971,7 +971,7 @@ fn unequal_speckle_banks_include_the_last_detector_block() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR containing the low-light speaker photograph"]
+#[ignore = "gpu originals"]
 fn reduced_speaker_defects_are_removed_by_both_detectors() {
     use crate::{
         color_space::ColorSpace,
@@ -1051,7 +1051,7 @@ fn reduced_speaker_defects_are_removed_by_both_detectors() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
     use crate::render::{Scale, WorkingGrid};
     let gpu = Context::test();
@@ -1110,7 +1110,7 @@ fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn reduced_flower_repair_preserves_yellow_detail() {
     use crate::{
         inspection::Content,

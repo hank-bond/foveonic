@@ -13,7 +13,7 @@ fn inverse_preserves_nondiagonal_camera_matrix() {
 }
 
 #[test]
-#[ignore = "requires CLASSIC_X3F original-file metadata"]
+#[ignore = "gpu originals"]
 fn calibration_preparation_defers_color_metadata() {
     let source = crate::source::Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -435,7 +435,7 @@ fn selected_mode_contrast_uses_shared_photographic_response() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu originals"]
 fn adaptive_basis_is_one_entry_per_photo_whatever_the_sharpening() {
     let metadata = std::sync::Arc::new(synthetic_metadata());
     let engine = crate::render::Engine::test_executor();

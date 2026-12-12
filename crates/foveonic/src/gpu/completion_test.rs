@@ -3,7 +3,7 @@
 use wgpu::util::DeviceExt;
 
 #[test]
-#[ignore = "requires a GPU, run serialized"]
+#[ignore = "gpu"]
 fn completed_submission_preserves_copy_results_and_allows_later_work() {
     let gpu = crate::gpu::Gpu::test_executor();
     let values = [17_u32, 42, 65535, 1];
@@ -42,7 +42,7 @@ fn completed_submission_preserves_copy_results_and_allows_later_work() {
 /// The copy runs a few milliseconds, well under one tick on any GPU, so the
 /// rounding shows as overhead.
 #[test]
-#[ignore = "requires a GPU, run serialized"]
+#[ignore = "gpu"]
 fn waiting_for_running_work_adds_far_less_than_a_timer_tick() {
     const BYTES: u64 = 64 << 20;
     const ROUNDS: usize = 9;
@@ -90,7 +90,7 @@ fn waiting_for_running_work_adds_far_less_than_a_timer_tick() {
 /// wgpu keeps a mapping callback pending once the device is lost, so a
 /// mapping wait fails then instead of polling forever.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn a_mapping_wait_fails_once_the_device_is_lost() {
     let gpu = crate::gpu::Gpu::new().unwrap();
     let gate = crate::priority::Gate::default();

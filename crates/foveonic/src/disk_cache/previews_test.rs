@@ -482,7 +482,7 @@ fn rendered_handoff_rejects_settings_that_are_newer_or_older_than_the_recipe() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR and MERRILL_X3F"]
+#[ignore = "gpu originals"]
 fn original_large_previews_keep_orientation_and_skip_cropped_camera_jpegs() {
     let fixture = Fixture::new();
     let cache = Cache::at(fixture.root.join("cache"));

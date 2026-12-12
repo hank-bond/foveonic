@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn one_recency_pass_orders_restart_inputs_and_photos() {
         let gpu = crate::gpu::Gpu::test_executor();
         let mut working = stamped_photos(&gpu, false);
@@ -828,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn guarded_photos_keep_checkpoints_and_accounting_under_pressure() {
         use crate::{
             inspection::Content,
@@ -977,7 +977,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    #[ignore = "gpu originals"]
     fn one_photo_cannot_execute_both_representations_or_be_partly_invalidated() {
         use crate::render::{ReducedPreparation, Scale};
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

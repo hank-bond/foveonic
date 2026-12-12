@@ -68,7 +68,7 @@ fn decoded_source_reservations_deduplicate_by_allocation_not_origin() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn shared_reservations_and_processing_owners_are_counted_once() {
     let source = Arc::new(
         Source::open(
@@ -175,7 +175,7 @@ fn shared_reservations_and_processing_owners_are_counted_once() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn target_evicts_the_least_recent_photo_first() {
     let engine = Engine::test_executor();
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -233,7 +233,7 @@ fn target_evicts_the_least_recent_photo_first() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
     const MIB: u64 = 1 << 20;
     // A fresh engine: tests that share one executor also share its spare.
@@ -282,7 +282,7 @@ fn trimming_over_target_drops_spare_and_within_target_keeps_it() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
     const MIB: u64 = 1 << 20;
     let engine = Engine::new().unwrap();
@@ -335,7 +335,7 @@ fn storage_evicted_while_a_job_runs_does_not_stay_as_spare() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -405,7 +405,7 @@ fn native_fine_edits_keep_their_restart_frontier_under_memory_pressure() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave() {
     const CHECKPOINT_BYTES: usize = 4096;
     let engine = Engine::test_executor();
@@ -504,7 +504,7 @@ fn protected_photo_keeps_optional_checkpoints_until_unprotected_photos_leave() {
 /// the target. Trimming then frees only the bytes over the target, oldest
 /// first, so the next render still reuses storage.
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn trimming_frees_only_the_spare_over_the_target() {
     const BUFFER: u64 = 8 << 20;
     let engine = Engine::new().unwrap();
@@ -603,7 +603,7 @@ fn edited_photos(engine: &Engine, photos: u64) -> WorkingSet {
 /// step walked everything retained again. A trim walks memory a few times,
 /// however many steps it takes, and still stops at the limit.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
     let engine = Engine::new().unwrap();
     let mut working = edited_photos(&engine, 4);
@@ -644,7 +644,7 @@ fn observed_trim(engine: &Engine, working: &mut WorkingSet, limit: u64) -> (u64,
 /// one step more than walking after every step would: a restart input or a
 /// photo that should have stayed.
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would()
 {
     for share in [3, 2] {
@@ -672,7 +672,7 @@ fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walkin
 /// A cached image's reservation bounds what dropping it frees, which the
 /// scheduler subtracts before walking memory again.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn a_reservation_bounds_what_releasing_it_frees() {
     let engine = Engine::test_executor();
     let working = WorkingSet::new();
@@ -716,7 +716,7 @@ fn footprint() -> (u64, u64) {
 /// a render is printed: it is a measurement, not a limit.
 #[test]
 #[cfg(macos)]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR; run alone, since it reads the process footprint"]
+#[ignore = "excluded: macOS memory check that must run alone, not yet in a group"]
 fn counted_memory_matches_the_process_footprint() {
     const GIB: f64 = (1u64 << 30) as f64;
     const TARGET: u64 = 3 << 30;

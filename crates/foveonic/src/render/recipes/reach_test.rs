@@ -351,7 +351,7 @@ enum Tight {
 /// rectangle byte-identical. This covers operations before a patch's cut,
 /// which no patch compares.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn every_operation_reads_no_further_than_its_footprints() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();

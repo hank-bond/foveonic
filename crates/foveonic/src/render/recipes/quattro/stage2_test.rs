@@ -21,7 +21,7 @@ fn response_tables_have_the_selected_finite_domain() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F pointing to an ordinary DP Quattro original"]
+#[ignore = "gpu originals"]
 fn original_dp_metadata_prepares_all_shared_color_stages() {
     let source = crate::source::Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -63,7 +63,7 @@ fn original_dp_metadata_prepares_all_shared_color_stages() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F ordinary original"]
+#[ignore = "gpu originals"]
 fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation() {
     let source = crate::source::Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -110,7 +110,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
     use crate::{
         gpu::Gpu,

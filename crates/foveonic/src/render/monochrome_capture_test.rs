@@ -40,7 +40,7 @@ fn renders(engine: &Engine, source: &Source, settings: &Settings, case: &str) {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn the_override_marks_both_reads_of_a_capture_as_monochrome() {
     let directory = tempfile::tempdir().unwrap();
     for (name, _) in FAMILIES {
@@ -64,7 +64,7 @@ fn the_override_marks_both_reads_of_a_capture_as_monochrome() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn monochrome_captures_open_switch_reload_paste_and_export() {
     let engine = Engine::test_executor();
     let directory = tempfile::tempdir().unwrap();

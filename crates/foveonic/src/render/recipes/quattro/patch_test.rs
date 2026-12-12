@@ -59,7 +59,7 @@ fn edits() -> Vec<(&'static str, Settings)> {
 /// edit, each of which changes the view, and processes less than the whole
 /// photograph.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "excluded: reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin"]
 fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -154,7 +154,7 @@ fn high_resolution_patches_equal_the_whole_view_for_every_shared_edit() {
 /// An authored rotation renders a patch of the rotated view, on a landscape
 /// and a portrait Quattro, whose recipe bakes the camera orientation.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "excluded: reads dp3-quattro-iso800.x3f, which has no pinned identity or public origin"]
 fn patches_follow_an_authored_rotation() {
     let cropped = [0.1, 0.15, 0.85, 0.9];
     let full = crate::crop::Crop::default().bounds;

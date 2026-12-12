@@ -36,7 +36,7 @@ fn overlapping_search_regions_retain_catalogue_order() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn parallel_cluster_regions_match_serial_order_exactly() {
     let parallel = independent_and_overlapping_regions();
     let mut serial = parallel.clone();

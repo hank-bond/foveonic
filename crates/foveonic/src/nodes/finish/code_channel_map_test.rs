@@ -29,7 +29,7 @@ fn rejects_non_finite_weights_and_empty_extent() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn equal_and_zero_weights_replicate_the_floored_integer_mean() {
     let expected: Vec<_> = INPUT
         .iter()
@@ -42,7 +42,7 @@ fn equal_and_zero_weights_replicate_the_floored_integer_mean() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn weights_are_normalized_and_results_clamped_to_codes() {
     let prepared = Prepared::mix([4, 1], [2., 0., 0.]).unwrap();
     let reds: Vec<_> = INPUT.iter().map(|rgb| [rgb[0]; 3]).collect();
@@ -56,7 +56,7 @@ fn weights_are_normalized_and_results_clamped_to_codes() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn red_to_blue_copy_keeps_red_and_green() {
     let input = [[10.75, 20.25, 30.5], [400., 500., 600.]];
     let prepared = Prepared::copy_red_to_blue([2, 1]).unwrap();

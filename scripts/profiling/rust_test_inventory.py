@@ -16,6 +16,11 @@ RESOURCES = {'gpu', 'gpu_sdk', 'exiftool', 'gpu_exiftool'}
 # Rust's target_os names for the platforms the app ships on.
 PLATFORMS = ('macos', 'windows', 'linux')
 HOST_PLATFORM = {'darwin': 'macos', 'win32': 'windows', 'linux': 'linux'}.get(sys.platform)
+# The words an ignored test's reason may hold: what it needs to run, `alone` for a test that needs a
+# process of its own, and the platform it compiles on when it compiles on only one. A reason starting
+# `excluded:` keeps the test out of every group and says why.
+MARKERS = frozenset({'gpu', 'exiftool', 'originals', 'alone', *PLATFORMS})
+EXCLUDED = 'excluded:'
 
 
 def _simple(value):
@@ -47,7 +52,8 @@ def validate_inventory(document):
                 or group['suite'] not in suites or group['resource'] not in RESOURCES
                 or group['environment'] not in document['environments']
                 or not isinstance(group['one_test_per_process'], bool) or not group['tests']
-                or not isinstance(group.get('change_gate', False), bool)):
+                or not isinstance(group.get('change_gate', False), bool)
+                or not group['markers'] or not set(group['markers']) <= MARKERS):
             raise ValueError('invalid required test group')
         groups.add(group['id'])
         platforms = _platforms(group)
@@ -124,33 +130,51 @@ def compiler_artifacts(text):
     return list(artifacts.values())
 
 
-def ignored_names(text):
-    """Parse only libtest's listing format; no test body is invoked."""
-    names, summary = [], None
+def ignored_tests(text):
+    """Each ignored test's name and reason, from libtest's JSON listing; no test body is invoked."""
+    tests, summary = {}, None
     for line in text.splitlines():
-        if line.endswith(': test'):
-            names.append(line[:-6])
-        elif line.strip():
-            match = re.fullmatch(r'(\d+) tests?, (\d+) benchmarks?', line)
-            if match is None or summary is not None:
-                raise ValueError(f'unrecognized ignored-test listing: {line}')
-            summary = tuple(map(int, match.groups()))
-    if len(names) != len(set(names)):
-        raise ValueError('duplicate ignored test name')
-    if summary != (len(names), 0):
+        row = json.loads(line)
+        if row.get('type') == 'test' and row.get('event') == 'discovered':
+            if row['name'] in tests:
+                raise ValueError(f"duplicate ignored test name: {row['name']}")
+            tests[row['name']] = row.get('ignore_message') or ''
+        elif row.get('type') == 'suite' and row.get('event') == 'completed':
+            if summary is not None:
+                raise ValueError('ignored-test listing has two summaries')
+            summary = (row['tests'], row['benchmarks'])
+    if summary != (len(tests), 0):
         raise ValueError('ignored-test listing is incomplete or contains unclassified benchmarks')
-    return names
+    return tests
+
+
+# libtest's JSON listing is unstable, so it needs RUSTC_BOOTSTRAP on a stable toolchain.
+LIST_ARGUMENTS = ['--ignored', '--list', '--format', 'json', '-Z', 'unstable-options']
 
 
 def discover(artifacts, runner=subprocess.run):
     """Launch test binaries in listing mode only, retaining binary and list identities."""
     found = []
     for artifact in artifacts:
-        command = [artifact['executable'], '--ignored', '--list']
-        output = runner(command, capture_output=True, text=True, check=True, timeout=30)
+        command = [artifact['executable'], *LIST_ARGUMENTS]
+        output = runner(command, capture_output=True, text=True, check=True, timeout=30,
+                        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
         found.append({**artifact, 'binary_sha256': digest(artifact['executable']),
-                      'list_command': command, 'ignored': ignored_names(output.stdout)})
+                      'list_command': command, 'ignored': ignored_tests(output.stdout)})
     return found
+
+
+def markers(reason):
+    """The markers an ignored test's reason names, or None when it is excluded."""
+    if reason.startswith(EXCLUDED):
+        if not reason[len(EXCLUDED):].strip():
+            raise ValueError('an excluded test needs a reason after "excluded:"')
+        return None
+    words = reason.split()
+    if not words or len(words) != len(set(words)) or not set(words) <= MARKERS:
+        raise ValueError(f'unrecognised ignore reason {reason!r}: name markers from {sorted(MARKERS)} '
+                         f'or start with "{EXCLUDED}"')
+    return frozenset(words)
 
 
 def reconcile(document, discovered, platform=HOST_PLATFORM):
@@ -181,6 +205,20 @@ def reconcile(document, discovered, platform=HOST_PLATFORM):
         if unknown or missing:
             raise ValueError(f'{identity}: unclassified={sorted(unknown)}; missing={sorted(missing)}')
         result[identity] = row
+    differences = []
+    for group in document['groups']:
+        for name in group['tests']:
+            if name in by_key[suites[group['suite']]['key']]['ignored']:
+                reason = by_key[suites[group['suite']]['key']]['ignored'][name]
+                marked = markers(reason)
+                if marked != frozenset(group['markers']):
+                    differences.append(f"{group['suite']} {name}: {group['id']} expects {sorted(group['markers'])}, reason {reason!r}")
+    for row in document['excluded']:
+        reason = by_key[suites[row['suite']]['key']]['ignored'].get(row['test'])
+        if reason is not None and markers(reason) is not None:
+            differences.append(f"{row['suite']} {row['test']}: excluded, reason {reason!r}")
+    if differences:
+        raise ValueError('markers differ from the inventory:\n' + '\n'.join(differences))
     return result
 
 

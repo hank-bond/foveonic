@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU"]
+    #[ignore = "gpu"]
     fn a_byte_mask_region_keeps_each_pixels_value() {
         use crate::nodes::sensor::byte_mask;
         let gpu = Context::test();

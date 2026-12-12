@@ -23,7 +23,7 @@ fn session_image(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
     let source = Arc::new(
         Source::open(
@@ -144,7 +144,7 @@ fn gpu_tonal_ranges_match_cached_reduced_and_regional_rendering() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn gpu_tonal_ranges_keep_monochrome_neutral_and_expose_the_mask() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

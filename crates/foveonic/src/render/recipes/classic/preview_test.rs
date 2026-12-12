@@ -141,7 +141,7 @@ fn a_named_output_size_resizes_the_whole_cells() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR originals and a GPU"]
+#[ignore = "gpu originals"]
 fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
     use crate::render::recipes::FamilyRecipe as _;
     use crate::{

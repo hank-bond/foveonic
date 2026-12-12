@@ -9,8 +9,8 @@ import tempfile
 import unittest
 
 from file_hash import digest
-from rust_test_inventory import (MANIFEST, command_plan, compiler_artifacts, discover,
-                                 ignored_names, input_hashes, library_path, reconcile, stripe,
+from rust_test_inventory import (MANIFEST, markers, command_plan, compiler_artifacts, discover,
+                                 ignored_tests, input_hashes, library_path, reconcile, stripe,
                                  validate_inventory, verify_inputs)
 
 
@@ -25,10 +25,10 @@ def manifest():
             'unset_environment': {'names': ['OPTIONAL_OUTPUT'],
                                   'prefixes': ['FOVEONIC_'], 'suffixes': ['_REFERENCE']},
             'groups': [{'id': 'originals', 'suite': 'core', 'environment': 'original',
-                        'resource': 'gpu', 'one_test_per_process': False,
+                        'markers': ['gpu', 'originals'], 'resource': 'gpu', 'one_test_per_process': False,
                         'tests': ['source::decode', 'render::exact']},
                        {'id': 'sdk', 'suite': 'core', 'environment': 'none',
-                        'resource': 'gpu_sdk', 'one_test_per_process': True,
+                        'markers': ['gpu', 'alone'], 'resource': 'gpu_sdk', 'one_test_per_process': True,
                         'tests': ['sdk::one', 'sdk::two']}],
             'excluded': [{'suite': 'core', 'test': 'research::study',
                           'reason': 'requires independent study data',
@@ -37,15 +37,16 @@ def manifest():
 
 def discovered():
     return [{'kind': 'lib', 'target': 'core', 'executable': '/owned/core-tests',
-             'binary_sha256': 'binary', 'ignored': ['source::decode', 'render::exact',
-                                                    'sdk::one', 'sdk::two', 'research::study']}]
+             'binary_sha256': 'binary',
+             'ignored': {'source::decode': 'gpu originals', 'render::exact': 'gpu originals',
+                         'sdk::one': 'gpu alone', 'sdk::two': 'gpu alone', 'research::study': 'excluded: study data'}}]
 
 
 class InventoryTests(unittest.TestCase):
     def test_exact_required_and_excluded_names_reconcile(self):
         result = reconcile(manifest(), discovered())
         self.assertEqual(list(result), ['core'])
-        extra = {'kind': 'bin', 'target': 'ordinary', 'ignored': []}
+        extra = {'kind': 'bin', 'target': 'ordinary', 'ignored': {}}
         self.assertEqual(reconcile(manifest(), [*discovered(), extra]), result)
         for platform in ['macos', 'windows', 'linux']:
             self.assertEqual(reconcile(manifest(), discovered(), platform), result)
@@ -54,11 +55,11 @@ class InventoryTests(unittest.TestCase):
         for mutation in ['unknown', 'missing_required', 'missing_excluded', 'duplicate', 'target', 'missing_target']:
             with self.subTest(mutation=mutation):
                 rows = discovered()
-                if mutation == 'unknown': rows[0]['ignored'].append('new::not_classified')
-                elif mutation == 'missing_required': rows[0]['ignored'].remove('source::decode')
-                elif mutation == 'missing_excluded': rows[0]['ignored'].remove('research::study')
-                elif mutation == 'duplicate': rows[0]['ignored'].append('source::decode')
-                elif mutation == 'target': rows.append({'kind': 'test', 'target': 'new', 'ignored': ['new_test']})
+                if mutation == 'unknown': rows[0]['ignored']['new::not_classified'] = 'gpu'
+                elif mutation == 'missing_required': del rows[0]['ignored']['source::decode']
+                elif mutation == 'missing_excluded': del rows[0]['ignored']['research::study']
+                elif mutation == 'duplicate': rows.append(rows[0])
+                elif mutation == 'target': rows.append({'kind': 'test', 'target': 'new', 'ignored': {'new_test': 'gpu'}})
                 else: rows = []
                 with self.assertRaises(ValueError): reconcile(manifest(), rows)
 
@@ -70,7 +71,7 @@ class InventoryTests(unittest.TestCase):
                     'merrill_high_only': {'directory': '/owned/merrill'}}
         self.assertEqual(len(command_plan(document, discovered(), fixtures, {}, 'macos')['commands']), 3)
         linux = discovered()
-        linux[0]['ignored'] = ['source::decode', 'render::exact']
+        linux[0]['ignored'] = {'source::decode': 'gpu originals', 'render::exact': 'gpu originals'}
         plan = command_plan(document, linux, fixtures, {}, 'linux')
         self.assertEqual([c['group'] for c in plan['commands']], ['originals'])
         self.assertEqual(plan['other_platform_groups'], ['sdk'])
@@ -97,24 +98,44 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError): validate_inventory(document)
 
     def test_listing_is_strict_and_never_ignores_a_truncated_summary(self):
-        self.assertEqual(ignored_names('a::one: test\na::two: test\n\n2 tests, 0 benchmarks\n'), ['a::one', 'a::two'])
-        self.assertEqual(ignored_names('0 tests, 0 benchmarks\n'), [])
-        for text in ['a: test\n', 'a: test\n2 tests, 0 benchmarks\n',
-                     'a: test\na: test\n2 tests, 0 benchmarks\n',
-                     '1 test, 1 benchmark\n', 'arbitrary output\n']:
-            with self.subTest(text=text), self.assertRaises(ValueError): ignored_names(text)
+        def listing(*names, tests=None, benchmarks=0):
+            rows = [{'type': 'suite', 'event': 'discovery'}]
+            rows += [{'type': 'test', 'event': 'discovered', 'name': name, 'ignore': False,
+                      'ignore_message': 'gpu'} for name in names]
+            if tests is not False:
+                rows.append({'type': 'suite', 'event': 'completed', 'tests': len(names) if tests is None else tests,
+                             'benchmarks': benchmarks})
+            return '\n'.join(map(json.dumps, rows)) + '\n'
+        self.assertEqual(ignored_tests(listing('a::one', 'a::two')), {'a::one': 'gpu', 'a::two': 'gpu'})
+        self.assertEqual(ignored_tests(listing()), {})
+        for text in [listing('a', tests=False), listing('a', tests=2), listing('a', 'a'),
+                     listing(tests=1, benchmarks=1), 'arbitrary output\n']:
+            with self.subTest(text=text), self.assertRaises(ValueError): ignored_tests(text)
+
+    def test_reasons_name_known_markers_or_an_exclusion(self):
+        self.assertEqual(markers('gpu originals macos'), {'gpu', 'originals', 'macos'})
+        self.assertIsNone(markers('excluded: timing, not correctness'))
+        for reason in ['', 'requires a GPU', 'gpu gpu', 'excluded:', 'excluded:  ']:
+            with self.subTest(reason=reason), self.assertRaises(ValueError): markers(reason)
+        rows = discovered(); rows[0]['ignored']['render::exact'] = 'gpu'
+        with self.assertRaises(ValueError): reconcile(manifest(), rows)
+        rows = discovered(); rows[0]['ignored']['research::study'] = 'gpu'
+        with self.assertRaises(ValueError): reconcile(manifest(), rows)
 
     def test_discovery_only_invokes_libtest_listing_and_hashes_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'test binary'; exe.write_bytes(b'compiled tests')
             artifact = {'kind': 'lib', 'target': 'core', 'executable': str(exe)}
             def run(command, **kwargs):
-                self.assertEqual(command, [str(exe), '--ignored', '--list'])
+                self.assertEqual(command, [str(exe), '--ignored', '--list', '--format', 'json', '-Z', 'unstable-options'])
+                self.assertEqual(kwargs.pop('env')['RUSTC_BOOTSTRAP'], '1')
                 self.assertEqual(kwargs, {'capture_output': True, 'text': True, 'check': True, 'timeout': 30})
-                return subprocess.CompletedProcess(command, 0, 'a: test\n1 test, 0 benchmarks\n', '')
+                listing = [{'type': 'test', 'event': 'discovered', 'name': 'a', 'ignore_message': 'gpu'},
+                           {'type': 'suite', 'event': 'completed', 'tests': 1, 'benchmarks': 0}]
+                return subprocess.CompletedProcess(command, 0, '\n'.join(map(json.dumps, listing)), '')
             row = discover([artifact], run)[0]
             self.assertEqual(row['binary_sha256'], digest(exe))
-            self.assertEqual(row['ignored'], ['a'])
+            self.assertEqual(row['ignored'], {'a': 'gpu'})
 
     def test_compiler_reported_executable_not_guessed_target_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,9 +263,11 @@ class InventoryTests(unittest.TestCase):
     def test_maintained_plan_cannot_inherit_reduced_correctness_coverage(self):
         document = json.loads(MANIFEST.read_text())
         suites = validate_inventory(document)
+        reasons = {(g['suite'], name): ' '.join(g['markers']) for g in document['groups'] for name in g['tests']}
         found = [{'kind': suite['key'][0], 'target': suite['key'][1],
                   'executable': '/owned/'+name, 'binary_sha256': 'a'*64,
-                  'ignored': sorted(suite['tests'])} for name, suite in suites.items()]
+                  'ignored': {test: reasons.get((name, test), 'excluded: x') for test in suite['tests']}}
+                 for name, suite in suites.items()]
         plan = command_plan(document, found,
                             {'standard': {'directory': '/owned/all'},
                              'merrill_high_only': {'directory': '/owned/merrill'}},

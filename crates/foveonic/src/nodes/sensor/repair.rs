@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn originals_have_valid_camera_cutoffs_and_blue_sign_selects_two() {
         let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         for file in [
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn camera_records_do_not_select_the_two_unlisted_red_speckles() {
         let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");

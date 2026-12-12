@@ -7,7 +7,7 @@ fn singular_source_inverse_is_rejected() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
     let gpu = Context::test();
     let extent = [2944, 1836];
@@ -62,7 +62,7 @@ fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
     use crate::nodes::sensor::pool::{Prepared as Grid, Signal};
     let gpu = Context::test();
@@ -143,7 +143,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn repaired_speckles_do_not_regain_original_highlight_damage() {
     let gpu = Context::test();
     let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
@@ -199,7 +199,7 @@ fn repaired_speckles_do_not_regain_original_highlight_damage() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn pooled_detector_coverage_matches_native_classification() {
     let gpu = Context::test();
     let extent = [33, 25];
@@ -328,7 +328,7 @@ fn evidence_rejects_grid_origins_outside_output() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
     let gpu = Context::test();
     let extent = [17, 13];
@@ -421,7 +421,7 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
@@ -493,7 +493,7 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn partial_color_cells_keep_edge_recovery_and_original_samples() {
     let gpu = Context::test();
     for [width, height] in [[35, 33], [50, 35]] {

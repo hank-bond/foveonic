@@ -174,7 +174,7 @@ fn graph_identity_is_small_and_preserves_effective_geometry_and_gains() {
     );
 }
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
     let f = fixture!("banding.json");
     let w = f["width"].as_u64().unwrap() as usize;
@@ -258,7 +258,7 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions() {
     use crate::gpu::Kernel;
     let gpu = Context::test();
@@ -378,7 +378,7 @@ fn regional_patch_selection_keeps_physical_phase_and_rejects_invalid_storage() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn regional_row_correction_matches_whole_at_edges_banks_and_reduced_grids() {
     use crate::render::{Scale, WorkingGrid};
     let gpu = Context::test();

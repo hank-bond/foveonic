@@ -139,7 +139,7 @@ fn phases_preserve_neighbors_duplicates_anti_dependencies_and_skip_invalid_recor
     assert_phase_dependencies(&p);
 }
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails() {
     let gpu = Context::test();
     for n in [1_u32, 255, 256, 257, 777] {
@@ -205,7 +205,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn original_metadata_repair_dependency_phase_counts() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     for name in [
@@ -284,7 +284,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     assert!(prepare(&malformed, Threshold::Manual(2)).is_err());
 }
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
     let gpu = Context::test();
     let mut pixels = [10_f32, 20., 30.].repeat(96);
@@ -326,7 +326,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
@@ -424,7 +424,7 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     assert_eq!(serde_json::json!(detected), f["detected"]);
 }
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
     let m = metadata(
         32,
@@ -475,7 +475,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
     let f = fixture!("dark-defect.json");
     let jpeg: Vec<_> = f["jpeg_records"]
@@ -537,7 +537,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
     }
 }
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn flower_dark_defect_is_restored_by_complete_camera_repair() {
     use crate::{
         inspection::Content,
@@ -637,7 +637,7 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn independent_cluster_batches_match_ordered_dispatches() {
     let gpu = Context::test();
     let width = 160usize;

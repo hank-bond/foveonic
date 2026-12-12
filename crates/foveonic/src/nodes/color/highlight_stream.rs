@@ -129,7 +129,7 @@ pub(crate) fn apply(
 
 #[cfg(test)]
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn gpu_stream_keeps_its_stateful_output() {
     use crate::test_fixtures::{self, fixture};
     let cases = fixture!("highlight-stream.json");

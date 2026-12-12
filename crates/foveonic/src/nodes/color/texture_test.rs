@@ -40,7 +40,7 @@ fn texture_color_coordinates_validate_neutrality_and_cache_identity() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn weak_color_safeguard_repairs_false_color_and_preserves_supported_texture() {
     let gpu = Context::test();
     let mut p = parameters();
@@ -262,7 +262,7 @@ fn parameters() -> Parameters {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn signed_layer_cancellation_cannot_explode_restored_color() {
     let gpu = Context::test();
     let params = parameters();
@@ -335,7 +335,7 @@ fn signed_layer_cancellation_cannot_explode_restored_color() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn texture_preserves_shading_and_separates_noise_and_spatial_bands() {
     let gpu = Context::test();
     let p = parameters();
@@ -518,7 +518,7 @@ fn texture_bands_keep_native_support_at_every_sensor_scale() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn texture_change_tracks_sizes_without_changing_layers() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let p = parameters();

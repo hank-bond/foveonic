@@ -372,7 +372,7 @@ mod tests {
             .1
     }
     #[test]
-    #[ignore = "requires GPU and pinned Merrill FOVEONIC_FIXTURE_DIR original"]
+    #[ignore = "gpu originals"]
     fn retained_snapshots_and_presentation_count_shared_frame_resources_once() {
         use foveonic::render::WorkingSet;
         use sha2::{Digest, Sha256};
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(pixels(engine, &frame.texture), pixels(engine, &expected));
     }
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn smart_resolution_upgrades_cannot_reuse_coarser_unchanged_pixels() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -537,7 +537,7 @@ mod tests {
         drop(verifier);
     }
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn whole_detail_stays_native_after_reduced_composition_changes() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn crop_and_rotate_reuse_thumb_smart_fit_and_smart_full_without_numerical_dispatches() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -705,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn a_new_full_zoom_pass_while_framing_is_active_is_numerical() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -747,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn composition_keeps_pending_exposure_and_explicit_quality_changes_are_numerical() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");
@@ -853,7 +853,7 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+    #[ignore = "gpu originals"]
     fn same_path_replacement_does_not_reactivate_old_reduced_metadata() {
         let fixtures = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
         let directory = tempfile::tempdir().unwrap();
@@ -919,7 +919,7 @@ mod completed_sampling_tests {
     use web_time::Instant;
 
     #[test]
-    #[ignore = "requires GPU and MERRILL_X3F"]
+    #[ignore = "gpu originals"]
     fn completed_finer_snapshots_seed_new_sampling_tasks_without_changing_inflight_matching() {
         let path = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
             .join("blue-parking-sign.x3f");

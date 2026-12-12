@@ -408,7 +408,7 @@ fn sidecar_paths_preserve_non_utf8_filenames() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn restored_recipe_replays_exact_photographic_pixels() {
     use crate::{
         profile::Profile,

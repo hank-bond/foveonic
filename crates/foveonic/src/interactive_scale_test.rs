@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[test]
-#[ignore = "requires GPU and SESSION_SCALE_X3F"]
+#[ignore = "gpu originals"]
 fn session_scale_switch_diagnostic() {
     let source = Arc::new(
         Source::open(

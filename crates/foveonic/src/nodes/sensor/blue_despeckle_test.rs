@@ -35,7 +35,7 @@ fn rejects_invalid_geometry_and_noise() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn physical_bottom_pairs_preserve_pixels_without_inventing_tail_context() {
     let extent = [24_u32, 20_u32];
     let mut pixels = vec![100_f32; (extent[0] * extent[1]) as usize];

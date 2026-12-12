@@ -73,7 +73,7 @@ fn cutoff_bound_keeps_weights_that_round_up_to_one() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn parallel_filter_keeps_histogram_and_blend_output() {
     let fixture = fixture!("histogram-bilateral.json");
     let mut outputs = Vec::new();

@@ -30,7 +30,7 @@ fn session_layers(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_retained_images() {
     let path = highlight_photo();
     let mut settings = Settings::new("Sunlight", "Standard");
@@ -186,7 +186,7 @@ fn gpu_color_field_cutoff_updates_cached_layers_and_output_without_mutating_reta
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
     let path = highlight_photo();
     let mut settings = Settings::new("Sunlight", "Standard");

@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires GPU and QUATTRO_X3F"]
+    #[ignore = "gpu originals"]
     fn fixed_catalogue_preparation_reuses_shared_payloads_without_source_samples() {
         let source = Arc::new(
             crate::source::Source::open(

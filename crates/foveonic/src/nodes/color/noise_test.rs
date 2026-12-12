@@ -118,7 +118,7 @@ fn assert_parameters(label: &str, actual: &serde_json::Value, expected: &serde_j
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn camera_noise_parameters_keep_their_metadata_derived_values() {
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let fixtures = fixture!("noise-parameters.json");

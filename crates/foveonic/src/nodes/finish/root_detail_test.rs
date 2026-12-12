@@ -7,7 +7,7 @@ fn rejects_invalid_detail_geometry() {
     assert!(Prepared::new([8, 8], [0, 0, 8, 8], 0.001, 200, 0.).is_err());
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_root_and_detail_keep_direct_crop_output() {
     let f = fixture!("root-detail.json");
     let input: Vec<f32> = f["input"]
@@ -55,7 +55,7 @@ fn gpu_root_and_detail_keep_direct_crop_output() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_detail_axis_order_keeps_quarter_turn_output() {
     let fixture = fixture!("root-detail-rotated.json");
     let gpu = Context::test();

@@ -81,7 +81,7 @@ fn rejects_corrupt_recognized_adjustments() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_X3F pointing to an acquired original"]
+#[ignore = "gpu originals"]
 fn original_header_choices_match_full_and_capture_readers() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("dp2-quattro.x3f");

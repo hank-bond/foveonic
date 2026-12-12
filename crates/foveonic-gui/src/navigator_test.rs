@@ -78,7 +78,7 @@ pub(crate) fn texture(
 /// The thread's renderer handle can be the last one. Released after `main`
 /// returns, it drops GPU objects while the driver unloads.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn dropping_the_navigator_waits_for_its_thread_to_release_the_renderer() {
     let rs = state();
     let navigator = Navigator::new(rs.clone(), egui::Context::default(), Arc::new(Cache::new()));
@@ -86,7 +86,7 @@ fn dropping_the_navigator_waits_for_its_thread_to_release_the_renderer() {
     assert_eq!(Arc::strong_count(&rs.renderer), 1);
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels() {
     let rs = state();
     let source = texture(
@@ -364,7 +364,7 @@ fn test_worker(rs: &egui_wgpu::RenderState, context: &egui::Context) -> TestWork
 
 /// A retained photograph remains a valid navigator source after newer alternate views.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+#[ignore = "gpu originals"]
 fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
     let rs = state();
     let context = egui::Context::default();
@@ -447,7 +447,7 @@ fn cached_current_sources_restore_after_newer_views_and_photo_switches() {
 /// photograph it shows. The navigator must keep the photograph's shape, both
 /// for the finished image and while framing.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+#[ignore = "gpu originals"]
 fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
     let rs = state();
     let context = egui::Context::default();
@@ -511,7 +511,7 @@ fn navigator_keeps_the_photograph_shape_of_merrill_medium() {
 /// The navigator keeps showing its tile until the finer one is ready, even
 /// while processing holds navigator work back.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+#[ignore = "gpu originals"]
 fn navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive() {
     let rs = state();
     let context = egui::Context::default();
@@ -557,7 +557,7 @@ fn navigator_keeps_its_tile_while_finer_renders_of_the_first_load_arrive() {
 /// that photograph, in that tile's shape. A newly opened photograph has none,
 /// so the viewport shows its preview, and another photograph's tile never shows.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR with pinned originals"]
+#[ignore = "gpu originals"]
 fn navigator_keeps_the_last_tile_of_the_photograph_until_its_replacement_is_ready() {
     let rs = state();
     let context = egui::Context::default();

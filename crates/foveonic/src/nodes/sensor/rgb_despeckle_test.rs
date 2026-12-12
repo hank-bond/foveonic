@@ -6,7 +6,7 @@ fn rejects_invalid_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
     let gpu = Context::test();
     for divisor in [2, 4, 8] {
@@ -46,7 +46,7 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn isolated_rgb_outlier_is_repaired() {
     let gpu = Context::test();
     let extent = [9, 9];

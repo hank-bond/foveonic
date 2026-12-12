@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FOVEONIC_FIXTURE_DIR, no GPU"]
+    #[ignore = "gpu originals"]
     fn uncompressed_file_preserves_samples_and_selected_profile_metadata() {
         let source = crate::source::Source::open(
             std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())

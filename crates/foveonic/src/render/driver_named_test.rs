@@ -41,7 +41,7 @@ fn assert_outputs_match(
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_named_outputs_match_ordinary_order_samples_and_warm_root_changes() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -119,7 +119,7 @@ fn assert_restored_profile(profile: &Profile, stages_before: usize) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with the pinned Merrill example"]
+#[ignore = "gpu originals"]
 fn native_named_failure_and_submitted_cancel_preserve_attempts_profile_and_exact_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();

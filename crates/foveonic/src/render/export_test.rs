@@ -25,7 +25,7 @@ impl Drop for Directory {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
     let engine = Engine::test_executor();
     let directory = Directory::new();
@@ -146,7 +146,7 @@ fn saved_rotation_agrees_between_preview_export_and_picker_coordinates() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_image() {
     let engine = Engine::test_executor();
     let directory = Directory::new();
@@ -229,7 +229,7 @@ fn saved_crop_exports_the_same_oriented_pixels_without_changing_the_working_imag
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() {
     let engine = Engine::test_executor();
     let directory = Directory::new();
@@ -392,7 +392,7 @@ fn tiff_destinations_convert_pixels_match_profiles_and_preserve_working_image() 
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
     let engine = Engine::test_executor();
     let pixels = [-10_f32, 0.5, 40000.].repeat(25);
@@ -479,7 +479,7 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
     let directory = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = Engine::test_executor();
@@ -578,7 +578,7 @@ fn auto_sharpen_matches_manual_for_color_mono_cached_and_dng_recipes() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
     use crate::output::{EncodingOptions, Format};
     let engine = Engine::test_executor();
@@ -660,7 +660,7 @@ fn jxl_native_prophoto_encodes_shadows_with_its_declared_gamma() {
 }
 
 #[test]
-#[ignore = "requires a working GPU adapter"]
+#[ignore = "gpu"]
 fn regional_rotation_samples_match_the_whole_composed_view() {
     let engine = Engine::test_executor();
     let pixels: Vec<f32> = (0..24)
@@ -827,7 +827,7 @@ fn regional_rotation_samples_match_the_whole_composed_view() {
 /// export, which takes a whole render. Classic renders the whole frame for a
 /// rectangle, and that stays a whole image.
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn every_family_renders_a_rectangle_as_a_patch() {
     use crate::inspection::Content;
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());

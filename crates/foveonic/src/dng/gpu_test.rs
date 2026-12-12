@@ -8,7 +8,7 @@ use crate::{
     source::Source,
 };
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
     let engine = Engine::test_executor();
     let source = Source::open(
@@ -93,7 +93,7 @@ fn camera_encoding_uses_one_linear_range_and_rejects_invalid_samples() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
     let engine = Engine::test_executor();
     let source = Source::open(
@@ -176,7 +176,7 @@ fn saved_rotation_uses_the_same_samples_for_dng_and_photographic_preview() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn dng_dense_camera_encoding_full_frame() {
     let engine = Engine::test_executor();
     let source = Source::open(

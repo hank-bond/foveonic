@@ -95,7 +95,7 @@ fn extreme_graph_probe(
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F original for synthetic LOW geometry"]
+#[ignore = "gpu originals"]
 fn synthetic_low_grid_renders_without_high_blue_storage() {
     let mut source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -238,7 +238,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F sd Quattro or Quattro H original"]
+#[ignore = "gpu originals"]
 fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -354,7 +354,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
+#[ignore = "gpu originals"]
 fn small_color_grids_preserve_native_histories_and_requested_controls() {
     let source = std::sync::Arc::new(
         Source::open(
@@ -569,7 +569,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
+#[ignore = "gpu originals"]
 fn small_composition_preserves_native_metadata_and_full_inspection() {
     let source = Source::open(
         std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -621,7 +621,7 @@ fn small_composition_preserves_native_metadata_and_full_inspection() {
 }
 
 #[test]
-#[ignore = "requires GPU and QUATTRO_X3F ordinary DP or sd HIGH original"]
+#[ignore = "gpu originals"]
 fn first_small_edits_restart_from_corrected_pools_without_native_gpu_retention() {
     let source = std::sync::Arc::new(
         Source::open(

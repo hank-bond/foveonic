@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU"]
+    #[ignore = "gpu"]
     fn cap_moments_distinguish_persistent_defects_from_one_frame_outliers() {
         let gpu = Context::test();
         let extent = [40u32, 32u32];

@@ -65,7 +65,7 @@ fn displayed_pixel(rs: &egui_wgpu::RenderState, texture: &wgpu::Texture) -> [u8;
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() {
     let rs = state();
     let make_source = || {
@@ -176,7 +176,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn romm_presentation_converts_and_clips_without_changing_float_source() {
     let rs = state();
     let source = texture(
@@ -243,7 +243,7 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
 const DRAWING_TOLERANCE: f32 = 1. / 1024.;
 
 #[test]
-#[ignore = "requires a GPU; reports completed old/new navigator drawing without profiling synchronization"]
+#[ignore = "excluded: timing, not correctness; needs a GPU"]
 fn ordinary_navigator_drawing_cost() {
     // Presentation and navigator tiles use half floats on every platform.
     let rs = state_for(wgpu::TextureFormat::Rgba16Float);
@@ -445,7 +445,7 @@ fn ordinary_navigator_drawing_cost() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
     let rs = state();
     let source = texture(
@@ -512,7 +512,7 @@ fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
 /// A photograph stored with half its rows, as Merrill Medium is, must turn
 /// like the same photograph stored with all of them.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu originals"]
 fn free_rotation_follows_the_photograph_shape_not_the_stored_rows() {
     const SIDE: u32 = 32;
     let rs = state();

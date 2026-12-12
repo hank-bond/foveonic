@@ -10,7 +10,7 @@ fn rejects_invalid_geometry_and_controls() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn channel_sharpen_keeps_wrapped_sum_output() {
     use crate::test_fixtures::{self, fixture};
     let cases = fixture!("channel-sharpen.json");

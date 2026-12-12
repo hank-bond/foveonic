@@ -185,7 +185,7 @@ fn dispatch(
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires a GPU adapter"]
+    #[ignore = "gpu"]
     fn signed_despeckle_preserves_history_across_tile_and_batch_boundaries() {
         let (width, height) = (401usize, 71usize);
         let input: Vec<f32> = (0..width * height * 3)
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a GPU adapter"]
+    #[ignore = "gpu"]
     fn ordered_signed_repairs_keep_complete_images() {
         use crate::test_fixtures::{self, fixture};
         let fixture = fixture!("signed-repair.json");

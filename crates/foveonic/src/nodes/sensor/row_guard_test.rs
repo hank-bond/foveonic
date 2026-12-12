@@ -450,7 +450,7 @@ fn row_guard_oracle_preserves_bright_detail_and_rejects_strong_color_lines() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn row_guard_matches_independent_confidence_and_preserves_sensor_contracts() {
     let gpu = Context::test();
     let GuardFixture {
@@ -557,7 +557,7 @@ fn resized_supports_preserve_distinct_pixel_and_row_noise_units() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn resized_rows_match_independent_equations_and_preserve_repairs() {
     let gpu = Context::test();
     let native = [515, 387];
@@ -676,7 +676,7 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() {
     let gpu = Context::test();
     let native = [257, 193];

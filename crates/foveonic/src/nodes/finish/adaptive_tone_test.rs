@@ -54,7 +54,7 @@ fn apply_with_analysis(
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
     let gpu = Context::test();
     let extent = [64, 64];
@@ -180,7 +180,7 @@ fn limits_are_shared_runtime_inputs_and_profile_is_a_photo_edit() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn regional_app_response_bakes_exports_and_preserves_reference() {
     let source = Arc::new(
         Source::open(
@@ -259,7 +259,7 @@ fn regional_app_response_bakes_exports_and_preserves_reference() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_TONAL_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera() {
     let source = Arc::new(
         Source::open(
@@ -347,7 +347,7 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
     use crate::color_space::ColorSpace;
     let gpu = Context::test();
@@ -489,7 +489,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visible_tones() {
     use crate::color_space::ColorSpace;
     let gpu = Context::test();
@@ -596,7 +596,7 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
     let gpu = Context::test();
     let extent = [64, 64];
@@ -780,7 +780,7 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
 }
 
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
     let gpu = Context::test();
     let values: Vec<f32> = (0..32)

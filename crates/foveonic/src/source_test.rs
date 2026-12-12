@@ -202,7 +202,7 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR pointing to original Merrill X3Fs"]
+#[ignore = "gpu originals"]
 fn decode_original_merrill_files() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("merrill-hazy-coast.x3f");
@@ -389,7 +389,7 @@ fn quattro_camera_labels_do_not_determine_processing_version() {
 }
 
 #[test]
-#[ignore = "requires QUATTRO_FIXTURE_DIR pointing to original Quattro X3Fs"]
+#[ignore = "gpu originals"]
 fn decode_quattro_files_preserves_storage_and_capture_contracts() {
     let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
     let mut checked = 0;
@@ -447,7 +447,7 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill HI, MED and LOW originals"]
+#[ignore = "gpu originals"]
 fn original_merrill_resolutions_render_color_and_monochrome() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     let engine = crate::render::Engine::new().unwrap();
@@ -634,7 +634,7 @@ fn an_extent_turns_its_size_by_the_file_orientation() {
 }
 
 #[test]
-#[ignore = "requires FOVEONIC_FIXTURE_DIR pointing to original X3Fs of each family"]
+#[ignore = "gpu originals"]
 fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
     let directory = std::env::var_os("FOVEONIC_FIXTURE_DIR").expect("set FOVEONIC_FIXTURE_DIR");
     let mut checked = 0;

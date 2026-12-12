@@ -176,6 +176,11 @@
       "id": "capture_exports",
       "suite": "capture_export",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "exiftool",
+        "originals"
+      ],
       "resource": "gpu_exiftool",
       "one_test_per_process": false,
       "tests": [
@@ -189,24 +194,13 @@
       ]
     },
     {
-      "id": "core_added_gpu",
-      "suite": "foveonic",
-      "environment": "none",
-      "resource": "gpu",
-      "one_test_per_process": false,
-      "tests": [
-        "nodes::sensor::highlight::tests::donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct",
-        "nodes::sensor::highlight_restoration::tests::full_quattro_extreme_evidence_keeps_original_peaks_and_halo",
-        "nodes::sensor::highlight_restoration::tests::large_evidence_cells_match_ordered_single_pass_with_partial_edges",
-        "nodes::sensor::phase_extraction::tests::channel_calibration_rounds_scaled_values_before_split_gain",
-        "nodes::sensor::pool::tests::full_quattro_extreme_partial_cell_is_replicated_into_halo",
-        "nodes::sensor::pool::tests::full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo"
-      ]
-    },
-    {
       "id": "core_public_original-standard",
       "suite": "foveonic",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "originals"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "tests": [
@@ -458,6 +452,11 @@
       "id": "core_public_original-standard-macos",
       "suite": "foveonic",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "originals",
+        "macos"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "platforms": [
@@ -476,6 +475,9 @@
       "id": "core_synthetic-none",
       "suite": "foveonic",
       "environment": "none",
+      "markers": [
+        "gpu"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "change_gate": true,
@@ -808,13 +810,23 @@
         "nodes::finish::image_region::tests::a_byte_mask_region_keeps_each_pixels_value",
         "nodes::finish::mask_image::tests::each_pixel_shows_whether_its_own_byte_is_set",
         "nodes::sensor::defect_set::tests::expansion_packs_every_state_into_its_row_word",
-        "nodes::sensor::ordered_blue_repair::tests::batched_jobs_sharing_map_words_match_serial_repair"
+        "nodes::sensor::ordered_blue_repair::tests::batched_jobs_sharing_map_words_match_serial_repair",
+        "nodes::sensor::highlight::tests::donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct",
+        "nodes::sensor::highlight_restoration::tests::full_quattro_extreme_evidence_keeps_original_peaks_and_halo",
+        "nodes::sensor::highlight_restoration::tests::large_evidence_cells_match_ordered_single_pass_with_partial_edges",
+        "nodes::sensor::phase_extraction::tests::channel_calibration_rounds_scaled_values_before_split_gain",
+        "nodes::sensor::pool::tests::full_quattro_extreme_partial_cell_is_replicated_into_halo",
+        "nodes::sensor::pool::tests::full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo"
       ]
     },
     {
       "id": "core_synthetic-none-macos",
       "suite": "foveonic",
       "environment": "none",
+      "markers": [
+        "gpu",
+        "macos"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "change_gate": true,
@@ -830,6 +842,9 @@
       "id": "encoding_options",
       "suite": "foveonic",
       "environment": "none",
+      "markers": [
+        "exiftool"
+      ],
       "resource": "exiftool",
       "one_test_per_process": false,
       "tests": [
@@ -840,6 +855,10 @@
       "id": "gui_correctness-standard",
       "suite": "foveonic-gui",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "originals"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "change_gate": true,
@@ -920,6 +939,11 @@
       "id": "gui_correctness-standard-macos",
       "suite": "foveonic-gui",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "originals",
+        "macos"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "change_gate": true,
@@ -934,6 +958,10 @@
       "id": "gui_sdk_exact-none",
       "suite": "foveonic-gui",
       "environment": "none",
+      "markers": [
+        "gpu",
+        "alone"
+      ],
       "resource": "gpu_sdk",
       "one_test_per_process": true,
       "tests": [
@@ -948,6 +976,10 @@
       "id": "quicklook_preview",
       "suite": "quicklook_preview",
       "environment": "standard",
+      "markers": [
+        "gpu",
+        "originals"
+      ],
       "resource": "gpu",
       "one_test_per_process": false,
       "tests": [

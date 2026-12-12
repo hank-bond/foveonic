@@ -192,7 +192,7 @@ fn full_option_cases(
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn full_option_dependency_cuts_release_source_and_match_fresh() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -389,7 +389,7 @@ fn full_option_dependency_cuts_release_source_and_match_fresh() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn shared_working_set_orders_native_reduced_and_speculative_owners() {
     use crate::render::{NativePhoto, PhotoKey, Purpose, Resolution, WorkingSet};
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -498,7 +498,7 @@ fn shared_working_set_orders_native_reduced_and_speculative_owners() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
     use crate::render::{MemoryReservation, PhotoKey, Purpose, Resolution, WorkingSet};
     let source = Arc::new(
@@ -583,7 +583,7 @@ fn eviction_protected_reduced_photo_keeps_its_sensor_data_under_pressure() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_mutation() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -702,7 +702,7 @@ fn verified_reload_preserves_main_sensor_data_and_rejects_other_origins_before_m
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -875,7 +875,7 @@ fn per_output_scale_and_reduced_roi_hint_match_whole_grid() {
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduced_scales() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");
@@ -944,7 +944,7 @@ fn every_camera_white_balance_matches_source_free_and_fresh_at_native_and_reduce
 }
 
 #[test]
-#[ignore = "requires GPU and SMALL_PREVIEW_X3F"]
+#[ignore = "gpu originals"]
 fn reduced_as_shot_renders_the_recorded_presets() {
     let path = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
         .join("blue-parking-sign.x3f");

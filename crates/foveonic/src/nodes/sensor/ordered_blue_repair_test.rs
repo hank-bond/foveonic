@@ -62,7 +62,7 @@ fn spatial_batches_match_serial_dependency_oracle() {
 /// Jobs 13 pixels apart on a row run in one batch and share packed map words,
 /// so their atomic state writes must match one job per batch.
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn batched_jobs_sharing_map_words_match_serial_repair() {
     let gpu = Context::test();
     let extent = [96_u32, 64];

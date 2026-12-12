@@ -35,7 +35,7 @@ fn every_power_of_two_preserves_finite_physical_chroma_support() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn large_divisors_do_not_wrap_signed_chroma_stencil_weights() {
     let gpu = Context::test();
     let pixels: Vec<_> = (0..64)
@@ -64,7 +64,7 @@ fn large_divisors_do_not_wrap_signed_chroma_stencil_weights() {
     }
 }
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_signed_chroma_keeps_composed_rows() {
     let fixture = fixture!("chroma.json");
     let input: Vec<f32> = fixture["input"]
@@ -127,7 +127,7 @@ fn record_or_check(name: &str, fixture: &serde_json::Value, outputs: &[Vec<f32>]
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_recursive_chroma_keeps_row_output() {
     let fixture = fixture!("chroma-recursive.json");
     let gpu = Context::test();
@@ -180,7 +180,7 @@ fn reduced_chroma_changes_geometry_and_spatial_identity_only() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn reduced_chroma_preserves_native_response_on_signed_constants() {
     let gpu = Context::test();
     let pixels: Vec<f32> = vec![-100.; 16 * 12 * 3];
@@ -201,7 +201,7 @@ fn reduced_chroma_preserves_native_response_on_signed_constants() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn reduced_chroma_contracts_spatial_support_without_changing_noise_tables() {
     let gpu = Context::test();
     let pixels: Vec<f32> = (0..16 * 12)
@@ -246,7 +246,7 @@ fn recursive_decay_retains_physical_distances_and_sixteen_sample_units() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn reduced_recursive_chroma_keeps_neutral_constants_and_channel_symmetry() {
     let gpu = Context::test();
     let native = Prepared::new([136, 88], [16.; 3], [0.8; 3], 128, 3, Support::Recursive).unwrap();

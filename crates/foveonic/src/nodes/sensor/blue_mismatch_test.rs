@@ -25,7 +25,7 @@ fn restored(mut input: Vec<f32>, rows: &[usize]) -> Vec<f32> {
     input
 }
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn consecutive_runs_are_repaired() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let rows = [3, 5, 7, 9];
@@ -33,7 +33,7 @@ fn consecutive_runs_are_repaired() {
     assert_eq!(repaired, restored(input, &rows));
 }
 #[test]
-#[ignore = "requires GPU"]
+#[ignore = "gpu"]
 fn an_eligible_first_row_starts_a_run() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let rows = [1, 3, 5];

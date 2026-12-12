@@ -122,21 +122,21 @@ fn mixed_resolution_regional_matches_full(path: &Path) {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with original Quattro file"]
+#[ignore = "gpu originals"]
 fn quattro_monochrome_regional_matches_full() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     mixed_resolution_regional_matches_full(&root.join("dp2-quattro.x3f"));
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR containing sd-quattro-h.x3f"]
+#[ignore = "gpu originals"]
 fn tiger_monochrome_regional_matches_full() {
     let root = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
     mixed_resolution_regional_matches_full(&root.join("sd-quattro-h.x3f"));
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers() {
     let source = source();
     let engine = Engine::new().unwrap();
@@ -206,7 +206,7 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn mono_mix_noise_sharpen_and_mode_switches_match_fresh_and_retain_snapshots() {
     let engine = Engine::test_executor();
     let mut session = NativePhoto::new(source());
@@ -327,7 +327,7 @@ fn dng_samples(bytes: &[u8]) -> Vec<u16> {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn mono_originals_keep_finite_neutral_samples_and_valid_metadata() {
     let engine = Engine::test_executor();
     let dir = std::path::PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap());
@@ -356,7 +356,7 @@ fn mono_originals_keep_finite_neutral_samples_and_valid_metadata() {
 }
 
 #[test]
-#[ignore = "requires a GPU and FOVEONIC_FIXTURE_DIR"]
+#[ignore = "gpu originals"]
 fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
     let engine = Engine::test_executor();
     let source = source();
@@ -476,7 +476,7 @@ fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
 }
 
 #[test]
-#[ignore = "requires GPU and FOVEONIC_FINISH_SOURCE pointing to a Merrill X3F"]
+#[ignore = "gpu originals"]
 fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     let source = std::sync::Arc::new(
         Source::open(

@@ -43,7 +43,7 @@ fn pivot_follows_the_camera_curve_and_exposure() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
     let gpu = Context::test();
     let extent = [40, 2];
@@ -183,7 +183,7 @@ fn gpu_tonal_ranges_match_native_response_and_preserve_signed_samples() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_hdr_preserves_native_control_coupling_and_detail_direction() {
     let gpu = Context::test();
     let extent = [24, 2];
@@ -258,7 +258,7 @@ fn gpu_hdr_preserves_native_control_coupling_and_detail_direction() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_spatial_mask_smooths_texture_and_keeps_strong_edges() {
     let gpu = Context::test();
     let extent = [256, 128];
@@ -295,7 +295,7 @@ fn gpu_spatial_mask_smooths_texture_and_keeps_strong_edges() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_regional_mask_matches_full_with_aligned_support() {
     let gpu = Context::test();
     let extent = [257, 193];
@@ -338,7 +338,7 @@ fn gpu_regional_mask_matches_full_with_aligned_support() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_hdr_matches_across_declared_linear_code_units() {
     let gpu = Context::test();
     let extent = [40, 2];
@@ -415,7 +415,7 @@ fn gpu_hdr_matches_across_declared_linear_code_units() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_compact_guide_expands_exactly_over_odd_edges() {
     let gpu = Context::test();
     for extent in [[24, 2], [257, 193], [25, 3], [1, 1]] {
@@ -445,7 +445,7 @@ fn gpu_compact_guide_expands_exactly_over_odd_edges() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
     use crate::nodes::finish::image_region;
     let gpu = Context::test();
@@ -531,7 +531,7 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_scaled_hdr_guide_clamps_padding_and_keeps_fractional_phase() {
     use crate::nodes::finish::image_region;
     let gpu = Context::test();
@@ -677,7 +677,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_half_grid_guide_matches_direct_two_dimensional_moments() {
     let gpu = Context::test();
     let extent = [7, 5];
@@ -755,7 +755,7 @@ fn gpu_half_grid_guide_matches_direct_two_dimensional_moments() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_half_grid_gain_interpolates_anchors_and_clamps_odd_edges() {
     let gpu = Context::test();
     let extent = [9, 3];
@@ -812,7 +812,7 @@ fn gpu_half_grid_gain_interpolates_anchors_and_clamps_odd_edges() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_half_grid_mapped_guide_matches_pixel_center_affines_and_ignores_padding() {
     let gpu = Context::test();
     let extent = [9, 7];
@@ -902,7 +902,7 @@ fn gpu_half_grid_mapped_guide_matches_pixel_center_affines_and_ignores_padding()
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn gpu_half_grid_cascade_matches_whole_with_an_aligned_crop_origin() {
     let gpu = Context::test();
     let extent = [513_u32, 481];

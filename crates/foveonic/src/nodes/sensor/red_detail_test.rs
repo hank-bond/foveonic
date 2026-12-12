@@ -28,7 +28,7 @@ fn layers(red: impl Fn(u32, u32) -> f32) -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn zero_amount_and_flat_red_leave_layers_unchanged() {
     let input = layers(|x, y| 1000. + (x * y) as f32);
     assert_eq!(run(&input, &params(0)), input);
@@ -37,7 +37,7 @@ fn zero_amount_and_flat_red_leave_layers_unchanged() {
 }
 
 #[test]
-#[ignore = "requires a GPU"]
+#[ignore = "gpu"]
 fn a_red_peak_is_sharpened_while_green_blue_and_border_columns_stay() {
     let center = [4, 3];
     let input = layers(|x, y| if [x, y] == center { 3000. } else { 1000. });

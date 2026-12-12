@@ -43,7 +43,7 @@ fn parallel_rows_preserve_first_damaged_row_and_all_sample_values() {
 }
 
 #[test]
-#[ignore = "requires DECODER_RESEARCH_FILES, optional DECODER_RESEARCH_REPEATS, serial test execution"]
+#[ignore = "excluded: timing, not correctness; reads DECODER_RESEARCH_FILES"]
 fn profile_bounded_classic_rows() {
     let paths: Vec<PathBuf> =
         std::env::split_paths(&std::env::var_os("DECODER_RESEARCH_FILES").unwrap()).collect();
