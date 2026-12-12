@@ -5,6 +5,12 @@ kind: reference
 
 # Changelog
 
+## Unreleased
+
+### New functionality
+
+- Merrill: Open photographs from the original SIGMA SD1. They use the same processing as the SD1 Merrill. The SD1 has no FCBlue color mode.
+
 ## 0.11.1
 
 ### New functionality
