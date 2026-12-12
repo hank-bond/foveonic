@@ -430,7 +430,17 @@ impl Session {
             }
             Reply::Fitted(path, settings, kept) => {
                 self.apply(path.clone(), settings);
-                self.fitted.push((path.clone(), kept));
+                // A photo fitted again counts once for each choice it kept.
+                match self.fitted.iter_mut().find(|(fitted, _)| *fitted == path) {
+                    Some((_, earlier)) => {
+                        for choice in kept {
+                            if !earlier.contains(&choice) {
+                                earlier.push(choice);
+                            }
+                        }
+                    }
+                    None => self.fitted.push((path.clone(), kept)),
+                }
                 let queued = self.fitting.get_mut(&path).unwrap();
                 queued.pop_front();
                 if queued.is_empty() {

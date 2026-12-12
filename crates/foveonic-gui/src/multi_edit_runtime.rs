@@ -1109,7 +1109,8 @@ mod tests {
     }
 
     /// A photo whose settings are not loaded keeps its saved choice too, and
-    /// a second paste before the first is fitted keeps the first's.
+    /// a second paste before the first is fitted keeps the first's, counting
+    /// the photo once.
     #[test]
     #[ignore = "requires FOVEONIC_FIXTURE_DIR"]
     fn a_photo_whose_settings_are_not_loaded_keeps_its_saved_choice() {
@@ -1170,7 +1171,20 @@ mod tests {
             ("Sunlight", "Standard")
         );
         assert_eq!(settings.exposure, 1.);
-        let settings = settings.clone();
+
+        // The same choice kept twice on one photo is still one photo.
+        paste(&mut sidecars, "AutoLSP", "Cinema", 1.25);
+        paste(&mut sidecars, "AutoLSP", "Cinema", 1.5);
+        let kept: Vec<_> = fitted(&mut sidecars)
+            .into_iter()
+            .flat_map(|(_, kept)| kept)
+            .collect();
+        assert_eq!(
+            kept_message(&kept).unwrap(),
+            "Kept the current white balance on 1 photo: AutoLSP is not available on its camera. \
+             Kept the current color mode on 1 photo: Cinema is not available on its camera."
+        );
+        let settings = sidecars.requested_settings(&path).unwrap().clone();
         drop(sidecars);
         assert_eq!(
             foveonic::sidecar::load(&path).unwrap().settings(),
