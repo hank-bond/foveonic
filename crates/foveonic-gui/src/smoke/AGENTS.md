@@ -30,6 +30,7 @@ Run performance checks serially on a quiet host. Correctness slider groups may r
 - **[monitor_profile.rs](./monitor_profile.rs)** Assigns the window's monitor a profile through the host, as a person would in the system's color settings, and puts the host's state back afterwards, also after a run that was killed.
 - **[motion.rs](./motion.rs)** Drives a timed pointer path across native input frames without slowing the path when drawing stalls.
 - **[multi_edit.rs](./multi_edit.rs)** Exercises bounded multi-photo selection, edits and retained image delivery.
+- **[pan.rs](./pan.rs)** Times native detail through zoomed pans or loupe moves, and records when the background full-size image takes over.
 - **[person_input.rs](./person_input.rs)** Keeps a person's pointer and keyboard input out of a running check.
 - **[rotate.rs](./rotate.rs)** Keeps rotation smoke gestures, readiness and assertions with their capture steps.
 - **[scenarios.rs](./scenarios.rs)** Runs declared native diagnostic cases through the existing application and capture controller.

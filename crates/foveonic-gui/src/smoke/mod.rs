@@ -24,6 +24,7 @@ mod loupe;
 mod monitor_profile;
 mod motion;
 mod multi_edit;
+mod pan;
 mod person_input;
 mod rotate;
 mod scenarios;

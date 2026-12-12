@@ -191,7 +191,7 @@ impl Driver {
         }
     }
 
-    fn photo_center(app: &App, path: &Path) -> Result<egui::Pos2, String> {
+    pub(super) fn photo_center(app: &App, path: &Path) -> Result<egui::Pos2, String> {
         app.viewports
             .view(Some(path))
             .image_rectangles()
@@ -199,7 +199,11 @@ impl Driver {
             .ok_or_else(|| format!("smoothness photo is not drawn: {}", path.display()))
     }
 
-    fn zoom_to_200(app: &mut App, ctx: &egui::Context, path: &Path) -> Result<bool, String> {
+    pub(super) fn zoom_to_200(
+        app: &mut App,
+        ctx: &egui::Context,
+        path: &Path,
+    ) -> Result<bool, String> {
         let Some(percent) = app
             .viewports
             .view(Some(path))

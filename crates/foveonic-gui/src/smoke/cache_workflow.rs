@@ -262,7 +262,7 @@ impl Driver {
         )
     }
 
-    fn visible(app: &App, path: &std::path::Path) -> Option<[u32; 4]> {
+    pub(super) fn visible(app: &App, path: &std::path::Path) -> Option<[u32; 4]> {
         let window = app.current_image(path)?.display_window(false);
         let pixels = app.viewports.view(Some(path)).visible_pixels()?;
         Some(pixels.native_bounds(window))

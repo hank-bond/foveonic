@@ -181,6 +181,8 @@ For an original X3F, `source.original` separates file opening, metadata access, 
 | `selection-pressure` | Run the selection journey, lower the memory budget, prove an inactive processing entry was evicted, then edit it and check rebuilding |
 | `background-edit` | Start a frozen TIFF import through the actual batch worker, edit while it is active, settle foreground results, then separately await batch completion |
 | `cache-workflow` | Fit two to eight photos with automatic resolution, zoom one or more to 200%, edit them all and return to Fit, measuring visible delivery separately from background Whole settlement |
+| `zoom-pan` | Zoom every photo to 200% from Fit, drag the first twelve times with a one-second look after each, then back in one continuous 60-frame drag, and return to Fit. Each move records how long until native detail covers the view, whether a new patch or the background full-size image covered it, and the retained memory |
+| `loupe-pan` | The same moves with the loupe held over the first photo at Fit, then released |
 
 `--rapid-edits`, `--pressure-mib`, `--repeats`, `--step-timeout` and `--timeout` control these existing actions. A single active image and device are set up before capture. Input hashing warms the OS filesystem cache, so `initial` does not claim a cold storage device. Warm disk means ready cached capture details and previews; photos still decode from their originals. Actual payload reads establish which work ran.
 

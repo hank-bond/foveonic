@@ -48,6 +48,8 @@ enum Case {
     SourceLoading,
     CacheWorkflow,
     Smoothness,
+    ZoomPan,
+    LoupePan,
 }
 impl Case {
     fn observes_controls(self) -> bool {
@@ -216,6 +218,7 @@ enum Action {
     CollectionJourney,
     CacheWorkflow,
     Smoothness,
+    Pan,
 }
 impl Action {
     fn name(self) -> &'static str {
@@ -243,6 +246,7 @@ impl Action {
             Self::CollectionJourney => "collection-journey",
             Self::CacheWorkflow => "cache-workflow",
             Self::Smoothness => "smoothness",
+            Self::Pan => "pan",
         }
     }
     fn coverage(self) -> &'static str {
@@ -254,7 +258,8 @@ impl Action {
             | Self::TransitionJourney
             | Self::LifecycleJourney
             | Self::BrowserJourney
-            | Self::Smoothness => "mixed",
+            | Self::Smoothness
+            | Self::Pan => "mixed",
             Self::Switch(_)
             | Self::Readd
             | Self::SliderDrag
@@ -319,6 +324,7 @@ pub(super) struct Scenario {
     collection_journey: Option<super::collection::CollectionJourney>,
     cache_workflow: Option<super::cache_workflow::Driver>,
     smoothness: Option<super::smoothness::Driver>,
+    pan: Option<super::pan::Driver>,
     feedback: Vec<super::journey::ImageFeedback>,
     retained_before: Vec<PathBuf>,
     eviction: Option<serde_json::Value>,
@@ -356,6 +362,11 @@ impl Scenario {
             if matches!(self.action, Some(Action::Smoothness)) {
                 if let Some(driver) = &mut self.smoothness {
                     driver.observe_admitted(frame);
+                }
+            }
+            if matches!(self.action, Some(Action::Pan)) {
+                if let Some(driver) = &mut self.pan {
+                    driver.observe_admitted(&self.paths, frame);
                 }
             }
         }
@@ -558,6 +569,12 @@ impl Scenario {
             super::cache_workflow::Driver::new(exposures.clone(), config.native_photo_count)
         });
         let smoothness = (config.name == Case::Smoothness).then(super::smoothness::Driver::new);
+        let pan = match config.name {
+            Case::ZoomPan => Some(super::pan::Tool::Zoom),
+            Case::LoupePan => Some(super::pan::Tool::Loupe),
+            _ => None,
+        }
+        .map(|tool| super::pan::Driver::new(tool, config.photo_count));
         let feedback = (0..config.photo_count)
             .map(|_| super::journey::ImageFeedback::default())
             .collect();
@@ -597,6 +614,7 @@ impl Scenario {
             collection_journey,
             cache_workflow,
             smoothness,
+            pan,
             feedback,
             retained_before: Vec::new(),
             eviction: None,
@@ -676,6 +694,9 @@ impl Scenario {
         if self.failed.is_some() && !matches!(self.phase, Phase::Saving | Phase::Done) {
             if let Some(driver) = &mut self.smoothness {
                 driver.release(app, ctx, smoke);
+            }
+            if let Some(driver) = &mut self.pan {
+                driver.release(app, ctx);
             }
             self.finish(app, smoke);
         }
@@ -802,6 +823,23 @@ impl Scenario {
                             if let Some(driver) = &mut self.smoothness {
                                 driver.release(app, ctx, smoke);
                             }
+                            self.failed = Some(error);
+                            self.finish(app, smoke);
+                            return;
+                        }
+                    }
+                }
+                if matches!(self.action, Some(Action::Pan)) {
+                    let completed =
+                        self.pan
+                            .as_mut()
+                            .unwrap()
+                            .advance(app, ctx, smoke, &self.paths);
+                    match completed {
+                        Ok(false) => return,
+                        Ok(true) => {}
+                        Err(error) => {
+                            self.pan.as_mut().unwrap().release(app, ctx);
                             self.failed = Some(error);
                             self.finish(app, smoke);
                             return;
@@ -1208,7 +1246,7 @@ impl Scenario {
                         "worker_elapsed_ms":frame.milliseconds,
                         "settings":self.settings(app,path)})
                 }).collect::<Vec<_>>();
-                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
+                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness | Action::Pan)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
                 if matches!(self.action, Some(Action::PrepareGrid)) {
                     self.results.last_mut().unwrap()["exposure_delta"] = 0.125.into();
                 }
@@ -1349,6 +1387,7 @@ impl Scenario {
                         "collection_journey":self.collection_journey.as_ref().map(|journey|journey.evidence()),
                         "cache_workflow":self.cache_workflow.as_ref().map(|journey|journey.evidence()),
                         "smoothness":self.smoothness.as_ref().map(|journey|journey.evidence()),
+                        "pan":self.pan.as_ref().map(|journey|journey.evidence()),
                         "lifecycle":self.lifecycle.as_ref().map(|journey| {
                             let mut evidence = journey.evidence();
                             evidence["expected"] = serde_json::json!({"exposures":self.paths.iter()
@@ -1732,6 +1771,7 @@ impl Scenario {
             Case::CollectionJourney => self.actions.push_back(Action::CollectionJourney),
             Case::CacheWorkflow => self.actions.push_back(Action::CacheWorkflow),
             Case::Smoothness => self.actions.push_back(Action::Smoothness),
+            Case::ZoomPan | Case::LoupePan => self.actions.push_back(Action::Pan),
             Case::BackgroundEdit => self
                 .actions
                 .extend([Action::BackgroundEdit, Action::BackgroundWait]),
@@ -1821,6 +1861,7 @@ impl Scenario {
                     | Action::ChoiceJourney
                     | Action::CacheWorkflow
                     | Action::Smoothness
+                    | Action::Pan
             );
         let target_reuse = self.config.name.selection_journey()
             && (matches!(action, Action::Switch(_))
@@ -1902,7 +1943,8 @@ impl Scenario {
             | Action::TransitionJourney
             | Action::ChoiceJourney
             | Action::CacheWorkflow
-            | Action::Smoothness => {}
+            | Action::Smoothness
+            | Action::Pan => {}
             Action::Restore => {
                 let (first, last) = app.smoke_visual_range(&self.paths);
                 self.click(app, ctx, smoke, first, egui::Modifiers::NONE);
@@ -2566,6 +2608,8 @@ mod automation_tests {
             Case::CollectionJourney,
             Case::CacheWorkflow,
             Case::Smoothness,
+            Case::ZoomPan,
+            Case::LoupePan,
         ];
         for case in others {
             assert!(!case.observes_controls());
