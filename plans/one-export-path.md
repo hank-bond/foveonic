@@ -183,6 +183,10 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 - **`--no-reconstruction` is Classic's off.** Only Classic stores off as no noise controls. Merrill restores missing controls to its defaults and Quattro reads them from the file, so on those cameras the flag is refused with a pointer to `--no-noise` and `--no-detail-restoration`, which is how their recipes store off.
 - **GUI slider ranges stay inline in this track.** Moving them onto the table touches every panel and per-family range. The release review and the pointer coverage test keep them in line meanwhile.
 
+- **The app's batch opens each original before submitting its exports; the command line opens in the job's start.** The app's render thread serves only the photo view's plan, and an import must render from the copy it has just written, so the batch opens the original (after copying, for an import) and then submits. At most two photos are open at once, which bounds the batch's memory. The alternative is a source-ready handle on the export request so the batch submits every job at plan time and the render thread opens originals by path; that is a second way to load a source on the render thread. Left for the owner.
+- **Import history is recorded once all of a photo's files are complete**, in the batch thread, and saved after each photo, as before. A photo whose copy or export failed is not recorded and stays picked for retry.
+- **A batch reads every photo's metadata while planning**, before any photo renders, so names are reserved up front and a photo that cannot be planned fails before others write. On a card this adds one header read per photo to the time before the first export starts. Not timed yet; see the final checks.
+
 ## Progress and findings
 
 - 2026-12-11: inventory and design written.
