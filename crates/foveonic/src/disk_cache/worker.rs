@@ -105,8 +105,8 @@ fn remove_earlier_boots(root: &Path) {
     }
 }
 
-/// Write an opened photo's record and embedded previews, unless its complete
-/// entry is already there, in which case opening it counts as a use.
+/// Write an opened photo's record, unless it is already there, in which case
+/// opening it counts as a use.
 fn store(
     root: &Path,
     path: &Path,
@@ -129,13 +129,8 @@ fn store(
     let _store = diag::scope_with(Category::Cache, "cache.writer.store", |fields| {
         fields.str("source", &path.to_string_lossy());
     });
-    let entry = root.join(identity.name());
-    let preview = entry.with_extension("preview");
-    let complete = super::selection::read(root, identity, settings)
-        .is_ok_and(|s| s.thumbnail.is_none() || preview.is_file());
-    if complete {
-        super::mark_used(&entry.with_extension("metadata"));
-        super::mark_used(&preview);
+    if super::selection::read(root, identity, settings).is_ok() {
+        super::mark_used(&super::selection::location(root, identity));
         return;
     }
     status.update(|status| status.writing = true);

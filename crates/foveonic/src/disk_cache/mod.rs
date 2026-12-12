@@ -347,9 +347,8 @@ impl Cache {
     }
 
     /// Decode a photograph from its original. Where the cache is active, the
-    /// writer adds the photo's selection record and embedded previews in the
-    /// background unless they are already there. This is the only way
-    /// entries from originals are written.
+    /// writer adds the photo's selection record in the background unless it
+    /// is already there. This is the only way entries from originals are written.
     pub fn open(&self, path: &Path, progress: impl Fn(LoadStage)) -> Result<Arc<Source>> {
         let identity = self.check(path);
         let source = Arc::new(Source::open_with_progress(path, progress)?);

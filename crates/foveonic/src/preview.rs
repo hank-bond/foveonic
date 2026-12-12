@@ -61,7 +61,7 @@ pub fn read(path: &Path) -> Result<Preview> {
 
 /// Decode the largest supported embedded image. It may have a different camera
 /// crop from the Raw, so its own extent describes its photographic framing.
-pub fn read_full(path: &Path) -> Result<Preview> {
+pub(crate) fn read_full(path: &Path) -> Result<Preview> {
     read_selected(path, Selection::Largest)
 }
 
@@ -361,7 +361,7 @@ fn same_framing(extent: [u32; 2], raw: [u32; 2]) -> bool {
 
 impl Preview {
     /// A differently framed image cannot supply the Raw's missing borders.
-    pub fn matches_raw_framing(&self) -> bool {
+    fn matches_raw_framing(&self) -> bool {
         same_framing(self.extent, self.native_extent)
     }
 }

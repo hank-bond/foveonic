@@ -1,9 +1,8 @@
 //! Keeps complete local selection metadata and thumbnails beside display previews.
 
-use super::{lru, previews, Cache, Identity, Settings, TEMP_SEQUENCE};
+use super::{lru, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
-    sidecar,
     source::{MetadataSummary, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -46,7 +45,7 @@ impl Cache {
     }
 }
 
-fn location(root: &Path, identity: &Identity) -> std::path::PathBuf {
+pub(super) fn location(root: &Path, identity: &Identity) -> std::path::PathBuf {
     root.join(identity.name()).with_extension("metadata")
 }
 
@@ -94,11 +93,7 @@ pub(super) fn read(root: &Path, identity: &Identity, settings: &Settings) -> Res
     Ok(record.selection)
 }
 
-fn resize(preview: Preview, side: u32) -> Result<Preview> {
-    preview.resized(side)
-}
-
-/// Read a photo's embedded previews and write its record and display preview.
+/// Read a photo's embedded thumbnail and write its record.
 pub(super) fn prepare(
     root: &Path,
     path: &Path,
@@ -113,40 +108,19 @@ pub(super) fn prepare(
 
 pub(super) struct PreparedSelection {
     identity: Identity,
-    preview: Option<previews::PreparedPreview>,
     record: PreparedRecord,
 }
 
-/// The embedded images are read by seeking to them, never the whole original.
+/// The thumbnail is read by seeking to it, never the whole original.
 pub(super) fn prepare_assets(
     path: &Path,
     identity: &Identity,
     record: &MetadataSummary,
 ) -> Result<PreparedSelection> {
-    // Only the embedded preview is keyed by the recipe; its publication checks it again.
-    let recipe = sidecar::load(path)?.settings();
-    let small = crate::preview::read(path).ok();
-    crate::priority::checkpoint_or_cancel()?;
-    let large = crate::preview::read_full(path)
+    let thumbnail = crate::preview::read(path)
         .ok()
-        .filter(crate::preview::Preview::matches_raw_framing)
-        .or_else(|| small.clone());
-    crate::priority::checkpoint_or_cancel()?;
-    let thumbnail = small
-        .or_else(|| large.clone())
-        .map(|p| resize(p, THUMBNAIL_SIDE))
+        .map(|p| p.resized(THUMBNAIL_SIDE))
         .transpose()?;
-    let preview = if let Some(large) = large {
-        Some(previews::prepare_embedded(
-            path,
-            identity.clone(),
-            recipe.as_ref(),
-            record.family,
-            resize(large, previews::MAX_SIDE)?,
-        )?)
-    } else {
-        None
-    };
     crate::priority::checkpoint_or_cancel()?;
     let selection = Selection {
         record: record.clone(),
@@ -154,7 +128,6 @@ pub(super) fn prepare_assets(
     };
     Ok(PreparedSelection {
         identity: identity.clone(),
-        preview,
         record: prepare_record(identity, selection)?,
     })
 }
@@ -166,20 +139,13 @@ pub(super) fn publish(
     settings: &Settings,
     current: &impl Fn() -> bool,
 ) -> Result<()> {
-    let PreparedSelection {
-        identity,
-        preview,
-        record,
-    } = prepared;
+    let PreparedSelection { identity, record } = prepared;
     if !current() {
         return Ok(());
     }
     let snapshot_current = || current() && Identity::read(path).is_ok_and(|now| now == identity);
     if !snapshot_current() {
         return Err("source changed during cache preparation".into());
-    }
-    if let Some(preview) = preview {
-        previews::publish(root, preview, settings, current)?;
     }
     publish_record(root, &identity, record, settings, &snapshot_current)
 }

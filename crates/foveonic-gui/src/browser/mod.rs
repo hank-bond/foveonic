@@ -31,7 +31,7 @@ const THUMBNAIL_BYTES_PER_PIXEL: u64 = 8;
 const PREVIEW_CACHE_ENTRIES: usize = 8;
 // Texture uploads must leave time for input and the selected image every frame.
 const REPLIES_PER_FRAME: usize = 4;
-// A miss may become ready after background rendering or a cache write.
+// A miss may become ready once a rendered preview reaches the disk cache.
 const PREVIEW_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(test)]
 const GRID_TILE_HEIGHT: f32 = 176.;
