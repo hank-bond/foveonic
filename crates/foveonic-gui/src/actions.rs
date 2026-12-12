@@ -218,7 +218,7 @@ fn clipboard_text(settings: &Settings, family: ProcessingFamily) -> String {
     serde_json::to_string_pretty(&clipboard).expect("entries serialize")
 }
 
-fn clipboard_entries(text: &str) -> foveonic::source::Result<Entries> {
+pub(crate) fn clipboard_entries(text: &str) -> foveonic::source::Result<Entries> {
     let clipboard: Clipboard = serde_json::from_str(text)?;
     if clipboard.foveonic_settings != CLIPBOARD_VERSION {
         return Err("settings copied by another version".into());

@@ -337,12 +337,13 @@ impl LifecycleJourney {
                 });
                 let decoded = copied
                     .as_ref()
-                    .and_then(|text| foveonic::sidecar::decode(text.as_bytes()).ok());
+                    .and_then(|text| crate::actions::clipboard_entries(text).ok());
+                let expected = app.selected_family().map(|family| {
+                    foveonic::render::controls::entries(self.review.as_ref().unwrap(), family)
+                });
                 self.check(
                     "copy-requested-settings",
-                    decoded
-                        .as_ref()
-                        .is_some_and(|s| Self::matches(s, self.review.as_ref().unwrap())),
+                    decoded.is_some() && decoded == expected,
                     json!({"clipboard_output":copied.is_some()}),
                 )?;
                 self.clipboard = copied;
