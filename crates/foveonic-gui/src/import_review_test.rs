@@ -70,9 +70,9 @@ fn destination_probe_tracks_disconnect_reconnect_and_changed_paths_off_thread() 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("destination");
     let context = eframe::egui::Context::default();
-    let engine = foveonic::render::Engine::new().unwrap();
     let cache = std::sync::Arc::new(foveonic::disk_cache::Cache::new());
-    let mut review = super::Review::new(engine, cache, context.clone(), None);
+    let exports = crate::rendering::worker::Exports::disconnected();
+    let mut review = super::Review::new(exports, cache, context.clone());
     let wait = |review: &mut super::Review, path: &std::path::Path, unavailable| {
         let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
         while review.destination_unavailable(&context, Some(path)) != unavailable {
@@ -126,7 +126,8 @@ fn import_history_hides_files_while_rendering_holds_settings_back() {
     history.save(destination.path()).unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
+    let exports = crate::rendering::worker::Exports::disconnected();
+    let mut review = Review::new(exports, cache.clone(), context.clone());
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = paths.clone();
@@ -172,7 +173,8 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
     let fresh = tempfile::tempdir().unwrap();
     let context = egui::Context::default();
     let cache = Arc::new(Cache::new());
-    let mut review = Review::new(Engine::new().unwrap(), cache.clone(), context.clone(), None);
+    let exports = crate::rendering::worker::Exports::disconnected();
+    let mut review = Review::new(exports, cache.clone(), context.clone());
     let mut browser = Browser::new(context);
     browser.import_mode = true;
     browser.files = vec![path.clone()];
@@ -195,14 +197,12 @@ fn a_new_destination_hides_files_while_an_earlier_scan_waits_for_rendering() {
 #[test]
 #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR"]
 fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_policy() {
-    use crate::{
-        export::{self, Export, ExportFormat},
-        preferences::Organizer,
-    };
+    use crate::preferences::Organizer;
     use foveonic::{
+        export::{self, Output},
         importing::{ConflictPolicy, Identity},
-        profile::Profile,
-        render::{NativePhoto, Settings},
+        output::Format,
+        render::{Engine, Settings},
     };
     let directory = tempfile::tempdir().unwrap();
     let fixture = PathBuf::from(std::env::var_os("FOVEONIC_FIXTURE_DIR").unwrap())
@@ -234,14 +234,13 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     fs::write(destination.join("photo.tiff"), b"old render").unwrap();
     let context = egui::Context::default();
     let engine = Engine::new().unwrap();
-    let cache = Arc::new(Cache::new());
-    cache.configure(Default::default());
-    let mut review = Review::new(
+    let render = crate::rendering::worker::Worker::new(
         engine.executor(foveonic::priority::Priority::Viewport),
-        cache.clone(),
         context.clone(),
-        None,
     );
+    let cache = render.cache.clone();
+    cache.configure(Default::default());
+    let mut review = Review::new(render.exports(), cache.clone(), context.clone());
     let mut browser = Browser::new(context.clone());
     browser.files = paths.clone();
     browser.reindex_files();
@@ -293,15 +292,15 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     sidecars.apply(paths[0].clone(), recipes[0].clone());
     let priority = cache.priority().demand(Priority::Viewport);
     let mut options = processing::Settings {
-        format: ExportFormat::Tiff,
+        format: Format::Tiff,
         ..Default::default()
     };
     review.submit(Default::default(), &browser, &sidecars, &options);
     assert_eq!(review.worker.progress().total, 2);
     assert!(!review.ready(&browser), "a second batch must wait");
-    options.format = ExportFormat::Dng;
+    options.format = Format::Dng;
     options.conflict = ConflictPolicy::Rename;
-    assert_eq!(options.formats(), [ExportFormat::Dng]);
+    assert_eq!(options.formats(), [Format::Dng]);
     assert_eq!(options.conflict, ConflictPolicy::Rename);
     let mut later = recipes[0].clone();
     later.exposure = 2.2;
@@ -309,25 +308,29 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
     browser.files.clear();
     review.prepare_browse(&browser, None);
     let source = Arc::new(foveonic::source::Source::open(&fixture).unwrap());
-    for (index, recipe) in recipes.iter().enumerate() {
-        export::write(
-            &engine,
-            &mut NativePhoto::new(source.clone()),
-            recipe,
-            &fixture,
-            &Export {
+    let exports: Vec<_> = recipes
+        .iter()
+        .enumerate()
+        .map(|(index, recipe)| {
+            let output = Output {
                 path: directory.path().join(format!("expected-{index}.tiff")),
-                format: ExportFormat::Tiff,
-                tiff_color_space: None,
-                encoding: Default::default(),
-                sections: Default::default(),
-                conflict: ConflictPolicy::Overwrite,
-            },
-            &mut Profile::default(),
-            |_| {},
-        )
-        .unwrap();
-    }
+                format: Format::Tiff,
+                options: foveonic::export::OutputOptions {
+                    tiff_color_space: None,
+                    encoding: Default::default(),
+                    sections: Default::default(),
+                    conflict: ConflictPolicy::Overwrite,
+                },
+            };
+            export::Export::plan(recipe, &source.metadata, &fixture, &output).unwrap()
+        })
+        .collect();
+    export::Exporter::new(engine.executor(foveonic::priority::Priority::Viewport)).run(
+        &exports,
+        Default::default(),
+        |_| Ok(source.clone()),
+        |_, result, _| result.unwrap(),
+    );
     assert_eq!(review.worker.progress().completed, 0, "foreground must win");
     assert_eq!(
         fs::read(destination.join("photo.tiff")).unwrap(),

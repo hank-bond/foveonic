@@ -208,10 +208,7 @@ fn decode_original_merrill_files() {
     let mut files: Vec<_> = std::fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("x3f"))
-        })
+        .filter(|path| is_x3f(path))
         .collect();
     files.sort();
     assert!(!files.is_empty(), "fixture directory contains no X3Fs");
@@ -411,9 +408,7 @@ fn decode_quattro_files_preserves_storage_and_capture_contracts() {
             .unwrap()
             .to_string_lossy()
             .contains("quattro")
-            || path
-                .extension()
-                .is_none_or(|e| !e.eq_ignore_ascii_case("x3f"))
+            || !is_x3f(&path)
         {
             continue;
         }
@@ -651,10 +646,7 @@ fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
     let mut checked = 0;
     for entry in std::fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("x3f"))
-        {
+        if !is_x3f(&path) {
             continue;
         }
         let source = Source::open(path.clone()).unwrap();
@@ -736,4 +728,14 @@ fn a_file_modified_before_1970_has_no_identity() {
         .unwrap();
     let error = FileIdentity::read(file.path()).unwrap_err();
     assert_eq!(error.to_string(), NO_MODIFICATION_TIME);
+}
+
+#[test]
+fn originals_are_recognized_by_extension_in_any_case() {
+    for name in ["a.x3f", "b.X3F", "dir.d/c.X3f"] {
+        assert!(is_x3f(Path::new(name)), "{name}");
+    }
+    for name in ["a.jpg", "x3f", "a.x3f.tmp", "a"] {
+        assert!(!is_x3f(Path::new(name)), "{name}");
+    }
 }

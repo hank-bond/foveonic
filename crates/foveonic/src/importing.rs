@@ -138,6 +138,31 @@ impl History {
     }
 }
 
+/// Paths a batch has claimed. They compare without case, so two names that
+/// differ only by case never share a file on a case-insensitive volume.
+#[derive(Default)]
+pub struct Reserved(HashSet<String>);
+impl Reserved {
+    fn key(path: &Path) -> String {
+        path.to_string_lossy().to_lowercase()
+    }
+    pub fn insert(&mut self, path: &Path) {
+        self.0.insert(Self::key(path));
+    }
+    pub fn contains(&self, path: &Path) -> bool {
+        self.0.contains(&Self::key(path))
+    }
+}
+impl<P: AsRef<Path>> FromIterator<P> for Reserved {
+    fn from_iter<I: IntoIterator<Item = P>>(paths: I) -> Self {
+        let mut reserved = Self::default();
+        for path in paths {
+            reserved.insert(path.as_ref());
+        }
+        reserved
+    }
+}
+
 /// Keep each photo's outputs together, with distinct names within a submitted batch.
 pub fn available_name(
     source: &Path,
@@ -145,7 +170,7 @@ pub fn available_name(
     destination: &Path,
     extensions: &[&str],
     conflict: ConflictPolicy,
-    reserved: &HashSet<PathBuf>,
+    reserved: &Reserved,
 ) -> Result<PathBuf> {
     let name = source.file_name().ok_or("source has no filename")?;
     let stem = source.file_stem().ok_or("source has no stem")?;

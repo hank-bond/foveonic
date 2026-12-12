@@ -398,6 +398,17 @@ impl Profile {
         }
     }
 
+    /// Add what `other` recorded after this profile's records. Its node start
+    /// times stay relative to its own start.
+    pub(crate) fn append(&mut self, other: Profile) {
+        self.host.extend(other.host);
+        self.gpu.extend(other.gpu);
+        self.nodes.extend(other.nodes);
+        self.graphs.extend(other.graphs);
+        self.copies.extend(other.copies);
+        self.gpu_memory.extend(other.gpu_memory);
+    }
+
     pub(crate) fn elapsed_ms(&self) -> f64 {
         self.origin
             .map_or(0., |start| start.elapsed().as_secs_f64() * 1000.)

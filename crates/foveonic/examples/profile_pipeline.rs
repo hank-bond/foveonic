@@ -74,6 +74,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut working_scale = foveonic::render::Scale::NATIVE;
     let mut scale_selected = false;
     let mut thumb = false;
+    // Exports always render at Quality, so the shared option parser omits it.
+    let mut processing_quality = None;
     let mut controls = Vec::<OsString>::new();
     while let Some(arg) = args.next() {
         if arg == "--render-only" {
@@ -99,6 +101,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .map_err(|_| "working scale must be UTF-8")?
                 .parse()?;
             working_scale = foveonic::render::Scale::new(divisor)?;
+        } else if arg == "--processing-quality" {
+            let value = args
+                .next()
+                .ok_or("missing processing quality")?
+                .into_string()
+                .map_err(|_| "processing quality must be UTF-8")?;
+            processing_quality = Some(serde_json::from_value(serde_json::Value::String(value))?);
         } else if arg == "--warm" {
             warm = args
                 .next()
@@ -131,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let source = Source::open(&input)?;
     let (settings, mode) = if let Some(path) = settings_snapshot {
-        if scale_selected || !controls.is_empty() {
+        if scale_selected || processing_quality.is_some() || !controls.is_empty() {
             return Err("a settings snapshot cannot be combined with render options".into());
         }
         let snapshot: profile::RenderSettingsSnapshot =
@@ -146,6 +155,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             working_scale = foveonic::render::family_of(&source.metadata)?.thumb_scale();
         }
         settings.parameters.working_scale = working_scale;
+        if let Some(quality) = processing_quality {
+            settings.parameters.processing_quality = quality;
+        }
         if !paths.is_empty() {
             return Err("unexpected extra input paths".into());
         }

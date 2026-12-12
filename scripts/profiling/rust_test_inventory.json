@@ -20,6 +20,11 @@
       "id": "capture_export"
     },
     {
+      "target": "command_line",
+      "kind": "test",
+      "id": "command_line"
+    },
+    {
       "target": "quicklook_preview",
       "kind": "test",
       "id": "quicklook_preview"
@@ -348,6 +353,18 @@
         "all_formats_preserve_quattro_capture_after_geometry_edits",
         "all_formats_preserve_quattro_h_capture_after_geometry_edits",
         "all_formats_reject_malformed_sd15_comment"
+      ]
+    },
+    {
+      "id": "command_line",
+      "suite": "command_line",
+      "environment": "standard",
+      "resource": "gpu",
+      "one_test_per_process": false,
+      "tests": [
+        "batch_suffixes_conflicts_and_continues_past_failures",
+        "render_writes_dng_and_refuses_an_existing_output_unless_told_to_overwrite",
+        "profiling_an_export_reports_its_render_and_encode_stages"
       ]
     },
     {
@@ -1033,7 +1050,6 @@
       "change_gate": true,
       "tests": [
         "batch::tests::copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error",
-        "batch::tests::dropping_the_worker_waits_for_its_thread_to_release_the_engine",
         "batch::tests::frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_source",
         "display::final_pass::tests::a_profile_converts_red_to_device_values_and_keeps_neutrals",
         "display::final_pass::tests::a_wayland_pass_through_window_decodes_as_the_desktop_with_white_at_one",
@@ -1093,7 +1109,7 @@
         "rendering::worker::tests::speculative_whole_image_waits_for_free_memory_and_keeps_the_edited_region_warm",
         "rendering::worker::tests::every_family_renders_identically_at_every_width",
         "rendering::worker::tests::the_frame_path_returns_while_rendering_is_held",
-        "rendering::worker::tests::storage_an_export_leaves_is_trimmed_when_it_ends",
+        "rendering::worker::tests::storage_other_work_leaves_is_trimmed_when_it_asks",
         "rendering::worker::tests::a_browser_scroll_leaves_run_ahead_work_and_renders_the_photo_view",
         "rendering::worker::tests::run_ahead_work_waits_until_viewport_work_rests",
         "rendering::worker::tests::a_trim_asked_for_during_motion_waits_for_it_to_end",
@@ -1101,7 +1117,9 @@
         "rendering::worker::tests::the_cache_and_the_device_follow_one_gate",
         "rendering::worker::tests::kept_storage_stays_while_a_photo_is_open_and_goes_when_none_is",
         "rendering::worker::tests::a_patch_that_waits_for_its_original_logs_its_queue_time_once",
-        "batch::tests::a_finished_export_has_the_render_thread_trim_what_it_left"
+        "batch::tests::a_finished_export_leaves_nothing_kept_for_reuse_over_the_target",
+        "rendering::worker::tests::an_export_after_editing_makes_room_on_a_full_device",
+        "rendering::worker::tests::a_cancelled_export_is_answered_while_held_back"
       ]
     },
     {

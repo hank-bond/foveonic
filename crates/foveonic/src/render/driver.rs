@@ -574,6 +574,28 @@ impl Engine {
         profile: &mut Profile,
         progress: Option<&dyn Fn(RenderProgress)>,
     ) -> Result<RenderExecutionStart> {
+        self.begin_execution(
+            working,
+            key,
+            settings,
+            Recipe::Photographic(names),
+            cancel,
+            profile,
+            progress,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_execution(
+        &self,
+        working: &mut WorkingSet,
+        key: PhotoKey,
+        settings: &Settings,
+        recipe: Recipe<'_>,
+        cancel: &dyn Fn() -> bool,
+        profile: &mut Profile,
+        progress: Option<&dyn Fn(RenderProgress)>,
+    ) -> Result<RenderExecutionStart> {
         if !working.contains(key) {
             return Ok(RenderExecutionStart::Missing);
         }
@@ -588,15 +610,8 @@ impl Engine {
             cache_started = true;
             let source = session.source;
             let mut execution = session.execution(cancel, progress);
-            RecipeExecution::begin(
-                self,
-                source,
-                settings,
-                Recipe::Photographic(names),
-                profile,
-                &mut execution,
-            )
-            .map(Some)
+            RecipeExecution::begin(self, source, settings, recipe, profile, &mut execution)
+                .map(Some)
         })();
         let failed = match begun {
             Ok(Some(recipe)) => {

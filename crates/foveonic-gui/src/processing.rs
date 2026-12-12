@@ -1,7 +1,8 @@
 //! Remembers per-mode output choices and edits them independently of photographic recipes.
 
-use crate::{export::ExportFormat, preferences::FolderMode, widgets};
+use crate::{preferences::FolderMode, widgets};
 use eframe::egui;
+use foveonic::output::Format;
 use foveonic::{
     importing::ConflictPolicy,
     render::{ProcessingSections, TiffColorSpace},
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub format: ExportFormat,
+    pub format: Format,
     pub encoding: foveonic::output::EncodingOptions,
     pub tiff_color_space: Option<TiffColorSpace>,
     pub copy_only: bool,
@@ -26,24 +27,24 @@ pub struct Settings {
 impl Settings {
     pub fn sections(&self) -> ProcessingSections {
         match self.format {
-            ExportFormat::Dng => self.dng_sections,
-            ExportFormat::Tiff => self.tiff_sections,
-            ExportFormat::Jpeg => self.jpeg_sections,
-            ExportFormat::Png => self.png_sections,
-            ExportFormat::Jxl => self.jxl_sections,
+            Format::Dng => self.dng_sections,
+            Format::Tiff => self.tiff_sections,
+            Format::Jpeg => self.jpeg_sections,
+            Format::Png => self.png_sections,
+            Format::Jxl => self.jxl_sections,
         }
     }
     fn sections_mut(&mut self) -> &mut ProcessingSections {
         match self.format {
-            ExportFormat::Dng => &mut self.dng_sections,
-            ExportFormat::Tiff => &mut self.tiff_sections,
-            ExportFormat::Jpeg => &mut self.jpeg_sections,
-            ExportFormat::Png => &mut self.png_sections,
-            ExportFormat::Jxl => &mut self.jxl_sections,
+            Format::Dng => &mut self.dng_sections,
+            Format::Tiff => &mut self.tiff_sections,
+            Format::Jpeg => &mut self.jpeg_sections,
+            Format::Png => &mut self.png_sections,
+            Format::Jxl => &mut self.jxl_sections,
         }
     }
 
-    pub fn formats(&self) -> Vec<ExportFormat> {
+    pub fn formats(&self) -> Vec<Format> {
         if self.copy_only {
             Vec::new()
         } else {
@@ -86,19 +87,19 @@ pub fn show(ctx: &egui::Context, open: &mut bool, mode: FolderMode, settings: &m
                 let combo = egui::ComboBox::from_id_salt("processing-format")
                     .width(widgets::dropdown_width(
                         ui,
-                        ExportFormat::ALL
+                        Format::ALL
                             .into_iter()
                             .filter(|format| format.supported())
-                            .map(ExportFormat::label),
+                            .map(Format::label),
                     ))
                     .selected_text(settings.format.label());
                 widgets::dropdown(ui, combo, |ui| {
-                    for format in ExportFormat::ALL.into_iter().filter(|f| f.supported()) {
+                    for format in Format::ALL.into_iter().filter(|f| f.supported()) {
                         widgets::menu_value(ui, &mut settings.format, format, format.label());
                     }
                 });
             });
-            if settings.format != ExportFormat::Dng {
+            if settings.format != Format::Dng {
                 ui.horizontal(|ui| {
                     ui.label("Color space");
                     let combo = egui::ComboBox::from_id_salt("processing-color-space")
@@ -180,12 +181,12 @@ pub fn show(ctx: &egui::Context, open: &mut bool, mode: FolderMode, settings: &m
 
 fn encoding_controls(
     ui: &mut egui::Ui,
-    format: ExportFormat,
+    format: Format,
     options: &mut foveonic::output::EncodingOptions,
 ) {
     use foveonic::output::{BitDepth, TiffCompression};
     match format {
-        ExportFormat::Tiff => {
+        Format::Tiff => {
             ui.horizontal(|ui| {
                 ui.label("Compression");
                 let combo = egui::ComboBox::from_id_salt("tiff-compression")
@@ -207,14 +208,14 @@ fn encoding_controls(
             });
             ui.weak("16-bit RGB. All compression options preserve identical pixels.");
         }
-        ExportFormat::Jpeg => {
+        Format::Jpeg => {
             ui.horizontal(|ui| {
                 ui.label("Quality");
                 ui.add(widgets::slider(&mut options.jpeg_quality, 1..=100));
             });
             ui.weak("8-bit RGB with lossy compression.");
         }
-        ExportFormat::Png => {
+        Format::Png => {
             ui.horizontal(|ui| {
                 ui.label("Bit depth");
                 let combo = egui::ComboBox::from_id_salt("png-depth")
@@ -231,7 +232,7 @@ fn encoding_controls(
             });
             ui.weak("Lossless compression at the selected bit depth.");
         }
-        ExportFormat::Jxl => {
+        Format::Jxl => {
             widgets::checkbox(ui, &mut options.jxl_lossless, "Lossless");
             if !options.jxl_lossless {
                 ui.horizontal(|ui| {
@@ -249,7 +250,7 @@ fn encoding_controls(
             }
             ui.weak("16-bit RGB. Lossless preserves the exact rendered samples.");
         }
-        ExportFormat::Dng => (),
+        Format::Dng => (),
     }
 }
 
@@ -327,9 +328,9 @@ mod tests {
         assert!(has_label(&output, "ProPhoto RGB"));
         click(&output, "Done");
         assert!(!open);
-        assert_eq!(settings.format, ExportFormat::Tiff);
+        assert_eq!(settings.format, Format::Tiff);
         assert_eq!(settings.tiff_color_space, Some(TiffColorSpace::ProPhotoRgb));
-        assert_eq!(settings.formats(), vec![ExportFormat::Tiff]);
+        assert_eq!(settings.formats(), vec![Format::Tiff]);
         assert_eq!(settings.conflict, ConflictPolicy::Rename);
     }
 
@@ -374,11 +375,11 @@ mod section_tests {
         assert_eq!(restored.browse_processing, preferences.browse_processing);
         assert_eq!(restored.import_processing, preferences.import_processing);
         assert!(!restored.browse_processing.sections().tone);
-        restored.browse_processing.format = ExportFormat::Tiff;
+        restored.browse_processing.format = Format::Tiff;
         assert!(restored.browse_processing.sections().tone);
         assert!(!restored.browse_processing.sections().sharpening);
         assert!(!restored.import_processing.sections().detail);
-        restored.import_processing.format = ExportFormat::Tiff;
+        restored.import_processing.format = Format::Tiff;
         assert!(restored.import_processing.sections().detail);
         assert!(!restored.import_processing.sections().corrections);
     }
@@ -394,7 +395,7 @@ mod encoding_tests {
         settings.encoding.jpeg_quality = 83;
         settings.encoding.jxl_effort = 9;
         settings.encoding.png_depth = foveonic::output::BitDepth::Eight;
-        for format in ExportFormat::ALL {
+        for format in Format::ALL {
             settings.format = format;
             assert!(settings.sections().tone);
             settings.sections_mut().tone = false;
@@ -402,13 +403,13 @@ mod encoding_tests {
         let mut restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored, settings);
-        for format in ExportFormat::ALL {
+        for format in Format::ALL {
             restored.format = format;
             assert!(!restored.sections().tone);
         }
         let ctx = egui::Context::default();
         widgets::install_style(&ctx);
-        for format in ExportFormat::ALL {
+        for format in Format::ALL {
             restored.format = format;
             let output = ctx
                 .run_pass(Default::default(), |ctx| {
@@ -416,11 +417,11 @@ mod encoding_tests {
                 })
                 .discard_textures();
             let has = |label| super::tests::has_label(&output, label);
-            assert_eq!(has("Compression"), format == ExportFormat::Tiff);
-            assert_eq!(has("Bit depth"), format == ExportFormat::Png);
-            assert_eq!(has("Lossless"), format == ExportFormat::Jxl);
-            assert_eq!(has("Quality"), format == ExportFormat::Jpeg);
-            assert_eq!(has("Compression effort"), format == ExportFormat::Jxl);
+            assert_eq!(has("Compression"), format == Format::Tiff);
+            assert_eq!(has("Bit depth"), format == Format::Png);
+            assert_eq!(has("Lossless"), format == Format::Jxl);
+            assert_eq!(has("Quality"), format == Format::Jpeg);
+            assert_eq!(has("Compression effort"), format == Format::Jxl);
         }
     }
 }

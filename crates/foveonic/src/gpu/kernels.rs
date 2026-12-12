@@ -752,7 +752,7 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             reported_memory: Default::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             capacity: Default::default(),
             #[cfg(test)]
             stalling_submission: Default::default(),

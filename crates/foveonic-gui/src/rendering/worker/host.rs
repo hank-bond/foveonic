@@ -2,8 +2,8 @@
 
 use super::{
     interruption, memory_inventory, memory_snapshot, presentation::Presentation, processing,
-    processing::Photos, resolve_settings, ColorPickReply, Comparison, MemoryPreference,
-    MemoryStatus, Pending, RenderOutcome, RenderResult, Reply, Update,
+    processing::Photos, resolve_settings, ColorPickReply, Comparison, ExportRequest,
+    MemoryPreference, MemoryStatus, Pending, RenderOutcome, RenderResult, Reply, Update,
 };
 use crate::rendering::coordinator::{PickTask, ScopeTask, Stamp, Target, Task};
 use eframe::egui;
@@ -14,13 +14,14 @@ use foveonic::{
     priority::Priority,
     profile::Profile,
     render::{
-        Engine, Interruption, Job, Outcome, PhotoKey, Purpose, Render, Resolution, Scale,
+        Engine, Interruption, Job, Outcome, Outputs, PhotoKey, Purpose, Render, Resolution, Scale,
         Scheduler, Settings, Start, WorkingSet,
     },
     source::Metadata,
 };
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -31,12 +32,14 @@ pub(super) enum JobTarget {
     Render(Target),
     Pick,
     Scopes,
+    Export(u64),
 }
 
 pub(super) enum Work {
     Render(RenderWork),
     Pick(Arc<PickTask>),
     Scopes(Arc<ScopeTask>),
+    Export(Arc<ExportRequest>),
 }
 
 /// Picks and scopes follow the planned renders of their tier.
@@ -70,6 +73,7 @@ impl Job for WorkJob {
     fn photo(&self) -> Option<&std::path::Path> {
         match &self.work {
             Work::Render(render) => Some(&render.task.request.path),
+            Work::Export(export) => Some(export.export.photo()),
             _ => None,
         }
     }
@@ -142,6 +146,8 @@ pub(super) struct WorkerHost {
     emptied: bool,
     /// The working photo each target last rendered from, kept while it is loaded.
     rendered_from: HashMap<crate::rendering::coordinator::Target, PhotoKey>,
+    /// Working photos loaded for an export, released once no work needs them.
+    export_photos: Vec<(PhotoKey, std::path::PathBuf)>,
     #[cfg(test)]
     pub(super) observations: Arc<super::Checks>,
     #[cfg(test)]
@@ -176,6 +182,7 @@ impl WorkerHost {
             diagnostic_work,
             served: HashSet::new(),
             rendered_from: HashMap::new(),
+            export_photos: Vec::new(),
             served_pick: None,
             served_scopes: None,
             resubmit: Vec::new(),
@@ -202,7 +209,7 @@ impl WorkerHost {
 
     /// Submit new or changed work from the current plan and drop work it no longer wants.
     pub(super) fn sync(&mut self, scheduler: &mut Scheduler<WorkJob>) {
-        let state = self.slot.0.lock().unwrap();
+        let mut state = self.slot.0.lock().unwrap();
         let plan = state.plan.clone();
         self.emptied |= self.photo_open && !plan.open;
         self.photo_open = plan.open;
@@ -226,6 +233,7 @@ impl WorkerHost {
                 .scopes
                 .as_ref()
                 .is_some_and(|current| current.id == scopes.id),
+            Work::Export(export) => !export.cancelled.load(Ordering::Relaxed),
         });
         // Queued renders take their place in the new plan without losing
         // whether they wait for an original or were deferred.
@@ -300,7 +308,30 @@ impl WorkerHost {
             plan.clone(),
             state.source.as_ref().map(|source| source.path.clone()),
         );
+        state.exports_changed = false;
+        let exports = state.exports.clone();
         drop(state);
+        for export in exports {
+            let target = JobTarget::Export(export.id);
+            let known = scheduler
+                .admitted()
+                .chain(scheduler.queued())
+                .any(|job| job.target == target);
+            if export.cancelled.load(Ordering::Relaxed) {
+                if !known {
+                    self.answer_export(&export, Err("export cancelled".into()));
+                }
+            } else if !known {
+                scheduler.submit(WorkJob {
+                    target,
+                    purpose: Purpose::Export,
+                    // Exports run in the order they were asked for.
+                    rank: export.id as usize,
+                    work: Work::Export(export),
+                });
+            }
+        }
+        self.release_export_photos(scheduler, &plan);
         for job in self.resubmit.drain(..) {
             scheduler.submit(job);
         }
@@ -310,6 +341,71 @@ impl WorkerHost {
     pub(super) fn plan_changed(&self, state: &Pending) -> bool {
         !Arc::ptr_eq(&state.plan, &self.observed.0)
             || state.source.as_ref().map(|source| &source.path) != self.observed.1.as_ref()
+            || state.exports_changed
+    }
+
+    /// Release working photos loaded only for exports once no job uses them
+    /// and the plan does not show them.
+    fn release_export_photos(
+        &mut self,
+        scheduler: &mut Scheduler<WorkJob>,
+        plan: &crate::rendering::coordinator::WorkPlan,
+    ) {
+        let busy: HashSet<std::path::PathBuf> = scheduler
+            .admitted()
+            .chain(scheduler.queued())
+            .filter_map(|job| job.photo().map(std::path::Path::to_owned))
+            .chain(plan.tasks.iter().map(|task| task.request.path.clone()))
+            .collect();
+        let (_, working) = scheduler.engine_and_working();
+        self.export_photos
+            .retain(|(key, path)| busy.contains(path) || working.remove(*key).is_err());
+        self.photos.prune(working);
+    }
+
+    /// Answer an export and stop holding its request.
+    fn answer_export(&self, export: &ExportRequest, result: super::ExportResult) {
+        self.slot
+            .0
+            .lock()
+            .unwrap()
+            .exports
+            .retain(|pending| pending.id != export.id);
+        export.answer(result);
+    }
+
+    /// Load the export's photo, sharing a working photo the view has of the
+    /// same original, and render it as the export needs. Export jobs are
+    /// exclusive, so loading never waits for another job.
+    fn start_export(
+        &mut self,
+        engine: &mut Engine,
+        working: &mut WorkingSet,
+        export: &ExportRequest,
+    ) -> foveonic::source::Result<Render> {
+        engine.set_noise_calibration(export.calibration.clone());
+        let path = export.export.photo();
+        let resident = self.photos.resident(working, path, Resolution::Native);
+        let source = export.source.clone();
+        let mut acquire = |_: &std::path::Path, _: u64| Ok(Some(source.clone()));
+        let loaded = self.photos.load_native(
+            working,
+            path,
+            export.id,
+            &self.cache,
+            engine,
+            Purpose::Export,
+            &mut acquire,
+        )?;
+        debug_assert!(loaded, "an export brings its own original");
+        let key = self
+            .photos
+            .key(path, Resolution::Native)
+            .ok_or("the export's working photo is missing")?;
+        if !resident {
+            self.export_photos.push((key, path.to_owned()));
+        }
+        Ok(export.export.render(key))
     }
 
     /// Protect the working photos the plan's editing targets render from.
@@ -329,7 +425,7 @@ impl WorkerHost {
     }
 
     /// Whether a trim is owed though no job finished: another thread asked
-    /// for one, as an export does when it ends, or the last photo closed.
+    /// for one, as noise training does when it ends, or the last photo closed.
     pub(super) fn take_trim_request(&mut self) -> bool {
         let asked = std::mem::take(&mut self.slot.0.lock().unwrap().trim);
         #[cfg(test)]
@@ -630,7 +726,7 @@ impl WorkerHost {
         Ok(Some(Render {
             key,
             settings,
-            names,
+            outputs: Outputs::Named(names),
             profile: Profile::new(crate::timing::mode()),
         }))
     }
@@ -974,7 +1070,7 @@ impl WorkerHost {
         match &job.work {
             Work::Render(render) => Some(&render.task.request.path),
             Work::Pick(pick) => Some(&pick.request.path),
-            Work::Scopes(_) => None,
+            Work::Scopes(_) | Work::Export(_) => None,
         }
     }
 }
@@ -1064,12 +1160,31 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
                 }
                 Start::Finished
             }
+            Work::Export(export) => {
+                let export = export.clone();
+                match self.start_export(engine, working, &export) {
+                    Ok(render) => Start::Render(Box::new(render)),
+                    Err(error) => {
+                        self.answer_export(&export, Err(error));
+                        Start::Finished
+                    }
+                }
+            }
         }
     }
 
     fn interruption(&self, job: &WorkJob) -> Interruption {
         if !self.cache.priority().ready(job.purpose.priority()) {
             return Interruption::Yield;
+        }
+        // Only the batch cancels an export. A clear, which drops every job,
+        // restarts a running one from its request, which stays pending.
+        if let Work::Export(export) = &job.work {
+            return if export.cancelled.load(Ordering::Relaxed) || self.slot.0.lock().unwrap().stop {
+                Interruption::Cancel
+            } else {
+                Interruption::Continue
+            };
         }
         let Work::Render(render) = &job.work else {
             return Interruption::Continue;
@@ -1134,13 +1249,27 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
             rank,
             work,
         } = job;
-        let Work::Render(mut render) = work else {
-            return;
+        let mut render = match work {
+            Work::Render(render) => render,
+            Work::Export(export) => {
+                // The app's batch times its exports itself and keeps no render profile.
+                let finished =
+                    export
+                        .export
+                        .finish(engine, &export.source, outcome, &mut Profile::default());
+                // Without a result the request stays pending, so the next
+                // sync submits it again.
+                if let Some(result) = finished {
+                    self.answer_export(&export, result);
+                }
+                return;
+            }
+            Work::Pick(_) | Work::Scopes(_) => return,
         };
         let task = render.task.clone();
         let started = render.started.take().map(|started| *started);
         match outcome {
-            Outcome::Rendered(artifacts) => {
+            Outcome::Rendered(artifacts, _) => {
                 let started = started.expect("a rendered job started");
                 #[cfg(test)]
                 self.record_dispatches(engine, &task, &started);

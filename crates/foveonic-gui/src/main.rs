@@ -24,7 +24,6 @@ mod display;
 mod display_image;
 mod display_motion;
 mod editor;
-mod export;
 mod folder_loader;
 mod framing;
 mod help;
@@ -354,20 +353,6 @@ impl App {
             error.to_string()
         })?;
         queue_order.attach(engine.priority());
-        let engine = if let Some(directory) = std::env::var_os("FOVEONIC_CALIBRATION_RESOURCES") {
-            engine
-                .with_calibration_resources(directory)
-                .map_err(|error| {
-                    foveonic::support::report_error(
-                        "startup.calibration_resources",
-                        error.as_ref(),
-                        Default::default(),
-                    );
-                    error.to_string()
-                })?
-        } else {
-            engine
-        };
         if let Some(smoke) = &smoke {
             smoke.configure_cache(&mut preferences.value.disk_cache);
         }
@@ -378,16 +363,11 @@ impl App {
         }
         viewport::set_gamut(&rs, preferences.value.display_gamut);
         let training_engine = engine.executor(foveonic::priority::Priority::Export);
-        let batch_engine = engine.executor(foveonic::priority::Priority::Export);
         let worker = worker::Worker::new(engine, context.clone());
         let navigator =
             navigator::Navigator::new(rs.clone(), context.clone(), worker.cache.clone());
-        let import = import_review::Review::new(
-            batch_engine,
-            worker.cache.clone(),
-            context.clone(),
-            Some(worker.trim_request()),
-        );
+        let import =
+            import_review::Review::new(worker.exports(), worker.cache.clone(), context.clone());
         let previews = previews::Previews::new(rs.clone(), context.clone(), worker.cache.clone());
         let browser =
             browser::Browser::with_cache(context.clone(), Some(worker.cache.clone()), rs.clone());

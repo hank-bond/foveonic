@@ -11,7 +11,7 @@
     "--contrast", "0", "--shadows", "0", "--highlights", "0",
     "--saturation", "1", "--repair", "--despeckle",
     "--row-correction", "--reconstruction", "--chroma-noise", "2",
-    "--luma-noise", "2", "--banding-noise", "2", "--detail", "0.97", "--sharpen", "0"
+    "--luma-noise", "2", "--banding-noise", "2", "--sharpen", "0"
   ],
   "variants": [
     {

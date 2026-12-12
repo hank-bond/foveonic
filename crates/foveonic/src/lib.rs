@@ -12,6 +12,7 @@ pub mod diagnostics;
 #[allow(clippy::disallowed_methods)]
 pub mod disk_cache;
 pub mod dng;
+pub mod export;
 mod file_permissions;
 mod gpu;
 pub mod priority;

@@ -17,6 +17,7 @@ use web_time::Instant;
 pub(crate) mod allocation;
 mod artifacts;
 mod banding_controls;
+pub mod controls;
 #[path = "dng/gpu.rs"]
 mod dng_gpu;
 mod driver;
@@ -49,7 +50,7 @@ pub use reduced::{
 };
 pub use scale::Scale;
 pub(crate) use scale::WorkingGrid;
-pub use scheduler::{Host, Interruption, Job, Outcome, Render, Scheduler, Start};
+pub use scheduler::{Host, Interruption, Job, Outcome, Outputs, Render, Scheduler, Start};
 pub use working_set::{PhotoInUse, PhotoKey, Purpose, Resolution, WorkingSet};
 
 /// Finished photograph samples on the CPU, ready for an encoder or a display.
@@ -98,11 +99,18 @@ pub(crate) fn describe(
 }
 
 /// Read a photograph's summary without loading its sensor samples, so capture
-/// details appear while those are still loading. Calibration is decoded for the
-/// photograph's window and then dropped.
+/// details appear while those are still loading.
 pub fn read_summary(
     path: impl AsRef<std::path::Path>,
 ) -> crate::source::Result<crate::source::MetadataSummary> {
+    read_metadata(path).map(|metadata| metadata.record)
+}
+
+/// Read a photograph's metadata, calibration included, without loading its
+/// sensor samples. A full decode checks their format and geometry.
+pub fn read_metadata(
+    path: impl AsRef<std::path::Path>,
+) -> crate::source::Result<crate::source::Metadata> {
     let path = path.as_ref();
     let _scope = crate::diagnostics::scope_with(
         crate::diagnostics::Category::Io,
@@ -117,7 +125,7 @@ pub fn read_summary(
         let mut metadata = crate::x3f::capture::read_metadata(&mut file)?;
         file.complete();
         crate::source::mark_monochrome_capture(path, &mut metadata);
-        Ok(metadata.record)
+        Ok(metadata)
     })
 }
 
@@ -226,7 +234,7 @@ impl Engine {
             calibration_statistics: Default::default(),
             preparation: Default::default(),
             calibration_resources: Some(Arc::new(
-                recipes::quattro::resources::ResourceDirectory::bundled()?,
+                recipes::quattro::resources::ResourceDirectory::configured()?,
             )),
         })
     }
@@ -267,8 +275,8 @@ impl Engine {
     ) -> Result<Self> {
         let began = profile.mode.enabled().then(web_time::Instant::now);
         let gpu = Gpu::from_device_progress(device, queue, adapter_name, profile, &mut progress)?;
-        let calibration_resources = profile.measure("bundled calibration maps", || {
-            recipes::quattro::resources::ResourceDirectory::bundled()
+        let calibration_resources = profile.measure("calibration maps", || {
+            recipes::quattro::resources::ResourceDirectory::configured()
         })?;
         if let Some(began) = began {
             profile.record("engine initialization", began);
@@ -371,6 +379,18 @@ impl Engine {
     pub fn release_reuse_storage(&self) {
         self.gpu
             .trim_kept_for_reuse(0, crate::gpu::SpareRelease::Unused);
+    }
+    /// Make allocations on the device fail, as a full device would, once
+    /// what every executor holds and has in flight would pass `capacity`.
+    /// For dependent crates' tests of memory pressure.
+    #[cfg(feature = "test-support")]
+    pub fn limit_gpu_capacity(&self, capacity: Option<u64>) {
+        self.gpu.limit_capacity(capacity);
+    }
+    /// What every executor of the device holds and has in flight.
+    #[cfg(feature = "test-support")]
+    pub fn counted_gpu_bytes(&self) -> u64 {
+        self.gpu.counted_bytes()
     }
     /// Report the GPU memory the engine holds, by owner, from now until the
     /// window is dropped. It covers every executor on the device.
@@ -608,27 +628,8 @@ impl Engine {
         self.render_native_photo_observed(session, settings, names, cancel, profile, None)
     }
 
-    /// Report graph stages after per-operation GPU completion.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_native_photo_with_progress(
-        &self,
-        session: &mut NativePhoto,
-        settings: &Settings,
-        names: &[&str],
-        cancel: impl Fn() -> bool,
-        profile: &mut Profile,
-        progress: impl Fn(RenderProgress),
-    ) -> Result<Option<Vec<crate::inspection::Artifact>>> {
-        self.render_native_photo_observed(
-            session,
-            settings,
-            names,
-            cancel,
-            profile,
-            Some(&progress),
-        )
-    }
-
+    /// Render as `render_native_photo` does, reporting graph stages to
+    /// `progress`, if given, after per-operation GPU completion.
     #[allow(clippy::too_many_arguments)]
     fn render_native_photo_observed(
         &self,
@@ -670,6 +671,7 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render_dng_base(
         &self,
         source: &Source,
@@ -744,7 +746,7 @@ impl Engine {
     }
 
     /// Native JXL stores pure-gamma ProPhoto samples instead of the usual transfer.
-    fn encode(
+    pub(crate) fn encode(
         &self,
         image: &RenderedImage,
         native_jxl: bool,

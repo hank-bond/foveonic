@@ -76,18 +76,20 @@ impl Format {
         }
     }
     pub fn from_extension(path: &std::path::Path) -> Result<Self> {
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        match extension.as_str() {
+        Self::from_name(path.extension().and_then(|ext| ext.to_str()).unwrap_or(""))
+    }
+    /// A format named by its extension or a common alternative, in any case.
+    pub fn from_name(name: &str) -> Result<Self> {
+        match name.to_ascii_lowercase().as_str() {
             "tif" | "tiff" => Ok(Self::Tiff),
             "jpg" | "jpeg" => Ok(Self::Jpeg),
             "png" => Ok(Self::Png),
             "jxl" => Ok(Self::Jxl),
             "dng" => Ok(Self::Dng),
-            _ => Err(format!("unsupported output extension: {extension}").into()),
+            _ => Err(format!(
+                "unsupported output format {name}: choose tiff, jpeg, png, jxl or dng"
+            )
+            .into()),
         }
     }
 }
@@ -149,9 +151,9 @@ impl EncodingOptions {
         format == Format::Jxl && !self.jxl_lossless()
     }
 
+    /// Check the choices for `format`. DNG has none.
     pub fn validate(self, format: Format) -> Result<()> {
         match format {
-            Format::Dng => return Err("DNG requires the linear export recipe".into()),
             Format::Jpeg if !(1..=100).contains(&self.jpeg_quality) => {
                 return Err("JPEG quality must be 1 through 100".into())
             }
@@ -206,6 +208,9 @@ pub fn write<W: Write + Seek>(
     metadata: &Metadata,
     profile: &mut crate::profile::Profile,
 ) -> Result<()> {
+    if format == Format::Dng {
+        return Err("DNG requires the linear export recipe".into());
+    }
     options.validate(format)?;
     let (bytes, space, [width, height]) = (&image.samples[..], image.color_space, image.extent);
     let count = (width as usize)
@@ -339,7 +344,7 @@ pub fn write<W: Write + Seek>(
             )?;
             start
         }
-        Format::Dng => unreachable!("validated photographic format"),
+        Format::Dng => unreachable!("refused above"),
     };
     writer.flush()?;
     profile.record(format.label(), start);

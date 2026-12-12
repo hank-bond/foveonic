@@ -97,7 +97,7 @@ impl BackgroundEdit {
                 app.browser.refresh_filter();
                 app.preferences.value.processing_destination = Some(destination.to_owned());
                 app.preferences.value.import_processing.copy_only = false;
-                app.preferences.value.import_processing.format = crate::export::ExportFormat::Tiff;
+                app.preferences.value.import_processing.format = foveonic::output::Format::Tiff;
                 app.import.rescan(&mut app.browser, Some(destination));
                 self.phase = Phase::Scan;
             }

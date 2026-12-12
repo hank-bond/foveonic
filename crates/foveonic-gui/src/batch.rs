@@ -1,20 +1,22 @@
 //! Runs frozen processing batches, source scans and destination probes off-thread while yielding to interactive rendering; import-history matching never waits for rendering.
 
-use crate::export::{self, Export, ExportFormat};
 use eframe::egui;
 use foveonic::diagnostics as trace;
+use foveonic::export;
+use foveonic::output::Format;
+use foveonic::platform::sync::mpsc::RecvTimeoutError;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
 use foveonic::{
     disk_cache::Cache,
-    importing::{self, ConflictPolicy, Disposition, History, Identity, Record},
+    importing::{self, Disposition, History, Identity, Record},
     profile::Profile,
-    render::{Engine, NativePhoto, Settings},
+    render::Settings,
     source::Result,
+    source::Source,
 };
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -73,11 +75,18 @@ pub struct Batch {
     pub output: Output,
 }
 pub struct Output {
-    pub formats: Vec<ExportFormat>,
-    pub encoding: foveonic::output::EncodingOptions,
-    pub tiff_color_space: Option<foveonic::render::TiffColorSpace>,
-    pub conflict: ConflictPolicy,
-    pub sections: foveonic::render::ProcessingSections,
+    pub formats: Vec<Format>,
+    pub options: export::OutputOptions,
+}
+impl Output {
+    /// The file this batch writes at `path` in `format`.
+    fn file(&self, path: PathBuf, format: Format) -> export::Output {
+        export::Output {
+            path,
+            format,
+            options: self.options,
+        }
+    }
 }
 pub enum Operation {
     Browse,
@@ -131,14 +140,12 @@ pub struct Worker {
     thread: Option<foveonic::platform::thread::JoinHandle<()>>,
 }
 impl Worker {
-    /// An export leaves spare storage on the device the render thread
-    /// shares. `trim` asks that thread, which trims memory, to do so when an
-    /// export ends. Tests that run no render thread pass none.
+    /// Exports render on the render thread through `exports`, as Export
+    /// jobs beside the photo view's work.
     pub fn new(
-        engine: Engine,
+        exports: crate::rendering::worker::Exports,
         cache: Arc<Cache>,
         context: egui::Context,
-        trim: Option<crate::rendering::worker::TrimRequest>,
     ) -> Self {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let progress = Arc::new(Mutex::new(Progress::default()));
@@ -156,7 +163,6 @@ impl Worker {
         );
         let directory = Arc::new(Mutex::new(None));
         let checked_directory = directory.clone();
-        let mut engine = engine;
         let builder = foveonic::platform::thread::Builder::new().name("batch".into());
         let spawned = builder.spawn(move || {
             let mut unavailable_directory = None;
@@ -271,10 +277,9 @@ impl Worker {
                     }
                 }
                 if let Some(batch) = batch {
-                    engine.set_noise_calibration(batch.calibration.clone());
                     let _demand = cache.priority().demand(Priority::Export);
                     cache.priority().run(Priority::Export, || {
-                        run_batch(&engine, batch, &status, &context, || {
+                        run_batch(&exports, batch, &status, &context, || {
                             let (stop, scan) = {
                                 let mut state = slot.0.lock().unwrap();
                                 (state.stop, state.scan.take())
@@ -294,11 +299,6 @@ impl Worker {
                             stop
                         })
                     });
-                    engine.clear_preparation();
-                    engine.set_noise_calibration(None);
-                    if let Some(trim) = &trim {
-                        trim.send();
-                    }
                     status.lock().unwrap().running = false;
                 }
                 context.request_repaint();
@@ -386,9 +386,8 @@ impl Drop for Worker {
         }
         self.lookups.0.lock().unwrap().stop = true;
         self.lookups.1.notify_one();
-        // The thread's engine can hold the last handles to shared pipelines,
-        // so it can drop GPU objects after `main` returns and the driver
-        // unloads. Wait for it; an export stops before its next photo.
+        // Wait for the thread, so no export answer arrives after the app
+        // has gone. A running export is cancelled.
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -622,7 +621,7 @@ fn apply_decisions(history: &mut History, destination: &std::path::Path, decisio
 }
 
 fn run_batch(
-    engine: &Engine,
+    exports: &crate::rendering::worker::Exports,
     batch: Batch,
     progress: &Mutex<Progress>,
     context: &egui::Context,
@@ -638,7 +637,7 @@ fn run_batch(
         phase: Some("prepare-batch".into()),
         destination: Some(batch.destination.to_string_lossy().into_owned()),
         settings: Some(
-            serde_json::json!({"photos":batch.photos.len(),"formats":batch.output.formats.iter().map(|f|f.extension()).collect::<Vec<_>>(),"conflict":batch.output.conflict}),
+            serde_json::json!({"photos":batch.photos.len(),"formats":batch.output.formats.iter().map(|f|f.extension()).collect::<Vec<_>>(),"conflict":batch.output.options.conflict}),
         ),
         ..Default::default()
     };
@@ -654,11 +653,13 @@ fn run_batch(
                 Some(history)
             }
         };
-        let mut reserved: HashSet<_> = batch
-            .photos
-            .iter()
-            .map(|photo| photo.path.clone())
-            .collect();
+        let mut reserved: importing::Reserved =
+            batch.photos.iter().map(|photo| &photo.path).collect();
+        let renderer = Renderer {
+            exports,
+            calibration: batch.calibration.clone(),
+            stop: &stop,
+        };
         for photo in &batch.photos {
             let purpose = if history.is_some() {
                 "batch_import"
@@ -682,7 +683,7 @@ fn run_batch(
             }
             let result = if let Some(history) = &mut history {
                 import_photo(
-                    engine,
+                    &renderer,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -722,7 +723,7 @@ fn run_batch(
                 })
             } else {
                 export_photo(
-                    engine,
+                    &renderer,
                     photo,
                     &batch.destination,
                     &batch.output,
@@ -768,11 +769,11 @@ fn run_batch(
 }
 
 fn export_photo(
-    engine: &Engine,
+    renderer: &Renderer,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
-    reserved: &mut HashSet<PathBuf>,
+    reserved: &mut importing::Reserved,
     record: impl Fn(&std::path::Path),
 ) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -790,26 +791,18 @@ fn export_photo(
         // compete with the requested output.
         let source = Arc::new(foveonic::source::Source::open(&photo.path)?);
         source_loaded(&photo.path, &source, None);
-        let mut session = NativePhoto::new(source);
         for &format in &output.formats {
             phase = "choose-output-path";
-            let path =
-                export::next_path(&photo.path, destination, format, output.conflict, reserved)?;
-            reserved.insert(path.clone());
-            phase = "write-output";
-            write_export(
-                engine,
-                &mut session,
-                photo,
-                &Export {
-                    path: path.clone(),
-                    format,
-                    tiff_color_space: output.tiff_color_space,
-                    encoding: output.encoding,
-                    sections: output.sections,
-                    conflict: output.conflict,
-                },
+            let path = export::output_path(
+                &photo.path,
+                destination,
+                format,
+                output.options.conflict,
+                reserved,
             )?;
+            reserved.insert(&path);
+            phase = "write-output";
+            write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
             published.push(path.clone());
             record(&path);
         }
@@ -833,11 +826,11 @@ fn export_photo(
 // Import copies are unavailable in the browser build.
 #[allow(clippy::disallowed_methods)]
 fn import_photo(
-    engine: &Engine,
+    renderer: &Renderer,
     photo: &Photo,
     destination: &std::path::Path,
     output: &Output,
-    reserved: &mut HashSet<PathBuf>,
+    reserved: &mut importing::Reserved,
     finish: impl FnOnce(&std::path::Path) -> Result<()>,
 ) -> Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -865,7 +858,7 @@ fn import_photo(
             &originals,
             destination,
             &extensions,
-            output.conflict,
+            output.options.conflict,
             reserved,
         )?;
         let original = originals.join(&name);
@@ -874,18 +867,26 @@ fn import_photo(
             .iter()
             .map(|format| destination.join(&name).with_extension(format.extension()))
             .collect();
-        reserved.insert(original.clone());
-        reserved.insert(sidecar.clone());
-        reserved.extend(rendered.iter().cloned());
+        for path in std::iter::once(&original)
+            .chain([&sidecar])
+            .chain(&rendered)
+        {
+            reserved.insert(path);
+        }
 
         phase = "copy-original";
-        importing::copy_original(&photo.path, &original, &photo.identity, output.conflict)?;
+        importing::copy_original(
+            &photo.path,
+            &original,
+            &photo.identity,
+            output.options.conflict,
+        )?;
         published.push(original.clone());
         published_artifact(&operation_id, &photo.path, &original, "original");
         phase = "write-sidecar";
         let recipe = foveonic::sidecar::encode(&photo.settings)?;
         fs::create_dir_all(sidecar.parent().ok_or("sidecar has no parent")?)?;
-        importing::write_output(&sidecar, output.conflict, |temporary| {
+        importing::write_output(&sidecar, output.options.conflict, |temporary| {
             fs::write(temporary, &recipe)?;
             Ok(())
         })?;
@@ -906,22 +907,9 @@ fn import_photo(
             phase = "open-imported-source";
             let source = Arc::new(foveonic::source::Source::open(&original)?);
             source_loaded(&photo.path, &source, Some(&original));
-            let mut session = NativePhoto::new(source);
             for (&format, path) in formats.iter().zip(rendered) {
                 phase = "write-output";
-                write_export(
-                    engine,
-                    &mut session,
-                    photo,
-                    &Export {
-                        path: path.clone(),
-                        format,
-                        tiff_color_space: output.tiff_color_space,
-                        encoding: output.encoding,
-                        sections: output.sections,
-                        conflict: output.conflict,
-                    },
-                )?;
+                write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
                 published.push(path);
             }
         }
@@ -963,7 +951,7 @@ fn photo_context(
         settings: Some(
             serde_json::json!({"frozen_recipe":support::settings_snapshot(&photo.settings),"source_identity":photo.identity,"rating":photo.rating,
             "formats":output.formats.iter().map(|format|format.extension()).collect::<Vec<_>>(),
-            "encoding":output.encoding,"conflict":output.conflict,"sections":output.sections,"tiff_color_space":output.tiff_color_space,
+            "encoding":output.options.encoding,"conflict":output.options.conflict,"sections":output.options.sections,"tiff_color_space":output.options.tiff_color_space,
             "published":published.iter().map(|path|path.to_string_lossy()).collect::<Vec<_>>(),
             "history_committed":phase=="save-import-history" && published.last().is_some_and(|p|*p==History::path(destination))}),
         ),
@@ -1029,23 +1017,62 @@ fn source_loaded(
     }
 }
 
+/// What a batch renders its exports with.
+struct Renderer<'a> {
+    exports: &'a crate::rendering::worker::Exports,
+    calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
+    /// Whether the batch is stopping, checked while a render waits.
+    stop: &'a dyn Fn() -> bool,
+}
+
+/// How often a waiting export checks whether the batch stopped.
+const STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Renderer<'_> {
+    /// Have the render thread render and encode `export`, cancelling it if
+    /// the batch stops.
+    fn render(
+        &self,
+        export: &Arc<export::Export>,
+        source: &Arc<Source>,
+    ) -> Result<export::Encoded> {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answer = self.exports.render(
+            export.clone(),
+            source.clone(),
+            self.calibration.clone(),
+            cancelled.clone(),
+        );
+        loop {
+            match answer.recv_timeout(STOP_CHECK) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) => {
+                    if !cancelled.load(Ordering::Relaxed) && (self.stop)() {
+                        self.exports.cancel(&cancelled);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the render thread has stopped".into())
+                }
+            }
+        }
+    }
+}
+
 fn write_export(
-    engine: &Engine,
-    session: &mut NativePhoto,
+    renderer: &Renderer,
+    source: &Arc<Source>,
     photo: &Photo,
-    output: &Export,
+    output: &export::Output,
 ) -> Result<()> {
     let mut profile = Profile::new(crate::timing::mode());
     let started = crate::timing::enabled().then(Instant::now);
-    let result = export::write(
-        engine,
-        session,
-        &photo.settings,
-        &photo.path,
-        output,
-        &mut profile,
-        |_| {},
-    );
+    let result = export::Export::plan(&photo.settings, &source.metadata, &photo.path, output)
+        .map(Arc::new)
+        .and_then(|export| {
+            let encoded = renderer.render(&export, source);
+            export.publish(encoded, &mut profile)
+        });
     if let Some(started) = started {
         crate::timing::emit("export", || {
             serde_json::json!({

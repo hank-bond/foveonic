@@ -1,9 +1,8 @@
 //! Exercises capture loading and edited exports from pinned example X3Fs through public APIs.
 
 use foveonic::{
-    dng,
+    importing::ConflictPolicy,
     output::{EncodingOptions, Format},
-    profile::Profile,
     render::read_summary,
     render::{Engine, Settings},
     source::Source,
@@ -18,6 +17,9 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+/// Every case resizes to this, so ExifTool can check the exported geometry.
+const OUTPUT_SIZE: [u32; 2] = [96, 64];
 
 fn examples() -> PathBuf {
     std::env::var_os("FOVEONIC_FIXTURE_DIR")
@@ -96,40 +98,35 @@ fn run(format: Format, file: &str, expected: Value, shutter: (u32, u32)) {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.rotation.turns = 1;
     settings.crop.bounds = [0.25, 0.25, 0.75, 0.75];
-    settings.parameters.output_size = Some([96, 64]);
+    settings.parameters.output_size = Some(OUTPUT_SIZE);
     let engine = Engine::new().unwrap();
     let destination = directory
         .path()
         .join(format!("edited.{}", format.extension()));
-    let size = if format == Format::Dng {
-        dng::write_source(
-            &engine,
-            &source,
-            &settings,
-            &destination,
-            &mut Profile::default(),
-        )
-        .unwrap();
-        [96, 64]
-    } else {
-        let image = engine
-            .render(&source, &settings, &mut Profile::default())
-            .unwrap();
-        let size = engine
-            .write_image(
-                &image,
-                &destination,
-                format,
-                EncodingOptions {
-                    jxl_effort: 1,
-                    ..Default::default()
-                },
-                &mut Profile::default(),
-            )
-            .unwrap();
-        assert_eq!(size, [96, 64]);
-        size
+    // Every format goes through the one export path the app and command line use.
+    let output = foveonic::export::Output {
+        path: destination.clone(),
+        format,
+        options: foveonic::export::OutputOptions {
+            encoding: EncodingOptions {
+                jxl_effort: 1,
+                ..Default::default()
+            },
+            tiff_color_space: None,
+            conflict: ConflictPolicy::Rename,
+            sections: Default::default(),
+        },
     };
+    let export =
+        foveonic::export::Export::plan(&settings, &source.metadata, &local, &output).unwrap();
+    let source = std::sync::Arc::new(source);
+    foveonic::export::Exporter::new(engine).run(
+        &[export],
+        Default::default(),
+        |_| Ok(source.clone()),
+        |_, result, _| result.unwrap(),
+    );
+    let size = OUTPUT_SIZE;
     let tags = inspect(&destination);
     for (key, expected) in expected.as_object().unwrap() {
         let actual = &tags[key];

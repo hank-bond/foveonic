@@ -10,7 +10,7 @@ Snapshot egui input and response queries before context data or memory write clo
 
 Run requested source loading through the background source loader and processing through the serial render worker. The render coordinator owns desired work per photograph and purpose on its own thread and publishes one replaceable work plan to the serialized executor. The UI publishes immutable view context and checks incoming images against its latest view before application. Same-photo/root completed older frames may advance feedback without replacing requested settings. Reject incompatible and out-of-order replies. Deliver images before image-matched scopes and deferred navigator preparation. Exports remain frozen commands that finish independently of replaceable preview work.
 
-[Import batches](../../../docs/specs/import-workflow.md) have a separate queue of frozen requests and keep interaction available. Reuse the photographic/export paths. Their independent executor shares compiled kernels and yields I/O and GPU submissions to the foreground gate. Keep import review edits in memory and source sidecar writes disabled. Destination history is one compact current-state file, not an audit log or a catalog.
+[Import batches](../../../docs/specs/import-workflow.md) have a separate queue of frozen requests and keep interaction available. Reuse the photographic/export paths. Their exports render on the render thread as Export jobs, and their file work yields I/O to the foreground gate. Keep import review edits in memory and source sidecar writes disabled. Destination history is one compact current-state file, not an audit log or a catalog.
 
 Photographic data stays on the GPU. Small tables and embedded previews may use CPU decoding/readback. Display mapping preserves buffer samples. Preserve the configuration behind the currently displayed artifact while another request is pending.
 
@@ -52,7 +52,6 @@ The native smoke test is opt-in through `FOVEONIC_GUI_SMOKE_DIR`; it captures re
 - **[display.rs](./display.rs)** Declares the window's presentation: its encoding, whether the host converts it to the monitor profile, and the profile the app converts to otherwise.
 - **[display_image.rs](./display_image.rs)** Uploads bounded linear-light photographic previews without clipping them to sRGB.
 - **[display_motion.rs](./display_motion.rs)** Tracks which kinds of display motion are in force and when each rests.
-- **[export.rs](./export.rs)** Shares Quality photographic and DNG exports between interactive and batch workers.
 - **[folder_loader.rs](./folder_loader.rs)** Discovers folder snapshots away from the UI and publishes only the newest request.
 - **[framing.rs](./framing.rs)** Shares the rotated editing plane, crop frame, exterior shading and dimensions across framing tools.
 - **[help.rs](./help.rs)** Explains editing controls, inspection stages, scopes, and navigator gestures in photographic language, and gates when that help appears.

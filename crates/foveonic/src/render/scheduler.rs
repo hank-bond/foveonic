@@ -58,12 +58,40 @@ pub enum Start {
 pub struct Render {
     pub key: PhotoKey,
     pub settings: Settings,
-    pub names: Vec<String>,
+    pub outputs: Outputs,
     pub profile: Profile,
 }
 
+/// What a render produces.
+pub enum Outputs {
+    /// The photographic recipe's outputs of these names.
+    Named(Vec<String>),
+    /// The scene-referred image a DNG stores: technical corrections stay in
+    /// the samples and the selected look goes in metadata.
+    ///
+    /// It is rebuilt from the original and the frozen output settings.
+    /// White-balance-dependent calibration, repair, highlight recovery, noise,
+    /// detail, ColorDQ and selected sharpening stay baked, along with active
+    /// Color Editor, HDR and Local Contrast. Camera response, exposure, global
+    /// tone and saturation remain presentation metadata. Active chromatic Color
+    /// Editor edits also bake selected pre-tone color reconstruction, mapping
+    /// it back through the profile's inverse linear basis. Classic monochrome
+    /// also bakes the selected color-mode mixture, because it collapses the
+    /// sensor channels before reconstruction; its tone and exposure remain
+    /// editable. With scalar-only edits, Quattro uses a canonical Standard
+    /// technical color recipe. Its adaptive color and spatial corrections stay
+    /// baked, while the embedded selected mode is an approximation. Existing
+    /// reconstruction clamps cannot be undone by export.
+    ///
+    /// The result is still linear working RGB, not stored DNG camera samples.
+    /// Its settings retain the whole requested recipe, including the later
+    /// appearance.
+    DngBase,
+}
+
 pub enum Outcome {
-    Rendered(Vec<Artifact>),
+    /// The render's outputs, and the profile the render recorded into.
+    Rendered(Vec<Artifact>, Profile),
     Cancelled,
     /// The reduced working photo's sensor data is stale and needs the file again.
     NeedsOriginal,
@@ -644,17 +672,24 @@ impl<J: Job> Scheduler<J> {
     /// Returns false when admission should stop for this tick.
     fn begin(&mut self, queued: Queued<J>, mut render: Render, host: &mut impl Host<J>) -> bool {
         let priority = queued.job.purpose().priority();
-        let names: Vec<&str> = render.names.iter().map(String::as_str).collect();
+        let names: Vec<&str> = match &render.outputs {
+            Outputs::Named(names) => names.iter().map(String::as_str).collect(),
+            Outputs::DngBase => Vec::new(),
+        };
+        let recipe = match render.outputs {
+            Outputs::Named(_) => super::recipes::Recipe::Photographic(&names),
+            Outputs::DngBase => super::recipes::Recipe::DngBase,
+        };
         let started = {
             let job = &queued.job;
             let host = &*host;
             let cancel = || host.interruption(job) != Interruption::Continue;
             let progress = |stage| host.progress(job, stage);
-            self.engine.begin_render_execution(
+            self.engine.begin_execution(
                 &mut self.working,
                 render.key,
                 &render.settings,
-                &names,
+                recipe,
                 &cancel,
                 &mut render.profile,
                 Some(&progress),
@@ -1018,7 +1053,7 @@ impl<J: Job> Scheduler<J> {
             return;
         }
         let outcome = match rendered {
-            Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts),
+            Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts, profile),
             Ok(PhotoRender::Superseded) => Outcome::Cancelled,
             Ok(PhotoRender::NeedsOriginal(_)) => Outcome::NeedsOriginal,
             Err(error) => Outcome::Failed(error),

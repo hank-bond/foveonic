@@ -146,10 +146,7 @@ pub(super) fn visit(
                 paths.extend(files::list(&canonical)?.into_iter().map(|(entry, _)| entry));
                 return Ok(None);
             }
-            if !canonical
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
-            {
+            if !foveonic::source::is_x3f(&canonical) {
                 return Ok(None);
             }
             let record = cache.metadata_summary(&canonical)?;

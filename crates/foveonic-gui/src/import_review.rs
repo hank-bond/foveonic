@@ -6,7 +6,7 @@ use crate::{
     processing, sidecars,
 };
 use eframe::egui;
-use foveonic::{disk_cache::Cache, importing::Disposition, render::Engine};
+use foveonic::{disk_cache::Cache, importing::Disposition};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 const STATUS_POLL: std::time::Duration = std::time::Duration::from_millis(150);
@@ -33,10 +33,9 @@ pub struct Review {
 }
 impl Review {
     pub fn new(
-        engine: Engine,
+        exports: crate::rendering::worker::Exports,
         cache: Arc<Cache>,
         context: egui::Context,
-        trim: Option<crate::rendering::worker::TrimRequest>,
     ) -> Self {
         Self {
             calibration: None,
@@ -47,7 +46,7 @@ impl Review {
             sources: HashMap::new(),
             browse_selection: Vec::new(),
             errors: Vec::new(),
-            worker: batch::Worker::new(engine, cache, context, trim),
+            worker: batch::Worker::new(exports, cache, context),
             received_imports: 0,
             submitted_decisions: Vec::new(),
             destination_check: None,
@@ -362,10 +361,12 @@ impl Review {
                 } else {
                     vec![settings.format]
                 },
-                tiff_color_space: settings.tiff_color_space,
-                encoding: settings.encoding,
-                sections: settings.sections(),
-                conflict: settings.conflict,
+                options: foveonic::export::OutputOptions {
+                    tiff_color_space: settings.tiff_color_space,
+                    encoding: settings.encoding,
+                    sections: settings.sections(),
+                    conflict: settings.conflict,
+                },
             },
         }) {
             self.submitted_decisions = submitted_decisions;
@@ -423,15 +424,13 @@ impl Review {
         }
         self.rescan(browser, Some(destination));
     }
+    /// Whether a smoke step may go on: no scan or batch is running, and with
+    /// `copied` the batch imported its one photo.
     pub fn smoke_ready(&self, copied: bool) -> bool {
-        if self.scanning {
-            return false;
-        }
-        if !copied {
-            return true;
-        }
         let progress = self.worker.progress();
-        !progress.running && progress.imported.len() == 1 && progress.errors.is_empty()
+        !self.scanning
+            && !progress.running
+            && (!copied || progress.imported.len() == 1 && progress.errors.is_empty())
     }
 }
 

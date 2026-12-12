@@ -438,7 +438,7 @@ pub struct Gpu {
         std::sync::Arc<crate::platform::sync::Mutex<Option<(MemoryPool, DeviceMemory)>>>,
     /// Tests make an allocation fail, as a full device would, when what the
     /// engine holds and has in flight would exceed this many bytes.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     capacity: std::sync::Arc<crate::platform::sync::Mutex<Option<u64>>>,
     /// Tests make the device's next submission, from any executor, also run
     /// a kernel of this many iterations per invocation, long enough for the
@@ -559,7 +559,7 @@ impl Gpu {
         {
             return out_of_memory();
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let capacity = *self.capacity.lock().expect("device capacity");
             if capacity.is_some_and(|capacity| self.counted_bytes() + bytes > capacity) {
@@ -649,7 +649,7 @@ impl Gpu {
 
     /// Make allocations fail once what the engine holds and has in flight
     /// would exceed `capacity`, on every executor of the device.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn limit_capacity(&self, capacity: Option<u64>) {
         *self.capacity.lock().expect("device capacity") = capacity;
     }
@@ -866,7 +866,7 @@ impl Gpu {
             failing_allocations: Default::default(),
             #[cfg(test)]
             reported_memory: self.reported_memory.clone(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             capacity: self.capacity.clone(),
             #[cfg(test)]
             stalling_submission: self.stalling_submission.clone(),

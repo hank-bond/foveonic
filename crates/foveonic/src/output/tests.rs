@@ -1159,3 +1159,24 @@ fn compressed_tiff_aligns_directory_after_odd_strip() {
         assert_eq!(samples, expected);
     }
 }
+
+#[test]
+fn formats_are_named_by_extension_or_alternative_in_any_case() {
+    for (name, format) in [
+        ("tif", Format::Tiff),
+        ("TIFF", Format::Tiff),
+        ("jpeg", Format::Jpeg),
+        ("JPG", Format::Jpeg),
+        ("png", Format::Png),
+        ("jxl", Format::Jxl),
+        ("Dng", Format::Dng),
+    ] {
+        assert_eq!(Format::from_name(name).unwrap(), format, "{name}");
+        assert_eq!(
+            Format::from_extension(&std::path::Path::new("photo").with_extension(name)).unwrap(),
+            format
+        );
+    }
+    assert!(Format::from_name("avif").is_err());
+    assert!(Format::from_extension(std::path::Path::new("photo")).is_err());
+}

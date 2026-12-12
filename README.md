@@ -47,10 +47,13 @@ From a source checkout with Rust and Cargo installed:
 cargo run --release -p foveonic -- render photo.x3f photo.tiff --wb Sunlight --mode Standard
 
 # Export a DNG for further editing
-cargo run --release -p foveonic -- export-dng photo.x3f photo.dng --wb Sunlight --mode Standard
+cargo run --release -p foveonic -- render photo.x3f photo.dng --wb Sunlight --mode Standard
+
+# Export a folder of photographs as JPEG
+cargo run --release -p foveonic -- batch exports/ card/ --format jpeg
 ```
 
-These examples use daylight white balance and the Standard colour mode. The command line does not load edits saved in the GUI. Use a new output filename for each export.
+These examples use daylight white balance and the Standard colour mode. The command line does not load edits saved in the GUI. The output's extension chooses its format. An existing output is kept: `render` refuses it and `batch` adds `-1`, `-2` to the new name. `--conflict overwrite` replaces it instead. `--help` lists every editing control with its range.
 
 ## Build the Mac app
 

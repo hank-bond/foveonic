@@ -155,10 +155,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
     let mut supported = 0;
     for file in std::fs::read_dir(directory).unwrap() {
         let path = file.unwrap().path();
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("x3f"))
-        {
+        if !crate::source::is_x3f(&path) {
             continue;
         }
         let source = std::sync::Arc::new(Source::open(&path).unwrap());

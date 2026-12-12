@@ -872,20 +872,20 @@ mod tests {
     }
     #[test]
     fn processing_choices_default_to_dng_and_remain_independent_across_restart() {
-        use crate::export::ExportFormat;
+        use foveonic::output::Format;
         use foveonic::render::TiffColorSpace;
         let mut store = Storage::holding(r#"{"organizer":"List"}"#);
         let mut prefs = store.load();
-        assert_eq!(prefs.browse_processing.format, ExportFormat::Dng);
-        assert_eq!(prefs.import_processing.format, ExportFormat::Dng);
+        assert_eq!(prefs.browse_processing.format, Format::Dng);
+        assert_eq!(prefs.import_processing.format, Format::Dng);
         assert!(!prefs.import_processing.copy_only);
-        prefs.browse_processing.format = ExportFormat::Tiff;
+        prefs.browse_processing.format = Format::Tiff;
         prefs.browse_processing.tiff_color_space = Some(TiffColorSpace::AdobeRgb);
         prefs.import_processing.copy_only = true;
         store.save(&prefs);
         let restored = store.load();
         assert_eq!(restored, prefs);
-        assert_eq!(restored.import_processing.format, ExportFormat::Dng);
+        assert_eq!(restored.import_processing.format, Format::Dng);
         assert_eq!(restored.import_processing.tiff_color_space, None);
     }
 

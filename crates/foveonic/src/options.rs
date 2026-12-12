@@ -2,18 +2,15 @@
 
 use foveonic::{
     profile::Mode,
-    render::{
-        camera_settings, ColorFieldApproach, HighlightMode, MerrillBandingMethod,
-        MerrillNoiseMethod, MonochromeControls, Rendering, RepairThreshold, Settings,
-        TiffColorSpace,
-    },
+    render::{camera_settings, controls, Settings},
     source::Result,
 };
 use std::{ffi::OsString, path::PathBuf};
 
-/// Apply command-line options on top of `settings`. Values are checked here,
-/// and camera choices against the camera in `parse_settings_for_camera`.
-/// `noise_defaults` fills the noise controls a flag edits when `settings` has none.
+/// Apply command-line options on top of `settings`. Each option is a control
+/// from the engine's table, which checks its value. Camera choices are checked
+/// when the export is planned. `noise_defaults` fills the noise controls a
+/// flag edits when `settings` has none.
 pub(crate) fn parse_settings(
     args: &[OsString],
     mut settings: Settings,
@@ -23,298 +20,32 @@ pub(crate) fn parse_settings(
     let mut profiling = Mode::Off;
     let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
-        if arg == "--auto-exposure" {
-            settings.exposure_auto = true;
-            continue;
-        }
-        if arg == "--prevent-color-clipping" || arg == "--no-prevent-color-clipping" {
-            settings.prevent_color_clipping = arg == "--prevent-color-clipping";
-            continue;
-        }
-        if arg == "--reconstruction" {
-            settings.reconstruction.get_or_insert(noise_defaults);
-            continue;
-        }
-        if arg == "--repair" {
-            settings.repair = Some(RepairThreshold::Camera);
-            continue;
-        }
-        if arg == "--no-repair" {
-            settings.repair = None;
-            continue;
-        }
-        if arg == "--despeckle" || arg == "--no-despeckle" {
-            settings.despeckle = arg == "--despeckle";
-            continue;
-        }
-        if arg == "--highlight-restoration" || arg == "--no-highlight-restoration" {
-            settings.highlight_restoration = arg == "--highlight-restoration";
-            continue;
-        }
-        if arg == "--row-correction" || arg == "--no-row-correction" {
-            settings.row_correction = arg == "--row-correction";
-            continue;
-        }
-        if !arg.to_str().is_some_and(|s| s.starts_with("--")) {
+        let Some(flag) = arg.to_str().filter(|arg| arg.starts_with("--")) else {
             paths.push(arg.into());
             continue;
+        };
+        let mut value = |flag: &str| -> Result<String> {
+            args.next()
+                .ok_or_else(|| format!("missing value for {flag}"))?
+                .into_string()
+                .map_err(|_| "setting must be UTF-8".into())
+        };
+        if flag == "--profile" {
+            profiling = value(flag)?.parse()?;
+            continue;
         }
-        let flag = arg.to_str().ok_or("option must be UTF-8")?;
-        let value = args
-            .next()
-            .ok_or_else(|| format!("missing value for {flag}"))?
-            .into_string()
-            .map_err(|_| "setting must be UTF-8")?;
-        match flag {
-            "--profile" => profiling = value.parse()?,
-            "--wb" => settings.white_balance = value,
-            "--mode" => settings.color_mode = value,
-            "--rendering" => {
-                settings.rendering = match value.as_str() {
-                    "color" => Rendering::Color,
-                    "monochrome" => Rendering::Monochrome,
-                    _ => return Err("rendering must be color or monochrome".into()),
-                }
-            }
-            "--mono-mix" => {
-                let values: Vec<f32> = value
-                    .split(',')
-                    .map(str::parse)
-                    .collect::<std::result::Result<_, _>>()?;
-                settings.monochrome.mix = MonochromeControls::normalized_mix(
-                    values.try_into().map_err(|_| "mono mix requires R,G,B")?,
-                )?;
-                settings.rendering = Rendering::Monochrome;
-            }
-            "--mono-noise" => {
-                settings.monochrome.noise = value.parse()?;
-                settings.rendering = Rendering::Monochrome;
-            }
-            "--mono-banding" => {
-                settings.monochrome.banding = value.parse()?;
-                settings.rendering = Rendering::Monochrome;
-            }
-            "--exposure" => {
-                settings.exposure = value.parse()?;
-                settings.exposure_auto = false;
-            }
-            "--auto-exposure-compensation" => {
-                use foveonic::render::AutoExposureCompensation;
-                settings.exposure_auto_compensation = match value.as_str() {
-                    "bracket" => AutoExposureCompensation::Bracket,
-                    "dial" => AutoExposureCompensation::Dial,
-                    "both" => AutoExposureCompensation::Both,
-                    _ => {
-                        return Err(
-                            "auto exposure compensation must be bracket, dial or both".into()
-                        )
-                    }
-                };
-            }
-            "--blacks" => settings.tonal_ranges.blacks = value.parse()?,
-            "--hdr-shadows" => settings.tonal_ranges.shadows = value.parse()?,
-            "--hdr-highlights" => settings.tonal_ranges.highlights = value.parse()?,
-            "--whites" => settings.tonal_ranges.whites = value.parse()?,
-            "--tone-method" => settings.photographic.tone_method = parse_method(&value)?,
-            "--base-response" => {
-                settings.photographic.base_response = match value.as_str() {
-                    "camera" => foveonic::render::BaseResponse::Camera,
-                    "natural" => foveonic::render::BaseResponse::Natural,
-                    "strong" => foveonic::render::BaseResponse::Strong,
-                    _ => return Err("base response must be camera, natural or strong".into()),
-                };
-            }
-            "--saturation-method" => {
-                settings.photographic.saturation_method = parse_method(&value)?
-            }
-            "--universal-saturation" => {
-                settings.photographic.perceptual.saturation = value.parse()?
-            }
-            "--saturation-contrast" => settings.photographic.perceptual.contrast = value.parse()?,
-            "--saturation-shadows" => {
-                settings.photographic.perceptual.bands[0].saturation = value.parse()?
-            }
-            "--saturation-midtones" => {
-                settings.photographic.perceptual.bands[1].saturation = value.parse()?
-            }
-            "--adaptive-black-limit" => {
-                let amount = value.parse()?;
-                settings.parameters.adaptive_tone_tuning.natural.blacks = amount;
-                settings.parameters.adaptive_tone_tuning.strong.blacks = amount;
-            }
-            "--adaptive-shadow-limit" => {
-                let amount = value.parse()?;
-                settings.parameters.adaptive_tone_tuning.natural.shadows = amount;
-                settings.parameters.adaptive_tone_tuning.strong.shadows = amount;
-            }
-            "--adaptive-highlight-limit" => {
-                let amount = value.parse()?;
-                settings.parameters.adaptive_tone_tuning.natural.highlights = amount;
-                settings.parameters.adaptive_tone_tuning.strong.highlights = amount;
-            }
-            "--adaptive-white-limit" => {
-                let amount = value.parse()?;
-                settings.parameters.adaptive_tone_tuning.natural.whites = amount;
-                settings.parameters.adaptive_tone_tuning.strong.whites = amount;
-            }
-            "--saturation-highlights" => {
-                settings.photographic.perceptual.bands[2].saturation = value.parse()?
-            }
-            "--sharpen-method" => settings.photographic.sharpening.method = parse_method(&value)?,
-            "--universal-sharpen" => settings.photographic.sharpening.amount = value.parse()?,
-            "--sharpen-radius" => settings.photographic.sharpening.radius = value.parse()?,
-            "--sharpen-threshold" => settings.photographic.sharpening.threshold = value.parse()?,
-            "--halo-suppression" => {
-                settings.photographic.sharpening.halo_suppression = value.parse()?
-            }
-            "--local-contrast" => settings.photographic.local_contrast = value.parse()?,
-            "--dehaze" => settings.dehaze.amount = value.parse()?,
-            "--haze-color" => {
-                settings.dehaze.shadow = if value == "auto" {
-                    None
-                } else {
-                    Some(
-                        value
-                            .split(',')
-                            .map(str::parse)
-                            .collect::<std::result::Result<Vec<f32>, _>>()?
-                            .try_into()
-                            .map_err(|_| {
-                                "haze color requires three normalized linear RGB values"
-                            })?,
-                    )
-                }
-            }
-            "--color-sensitivity" => {
-                let lightness = value
-                    .split(',')
-                    .map(str::parse)
-                    .collect::<std::result::Result<Vec<f32>, _>>()?
-                    .try_into()
-                    .map_err(|_| "color sensitivity requires Red,Orange,Yellow,Green,Cyan,Blue,Purple,Magenta")?;
-                settings.photographic.color_editor =
-                    foveonic::render::ColorEditorControls::from_lightness(lightness);
-            }
-            "--contrast" => settings.tone.contrast = value.parse()?,
-            "--shadows" => settings.tone.shadows = value.parse()?,
-            "--highlights" => settings.tone.highlights = value.parse()?,
-            "--highlight-amount" => settings.highlight_amount = Some(value.parse()?),
-            "--highlight-threshold" => {
-                settings.highlight_threshold_ev = if value == "auto" {
-                    None
-                } else {
-                    Some(value.parse()?)
-                };
-            }
-            "--highlight-mode" => {
-                settings.highlight_mode = match value.as_str() {
-                    "classic" => HighlightMode::Classic,
-                    "color-field-local" | "color-field-global" => {
-                        settings.color_field.approach = if value == "color-field-local" {
-                            ColorFieldApproach::LocalGradient
-                        } else {
-                            ColorFieldApproach::Faithful
-                        };
-                        HighlightMode::ColorField
-                    }
-                    _ => return Err(
-                        "highlight mode must be classic, color-field-local, or color-field-global"
-                            .into(),
-                    ),
-                }
-            }
-            "--color-field-selectivity" => settings.color_field.selectivity = value.parse()?,
-            "--saturation" => settings.saturation = value.parse()?,
-            "--color-dq-gain" => settings.color_dq_gain = Some(value.parse()?),
-            "--repair-badness" => settings.repair = Some(RepairThreshold::Manual(value.parse()?)),
-            "--fine-detail" | "--coarse-detail" | "--fine-size" | "--coarse-size" => {
-                let controls = settings.reconstruction.get_or_insert(noise_defaults);
-                match flag {
-                    "--fine-detail" => controls.texture.fine = value.parse()?,
-                    "--coarse-detail" => controls.texture.coarse = value.parse()?,
-                    "--fine-size" => controls.texture.fine_size = value.parse()?,
-                    _ => controls.texture.coarse_size = value.parse()?,
-                }
-            }
-            "--merrill-banding-method" => {
-                settings.merrill_banding.method = match value.as_str() {
-                    "reference" => MerrillBandingMethod::Reference,
-                    "directional" => MerrillBandingMethod::Directional,
-                    _ => {
-                        return Err("Merrill banding method must be reference or directional".into())
-                    }
-                };
-                settings.merrill_banding.enabled = true;
-            }
-            "--merrill-noise-method" => {
-                settings.merrill_noise_method = match value.as_str() {
-                    "reference" => MerrillNoiseMethod::Reference,
-                    "rows" => MerrillNoiseMethod::MultiscaleRows,
-                    "rows-columns" => MerrillNoiseMethod::MultiscaleRowsAndColumns,
-                    _ => {
-                        return Err(
-                            "Merrill noise method must be reference, rows, or rows-columns".into(),
-                        )
-                    }
-                };
-                settings.reconstruction.get_or_insert(noise_defaults);
-            }
-            "--chroma-noise" => {
-                settings.reconstruction.get_or_insert(noise_defaults).chroma = value.parse()?
-            }
-            "--luma-noise" => {
-                settings
-                    .reconstruction
-                    .get_or_insert(noise_defaults)
-                    .luminance = value.parse()?
-            }
-            "--banding-noise" => {
-                settings
-                    .reconstruction
-                    .get_or_insert(noise_defaults)
-                    .banding = value.parse()?
-            }
-            "--mono-smoothness" => {
-                settings.monochrome_smoothness = Some(value.parse()?);
-                settings.rendering = Rendering::Monochrome;
-            }
-            "--smooth-crisp" => {
-                settings.reconstruction.get_or_insert(noise_defaults).detail = value.parse()?
-            }
-            "--sharpen" => {
-                settings.sharpen_amount = match value.as_str() {
-                    "auto" => None,
-                    "off" => Some(0.),
-                    _ => Some(value.parse()?),
-                }
-            }
-            "--tiff-color-space" => {
-                settings.parameters.tiff_color_space = match value.as_str() {
-                    "camera" => None,
-                    "srgb" => Some(TiffColorSpace::Srgb),
-                    "adobe-rgb" => Some(TiffColorSpace::AdobeRgb),
-                    "prophoto-rgb" => Some(TiffColorSpace::ProPhotoRgb),
-                    _ => {
-                        return Err(
-                            "TIFF color space must be camera, srgb, adobe-rgb, or prophoto-rgb"
-                                .into(),
-                        )
-                    }
-                }
-            }
-            "--processing-quality" => {
-                settings.parameters.processing_quality = match value.as_str() {
-                    "quality" => foveonic::render::ProcessingQuality::Quality,
-                    "speed" => foveonic::render::ProcessingQuality::Speed,
-                    _ => return Err("processing quality must be quality or speed".into()),
-                };
-            }
-            "--size" => {
-                let (width, height) = value.split_once('x').ok_or("size requires WIDTHxHEIGHT")?;
-                settings.parameters.output_size = Some([width.parse()?, height.parse()?]);
-            }
-            _ => return Err(format!("unknown option {flag}").into()),
-        }
+        let found = controls::lookup(flag).ok_or_else(|| format!("unknown option {flag}"))?;
+        let value = if found.takes_value() {
+            Some(value(flag)?)
+        } else {
+            None
+        };
+        found.control.apply(
+            &mut settings,
+            found.negated,
+            value.as_deref(),
+            noise_defaults,
+        )?;
     }
     settings.validate_values()?;
     Ok((settings, paths, profiling))
@@ -325,27 +56,26 @@ pub(crate) fn parse_settings_for_camera(
     args: &[OsString],
     metadata: &foveonic::source::Metadata,
 ) -> Result<(Settings, Vec<PathBuf>, Mode)> {
+    let family = foveonic::render::family_of(metadata)?;
+    // Only Classic, whose noise controls stay at their defaults, stores off as
+    // no controls. Merrill restores missing controls to its defaults and Quattro
+    // reads them from the file, so there the flag would quietly change nothing.
+    if family.noise_adjustable() && args.iter().any(|arg| arg == "--no-reconstruction") {
+        return Err(format!(
+            "--no-reconstruction is for Classic cameras. {} uses --no-noise and --no-detail-restoration",
+            family.name()
+        )
+        .into());
+    }
     // A Quattro recipe leaves noise to the file's recorded controls, which an edit starts from.
-    let noise =
-        foveonic::render::family_of(metadata)?.default_noise_controls_for_metadata(metadata)?;
+    let noise = family.default_noise_controls_for_metadata(metadata)?;
     // Options may choose the rendering, which selects the camera's defaults.
     let (chosen, _, _) = parse_settings(args, camera_settings(&metadata.record, None)?, noise)?;
-    let parsed = parse_settings(
+    parse_settings(
         args,
         camera_settings(&metadata.record, Some(chosen.rendering))?,
         noise,
-    )?;
-    // Reject a choice this camera cannot render before any rendering starts.
-    parsed.0.validate_for_camera(metadata)?;
-    Ok(parsed)
-}
-
-fn parse_method(value: &str) -> Result<foveonic::render::PhotographicMethod> {
-    match value {
-        "reference" => Ok(foveonic::render::PhotographicMethod::Reference),
-        "universal" => Ok(foveonic::render::PhotographicMethod::Universal),
-        _ => Err("method must be reference or universal".into()),
-    }
+    )
 }
 
 /// Parse onto default settings, before any photograph's camera is known.
@@ -358,19 +88,16 @@ pub(crate) fn parse_args(
 
 #[cfg(test)]
 mod tests {
-    /// Made-up metadata of a camera offering Sunlight and Shade, and Standard
-    /// and Vivid, which recorded Sunlight and `mode`.
+    use foveonic::render::{
+        ColorFieldApproach, HighlightMode, MerrillBandingMethod, MerrillNoiseMethod, Rendering,
+    };
+
+    /// Made-up metadata of a camera that recorded Sunlight and `mode`.
     fn camera(
         family: foveonic::source::ProcessingFamily,
         model: &str,
         mode: &str,
     ) -> foveonic::source::Metadata {
-        let list = |names: [&str; 2]| {
-            foveonic::source::PropertyList::new(
-                names.map(|name| (name.into(), name.into())).to_vec(),
-            )
-            .unwrap()
-        };
         foveonic::source::Metadata::synthetic(
             family,
             [1, 1],
@@ -381,14 +108,40 @@ mod tests {
             ]
             .into(),
         )
-        .calibrated(foveonic::source::Calibration {
-            lists: [
-                ("WhiteBalanceGains".into(), list(["Sunlight", "Shade"])),
-                ("ColorModeCompensations".into(), list(["Standard", "Vivid"])),
-            ]
-            .into(),
-            ..Default::default()
-        })
+    }
+
+    #[test]
+    fn noise_and_detail_turn_off_the_way_each_family_stores_off() {
+        let parse = |metadata: &foveonic::source::Metadata, args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            parse_settings_for_camera(&args, metadata).map(|parsed| parsed.0)
+        };
+        let classic = camera(
+            foveonic::source::ProcessingFamily::Classic,
+            "SIGMA DP2",
+            "Standard",
+        );
+        assert!(parse(&classic, &[]).unwrap().reconstruction.is_some());
+        assert_eq!(
+            parse(&classic, &["--no-reconstruction"])
+                .unwrap()
+                .reconstruction,
+            None
+        );
+        let merrill = camera(
+            foveonic::source::ProcessingFamily::Merrill,
+            "SIGMA DP2 Merrill",
+            "Standard",
+        );
+        let error = parse(&merrill, &["--no-reconstruction"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--no-noise"), "{error}");
+        let off = parse(&merrill, &["--no-noise", "--no-detail-restoration"])
+            .unwrap()
+            .reconstruction
+            .unwrap();
+        assert!(!off.noise_enabled && !off.detail_enabled);
     }
 
     #[test]
@@ -417,26 +170,6 @@ mod tests {
                     .unwrap()
             }
         );
-    }
-
-    /// A choice the camera does not offer would fail partway through the
-    /// render, so the command line refuses it first, naming the field and camera.
-    #[test]
-    fn a_choice_the_camera_does_not_offer_is_refused_before_rendering() {
-        let metadata = camera(
-            foveonic::source::ProcessingFamily::Merrill,
-            "SIGMA DP2 Merrill",
-            "Standard",
-        );
-        let parse = |args: &[&str]| {
-            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            parse_settings_for_camera(&args, &metadata).map(|parsed| parsed.0)
-        };
-        assert_eq!(
-            parse(&["--wb", "AutoLSP"]).unwrap_err().to_string(),
-            "white balance AutoLSP is not available on the SIGMA DP2 Merrill"
-        );
-        assert_eq!(parse(&["--wb", "Shade"]).unwrap().white_balance, "Shade");
     }
 
     #[test]
@@ -922,5 +655,207 @@ mod exposure_auto_tests {
         assert!(!s.exposure_auto);
         assert_eq!(s.exposure, 0.4);
         assert!(parse(&["--auto-exposure-compensation", "none"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod script_command_lines {
+    //! The command lines the profiling cases and help examples pass. They are
+    //! this parser's acceptance tests: a build comparison runs main's cases
+    //! against both builds, so a flag they use must keep its name and meaning.
+
+    /// Every case and example file that holds command-line options.
+    const SOURCES: [(&str, &str); 8] = [
+        (
+            "test_inputs.json",
+            include_str!("../../../scripts/profiling/test_inputs.json"),
+        ),
+        (
+            "dehaze.json",
+            include_str!("../../../scripts/help-examples/dehaze.json"),
+        ),
+        (
+            "saturation-clipping.json",
+            include_str!("../../../scripts/help-examples/saturation-clipping.json"),
+        ),
+        (
+            "adaptive-exposure.json",
+            include_str!("../../../scripts/help-examples/adaptive-exposure.json"),
+        ),
+        (
+            "bad-pixels",
+            include_str!("../../foveonic-gui/assets/help/bad-pixels/comparison.json"),
+        ),
+        (
+            "row-banding",
+            include_str!("../../foveonic-gui/assets/help/row-banding/comparison.json"),
+        ),
+        (
+            "speckles",
+            include_str!("../../foveonic-gui/assets/help/speckles/comparison.json"),
+        ),
+        (
+            "highlight-correction",
+            include_str!("../../foveonic-gui/assets/help/highlight-correction/comparison.json"),
+        ),
+    ];
+
+    fn strings(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Each case's `options`, and each example's `base_args` followed by each
+    /// variant's `args`, labelled by where they came from.
+    fn all() -> Vec<(String, Vec<String>)> {
+        fn walk(label: &str, value: &serde_json::Value, found: &mut Vec<(String, Vec<String>)>) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    if let Some(options) = object.get("options") {
+                        found.push((label.into(), strings(options)));
+                    }
+                    if let Some(base) = object.get("base_args") {
+                        let base = strings(base);
+                        found.push((label.into(), base.clone()));
+                        for variant in object
+                            .get("variants")
+                            .and_then(|variants| variants.as_array())
+                            .into_iter()
+                            .flatten()
+                        {
+                            let mut args = base.clone();
+                            args.extend(strings(&variant["args"]));
+                            found.push((label.into(), args));
+                        }
+                    }
+                    for child in object.values() {
+                        walk(label, child, found);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        walk(label, item, found);
+                    }
+                }
+                _ => (),
+            }
+        }
+        let mut found = Vec::new();
+        for (label, text) in SOURCES {
+            walk(label, &serde_json::from_str(text).unwrap(), &mut found);
+        }
+        found
+    }
+
+    /// One use of every flag the command line had before it was generated
+    /// from the control table, each with an ordinary value.
+    const EVERY_FLAG: &[&[&str]] = &[
+        &["--auto-exposure"],
+        &["--prevent-color-clipping"],
+        &["--no-prevent-color-clipping"],
+        &["--reconstruction"],
+        &["--repair"],
+        &["--no-repair"],
+        &["--despeckle"],
+        &["--no-despeckle"],
+        &["--highlight-restoration"],
+        &["--no-highlight-restoration"],
+        &["--row-correction"],
+        &["--no-row-correction"],
+        &["--wb", "Shade"],
+        &["--mode", "Vivid"],
+        &["--rendering", "monochrome"],
+        &["--mono-mix", "1,1,2"],
+        &["--mono-noise", "3"],
+        &["--mono-banding", "1"],
+        &["--exposure", "0.5"],
+        &["--auto-exposure-compensation", "dial"],
+        &["--blacks", "0.2"],
+        &["--hdr-shadows", "0.3"],
+        &["--hdr-highlights", "-0.3"],
+        &["--whites", "-0.2"],
+        &["--tone-method", "universal"],
+        &["--base-response", "natural"],
+        &["--saturation-method", "universal"],
+        &["--universal-saturation", "1.5"],
+        &["--saturation-contrast", "0.5"],
+        &["--saturation-shadows", "0.5"],
+        &["--saturation-midtones", "-0.5"],
+        &["--saturation-highlights", "1"],
+        &["--adaptive-black-limit", "0.4"],
+        &["--adaptive-shadow-limit", "0.4"],
+        &["--adaptive-highlight-limit", "0.4"],
+        &["--adaptive-white-limit", "0.4"],
+        &["--sharpen-method", "universal"],
+        &["--universal-sharpen", "2"],
+        &["--sharpen-radius", "1.5"],
+        &["--sharpen-threshold", "0.05"],
+        &["--halo-suppression", "0.7"],
+        &["--local-contrast", "0.4"],
+        &["--dehaze", "40"],
+        &["--haze-color", "auto"],
+        &["--haze-color", "0.1,0.2,0.3"],
+        &["--color-sensitivity", "0.2,0.1,0,-0.3,0,0,0.05,0.1"],
+        &["--contrast", "0.5"],
+        &["--shadows", "-1"],
+        &["--highlights", "1"],
+        &["--highlight-amount", "0.5"],
+        &["--highlight-threshold", "1"],
+        &["--highlight-threshold", "auto"],
+        &["--highlight-mode", "classic"],
+        &["--highlight-mode", "color-field-local"],
+        &["--highlight-mode", "color-field-global"],
+        &["--color-field-selectivity", "0.5"],
+        &["--saturation", "1.2"],
+        &["--color-dq-gain", "1.5"],
+        &["--repair-badness", "8"],
+        &["--fine-detail", "3"],
+        &["--coarse-detail", "0.5"],
+        &["--fine-size", "1.5"],
+        &["--coarse-size", "0.5"],
+        &["--merrill-banding-method", "directional"],
+        &["--merrill-noise-method", "rows-columns"],
+        &["--chroma-noise", "1"],
+        &["--luma-noise", "4"],
+        &["--banding-noise", "3"],
+        &["--mono-smoothness", "0.25"],
+        &["--smooth-crisp", "0.75"],
+        &["--sharpen", "auto"],
+        &["--sharpen", "off"],
+        &["--sharpen", "0.75"],
+        &["--tiff-color-space", "adobe-rgb"],
+        &["--size", "600x400"],
+    ];
+
+    fn merrill() -> foveonic::source::Metadata {
+        foveonic::source::Metadata::synthetic(
+            foveonic::source::ProcessingFamily::Merrill,
+            [1, 1],
+            [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
+        )
+    }
+
+    #[test]
+    fn every_script_command_line_parses() {
+        let lines = all();
+        assert!(lines.len() > 40, "found {} command lines", lines.len());
+        let flags = EVERY_FLAG.iter().map(|flag| {
+            (
+                "flag".to_string(),
+                flag.iter().map(|s| s.to_string()).collect(),
+            )
+        });
+        for (label, args) in lines.into_iter().chain(flags) {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            super::parse_settings_for_camera(&args, &merrill())
+                .unwrap_or_else(|error| panic!("{label} {args:?}: {error}"));
+        }
     }
 }

@@ -833,13 +833,13 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
             let mut expected_profile = profile();
             let expected = image(PhotoRender::Rendered(
                 engine
-                    .render_native_photo_with_progress(
+                    .render_native_photo_observed(
                         &mut ordinary,
                         &requested,
                         &["final"],
                         || false,
                         &mut expected_profile,
-                        |event| expected_progress.borrow_mut().push(progress(event)),
+                        Some(&|event| expected_progress.borrow_mut().push(progress(event))),
                     )
                     .unwrap()
                     .unwrap(),
