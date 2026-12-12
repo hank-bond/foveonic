@@ -1,5 +1,5 @@
 ---
-summary: "Architecture changes put one owner and one path per concern first, then responsive culling and one reviewable conceptual improvement at a time."
+summary: "Architecture changes put one owner and one path per concern first, build features from a few general primitives, then responsive culling and one reviewable conceptual improvement at a time."
 kind: reference
 ---
 
@@ -24,6 +24,18 @@ Apply it in these situations. Each example is something this project built the o
 - **When a test changes state, it does what a user would do.** Smoke scenarios wrote settings straight into app fields, so they did not exercise the path a real edit takes. Tests now write through the same edit the app uses, or through input events.
 
 The cleanup that applies this principle started in 0.9.0. The [coherence cleanup plan](../../plans/coherence-cleanup.md) lists what remains.
+
+## Build features from a few general primitives
+
+When features look different, find the one operation they share and make it the primitive. A primitive is small, knows nothing of its callers, and handles every case through its inputs. A feature is a choice of input and a reaction to the result. Generality comes from finding that operation, not from options, modes or flags.
+
+- **Paste, presets, defaults and conversion apply a map of control ids to a photo.** One apply serves them all. A partial preset is a smaller map, and anything the map does not name stays as it was. The sources differ only in where the map comes from and in what the caller does with the entries the photo could not take.
+- **A batch is many jobs submitted to the scheduler, not a loop around one job.** The scheduler already runs many jobs within the memory budget.
+- **The app and the command line are two hosts of one scheduler and one export.** A host answers the scheduler's questions. It never renders around it.
+
+A missing primitive shows as a loop that repeats what one submission could do, a flag that changes a function's behavior for one caller, a variant for each host or camera family, or a list kept in step with another by hand.
+
+Test a primitive with a use it was not built for. A small headless host, a new camera family or a new recipe source should use it unchanged. If a new use needs the primitive to learn about it, the boundary is in the wrong place. Keep primitives readable: simple and general, not dense.
 
 ## Align each slice with the three goals
 
