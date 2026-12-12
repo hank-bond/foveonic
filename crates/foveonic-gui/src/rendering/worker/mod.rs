@@ -374,9 +374,17 @@ type Answer = Box<dyn FnOnce(ExportResult) + Send>;
 impl ExportRequest {
     /// Answer the request. Later answers are dropped.
     pub(super) fn answer(&self, result: ExportResult) {
-        if let Some(answer) = self.answer.lock().unwrap().take() {
+        let answer = self.answer.lock().unwrap().take();
+        if let Some(answer) = answer {
             answer(result);
         }
+    }
+}
+/// A request dropped unanswered, as when the render thread stops with it
+/// queued, is answered, so its batch never waits for it forever.
+impl Drop for ExportRequest {
+    fn drop(&mut self) {
+        self.answer(Err("the render thread has stopped".into()));
     }
 }
 /// Submits exports to the render thread from another thread.
@@ -1316,6 +1324,53 @@ pub(crate) mod tests {
             .expect("the cancelled export was not answered");
         assert_eq!(result.err().unwrap().to_string(), "export cancelled");
         drop(viewport);
+        assert!(!output.path.exists());
+    }
+    /// An export still queued when the render thread stops is answered with
+    /// an error, so a batch waiting for it ends rather than waiting forever.
+    #[test]
+    #[ignore = "gpu originals"]
+    fn an_export_queued_when_the_render_thread_stops_is_answered() {
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let output = foveonic::export::Output {
+            path: directory.path().join("photo.jpg"),
+            format: foveonic::output::Format::Jpeg,
+            options: Default::default(),
+        };
+        let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
+        let export = foveonic::export::Export::plan(
+            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            &source.metadata,
+            &path,
+            &output,
+        )
+        .unwrap();
+        // The photo view's work holds the export in the queue.
+        let viewport = worker
+            .cache
+            .priority()
+            .demand(foveonic::priority::Priority::Viewport);
+        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
+        // The batch keeps a sender of its own, so only an answer ends its wait.
+        let _batch = reply.clone();
+        worker.exports().render(
+            std::sync::Arc::new(export),
+            source,
+            None,
+            Default::default(),
+            move |result| drop(reply.send(result)),
+        );
+        drop(worker);
+        drop(viewport);
+        let result = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the queued export was not answered");
+        assert!(result.is_err());
         assert!(!output.path.exists());
     }
     /// An export after editing a photo makes room on a device too full for

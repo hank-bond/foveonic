@@ -748,8 +748,6 @@ struct PhotoExport<'a> {
     /// Whether the photo is imported: copied with its sidecar and rating
     /// before its exports render from the copy.
     import: bool,
-    /// The imported copy's sidecar, once planned.
-    sidecar: Option<PathBuf>,
     exports: Vec<Arc<export::Export>>,
     unanswered: usize,
     operation_id: String,
@@ -757,6 +755,7 @@ struct PhotoExport<'a> {
     published: Vec<PathBuf>,
     /// The first failure. The photo's other files still finish.
     error: Option<Box<dyn std::error::Error + Send + Sync>>,
+    /// When the photo started, while timing is recorded.
     started: Option<Instant>,
 }
 
@@ -773,28 +772,32 @@ impl<'a> PhotoExport<'a> {
         } else {
             "export_photo"
         };
-        let photo = Self {
+        Self {
             photo,
             destination,
             output,
             original: photo.path.clone(),
             import,
-            sidecar: None,
             exports: Vec::new(),
             unanswered: 0,
             operation_id: format!("{kind}-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
             phase: "plan",
             published: Vec::new(),
             error: None,
-            started: crate::timing::enabled().then(Instant::now),
-        };
-        support::event(
-            Level::Info,
-            "operation.started",
-            "Photo operation started",
-            serde_json::json!({"operation":photo.context()}),
-        );
-        photo
+            started: None,
+        }
+    }
+
+    /// The trace context the photo's work is recorded in.
+    fn trace(&self) -> Option<impl Drop> {
+        trace::enabled().then(|| {
+            let purpose = if self.import {
+                "batch_import"
+            } else {
+                "batch_export"
+            };
+            trace::enter(crate::timing::context_for(0, 0, &self.photo.path, purpose))
+        })
     }
 
     /// Choose and reserve every file the photo will write, and plan its
@@ -825,7 +828,6 @@ impl<'a> PhotoExport<'a> {
                 reserved,
             )?;
             self.original = originals.join(&name);
-            let sidecar = foveonic::sidecar::path(&self.original);
             for &format in formats {
                 let path = self
                     .destination
@@ -833,7 +835,6 @@ impl<'a> PhotoExport<'a> {
                     .with_extension(format.extension());
                 outputs.push((path, format));
             }
-            self.sidecar = Some(sidecar);
         } else {
             self.phase = "choose-output-path";
             for &format in formats {
@@ -858,9 +859,9 @@ impl<'a> PhotoExport<'a> {
             }
         }
         // A photo that failed planning writes nothing, so its names stay free.
-        if let Some(sidecar) = &self.sidecar {
+        if self.import {
             reserved.insert(&self.original);
-            reserved.insert(sidecar);
+            reserved.insert(&foveonic::sidecar::path(&self.original));
         }
         for (path, _) in &outputs {
             reserved.insert(path);
@@ -878,14 +879,14 @@ impl<'a> PhotoExport<'a> {
         cancelled: &Arc<std::sync::atomic::AtomicBool>,
         answer: impl Fn(usize, crate::rendering::worker::ExportResult) + Clone + Send + 'static,
     ) -> bool {
-        let _context = trace::enabled().then(|| {
-            let purpose = if self.import {
-                "batch_import"
-            } else {
-                "batch_export"
-            };
-            trace::enter(crate::timing::context_for(0, 0, &self.photo.path, purpose))
-        });
+        let _context = self.trace();
+        self.started = crate::timing::enabled().then(Instant::now);
+        support::event(
+            Level::Info,
+            "operation.started",
+            "Photo operation started",
+            serde_json::json!({"operation":self.context()}),
+        );
         let result = self.copy().and_then(|()| {
             if self.exports.is_empty() {
                 return Ok(None);
@@ -918,9 +919,10 @@ impl<'a> PhotoExport<'a> {
     // Import copies are unavailable in the browser build.
     #[allow(clippy::disallowed_methods)]
     fn copy(&mut self) -> Result<()> {
-        let Some(sidecar) = self.sidecar.clone() else {
+        if !self.import {
             return Ok(());
-        };
+        }
+        let sidecar = foveonic::sidecar::path(&self.original);
         let (photo, original, conflict) = (
             self.photo,
             self.original.clone(),
@@ -955,6 +957,7 @@ impl<'a> PhotoExport<'a> {
 
     /// Write one export's result. Returns whether it was the photo's last.
     fn publish(&mut self, index: usize, encoded: crate::rendering::worker::ExportResult) -> bool {
+        let _context = self.trace();
         let export = &self.exports[index];
         let output = export.output();
         let result = export.publish(encoded, &mut Profile::new(crate::timing::mode()));
@@ -1018,6 +1021,7 @@ impl<'a> PhotoExport<'a> {
 
     /// Count the finished photo in the batch's progress.
     fn settled(&self, progress: &Mutex<Progress>, result: Result<()>) {
+        let _context = self.trace();
         if let Some(started) = self.started {
             trace::elapsed_interval(
                 trace::Category::Cpu,
