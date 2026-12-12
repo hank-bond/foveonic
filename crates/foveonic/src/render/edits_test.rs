@@ -65,8 +65,8 @@ fn family_defaults_overlay_capture_settings_and_other_families_keep_theirs() {
         [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
     );
     let camera = camera_settings(&metadata.record, None).unwrap();
-    let mut defaults = Defaults::default();
-    assert_eq!(defaults.for_record(&metadata.record).unwrap(), camera);
+    let mut defaults = RecipeDefaults::default();
+    assert_eq!(defaults.open(None, &metadata.record).unwrap().0, camera);
     defaults.0.insert(
         ProcessingFamily::Merrill,
         [
@@ -79,7 +79,7 @@ fn family_defaults_overlay_capture_settings_and_other_families_keep_theirs() {
         ProcessingFamily::Quattro,
         [("/exposure".into(), json!(-0.5))].into(),
     );
-    let applied = defaults.for_record(&metadata.record).unwrap();
+    let applied = defaults.open(None, &metadata.record).unwrap().0;
     assert_eq!(applied.exposure, 0.5);
     assert_eq!(
         applied.photographic.tone_method,
@@ -106,7 +106,7 @@ fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
         &["Sunlight", "Shade"],
         &["Standard", "Vivid"],
     ));
-    let mut defaults = Defaults::default();
+    let mut defaults = RecipeDefaults::default();
     defaults.0.insert(
         ProcessingFamily::Merrill,
         [
@@ -170,14 +170,18 @@ fn a_photo_takes_what_its_camera_offers_of_a_saved_recipe_and_keeps_its_own() {
         ..camera.clone()
     };
     assert!(saved.validate_for_camera(&metadata).is_err());
-    let (taken, skipped) = taken_recipe(&saved, &metadata.record).unwrap();
+    let (taken, skipped) = RecipeDefaults::default()
+        .open(Some(&saved), &metadata.record)
+        .unwrap();
     taken.validate_for_camera(&metadata).unwrap();
     assert_eq!(taken.exposure, 0.5);
     assert_eq!(taken.white_balance, camera.white_balance);
     assert_eq!(taken.monochrome_smoothness, camera.monochrome_smoothness);
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(
-        taken_recipe(&taken, &metadata.record).unwrap(),
+        RecipeDefaults::default()
+            .open(Some(&taken), &metadata.record)
+            .unwrap(),
         (taken, vec![])
     );
 }

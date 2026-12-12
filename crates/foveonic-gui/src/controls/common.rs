@@ -4,7 +4,7 @@ use crate::{help, preferences::EditingSection};
 use eframe::egui;
 use foveonic::{
     render::{Rendering, RepairThreshold, Settings},
-    source::Metadata,
+    source::{Metadata, ProcessingFamily},
 };
 use std::ops::RangeInclusive;
 
@@ -810,8 +810,20 @@ pub(super) fn tone(
     family: &dyn foveonic::render::Family,
     compensation: Option<foveonic::source::CaptureExposureCompensation>,
 ) -> bool {
-    let [low, high] = family.exposure_range();
+    let [low, high] = slider_span(family.id(), "/exposure", EXPOSURE_SPAN);
     tone_with_exposure_range(ui, settings, low..=high, compensation)
+}
+
+/// The exposure slider's widest span, which a family's own limits narrow.
+pub const EXPOSURE_SPAN: [f32; 2] = [-4., 4.];
+/// The camera sharpening slider's widest span, which a family's own limits narrow.
+pub const CAMERA_SHARPENING_SPAN: [f32; 2] = [-2., 2.];
+
+/// A slider's span for the control `id` on `family`: `span`, narrowed to
+/// the numbers the family takes.
+pub fn slider_span(family: ProcessingFamily, id: &str, span: [f32; 2]) -> [f32; 2] {
+    let [low, high] = foveonic::render::controls::number_range(family, id).unwrap_or(span);
+    [low.max(span[0]), high.min(span[1])]
 }
 
 pub(super) fn tone_with_exposure_range(

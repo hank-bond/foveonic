@@ -43,14 +43,6 @@ impl Family for Merrill {
         Scale::new(8).expect("preview scales are powers of two")
     }
 
-    fn exposure_range(&self) -> [f32; 2] {
-        [-4., 4.]
-    }
-
-    fn reference_sharpening_range(&self) -> [f32; 2] {
-        [0., 2.]
-    }
-
     fn default_noise_controls(&self) -> crate::noise::Controls {
         Default::default()
     }

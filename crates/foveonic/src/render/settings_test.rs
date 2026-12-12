@@ -918,7 +918,7 @@ fn auto_exposure_component_selection_is_exclusive_saved_and_used_by_defaults() {
             .filter(|(id, _)| id.starts_with("/exposure"))
             .collect();
         defaults.0.insert(ProcessingFamily::Merrill, tone);
-        let applied = defaults.for_record(&metadata.record).unwrap();
+        let applied = defaults.open(None, &metadata.record).unwrap().0;
         assert_eq!(applied.resolved_exposure(&metadata).exposure, expected);
         assert!(applied.exposure_auto);
         assert_eq!(applied.exposure, 1.75);

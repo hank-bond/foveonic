@@ -78,7 +78,7 @@ fn default_key(
     unedited: bool,
 ) -> Result<Option<Vec<u8>>> {
     if unedited && defaults.configured(record.family) {
-        Ok(Some(sidecar::encode(&defaults.for_record(record)?)?))
+        Ok(Some(sidecar::encode(&defaults.open(None, record)?.0)?))
     } else {
         Ok(None)
     }

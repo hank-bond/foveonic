@@ -545,7 +545,7 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
             saved
                 .settings()
                 .map(Ok)
-                .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
+                .unwrap_or_else(|| Ok(scan.defaults.open(None, &cache.metadata_summary(&path)?)?.0))
         })()
         .map_err(|error| {
             scan_failure(
@@ -856,9 +856,10 @@ impl<'a> PhotoExport<'a> {
             self.phase = "plan-export";
             let metadata = foveonic::render::read_metadata(&self.photo.path)?;
             // A sidecar the editor never opened exports as the editor would
-            // open it, so the batch never refuses what the editor shows.
-            let (settings, _) =
-                foveonic::render::taken_recipe(&self.photo.settings, &metadata.record)?;
+            // open it, so the batch never refuses what the editor shows. The
+            // photo has settings, so no defaults apply.
+            let (settings, _) = foveonic::render::RecipeDefaults::default()
+                .open(Some(&self.photo.settings), &metadata.record)?;
             for (path, format) in &outputs {
                 let file = self.output.file(path.clone(), *format);
                 let export = export::Export::plan(&settings, &metadata, &self.original, &file)?;

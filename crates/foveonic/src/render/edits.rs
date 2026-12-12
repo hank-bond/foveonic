@@ -37,26 +37,6 @@ pub fn camera_settings_with(
     Ok(super::controls::apply(entries, &camera, record))
 }
 
-/// What a photo takes of `recipe`: its family's entries over its camera's
-/// defaults, with the entries it did not take. How the render is done
-/// stays the recipe's, since it is no control. A recipe the photo's own
-/// editing built comes back unchanged.
-pub fn taken_recipe(
-    recipe: &Settings,
-    record: &MetadataSummary,
-) -> crate::source::Result<(Settings, Vec<Skipped>)> {
-    let (taken, skipped) =
-        camera_settings_with(&super::controls::entries(recipe, record.family), record)?;
-    let parameters = recipe.parameters.clone();
-    Ok((
-        Settings {
-            parameters,
-            ..taken
-        },
-        skipped,
-    ))
-}
-
 /// Derive numeric control values and context-dependent reset values from camera metadata.
 /// The returned pair is `(numeric_values, reset_values)`. Both are editing
 /// snapshots, not authored or executable recipes. Automatic choices remain in
@@ -115,8 +95,8 @@ pub fn numeric_settings(
 /// starts from over its camera's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Defaults(pub BTreeMap<ProcessingFamily, Entries>);
-impl Defaults {
+pub struct RecipeDefaults(pub BTreeMap<ProcessingFamily, Entries>);
+impl RecipeDefaults {
     pub fn configured(&self, family: ProcessingFamily) -> bool {
         self.0
             .get(&family)
@@ -130,10 +110,22 @@ impl Defaults {
         static NONE: Entries = Entries::new();
         self.0.get(&family).unwrap_or(&NONE)
     }
-    /// A photo's settings before any edit: its camera's defaults, then
-    /// these defaults.
-    pub fn for_record(&self, record: &MetadataSummary) -> crate::source::Result<Settings> {
-        camera_settings_with(self.entries(record.family), record).map(|(settings, _)| settings)
+    /// A photo's settings as it opens, for editing and export alike, with
+    /// the entries it did not take: what its family takes of its saved
+    /// recipe, or of these defaults without one, over its camera's
+    /// defaults. How the render is done stays the saved recipe's, since it
+    /// is no control. A recipe the photo's own editing built opens unchanged.
+    pub fn open(
+        &self,
+        saved: Option<&Settings>,
+        record: &MetadataSummary,
+    ) -> crate::source::Result<(Settings, Vec<Skipped>)> {
+        let (mut settings, skipped) =
+            camera_settings_with(&self.opening(saved, record.family), record)?;
+        if let Some(saved) = saved {
+            settings.parameters = saved.parameters.clone();
+        }
+        Ok((settings, skipped))
     }
     /// The entries a photo of `family` opens with over its camera's
     /// defaults, for editing, export and conversion alike: its saved

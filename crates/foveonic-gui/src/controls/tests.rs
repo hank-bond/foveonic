@@ -5704,3 +5704,19 @@ fn panels_and_the_engines_table_agree_for_each_family() {
     }
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+#[test]
+fn sliders_span_each_familys_own_limits_within_their_widest_span() {
+    use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
+    for (family, exposure, sharpening) in [
+        (Merrill, [-4., 4.], [0., 2.]),
+        (Classic, [-4., 4.], [0., 2.]),
+        (Quattro, [-2., 2.], [-2., 2.]),
+    ] {
+        assert_eq!(slider_span(family, "/exposure", EXPOSURE_SPAN), exposure);
+        assert_eq!(
+            slider_span(family, "/sharpen_amount", CAMERA_SHARPENING_SPAN),
+            sharpening
+        );
+    }
+}

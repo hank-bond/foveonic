@@ -12,7 +12,9 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A photo's settings when the user has no default recipe.
 fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
-    foveonic::render::RecipeDefaults::default().for_record(&summary)
+    foveonic::render::RecipeDefaults::default()
+        .open(None, &summary)
+        .map(|(settings, _)| settings)
 }
 
 struct Directory(PathBuf);

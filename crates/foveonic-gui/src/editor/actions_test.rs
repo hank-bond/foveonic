@@ -1,7 +1,7 @@
 //! Checks what each photo receives from a menu reset, preset or default.
 
 use super::*;
-use foveonic::render::{camera_settings, Settings};
+use foveonic::render::{camera_settings, RecipeDefaults, Settings};
 use foveonic::source::{MetadataSummary, ProcessingFamily};
 use std::sync::Arc;
 
@@ -219,12 +219,12 @@ fn a_reset_to_defaults_starts_from_the_rendering_they_choose() {
         settings,
         Some(Arc::new(metadata)),
     )]);
-    let mut defaults = Defaults::default();
+    let mut defaults = RecipeDefaults::default();
     defaults.0.insert(
         record.family,
         [("/rendering".into(), "monochrome".into())].into(),
     );
-    let opened = defaults.for_record(&record).unwrap();
+    let opened = defaults.open(None, &record).unwrap().0;
     assert_eq!(opened.tone.contrast, -0.5);
 
     let baselines = reset_baselines(&runtime, Some(&defaults), &[path], Scope::All).unwrap();

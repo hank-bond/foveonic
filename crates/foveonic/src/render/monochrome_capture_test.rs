@@ -144,7 +144,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
                 .0
                 .insert(family_id, controls::entries(recipe, family_id));
             for (target, to) in [(&*mono, mono_name), (&color, color_name)] {
-                let applied = defaults.for_record(&target.metadata.record).unwrap();
+                let applied = defaults.open(None, &target.metadata.record).unwrap().0;
                 renders(
                     &engine,
                     target,

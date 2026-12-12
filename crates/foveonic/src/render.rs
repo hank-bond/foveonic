@@ -139,10 +139,7 @@ pub use speckle_controls::{MerrillSpeckleControls, MerrillSpeckleMethod};
 pub use banding_controls::{
     BandingAxisControls, BandingBand, MerrillBandingControls, MerrillBandingMethod,
 };
-pub use edits::{
-    camera_settings, camera_settings_with, numeric_settings, taken_recipe,
-    Defaults as RecipeDefaults,
-};
+pub use edits::{camera_settings, camera_settings_with, numeric_settings, RecipeDefaults};
 pub use family::{family, family_of, option_label, standard_replaces_recorded_color_mode, Family};
 
 pub use crate::nodes::finish::advanced_color::{

@@ -119,12 +119,7 @@ fn open(
     defaults: &RecipeDefaults,
     record: Option<&foveonic::source::MetadataSummary>,
 ) -> Settings {
-    match record.map(|record| {
-        foveonic::render::camera_settings_with(
-            &defaults.opening(saved.as_ref(), record.family),
-            record,
-        )
-    }) {
+    match record.map(|record| defaults.open(saved.as_ref(), record)) {
         Some(Ok((settings, skipped))) => {
             log_kept(path, skipped);
             settings

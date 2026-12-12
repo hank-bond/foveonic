@@ -22,12 +22,6 @@ pub trait Family {
     /// The working scale of the Thumb preview.
     fn thumb_scale(&self) -> super::Scale;
 
-    /// Authored exposure limits before extending the row to a captured automatic value.
-    fn exposure_range(&self) -> [f32; 2];
-
-    /// The signed range of the original sharpening control.
-    fn reference_sharpening_range(&self) -> [f32; 2];
-
     /// The recipe's noise and detail baseline when the file records none.
     fn default_noise_controls(&self) -> crate::noise::Controls;
 
@@ -50,7 +44,7 @@ pub trait Family {
     fn default_color_mode(&self, metadata: &Metadata) -> String {
         let record = &metadata.record;
         match record.choices.color_mode.value() {
-            Ok(mode) if offers_color_mode(record, mode) => mode.clone(),
+            Ok(mode) if super::controls::camera_offers("/color_mode", record, mode) => mode.clone(),
             _ => STANDARD_COLOR_MODE.into(),
         }
     }
@@ -132,16 +126,7 @@ pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
         .choices
         .color_mode
         .value()
-        .is_ok_and(|mode| offers_color_mode(record, mode))
-}
-
-/// Whether the photo's camera offers this color mode.
-pub(crate) fn offers_color_mode(record: &MetadataSummary, mode: &str) -> bool {
-    record
-        .offers
-        .color_modes
-        .iter()
-        .any(|offered| offered == mode)
+        .is_ok_and(|mode| super::controls::camera_offers("/color_mode", record, mode))
 }
 
 /// The first camera option `settings` render with that the photo's camera
@@ -166,14 +151,12 @@ pub(super) fn unoffered_choice(
     ]
     .into_iter()
     .find_map(|(id, option, active)| {
-        (active && !super::controls::camera_options(id, record).contains(&option.as_str())).then(
-            || {
-                (
-                    super::controls::find(id).expect("a control").label,
-                    option.clone(),
-                )
-            },
-        )
+        (active && !super::controls::camera_offers(id, record, option)).then(|| {
+            (
+                super::controls::find(id).expect("a control").label,
+                option.clone(),
+            )
+        })
     })
 }
 

@@ -1400,11 +1400,12 @@ pub(crate) mod tests {
         // The photo view edits the recipe the batch exports, as the editor
         // and the batch open a photo the same way.
         let record = foveonic::render::read_metadata(&path).unwrap().record;
-        let (opened, _) = foveonic::render::taken_recipe(
-            &foveonic::render::Settings::new("Sunlight", "Standard"),
-            &record,
-        )
-        .unwrap();
+        let (opened, _) = foveonic::render::RecipeDefaults::default()
+            .open(
+                Some(&foveonic::render::Settings::new("Sunlight", "Standard")),
+                &record,
+            )
+            .unwrap();
         let mut view = whole_image(&path, 1);
         view.settings = opened.clone();
         worker.submit(view);

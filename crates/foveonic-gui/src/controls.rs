@@ -5,7 +5,7 @@ mod classic;
 mod color_editor;
 mod color_wheel;
 mod common;
-pub use common::adaptive_limits;
+pub use common::{adaptive_limits, slider_span, CAMERA_SHARPENING_SPAN, EXPOSURE_SPAN};
 mod dehaze;
 mod merrill;
 mod quattro;

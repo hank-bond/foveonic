@@ -1,6 +1,6 @@
 //! Applies queued editor actions, presets, resets and defaults through the existing editing session.
 
-use super::{menus::Action, Defaults, Scope};
+use super::{menus::Action, Scope};
 use crate::{
     multi_edit_controls::{field, Edit},
     multi_edit_runtime::{Change, Runtime},
@@ -147,7 +147,7 @@ pub(crate) fn set_default(
 /// choice. Empty unless every photo has been rendered.
 fn reset_baselines(
     photos: &Runtime,
-    defaults: Option<&Defaults>,
+    defaults: Option<&foveonic::render::RecipeDefaults>,
     paths: &[PathBuf],
     scope: Scope,
 ) -> foveonic::source::Result<Vec<Entries>> {

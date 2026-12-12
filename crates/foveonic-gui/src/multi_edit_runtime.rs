@@ -811,7 +811,8 @@ fn per_photo_ranges(
             continue;
         };
         if pointer == "/exposure" {
-            let mut bounds = family.exposure_range();
+            let mut bounds =
+                crate::controls::slider_span(family.id(), pointer, crate::controls::EXPOSURE_SPAN);
             let capture = metadata.record.choices.exposure_compensation;
             if let Some(calculated) = settings.exposure_auto_compensation.inverse(capture) {
                 bounds[0] = bounds[0].min(calculated);
@@ -819,7 +820,11 @@ fn per_photo_ranges(
             }
             *range = bounds.map(f64::from);
         } else if pointer == "/sharpen_amount" {
-            let mut bounds = family.reference_sharpening_range();
+            let mut bounds = crate::controls::slider_span(
+                family.id(),
+                pointer,
+                crate::controls::CAMERA_SHARPENING_SPAN,
+            );
             if let Some(amount) = numeric.and_then(|settings| settings.sharpen_amount) {
                 bounds[1] = bounds[1].max(amount);
             }

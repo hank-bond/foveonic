@@ -351,14 +351,6 @@ impl crate::render::Family for super::Quattro {
         crate::render::Scale::new(8).expect("preview scales are powers of two")
     }
 
-    fn exposure_range(&self) -> [f32; 2] {
-        EXPOSURE_RANGE
-    }
-
-    fn reference_sharpening_range(&self) -> [f32; 2] {
-        SHARPENING_RANGE
-    }
-
     fn default_noise_controls(&self) -> crate::noise::Controls {
         default_noise_controls()
     }

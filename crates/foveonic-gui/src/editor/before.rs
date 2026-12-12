@@ -28,7 +28,7 @@ impl Before {
         }
         let metadata = metadata.ok_or("camera metadata is not ready")?;
         let mut baseline = match self.active {
-            Rendition::Defaults => defaults.for_record(&metadata.record)?,
+            Rendition::Defaults => defaults.open(None, &metadata.record)?.0,
             _ => foveonic::render::camera_settings(&metadata.record, None)?,
         };
         baseline.parameters.working_scale = current.parameters.working_scale;

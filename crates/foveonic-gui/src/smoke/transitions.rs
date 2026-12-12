@@ -1820,8 +1820,9 @@ impl TransitionJourney {
                         .shared
                         .editor
                         .defaults
-                        .for_record(&frame.artifact.metadata.record)
-                        .map_err(|e| e.to_string())?;
+                        .open(None, &frame.artifact.metadata.record)
+                        .map_err(|e| e.to_string())?
+                        .0;
                     for baseline in [&mut camera, &mut defaults] {
                         baseline.parameters.working_scale = current.parameters.working_scale;
                         baseline.parameters.output_size = current.parameters.output_size;

@@ -281,9 +281,9 @@ pub fn camera_choice_available(ctx: &egui::Context, pointer: &str, option: &str)
         return true;
     }
     ctx.data_mut(|d| d.get_temp::<State>(id())).is_none_or(|s| {
-        s.metadata.iter().all(|m| {
-            foveonic::render::controls::camera_options(pointer, &m.record).contains(&option)
-        })
+        s.metadata
+            .iter()
+            .all(|m| foveonic::render::controls::camera_offers(pointer, &m.record, option))
     })
 }
 pub fn finish(ctx: &egui::Context) -> Vec<Edit> {

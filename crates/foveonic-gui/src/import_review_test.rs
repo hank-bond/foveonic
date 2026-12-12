@@ -322,8 +322,9 @@ fn browse_processes_all_highlights_with_frozen_per_photo_edits_and_conflict_poli
                 },
             };
             // The batch exports each recipe as the editor opens it.
-            let (opened, _) =
-                foveonic::render::taken_recipe(recipe, &source.metadata.record).unwrap();
+            let (opened, _) = foveonic::render::RecipeDefaults::default()
+                .open(Some(recipe), &source.metadata.record)
+                .unwrap();
             export::Export::plan(&opened, &source.metadata, &fixture, &output).unwrap()
         })
         .collect();

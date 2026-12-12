@@ -434,6 +434,12 @@ pub fn camera_options<'a>(id: &str, record: &'a MetadataSummary) -> Vec<&'a str>
         .collect()
 }
 
+/// Whether a photo's camera offers `option` for the camera-option control
+/// `id`. Every camera offers As Shot.
+pub fn camera_offers(id: &str, record: &MetadataSummary, option: &str) -> bool {
+    camera_options(id, record).contains(&option)
+}
+
 impl Control {
     /// The values `family` takes, when it offers this control.
     pub fn value_for(&self, family: ProcessingFamily) -> Option<Value> {
@@ -441,6 +447,14 @@ impl Control {
             .iter()
             .find(|(offering, _)| *offering == family)
             .map(|(_, value)| *value)
+    }
+}
+
+/// The numbers `family` takes for the control `id`, when it takes numbers.
+pub fn number_range(family: ProcessingFamily, id: &str) -> Option<[f32; 2]> {
+    match find(id)?.value_for(family)? {
+        Value::Number(low, high) | Value::Automatic(low, high) => Some([low, high]),
+        _ => None,
     }
 }
 
@@ -531,13 +545,10 @@ fn write(
 ) -> std::result::Result<(), Why> {
     let control = find(id).ok_or(Why::Unknown)?;
     let kind = control.value_for(record.family).ok_or(Why::NotOffered)?;
-    if let Value::CameraOption(options) = kind {
+    if let Value::CameraOption(_) = kind {
         let option = value.as_str().ok_or_else(|| invalid("a name"))?;
         let own = recipe.pointer(id).and_then(Json::as_str);
-        if Some(option) != own
-            && option != AS_SHOT
-            && !options(&record.offers).iter().any(|name| name == option)
-        {
+        if Some(option) != own && !camera_offers(id, record, option) {
             return Err(Why::CameraDoesNotOffer);
         }
     } else {

@@ -82,7 +82,9 @@ fn technical_base_defers_presentation_and_bakes_spatial_and_signal_controls() {
     // algorithm: a batch exports it as the editor opens it, without the value.
     let mut older = settings.clone();
     older.reconstruction.as_mut().unwrap().detail = 0.42;
-    let (older, _) = crate::render::taken_recipe(&older, &source.metadata.record).unwrap();
+    let (older, _) = crate::render::RecipeDefaults::default()
+        .open(Some(&older), &source.metadata.record)
+        .unwrap();
     let migrated = prepare_base(&engine, &source, &older, &mut Profile::default()).unwrap();
     assert_eq!(engine.readback_image(&migrated).unwrap(), pixels);
     drop(migrated);
