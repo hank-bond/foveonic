@@ -300,17 +300,19 @@ fn rolling_histogram(source: &[f32], borders: &[f32], prepared: &Prepared) -> Ve
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs() {
+    const WIDTH: u32 = 83;
+    const HEIGHT: u32 = 344;
     let gpu = Context::test();
-    let mut prepared = prepared(83, 344);
+    let mut prepared = prepared(WIDTH, HEIGHT);
     prepared.params.source[3] = 8;
-    let source: Vec<f32> = (0..83 * 344)
+    let source: Vec<f32> = (0..WIDTH * HEIGHT)
         .map(|p| {
             if p % 127 == 0 {
                 32766.
             } else if p % 73 == 0 {
                 0.
             } else {
-                100. + ((p * 17 + p / 83 * 73) % 521) as f32 / 7.
+                100. + ((p * 17 + p / WIDTH * 73) % 521) as f32 / 7.
             }
         })
         .collect();
@@ -339,9 +341,9 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 .fold(0_f32, f32::max);
             assert!(actual.iter().all(|v| v.is_finite()));
             assert!(max < 0.005, "divisor {divisor}: {max}");
-            for y in 0..344 {
-                for x in 0..83 {
-                    let p = y * 83 + x;
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let p = (y * WIDTH + x) as usize;
                     if !(9..74).contains(&x) || !(9..335).contains(&y) {
                         assert_eq!(actual[p], borders[p]);
                     }
@@ -361,7 +363,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
             [0, 0, 7, 12],
             [9, 37, 32, 55],
             [12, 120, 77, 210],
-            [71, 321, 83, 344],
+            [71, 321, WIDTH, HEIGHT],
         ] {
             let patch = apply(
                 &gpu,
@@ -374,7 +376,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
             let bytes = gpu.readback(&patch).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             let expected: Vec<_> = (top..bottom)
-                .flat_map(|y| &full[(y * 83 + left) as usize..(y * 83 + right) as usize])
+                .flat_map(|y| &full[(y * WIDTH + left) as usize..(y * WIDTH + right) as usize])
                 .copied()
                 .collect();
             assert_eq!(actual, expected, "{bounds:?}");

@@ -75,7 +75,7 @@ fn histogram(@builtin(global_invocation_id)id:vec3<u32>){
     // Updates before the patch affect rounding even after their samples leave.
     let rows=h/params.source.w;
     let down=(x-radius)%2u==0u;
-    for(var strip=bounds.y/rows;strip*rows<bounds.w;strip++){
+    for(var strip=bounds.y/rows;strip<params.source.w;strip++){
         let first=max(strip*rows,radius);let last=min((strip+1u)*rows-1u,h-radius-1u);
         let top=max(first,bounds.y);let bottom=min(last,bounds.w-1u);
         if top>bottom{continue;}
