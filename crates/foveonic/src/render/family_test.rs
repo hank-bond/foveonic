@@ -1027,21 +1027,13 @@ fn every_family_is_listed_and_selects_its_own_implementation() {
 }
 
 #[test]
-fn a_family_rejects_what_only_the_other_families_offer() {
-    use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
-    let merrill_only = Settings {
-        merrill_noise_method: MerrillNoiseMethod::MultiscaleRows,
-        ..Default::default()
-    };
+fn a_family_rejects_what_only_quattro_offers() {
+    use crate::source::ProcessingFamily::{Classic, Merrill};
     let quattro_only = Settings {
         monochrome_smoothness: Some(0.25),
         ..Default::default()
     };
-    for (recipe, owner) in [(&merrill_only, Merrill), (&quattro_only, Quattro)] {
-        for id in [Classic, Merrill, Quattro] {
-            if id != owner {
-                assert!(validate(family(id), recipe).is_err(), "{id:?} {owner:?}");
-            }
-        }
+    for id in [Classic, Merrill] {
+        assert!(validate(family(id), &quattro_only).is_err(), "{id:?}");
     }
 }

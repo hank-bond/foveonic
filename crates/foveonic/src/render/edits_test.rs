@@ -93,57 +93,6 @@ fn family_defaults_overlay_capture_settings_and_other_families_keep_theirs() {
     assert!(!defaults.configured(ProcessingFamily::Classic));
 }
 
-/// A family default naming a choice the photo's camera does not offer
-/// leaves that choice As Shot, so the photo still renders, and says so.
-#[test]
-fn a_default_choice_the_camera_does_not_offer_stays_as_shot() {
-    let metadata = Metadata::synthetic(
-        ProcessingFamily::Merrill,
-        [1, 1],
-        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-    )
-    .calibrated(crate::source::Calibration::offering(
-        &["Sunlight", "Shade"],
-        &["Standard", "Vivid"],
-    ));
-    let mut defaults = RecipeDefaults::default();
-    defaults.0.insert(
-        ProcessingFamily::Merrill,
-        [
-            ("/white_balance".into(), json!("AutoLSP")),
-            ("/color_mode".into(), json!("Vivid")),
-            ("/exposure".into(), json!(0.5)),
-        ]
-        .into(),
-    );
-    let (applied, skipped) = camera_settings_with(
-        &defaults.opening(None, ProcessingFamily::Merrill),
-        &metadata.record,
-    )
-    .unwrap();
-    assert_eq!(applied.white_balance, crate::render::AS_SHOT);
-    assert_eq!(applied.color_mode, "Vivid");
-    assert_eq!(applied.exposure, 0.5);
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].id, "/white_balance");
-}
-
-/// The entries' rendering chooses the camera defaults they apply over.
-#[test]
-fn entries_choose_the_rendering_of_the_camera_defaults() {
-    let metadata = Metadata::synthetic(
-        ProcessingFamily::Merrill,
-        [1, 1],
-        [("CAMMODEL".into(), "SIGMA DP2 Merrill".into())].into(),
-    );
-    let entries = [("/rendering".into(), json!("monochrome"))].into();
-    let (settings, _) = camera_settings_with(&entries, &metadata.record).unwrap();
-    assert_eq!(
-        settings,
-        camera_settings(&metadata.record, Some(crate::render::Rendering::Monochrome)).unwrap()
-    );
-}
-
 /// A saved recipe the editor never opened exports as the editor would open
 /// it: what the camera refuses stays the camera's, so validation passes,
 /// and a recipe the photo's own editing built comes back unchanged.

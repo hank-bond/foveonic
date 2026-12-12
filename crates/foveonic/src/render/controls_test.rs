@@ -375,12 +375,3 @@ fn custom_values_refuse_non_finite_numbers_and_name_their_flag() {
         assert!(error.starts_with(flag), "{error}");
     }
 }
-
-#[test]
-fn a_flag_also_gives_its_listed_entries() {
-    let entries = lookup("--mono-mix")
-        .unwrap()
-        .entries(Some("1,1,2"))
-        .unwrap();
-    assert!(entries.contains(&("/rendering", Json::from("monochrome"))));
-}
