@@ -227,7 +227,8 @@ def test_groups(repository, revision):
         listed = subprocess.run([sys.executable, f'{tree}/scripts/profiling/rust_test_inventory.py', '--groups'],
                                 capture_output=True, text=True)
     if listed.returncode:
-        raise ValueError(listed.stderr.strip() or 'the tested revision cannot list its test groups')
+        raise ValueError('the tested revision cannot list its ignored-test groups; a revision from before '
+                         f'marker-derived groups needs its own coordinator:\n{listed.stderr.strip()}')
     return json.loads(listed.stdout)
 
 
