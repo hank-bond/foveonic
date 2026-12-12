@@ -109,10 +109,15 @@ pub enum Interruption {
 
 /// The application side of every job: preparing inputs, deciding whether it is
 /// still wanted, and delivering what it produced.
+/// A host answers the scheduler's questions about its jobs. The defaults
+/// suit a host with nothing else to do: every job may start, runs to the
+/// end, reports no progress and holds no memory of its own.
 pub trait Host<J: Job> {
     /// Whether a job can start now. A `waiting` job returned `Start::Waiting` and
     /// must not be ready again until its input has changed.
-    fn ready(&self, working: &WorkingSet, job: &J, waiting: bool) -> bool;
+    fn ready(&self, _working: &WorkingSet, _job: &J, waiting: bool) -> bool {
+        !waiting
+    }
     /// `alone` is true when no other job is admitted. Otherwise the host must not
     /// load or prepare a working photo and returns `Start::Deferred` instead.
     fn start(
@@ -122,13 +127,17 @@ pub trait Host<J: Job> {
         job: &mut J,
         alone: bool,
     ) -> Start;
-    fn interruption(&self, job: &J) -> Interruption;
-    fn progress(&self, job: &J, progress: RenderProgress);
+    fn interruption(&self, _job: &J) -> Interruption {
+        Interruption::Continue
+    }
+    fn progress(&self, _job: &J, _progress: RenderProgress) {}
     /// A started job returned to the queue to give way to other work.
-    fn yielded(&mut self, job: &J);
+    fn yielded(&mut self, _job: &J) {}
     fn finish(&mut self, engine: &mut Engine, job: J, outcome: Outcome);
     /// Memory the host holds outside the working set, counted against the same target.
-    fn retained(&mut self) -> MemoryReservation;
+    fn retained(&mut self) -> MemoryReservation {
+        MemoryReservation::default()
+    }
 }
 
 /// What admission weighs: memory held now and what running jobs will add.

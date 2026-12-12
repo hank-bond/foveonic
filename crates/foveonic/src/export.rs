@@ -8,9 +8,9 @@ use crate::{
     output::{EncodingOptions, Format},
     profile::{Mode, Profile},
     render::{
-        self, EncodedImage, Engine, ImageCache, Interruption, MemoryReservation, NativePhoto,
-        Outcome, Outputs, PhotoKey, ProcessingSections, Purpose, Render, RenderProgress,
-        Resolution, Scheduler, Settings, Start, TiffColorSpace, WorkingSet,
+        self, EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey,
+        ProcessingSections, Purpose, Render, Resolution, Scheduler, Settings, Start,
+        TiffColorSpace, WorkingSet,
     },
     source::{Metadata, Result, Source},
 };
@@ -324,10 +324,6 @@ struct Host<'a> {
 }
 
 impl render::Host<Job> for Host<'_> {
-    fn ready(&self, _: &WorkingSet, _: &Job, waiting: bool) -> bool {
-        !waiting
-    }
-
     fn start(
         &mut self,
         engine: &mut Engine,
@@ -363,14 +359,6 @@ impl render::Host<Job> for Host<'_> {
         Start::Render(Box::new(render))
     }
 
-    fn interruption(&self, _: &Job) -> Interruption {
-        Interruption::Continue
-    }
-
-    fn progress(&self, _: &Job, _: RenderProgress) {}
-
-    fn yielded(&mut self, _: &Job) {}
-
     fn finish(&mut self, engine: &mut Engine, mut job: Job, outcome: Outcome) {
         let source = job
             .source
@@ -381,10 +369,6 @@ impl render::Host<Job> for Host<'_> {
             // Nothing releases a command-line export's photo while it runs.
             .unwrap_or_else(|| Err("export render did not complete".into()));
         self.done.push((job.index, encoded, job.profile));
-    }
-
-    fn retained(&mut self) -> MemoryReservation {
-        MemoryReservation::default()
     }
 }
 
@@ -445,6 +429,32 @@ impl Exporter {
         // Exclusive jobs always start alone, so every queued job ran.
         debug_assert!(self.scheduler.queued().next().is_none());
     }
+}
+
+/// Write `source` with `settings` to `destination`, in the format its
+/// extension names, as a batch of one on an exporter of its own, for tests
+/// of a file's contents.
+#[cfg(test)]
+pub(crate) fn write_for_test(
+    engine: &Engine,
+    source: &Arc<Source>,
+    settings: &Settings,
+    destination: &Path,
+) -> Result<()> {
+    let output = Output {
+        path: destination.to_owned(),
+        format: Format::from_extension(destination)?,
+        options: OutputOptions::default(),
+    };
+    let export = Export::plan(settings, &source.metadata, destination, &output)?;
+    let mut written = Err("the export did not finish".into());
+    Exporter::new(engine.executor(crate::priority::Priority::Viewport)).run(
+        &[export],
+        Mode::Off,
+        |_| Ok(source.clone()),
+        |_, result, _| written = result,
+    );
+    written
 }
 
 #[cfg(test)]

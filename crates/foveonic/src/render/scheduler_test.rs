@@ -75,9 +75,6 @@ struct RecordingHost {
 }
 
 impl Host<TestJob> for RecordingHost {
-    fn ready(&self, _: &WorkingSet, _: &TestJob, waiting: bool) -> bool {
-        !waiting
-    }
     fn start(
         &mut self,
         engine: &mut Engine,
@@ -122,7 +119,6 @@ impl Host<TestJob> for RecordingHost {
             Interruption::Continue
         }
     }
-    fn progress(&self, _: &TestJob, _: RenderProgress) {}
     fn yielded(&mut self, job: &TestJob) {
         self.yielded.push(job.target);
     }
@@ -143,9 +139,6 @@ impl Host<TestJob> for RecordingHost {
             (Outcome::Failed(error), Some(failed)) => failed.push((job.target, error.to_string())),
             _ => panic!("{} failed", job.target),
         }
-    }
-    fn retained(&mut self) -> MemoryReservation {
-        MemoryReservation::default()
     }
 }
 

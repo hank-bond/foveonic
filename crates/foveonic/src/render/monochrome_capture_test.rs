@@ -70,7 +70,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
     let directory = tempfile::tempdir().unwrap();
     for (mono_name, color_name) in FAMILIES {
         let mono_path = monochrome_capture(&directory, mono_name);
-        let mono = Source::open(&mono_path).unwrap();
+        let mono = std::sync::Arc::new(Source::open(&mono_path).unwrap());
         let color = Source::open(original(color_name)).unwrap();
         let family_id = mono.metadata.record.family;
         assert_ne!(family_id, ProcessingFamily::Classic);
@@ -144,7 +144,7 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         for (recipe, from) in [(&switched, mono_name), (&color_opened, color_name)] {
             let mut defaults = RecipeDefaults::default();
             defaults.set(family_id, EditScope::All, recipe);
-            for (target, to) in [(&mono, mono_name), (&color, color_name)] {
+            for (target, to) in [(&*mono, mono_name), (&color, color_name)] {
                 let applied = defaults.for_record(&target.metadata.record).unwrap();
                 renders(
                     &engine,
@@ -158,14 +158,8 @@ fn monochrome_captures_open_switch_reload_paste_and_export() {
         // Export: a DNG of each rendering.
         for (state, settings) in [("Monochrome", &opened), ("Color", &switched)] {
             let destination = directory.path().join(format!("{mono_name}-{state}.dng"));
-            crate::dng::write_source(
-                &engine,
-                &mono,
-                settings,
-                &destination,
-                &mut Profile::default(),
-            )
-            .unwrap_or_else(|error| panic!("{mono_name} {state} DNG: {error}"));
+            crate::export::write_for_test(&engine, &mono, settings, &destination)
+                .unwrap_or_else(|error| panic!("{mono_name} {state} DNG: {error}"));
         }
     }
 }

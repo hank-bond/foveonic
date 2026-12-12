@@ -301,14 +301,14 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
                 pixels.extend_from_slice(&original.samples()[i..i + 3]);
             }
         }
-        let source = crate::source::Source {
+        let source = std::sync::Arc::new(crate::source::Source {
             metadata: std::sync::Arc::new(metadata),
             pixels: pixels.into(),
             storage: crate::source::SourceStorage::InterleavedRgb,
             camf: original.camf.clone(),
             timings: vec![],
             origin: Default::default(),
-        };
+        });
         source.validate().unwrap();
         let cap = crate::render::family_of(&source.metadata).unwrap();
         let mut settings = Settings::new(
@@ -334,8 +334,7 @@ fn synthetic_classic_reduced_grids_preserve_declared_photograph_shape() {
                     .unwrap(),
                 expected
             );
-            crate::dng::write_source(&engine, &source, &settings, &dng, &mut Profile::default())
-                .unwrap();
+            crate::export::write_for_test(&engine, &source, &settings, &dng).unwrap();
         }
     }
 }

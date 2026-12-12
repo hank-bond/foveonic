@@ -26,25 +26,6 @@ pub(crate) fn prepare_base(
     engine.render_dng_base(source, settings, profile)
 }
 
-/// Write a DNG of `source` without the scheduler, for tests of its contents.
-#[cfg(test)]
-pub(crate) fn write_source(
-    engine: &Engine,
-    source: &Source,
-    settings: &Settings,
-    destination: &std::path::Path,
-    profile: &mut Profile,
-) -> Result<()> {
-    settings.validate_for_camera(&source.metadata)?;
-    // The order `export::Export::plan` resolves a DNG recipe in.
-    let resolved = settings
-        .for_export()
-        .with_camera_choices(&source.metadata)
-        .into_owned();
-    let base = prepare_base(engine, source, &resolved, profile)?;
-    encode(engine, source, &resolved, &base, profile)?.write(destination, profile)
-}
-
 /// A DNG's samples and appearance, ready to package into a file.
 pub(crate) struct Encoded {
     packed: Vec<u8>,
