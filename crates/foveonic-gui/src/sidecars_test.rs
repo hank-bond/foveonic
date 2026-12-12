@@ -167,12 +167,7 @@ fn read_recipes_open_for_the_summary_the_caller_gives() {
     let defaults = foveonic::render::RecipeDefaults::default();
     assert_eq!(
         opened[&saved_path],
-        foveonic::render::camera_settings_with(
-            &defaults.opening(Some(&saved), quattro.family),
-            &quattro
-        )
-        .unwrap()
-        .0
+        defaults.open(Some(&saved), &quattro).unwrap().0
     );
     assert_eq!(
         opened[&saved_path].merrill_noise_method,

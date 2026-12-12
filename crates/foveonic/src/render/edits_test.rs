@@ -91,6 +91,15 @@ fn family_defaults_overlay_capture_settings_and_other_families_keep_theirs() {
     );
     assert!(defaults.configured(ProcessingFamily::Merrill));
     assert!(!defaults.configured(ProcessingFamily::Classic));
+    // Defaults that choose a rendering start from that rendering's camera values.
+    defaults.0.insert(
+        ProcessingFamily::Merrill,
+        [("/rendering".into(), json!("monochrome"))].into(),
+    );
+    assert_eq!(
+        defaults.open(None, &metadata.record).unwrap().0,
+        camera_settings(&metadata.record, Some(crate::render::Rendering::Monochrome)).unwrap()
+    );
 }
 
 /// A saved recipe the editor never opened exports as the editor would open

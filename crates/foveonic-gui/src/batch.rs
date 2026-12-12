@@ -542,10 +542,10 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 );
                 result.errors.push(format!("{}: {error}", path.display()));
             }
-            saved
-                .settings()
-                .map(Ok)
-                .unwrap_or_else(|| Ok(scan.defaults.open(None, &cache.metadata_summary(&path)?)?.0))
+            match saved.settings() {
+                Some(settings) => Ok(settings),
+                None => Ok(scan.defaults.open(None, &cache.metadata_summary(&path)?)?.0),
+            }
         })()
         .map_err(|error| {
             scan_failure(

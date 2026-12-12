@@ -436,12 +436,14 @@ impl LifecycleJourney {
                         .family;
                     // Each photo holds every copied entry its family offers.
                     let differing = |settings: &Settings| {
-                        foveonic::render::controls::entries(settings, family)
-                            .into_iter()
+                        let held = foveonic::render::controls::entries(settings, family);
+                        copied
+                            .iter()
                             .filter(|(id, value)| {
-                                copied.get(id).is_some_and(|copied| copied != value)
+                                foveonic::render::controls::offers_control(family, id)
+                                    && held.get(*id) != Some(*value)
                             })
-                            .map(|(id, _)| id)
+                            .map(|(id, _)| id.clone())
                             .collect::<Vec<_>>()
                     };
                     let loaded = app.multi_edit.settings(path).map(differing);
