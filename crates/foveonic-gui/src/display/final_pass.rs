@@ -492,7 +492,7 @@ mod tests {
     const HDR_SDR_WHITE: f32 = 2.5;
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn surfaces_without_a_profile_show_the_composition() {
         // An sRGB format encodes the pass's linear output in hardware.
         for format in [
@@ -510,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn scrgb_keeps_extended_colors_in_linear_light_at_the_sdr_white() {
         for sdr_white in [1., HDR_SDR_WHITE] {
             let shown = present(
@@ -533,7 +533,7 @@ mod tests {
     /// and Mutter decode 8-bit sRGB windows, and keeps white at 1 and colors
     /// outside sRGB.
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn a_wayland_pass_through_window_decodes_as_the_desktop_with_white_at_one() {
         let shown = present(
             wgpu::TextureFormat::Rgba16Float,
@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn a_profile_converts_red_to_device_values_and_keeps_neutrals() {
         let adobe = || Some(Profile::from_icc(&adobe_rgb()).unwrap());
         let untagged = present(

@@ -64,7 +64,7 @@ fn displayed_pixel(rs: &egui_wgpu::RenderState, texture: &wgpu::Texture) -> [u8;
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() {
     let rs = state();
     let make_source = || {
@@ -175,7 +175,7 @@ fn signed_difference_subtracts_unmapped_samples_and_preserves_display_neutral() 
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn romm_presentation_converts_and_clips_without_changing_float_source() {
     let rs = state();
     let source = texture(
@@ -238,7 +238,7 @@ fn romm_presentation_converts_and_clips_without_changing_float_source() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
     let rs = state();
     let source = texture(
@@ -305,7 +305,7 @@ fn rotation_presentation_preserves_quarter_turn_pixel_locations() {
 /// A photograph stored with half its rows, as Merrill Medium is, must turn
 /// like the same photograph stored with all of them.
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn free_rotation_follows_the_photograph_shape_not_the_stored_rows() {
     const SIDE: u32 = 32;
     let rs = state();

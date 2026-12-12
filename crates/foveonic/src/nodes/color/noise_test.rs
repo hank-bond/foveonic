@@ -118,7 +118,7 @@ fn assert_parameters(label: &str, actual: &serde_json::Value, expected: &serde_j
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn camera_noise_parameters_keep_their_metadata_derived_values() {
     let dir = crate::test_originals();
     let fixtures = fixture!("noise-parameters.json");

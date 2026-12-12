@@ -547,7 +547,7 @@ fn progress_summary_tracks_status_without_history() {
 /// The thread's engine can hold the last handles to shared pipelines.
 /// Released after `main` returns, they drop while the driver unloads.
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
     let cache = Arc::new(Cache::new());
     let worker = Worker::new(

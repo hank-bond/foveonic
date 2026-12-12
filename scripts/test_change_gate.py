@@ -12,17 +12,17 @@ from change_gate import Gate, group_commands, native_arguments, require_pillow
 
 
 def plan():
-    command = {'group': 'core_synthetic-none', 'partition': 0, 'change_gate': True, 'argv': ['core-tests', '--ignored'],
+    command = {'group': 'foveonic-gpu', 'partition': 0, 'change_gate': True, 'argv': ['core-tests', '--ignored'],
                'unset_environment': ['FOVEONIC_STALE'], 'environment': {'FIXTURES': '/fixtures'},
                'library_path': ['/target/deps']}
-    return {'commands': [command, {**command, 'group': 'capture_exports', 'change_gate': False}]}
+    return {'commands': [command, {**command, 'group': 'capture_export-gpu-exiftool-originals', 'change_gate': False}]}
 
 
 class ChangeGateTests(unittest.TestCase):
     def test_groups_get_the_planned_environment_and_only_selected_groups_run(self):
         with patch.dict(os.environ, {'FOVEONIC_STALE': '1', 'PATH': '/bin'}):
             commands = list(group_commands(plan()))
-        self.assertEqual([name for name, _, _ in commands], ['core_synthetic-none-0'])
+        self.assertEqual([name for name, _, _ in commands], ['foveonic-gpu-0'])
         _, argv, environment = commands[0]
         self.assertEqual(argv, ['core-tests', '--ignored'])
         self.assertNotIn('FOVEONIC_STALE', environment)

@@ -531,7 +531,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn cached_preview_keeps_wide_colors_while_srgb_viewing_is_selected() {
         use foveonic::image::{ColorSpace, Space};
         let rs = crate::navigator::gpu_tests::state();
@@ -565,7 +565,7 @@ mod tests {
         assert!(half::f16::from_bits(pixel[2]).to_f32() < -0.02);
     }
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn display_readback_preserves_color_and_removes_row_padding() {
         use foveonic::image::{ColorSpace, Space};
         let rs = crate::navigator::gpu_tests::state();
@@ -629,7 +629,7 @@ mod tests {
     /// Opening a folder invalidates preview work. A photo rotated before then
     /// shows its previews again, and readbacks taken before then are ignored.
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn invalidated_previews_accept_rotated_photos_and_reject_older_readbacks() {
         use foveonic::image::{ColorSpace, Space};
         let rs = crate::navigator::gpu_tests::state();

@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "originals"]
     fn originals_have_valid_camera_cutoffs_and_blue_sign_selects_two() {
         let dir = crate::test_originals();
         for file in [
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "originals"]
     fn camera_records_do_not_select_the_two_unlisted_red_speckles() {
         let path = crate::test_originals().join("blue-parking-sign.x3f");
         let source = crate::source::Source::open(path).unwrap();

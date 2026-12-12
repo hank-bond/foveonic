@@ -6,13 +6,14 @@ import unittest
 
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
-from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS, GROUP_STRIPES, RUST_INVENTORY,
+from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS, RUST_INVENTORY,
                               SLIDER_STRIPES, STAGES, Job,
                               acceptance_jobs, compare_job, load_jobs, plan, stage_order)
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
+from rust_test_inventory import declared_tests, groups as test_groups, read_local_sources
 
 ROOT = Path(__file__).resolve().parents[2]
-JOBS = load_jobs(lambda path: (ROOT / path).read_text())
+JOBS = load_jobs(lambda path: (ROOT / path).read_text(), read_local_sources)
 
 
 TOOL = from_checkout(TOOLS, HOST_TOOL)
@@ -76,20 +77,20 @@ class PlanTests(unittest.TestCase):
             plan(REGISTRY, ['gpu-only'], jobs)
 
     def test_a_shardable_job_on_several_hosts_is_split_across_them_and_on_one_host_runs_whole(self):
-        planned = plan(REGISTRY, ['core_synthetic-none', 'rust-x3f@win'], JOBS)
+        planned = plan(REGISTRY, ['foveonic-gpu', 'rust-x3f@win'], JOBS)
         self.assertEqual(pairs(planned), [('win', 'rust-x3f')])
-        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'linux'))])
+        self.assertEqual(split(planned), [('foveonic-gpu', ('mac', 'linux'))])
         self.assertEqual([host.name for host in planned.hosts], ['mac', 'linux', 'win'])
-        alone = plan(REGISTRY, ['core_synthetic-none@linux'], JOBS)
-        self.assertEqual((pairs(alone), split(alone)), ([('linux', 'core_synthetic-none')], []))
+        alone = plan(REGISTRY, ['foveonic-gpu@linux'], JOBS)
+        self.assertEqual((pairs(alone), split(alone)), ([('linux', 'foveonic-gpu')], []))
         with self.assertRaisesRegex(ValueError, 'selected twice'):
-            plan(REGISTRY, ['core_synthetic-none', 'core_synthetic-none@mac'], JOBS)
+            plan(REGISTRY, ['foveonic-gpu', 'foveonic-gpu@mac'], JOBS)
 
     def test_the_change_gate_places_each_of_its_jobs_on_every_host_that_can_run_it(self):
         planned = plan(DESKTOPS, [CHANGE_GATE], JOBS)
         assigned = pairs(planned)
         # Every host can run the shardable gate group, so it is split between them.
-        self.assertEqual(split(planned), [('core_synthetic-none', ('mac', 'win', 'linux'))])
+        self.assertEqual(split(planned), [('foveonic-gpu', ('mac', 'win', 'linux'))])
         windows = {job for name, job in assigned if name == 'win'}
         # Every smoke job belongs to the gate, and smoke jobs are the only acceptance jobs Windows runs.
         # A smoke job that names its platforms runs only there.
@@ -97,16 +98,17 @@ class PlanTests(unittest.TestCase):
         smoke = {entry['id'] for entry in entries if entry['driver'] == 'smoke' and 'platforms' not in entry}
         linux_only = {entry['id'] for entry in entries if entry.get('platforms') == ['linux']}
         self.assertEqual(linux_only, {'smoke-display-x11'})
-        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', 'gui_correctness-standard', *smoke})
+        gate_groups = {'foveonic-gui-gpu', 'foveonic-gui-gpu-originals', 'foveonic-gui-originals', 'foveonic-slow'}
+        self.assertEqual(windows, {'rust-workspace', 'rust-renderer', *gate_groups, *smoke})
         mac = {job for name, job in assigned if name == 'mac'}
-        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'core_synthetic-none', *linux_only})
+        self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'foveonic-gpu', *linux_only})
         self.assertLessEqual(linux_only, {job for name, job in assigned if name == 'linux'})
         self.assertIn('slider-matrix-change-gate', mac)
         self.assertIn('browser-lint', mac)
         self.assertIn('web-check', mac)
         self.assertNotIn('slider-matrix', mac)
         on_win = {job for _, job in pairs(plan(DESKTOPS, [CHANGE_GATE + '@win'], JOBS))}
-        self.assertEqual(on_win, windows | {'core_synthetic-none'})
+        self.assertEqual(on_win, windows | {'foveonic-gpu'})
 
     def test_the_browser_lint_runs_the_gate_settings_command_with_its_environment(self):
         settings = json.loads((ROOT / GATE_SETTINGS).read_text())['browser_lint']
@@ -133,20 +135,22 @@ class CatalogJobTests(unittest.TestCase):
     def test_every_catalog_job_and_inventory_group_becomes_a_job_but_the_compared_workflows(self):
         catalog = json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())
         inventory = json.loads((ROOT / RUST_INVENTORY).read_text())
-        for entry in [*catalog['jobs'], *inventory['groups']]:
+        for entry in catalog['jobs']:
             self.assertEqual(entry['id'] in JOBS, entry.get('driver') != 'latency')
         for name in catalog['change_gate']['jobs']:
             self.assertTrue(JOBS[name].change_gate or JOBS[name + '-change-gate'].change_gate)
-        for group in inventory['groups']:
-            self.assertEqual(JOBS[group['id']].change_gate, group.get('change_gate', False))
+        groups = test_groups(inventory, declared_tests(inventory, read_local_sources))
+        for name, group in groups.items():
+            self.assertEqual((JOBS[name].change_gate, len(JOBS[name].shards)),
+                             (group['change_gate'], group['shards'] if group['shards'] > 1 else 0))
 
     def test_platforms_and_needs_follow_the_driver_and_markers(self):
         self.assertEqual(JOBS['smoke-workspace'].platforms, frozenset({'macos', 'windows', 'linux'}))
         self.assertEqual(JOBS['scenario-initial'].platforms, frozenset({'macos', 'linux'}))
         self.assertEqual(JOBS['smoke-workspace'].needs, frozenset({'gpu', 'display', 'interactive_desktop'}))
-        self.assertEqual(JOBS['core_synthetic-none-macos'].platforms, frozenset({'macos'}))
-        self.assertEqual(JOBS['core_synthetic-none'].needs, frozenset({'gpu'}))
-        self.assertEqual(JOBS['encoding_options'].needs, frozenset())
+        self.assertEqual(JOBS['foveonic-gpu-macos'].platforms, frozenset({'macos'}))
+        self.assertEqual(JOBS['foveonic-gpu'].needs, frozenset({'gpu'}))
+        self.assertEqual(JOBS['foveonic-exiftool'].needs, frozenset())
 
     def test_a_comparison_builds_the_base_then_compares_on_a_desktop_trusted_for_timing(self):
         job = compare_job('b' * 40, ['--workflow', 'latency-initial-1'])
@@ -186,7 +190,7 @@ class CatalogJobTests(unittest.TestCase):
         def older(path):
             return None if path == GATE_SETTINGS else (ROOT / path).read_text()
         with self.assertRaisesRegex(ValueError, 'predates the test coordinator'):
-            load_jobs(older)
+            load_jobs(older, read_local_sources)
 
     def test_an_unknown_driver_fails(self):
         with self.assertRaisesRegex(ValueError, 'unknown driver'):
@@ -194,7 +198,7 @@ class CatalogJobTests(unittest.TestCase):
                              'build_comparison': {'driver': 'latency'}})
 
     def test_stages_come_with_the_stages_they_require_once_each(self):
-        self.assertEqual(stage_order([JOBS['smoke-workspace'], JOBS['core_synthetic-none'], JOBS['rust-workspace']]),
+        self.assertEqual(stage_order([JOBS['smoke-workspace'], JOBS['foveonic-gpu'], JOBS['rust-workspace']]),
                          ['app-build', 'inputs', 'test-build', 'plan'])
         self.assertEqual(stage_order([JOBS['rust-x3f']]), [])
 
@@ -214,11 +218,10 @@ class CatalogJobTests(unittest.TestCase):
                           (f'acceptance/slider-matrix.2-of-{SLIDER_STRIPES}/acceptance.json',)))
         self.assertEqual(shard.steps(mac)[0].argv[2:], ('acceptance', 'slider-matrix', shard.id,
                                                         '--slider-stripe', f'1/{SLIDER_STRIPES}'))
-        group = JOBS['core_public_original-standard']
-        self.assertEqual([s.id for s in group.shards][-1], f'core_public_original-standard.{GROUP_STRIPES}-of-{GROUP_STRIPES}')
-        self.assertEqual(group.shards[0].steps(mac)[0].argv[2:],
-                         ('group', 'core_public_original-standard', '--stripe', f'0/{GROUP_STRIPES}'))
-        self.assertEqual((JOBS['slider-matrix-change-gate'].shards, JOBS['gui_correctness-standard'].shards), ((), ()))
+        group = JOBS['foveonic-gpu-originals']
+        self.assertEqual([s.id for s in group.shards][-1], 'foveonic-gpu-originals.6-of-6')
+        self.assertEqual(group.shards[0].steps(mac)[0].argv[2:], ('group', 'foveonic-gpu-originals', '--stripe', '0/6'))
+        self.assertEqual((JOBS['slider-matrix-change-gate'].shards, JOBS['foveonic-gui-gpu'].shards), ((), ()))
 
     def test_python_steps_use_the_platform_test_interpreter(self):
         steps = JOBS['python-suites'].steps(REGISTRY.host('mac'))

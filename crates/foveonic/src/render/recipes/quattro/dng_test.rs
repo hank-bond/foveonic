@@ -145,7 +145,7 @@ fn monochrome_basis_requires_no_color_metadata() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_camera_bases_prepare_for_every_balance() {
     let source =
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();

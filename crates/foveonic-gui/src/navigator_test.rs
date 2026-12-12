@@ -78,7 +78,7 @@ pub(crate) fn texture(
 /// The thread's renderer handle can be the last one. Released after `main`
 /// returns, it drops GPU objects while the driver unloads.
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn dropping_the_navigator_waits_for_its_thread_to_release_the_renderer() {
     let rs = state();
     let navigator = Navigator::new(rs.clone(), egui::Context::default(), Arc::new(Cache::new()));
@@ -86,7 +86,7 @@ fn dropping_the_navigator_waits_for_its_thread_to_release_the_renderer() {
     assert_eq!(Arc::strong_count(&rs.renderer), 1);
 }
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "gpu"]
 fn gpu_mapping_matches_main_presentation_for_layers_rgb_ratios_signed_and_channels() {
     let rs = state();
     let source = texture(

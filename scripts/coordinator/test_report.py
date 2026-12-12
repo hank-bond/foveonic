@@ -50,7 +50,7 @@ class MergeTests(unittest.TestCase):
                          [('not-run', lost), ('not-run', lost), ('passed', None)])
 
     def test_split_jobs_count_with_the_rest(self):
-        split = {'host': None, 'job': 'core_synthetic-none', 'outcome': 'suspect', 'seconds': 4.0, 'reason': None,
+        split = {'host': None, 'job': 'foveonic-gpu', 'outcome': 'suspect', 'seconds': 4.0, 'reason': None,
                  'suspect_hosts': ['mac'], 'shards': []}
         result = merge('abc', PLANNED, [report('mac', [job('python-suites'), job('rust-x3f')]),
                                         report('win', [job('rust-workspace')])], [split])

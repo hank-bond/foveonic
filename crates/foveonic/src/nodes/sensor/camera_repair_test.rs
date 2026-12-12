@@ -205,7 +205,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_metadata_repair_dependency_phase_counts() {
     let root = crate::test_originals();
     for name in [

@@ -428,7 +428,7 @@ fn jpeg_dimensions_must_match_the_container() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_classic_previews_decode_without_sensor_processing() {
     let directory = crate::test_originals();
     for name in ["sd9", "sd10", "sd14", "sd15", "dp1", "dp1s"] {
@@ -446,7 +446,7 @@ fn original_classic_previews_decode_without_sensor_processing() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_merrill_previews_decode_at_thumbnail_size() {
     let preview = read(&crate::test_originals().join("merrill-hazy-coast.x3f")).unwrap();
     assert_eq!(preview.native_extent, [4704, 3136]);
@@ -458,7 +458,7 @@ fn original_merrill_previews_decode_at_thumbnail_size() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_bitmap_channels_match_same_file_jpeg() {
     let directory = crate::test_originals();
     for name in ["sd14", "sd15", "dp1", "dp1s"] {
@@ -556,7 +556,7 @@ fn previews_share_versioned_rotation_with_sensor_metadata() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_quattro_preview_rotation_matches_camera_orientation() {
     let directory = crate::test_originals();
     for (name, expected) in [("dp0-quattro", 0), ("dp2-quattro", 0), ("sd-quattro", 0)] {
@@ -591,7 +591,7 @@ fn version_four_thumbnail_uses_raw_header_geometry_before_rendering() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_quattro_thumbnails_preserve_raw_framing_and_orientation() {
     let root = crate::test_originals();
     for name in ["dp0-quattro", "dp2-quattro", "sd-quattro", "sd-quattro-h"] {

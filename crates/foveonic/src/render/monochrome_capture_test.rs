@@ -40,7 +40,7 @@ fn renders(engine: &Engine, source: &Source, settings: &Settings, case: &str) {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn the_override_marks_both_reads_of_a_capture_as_monochrome() {
     let directory = tempfile::tempdir().unwrap();
     for (name, _) in FAMILIES {

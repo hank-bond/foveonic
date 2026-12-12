@@ -231,7 +231,7 @@ fn application_state_can_be_prepared_off_the_native_ui_thread() {
 }
 
 #[test]
-#[ignore = "gpu alone"]
+#[ignore = "alone"]
 fn early_setup_intervals_survive_asynchronous_recorder_start() {
     let temporary = tempfile::tempdir().unwrap();
     let began = Instant::now();

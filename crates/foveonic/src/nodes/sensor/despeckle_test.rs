@@ -111,7 +111,7 @@ fn preparation_uses_actual_calibration_factors_with_explicit_noise_dose() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
     let root = crate::test_originals();
     for name in [

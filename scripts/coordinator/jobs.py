@@ -1,9 +1,15 @@
 """Build coordinator jobs from the tested revision's test catalogs and plan which registered hosts run each one."""
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
+import sys
 from typing import Callable
 
 from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, WEB_CHECK, from_checkout
+
+# The test planner derives the ignored-test groups from the markers in the tested revision's sources.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'profiling'))
+from rust_test_inventory import declared_tests, groups as test_groups  # noqa: E402
 
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
 RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
@@ -11,12 +17,11 @@ RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
 GATE_SETTINGS = 'scripts/change_gate.json'
 # Jobs whose result does not depend on the host's platform. Selected for several hosts, they
 # split into stripes that any of those hosts may run: the slider matrix by (fixture, theme)
-# pairs of its selection, as behavioral.py stripes it, and these test groups by their tests, as
-# the test planner stripes them. More stripes than hosts, so a host that finishes early takes more.
+# pairs of its selection, as behavioral.py stripes it, and the test groups the inventory gives
+# shards by their tests, as the test planner stripes them. More stripes than hosts, so a host that
+# finishes early takes more.
 SHARDED_ACCEPTANCE = frozenset({'slider-matrix'})
 SLIDER_STRIPES = 10
-SHARDED_GROUPS = frozenset({'core_public_original-standard', 'core_synthetic-none'})
-GROUP_STRIPES = 6
 ALL_PLATFORMS = frozenset({'macos', 'windows', 'linux'})
 UNIX = frozenset({'macos', 'linux'})
 # Scenario and slider runners still need Unix process groups, so Windows runs only smoke jobs.
@@ -160,28 +165,24 @@ def fixed_jobs(settings):
     return jobs
 
 
-def group_jobs(inventory, settings):
-    """One job per ignored-test group of the Rust inventory, run from the host's test plan. A group
-    marked `gpu` needs a working adapter, and one marked with platforms runs only there. A sharded
-    group's shards each run one stripe of its tests.
+def group_jobs(groups, settings):
+    """One job per ignored-test group, run from the host's test plan, on the platforms its markers
+    name. A group marked `gpu` needs a working adapter. A group with shards splits into that many
+    jobs, each running one stripe of its tests.
     """
     stack = {'RUST_MIN_STACK': settings['test_stack']}
 
-    def group_job(group, job_id, *stripe, **fields):
+    def group_job(name, group, job_id, *stripe, **fields):
         def steps(host):
-            return [Step(job_id, host_tool(host, 'group', group['id'], *stripe), stack)]
-        # As the planner reads markers. The coordinator builds jobs before the tested revision's
-        # planner can run, so it does not import it.
-        markers = frozenset(group['markers'])
-        return Job(job_id, markers & ALL_PLATFORMS or ALL_PLATFORMS, markers & {'gpu'}, steps,
+            return [Step(job_id, host_tool(host, 'group', name, *stripe), stack)]
+        return Job(job_id, group['platforms'], frozenset(group['markers']) & {'gpu'}, steps,
                    stages=('plan',), **fields)
     jobs = []
-    for group in inventory['groups']:
-        name = group['id']
-        shards = tuple(group_job(group, f'{name}.{index + 1}-of-{GROUP_STRIPES}', '--stripe',
-                                 f'{index}/{GROUP_STRIPES}', shard_of=name)
-                       for index in range(GROUP_STRIPES)) if name in SHARDED_GROUPS else ()
-        jobs.append(group_job(group, name, change_gate=group.get('change_gate', False), shards=shards))
+    for name, group in groups.items():
+        count = group['shards']
+        shards = tuple(group_job(name, group, f'{name}.{index + 1}-of-{count}', '--stripe', f'{index}/{count}',
+                                 shard_of=name) for index in range(count)) if count > 1 else ()
+        jobs.append(group_job(name, group, name, change_gate=group['change_gate'], shards=shards))
     return jobs
 
 
@@ -255,9 +256,10 @@ def command_job(argv, stall_seconds=None):
                lambda host: [Step(EXEC_STEP, tuple(argv), stall_seconds=stall_seconds)])
 
 
-def load_jobs(read):
+def load_jobs(read, read_sources):
     """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision,
-    or None when the revision has no such file.
+    or None when the revision has no such file, and `read_sources(paths)` the text of each Rust file
+    under the paths, by path.
     """
     settings = read(GATE_SETTINGS)
     if settings is None:
@@ -265,7 +267,9 @@ def load_jobs(read):
                          'Test a revision from the coordinator\'s merge on.')
     settings = json.loads(settings)
     jobs = {}
-    for job in [*fixed_jobs(settings), *group_jobs(json.loads(read(RUST_INVENTORY)), settings),
+    inventory = json.loads(read(RUST_INVENTORY))
+    groups = test_groups(inventory, declared_tests(inventory, read_sources))
+    for job in [*fixed_jobs(settings), *group_jobs(groups, settings),
                 *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
         if job.id == CHANGE_GATE:
             raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')

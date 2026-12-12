@@ -202,7 +202,7 @@ fn matrix_lookup_preserves_names_and_ignores_ascii_case() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn decode_original_merrill_files() {
     let path = crate::test_originals().join("merrill-hazy-coast.x3f");
     let started = web_time::Instant::now();
@@ -388,7 +388,7 @@ fn quattro_camera_labels_do_not_determine_processing_version() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn decode_quattro_files_preserves_storage_and_capture_contracts() {
     let directory = crate::test_originals();
     let mut checked = 0;
@@ -633,7 +633,7 @@ fn an_extent_turns_its_size_by_the_file_orientation() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn the_summary_read_describes_every_fixture_as_full_decoding_does() {
     let directory = crate::test_originals();
     let mut checked = 0;

@@ -528,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu"]
+    #[ignore = "slow"]
     fn sampled_curve_stays_within_tolerance_across_controls() {
         let worst = sampled_error(&[-2., -1.75, -1.3, 0., 0.7, 2.], &[-2., -0.5, 0., 0.5, 2.]);
         assert!(

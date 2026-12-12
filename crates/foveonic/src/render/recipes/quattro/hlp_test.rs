@@ -56,7 +56,7 @@ fn set(metadata: &mut Metadata, name: &str, values: &[f64]) {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn older_camera_software_other_bodies_and_tilted_rays_take_another_route() {
     let original = original();
     assert!(supported(&original));
@@ -81,7 +81,7 @@ fn older_camera_software_other_bodies_and_tilted_rays_take_another_route() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn dp_quattro_prepares_sparse_gains_for_high_and_low_storage() {
     let high = original();
     let prepared = prepare(&high).unwrap();
@@ -98,7 +98,7 @@ fn dp_quattro_prepares_sparse_gains_for_high_and_low_storage() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn blue_correction_table_is_complete_and_never_decreases() {
     let lut = correction_lut(&original()).unwrap();
     assert_eq!(lut.len(), 32768);
@@ -107,7 +107,7 @@ fn blue_correction_table_is_complete_and_never_decreases() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn preparation_rejects_unusable_aperture_and_geometry() {
     let metadata = original();
     let extent = super::super::calibration::color_extent(&metadata).unwrap();

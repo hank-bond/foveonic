@@ -319,7 +319,7 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
     let directory = Directory::new();
     let path = directory.input("merrill.x3f");

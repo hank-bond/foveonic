@@ -25,7 +25,7 @@ fn off_recording_does_not_evaluate_fields_or_change_context() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_decoding_preserves_samples_and_metadata_while_recording() {
     let _serial = TEST.lock().unwrap();
     let fixtures = crate::test_originals();

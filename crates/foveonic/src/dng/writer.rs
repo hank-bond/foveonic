@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "originals"]
     fn uncompressed_file_preserves_samples_and_selected_profile_metadata() {
         let source =
             crate::source::Source::open(crate::test_originals().join("blue-parking-sign.x3f"))

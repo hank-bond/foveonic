@@ -21,7 +21,7 @@ fn response_tables_have_the_selected_finite_domain() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_dp_metadata_prepares_all_shared_color_stages() {
     let source =
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
@@ -60,7 +60,7 @@ fn original_dp_metadata_prepares_all_shared_color_stages() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation() {
     let source =
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();

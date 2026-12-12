@@ -394,7 +394,7 @@ fn ordinary_exit_does_not_start_a_capture_or_create_output() {
 
 #[cfg(test)]
 #[test]
-#[ignore = "gpu alone"]
+#[ignore = "alone"]
 fn manual_exit_preserves_a_recording_in_its_owned_parent() {
     let temporary = tempfile::tempdir().unwrap();
     let mut controller = Controller {
@@ -442,7 +442,7 @@ fn manual_exit_preserves_a_recording_in_its_owned_parent() {
 /// Run alone with `--ignored --exact diagnostics::review_exit_saves_active_and_starting_captures`.
 #[cfg(test)]
 #[test]
-#[ignore = "gpu alone"]
+#[ignore = "alone"]
 fn review_exit_saves_active_and_starting_captures() {
     for starting in [false, true] {
         let temporary = tempfile::tempdir().unwrap();
@@ -485,7 +485,7 @@ fn review_exit_saves_active_and_starting_captures() {
 /// Run alone with `--ignored --exact diagnostics::smoke_panic_saves_active_sdk_capture`.
 #[cfg(test)]
 #[test]
-#[ignore = "gpu alone"]
+#[ignore = "alone"]
 fn smoke_panic_saves_active_sdk_capture() {
     struct SaveOnPanic {
         controller: Controller,
@@ -594,7 +594,7 @@ impl Drop for TestCapture {
 
 #[cfg(test)]
 #[test]
-#[ignore = "gpu alone"]
+#[ignore = "alone"]
 fn inactive_controllers_never_own_another_controllers_capture() {
     let temporary = tempfile::tempdir().unwrap();
     let mut owner = Controller::default();

@@ -17,7 +17,7 @@ fn rejects_unestablished_formats_and_geometry() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn packed_sensor_matches_serial_planes() {
     let path = crate::test_originals().join("dp2-quattro.x3f");
     let data = std::fs::read(&path).unwrap();

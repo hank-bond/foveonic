@@ -1,27 +1,31 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "scope": "Ignored tests only. Ordinary workspace tests remain required separately. Classification is not execution or a release waiver.",
   "fixture_policy": "Use disposable full file copies, not source originals, file symlinks or hard links. All planned tests remain serial per adapter; tests marked alone run one per process.",
   "suites": [
     {
       "target": "foveonic",
       "kind": "lib",
-      "id": "foveonic"
+      "id": "foveonic",
+      "sources": ["crates/foveonic/src"]
     },
     {
       "target": "foveonic-gui",
       "kind": "bin",
-      "id": "foveonic-gui"
+      "id": "foveonic-gui",
+      "sources": ["crates/foveonic-gui/src"]
     },
     {
       "target": "capture_export",
       "kind": "test",
-      "id": "capture_export"
+      "id": "capture_export",
+      "sources": ["crates/foveonic/tests/capture_export.rs"]
     },
     {
       "target": "quicklook_preview",
       "kind": "test",
-      "id": "quicklook_preview"
+      "id": "quicklook_preview",
+      "sources": ["crates/foveonic-quicklook/tests/quicklook_preview.rs"]
     }
   ],
   "input_sets": {
@@ -131,16 +135,14 @@
     }
   },
   "unset_prefixes": ["FOVEONIC_", "CLASSIC_", "QUATTRO_", "SMALL_PREVIEW_", "WHITE_BALANCE_", "DECODER_"],
-  "groups": [
-    {"id": "capture_exports", "suite": "capture_export", "markers": ["gpu", "exiftool", "originals"]},
-    {"id": "core_public_original-standard", "suite": "foveonic", "markers": ["gpu", "originals"]},
-    {"id": "core_public_original-standard-macos", "suite": "foveonic", "markers": ["gpu", "originals", "macos"]},
-    {"id": "core_synthetic-none", "suite": "foveonic", "markers": ["gpu"], "change_gate": true},
-    {"id": "core_synthetic-none-macos", "suite": "foveonic", "markers": ["gpu", "macos"], "change_gate": true},
-    {"id": "encoding_options", "suite": "foveonic", "markers": ["exiftool"]},
-    {"id": "gui_correctness-standard", "suite": "foveonic-gui", "markers": ["gpu", "originals"], "change_gate": true},
-    {"id": "gui_correctness-standard-macos", "suite": "foveonic-gui", "markers": ["gpu", "originals", "macos"], "change_gate": true},
-    {"id": "gui_sdk_exact-none", "suite": "foveonic-gui", "markers": ["gpu", "alone"]},
-    {"id": "quicklook_preview", "suite": "quicklook_preview", "markers": ["gpu", "originals"]}
-  ]
+  "groups": {
+    "foveonic-gpu": {"change_gate": true, "shards": 6},
+    "foveonic-gpu-macos": {"change_gate": true},
+    "foveonic-gpu-originals": {"shards": 6},
+    "foveonic-gui-gpu": {"change_gate": true},
+    "foveonic-gui-gpu-macos": {"change_gate": true},
+    "foveonic-gui-gpu-originals": {"change_gate": true},
+    "foveonic-gui-originals": {"change_gate": true},
+    "foveonic-slow": {"change_gate": true}
+  }
 }

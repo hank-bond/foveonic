@@ -195,7 +195,8 @@ def run(args, registry):
     repository = Repository(ROOT)
     revision, snapshot = tested_revision(repository, None if args.working_tree else args.revision)
     # The tested revision's own catalogs define its jobs.
-    jobs = load_jobs(lambda path: repository.read(revision, path))
+    jobs = load_jobs(lambda path: repository.read(revision, path),
+                     lambda paths: repository.rust_sources(revision, paths))
     if args.list:
         for job in jobs.values():
             print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"

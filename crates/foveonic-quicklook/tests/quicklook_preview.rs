@@ -128,7 +128,7 @@ fn previews_follow_the_applications_size_and_recipe_choices() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn thumbnails_are_upright_and_fit_the_request() {
     // Stored sideways: the full-size JPEG is 4704x3136 with a 90 degree rotation.
     let merrill = photograph("blue-parking-sign.x3f");
@@ -145,7 +145,7 @@ fn thumbnails_are_upright_and_fit_the_request() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn thumbnails_never_use_a_differently_framed_camera_jpeg() {
     // DP0's full-size JPEG is cropped to 4:3. Only its small image shows the Raw's 3:2.
     let image = foveonic_quicklook::render_thumbnail(&photograph("dp0-quattro.x3f"), 1024).unwrap();
@@ -153,7 +153,7 @@ fn thumbnails_never_use_a_differently_framed_camera_jpeg() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn a_failed_render_falls_back_to_the_upright_embedded_image() {
     let path = photograph("blue-parking-sign.x3f");
     let image = foveonic_quicklook::or_embedded(&path, || Err("render failed".into())).unwrap();
@@ -189,7 +189,7 @@ fn text(field: &[std::ffi::c_char]) -> String {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn spotlight_capture_details_come_from_the_shared_capture_facts() {
     let merrill = capture("blue-parking-sign.x3f");
     assert_eq!(text(&merrill.model), "SIGMA DP2 Merrill");

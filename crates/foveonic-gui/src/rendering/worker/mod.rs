@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn dropping_the_worker_waits_for_its_thread_to_release_the_engine() {
         let worker = super::Worker::new(
             foveonic::render::Engine::new().unwrap(),
@@ -1216,7 +1216,7 @@ pub(crate) mod tests {
     /// Demand at the cache's gate must wake GPU work a motion holds, which
     /// waits at the device's gate.
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "gpu"]
     fn the_cache_and_the_device_follow_one_gate() {
         let engine = foveonic::render::Engine::new().unwrap();
         let gate = engine.priority();

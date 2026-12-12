@@ -1157,7 +1157,7 @@ mod tests {
     /// a second paste before the first is fitted keeps the first's, counting
     /// the photo once.
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "originals"]
     fn a_photo_whose_settings_are_not_loaded_keeps_its_saved_choice() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("blue-parking-sign.x3f");
@@ -1270,7 +1270,7 @@ mod tests {
     /// the writer has fitted the unloaded ones, and an edit made meanwhile
     /// reports its own at once rather than joining the paste's.
     #[test]
-    #[ignore = "gpu originals"]
+    #[ignore = "originals"]
     fn a_paste_reports_only_its_own_kept_choices_once_every_photo_is_fitted() {
         let directory = tempfile::tempdir().unwrap();
         let unloaded = directory.path().join("blue-parking-sign.x3f");

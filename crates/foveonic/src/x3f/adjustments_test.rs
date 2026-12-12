@@ -81,7 +81,7 @@ fn rejects_corrupt_recognized_adjustments() {
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn original_header_choices_match_full_and_capture_readers() {
     let path = crate::test_originals().join("dp2-quattro.x3f");
     let mut file = std::fs::File::open(&path).unwrap();
