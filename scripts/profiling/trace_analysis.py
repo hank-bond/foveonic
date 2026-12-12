@@ -103,9 +103,9 @@ def events_from_tables(tables):
 
 
 def active_at(event, ts):
-    """Whether a slice or an elapsed interval, which is recorded when its work ends, spans `ts`."""
+    """Whether a slice or an elapsed interval spans `ts`."""
     if event['args'].get('interval_kind') == 'elapsed_cpu_clock':
-        return event['ts'] - event['args']['duration_ns'] <= ts < event['ts']
+        return event['args']['start_ns'] <= ts < event['args']['end_ns']
     return event['ts'] <= ts < event['ts'] + event['dur']
 
 
