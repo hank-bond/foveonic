@@ -18,8 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 pub const MAX_SIDE: u32 = 2048;
-// Bump when photographic processing or preview encoding changes its appearance,
-// or the header changes. 27 dropped embedded camera previews.
+// Bump when photographic processing, preview encoding or the header changes.
 const PREVIEW_MAGIC: &[u8; 8] = b"FOVPRE27";
 // Allow the largest RGB16 image plus its TIFF and compression overhead.
 const MAX_ENCODED: u64 = 32 * 1024 * 1024;

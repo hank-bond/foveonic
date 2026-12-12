@@ -116,6 +116,11 @@ Agreed behaviour (owner, 2026-12-11):
 Progress on `work/no-embedded-preview`:
 
 - [x] Specification: [browser previews](../docs/specs/browser-previews.md), [disk cache](../docs/specs/disk-cache.md) and the Quick Look framing reference.
-- [ ] Remove the preparation, storage and completeness check.
+- [x] Remove the preparation, storage and completeness check.
 - [ ] Tock and independent review.
 - [ ] Checks and comparison with main.
+
+Discoveries:
+
+- Earlier entries could not simply be ignored by dropping the header's `rendered` flag: an old embedded entry's key matches an uncalibrated photo without defaults, so it would be served as a rendered preview. The preview format moved to `FOVPRE27` instead. Every rendered preview cached by an earlier version is discarded once and rendered again on its next open; the old files are never used again and leave through LRU eviction or the next reboot.
+- Opening a photo now marks only its record used. A rendered preview is marked when it is actually served.
