@@ -174,7 +174,7 @@ impl Export {
 
     /// Convert what `render` produced from `source` to the output's colors
     /// and samples, on the engine that rendered it.
-    pub fn encode(
+    fn encode(
         &self,
         engine: &Engine,
         source: &Source,
@@ -198,6 +198,27 @@ impl Export {
                 metadata: image.metadata.clone(),
             },
         }))
+    }
+
+    /// Encode what a render of `source` for this export ended with, adding
+    /// the render's profile to `profile`. None when the render needs its
+    /// original loaded again and should be submitted again.
+    pub fn finish(
+        &self,
+        engine: &Engine,
+        source: &Source,
+        outcome: Outcome,
+        profile: &mut Profile,
+    ) -> Option<Result<Encoded>> {
+        Some(match outcome {
+            Outcome::Rendered(artifacts, rendered) => {
+                profile.append(rendered);
+                self.encode(engine, source, artifacts, profile)
+            }
+            Outcome::NeedsOriginal => return None,
+            Outcome::Cancelled => Err("export cancelled".into()),
+            Outcome::Failed(error) => Err(error),
+        })
     }
 
     /// Write what the render and encoding produced, publishing only a
@@ -342,14 +363,14 @@ impl render::Host<Job> for Host<'_> {
     fn yielded(&mut self, _: &Job) {}
 
     fn finish(&mut self, engine: &mut Engine, mut job: Job, outcome: Outcome) {
-        let encoded = match (outcome, &job.source) {
-            (Outcome::Rendered(artifacts, profile), Some(source)) => {
-                job.profile.append(profile);
-                self.exports[job.index as usize].encode(engine, source, artifacts, &mut job.profile)
-            }
-            (Outcome::Failed(error), _) => Err(error),
-            _ => Err("export render did not complete".into()),
-        };
+        let source = job
+            .source
+            .take()
+            .expect("a started export loaded its original");
+        let encoded = self.exports[job.index as usize]
+            .finish(engine, &source, outcome, &mut job.profile)
+            // Nothing releases a command-line export's photo while it runs.
+            .unwrap_or_else(|| Err("export render did not complete".into()));
         self.done.push((job.index, encoded, job.profile));
     }
 

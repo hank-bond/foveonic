@@ -1252,18 +1252,15 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         let mut render = match work {
             Work::Render(render) => render,
             Work::Export(export) => {
-                let result = match outcome {
-                    Outcome::Rendered(artifacts, mut profile) => {
-                        export
-                            .export
-                            .encode(engine, &export.source, artifacts, &mut profile)
-                    }
-                    // The request stays pending, so the next sync submits it again.
-                    Outcome::NeedsOriginal => return,
-                    Outcome::Cancelled => Err("export cancelled".into()),
-                    Outcome::Failed(error) => Err(error),
-                };
-                self.answer_export(&export, result);
+                let finished =
+                    export
+                        .export
+                        .finish(engine, &export.source, outcome, &mut Profile::default());
+                // Without a result the request stays pending, so the next
+                // sync submits it again.
+                if let Some(result) = finished {
+                    self.answer_export(&export, result);
+                }
                 return;
             }
             Work::Pick(_) | Work::Scopes(_) => return,
