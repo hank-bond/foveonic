@@ -187,7 +187,7 @@ fn an_opened_photo_entry_serves_after_an_identity_check_and_stops_when_the_origi
 }
 
 #[test]
-fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget() {
+fn a_prepared_selection_defers_publication_and_rechecks_source_policy_and_budget() {
     let fixture = Fixture::new();
     let root = fixture.root.join("prepared");
     let record = fixture.record();
@@ -207,25 +207,6 @@ fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget
     assert!(
         !root.exists(),
         "cancelled or over-budget preparation must not publish"
-    );
-
-    let stale = prepare_selection();
-    let recipe = crate::render::Settings {
-        exposure: 0.5,
-        ..Default::default()
-    };
-    crate::sidecar::save(&fixture.source, &recipe).unwrap();
-    assert!(super::selection::publish(
-        &root,
-        &fixture.source,
-        stale,
-        &Settings::default(),
-        &|| true
-    )
-    .is_err());
-    assert!(
-        !root.exists(),
-        "a stale recipe must be rejected before publication"
     );
 
     // No record fits in one byte.
@@ -252,10 +233,27 @@ fn a_prepared_selection_defers_publication_and_rechecks_recipe_policy_and_budget
     )
     .unwrap();
     assert!(super::selection::read(&root, &identity, &Settings::default()).is_ok());
+
+    let stale = prepare_selection();
+    fs::write(&fixture.source, b"an original replaced during preparation").unwrap();
+    let replaced = fixture.root.join("replaced");
+    assert!(super::selection::publish(
+        &replaced,
+        &fixture.source,
+        stale,
+        &Settings::default(),
+        &|| true
+    )
+    .is_err());
+    assert!(
+        !replaced.exists(),
+        "a replaced original must be rejected before publication"
+    );
 }
 
+/// Records hold no recipe, so an edit saved while one is written must not lose it.
 #[test]
-fn sidecar_change_during_publication_rejects_prepared_selection() {
+fn a_sidecar_change_during_publication_keeps_the_record() {
     let fixture = Fixture::new();
     let root = fixture.root.join("cache");
     fs::create_dir_all(&root).unwrap();
@@ -279,25 +277,19 @@ fn sidecar_change_during_publication_rejects_prepared_selection() {
         }
         true
     };
-    assert!(super::selection::publish(
+    super::selection::publish(
         &root,
         &fixture.source,
         prepared,
         &Settings::default(),
-        &current
+        &current,
     )
-    .is_err());
+    .unwrap();
     assert!(
         changed.get(),
         "the sidecar must change while a companion file is being written"
     );
-    assert!(
-        !root
-            .join(identity.name())
-            .with_extension("metadata")
-            .exists(),
-        "a stale selection record must not be published"
-    );
+    assert!(super::selection::read(&root, &identity, &Settings::default()).is_ok());
 }
 
 #[test]
@@ -456,20 +448,14 @@ pub(crate) fn small_x3f_with_exif() -> Vec<u8> {
 }
 
 #[test]
-fn a_malformed_recipe_is_never_recorded_in_a_cached_selection() {
+fn a_photo_with_a_malformed_recipe_still_gets_its_record() {
     let fixture = Fixture::new();
-    let recorded = || super::selection::recorded_recipe(&fixture.source);
-    assert_eq!(
-        recorded().unwrap(),
-        None,
-        "a missing recipe records defaults"
-    );
     fs::create_dir_all(crate::sidecar::path(&fixture.source).parent().unwrap()).unwrap();
     fs::write(crate::sidecar::path(&fixture.source), b"malformed").unwrap();
-    assert!(recorded().is_err(), "readers must find and report it");
+    let (cache, _foreground, _identity) = fixture.ready_cache();
+    assert!(cache.selection(&fixture.source).is_some());
 }
 
-/// The synthetic original cannot be parsed, so a summary can only come from the record.
 #[test]
 fn a_summary_takes_its_extent_from_the_selection_record() {
     let fixture = Fixture::new();

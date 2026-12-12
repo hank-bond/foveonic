@@ -225,6 +225,8 @@ impl Cache {
     /// its contents. Every use of an entry starts here. While the cache is
     /// active the result becomes the photo's `source_origin`.
     fn check(&self, path: &Path) -> Option<Identity> {
+        // Read outside the lock: a racing check may leave the older identity
+        // until the next one, which is harmless for an advisory report.
         let identity = Identity::read(path).ok();
         let mut control = self.control.lock().unwrap();
         match &identity {

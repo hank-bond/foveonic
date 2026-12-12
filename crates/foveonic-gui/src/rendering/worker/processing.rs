@@ -943,6 +943,7 @@ mod tests {
         assert_ne!(replacement_origin, a_origin);
         let verified = Cache::new();
         verified.configure(foveonic::disk_cache::Settings::default());
+        // Any use checks the original, which records its new identity.
         assert!(verified.selection(&a).is_none());
         assert_eq!(verified.source_origin(&a), Some(replacement_origin.clone()));
         let mut replacement_acquisitions = 0;

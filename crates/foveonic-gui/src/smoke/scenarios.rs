@@ -22,8 +22,10 @@ use web_time::Instant;
 
 /// How long a slider step waits for its control to scroll into view.
 const SLIDER_REVEAL_TIMEOUT: Duration = Duration::from_secs(2);
-// How long priming waits for an opened photo's cache entry before opening it again.
+// How long priming waits for an opened photo's cache entry before opening it again,
+// and how often it opens a photo before leaving the scenario to time out.
 const PRIME_ENTRY_WAIT: Duration = Duration::from_secs(10);
+const PRIME_OPENS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -81,7 +83,10 @@ fn prime_disk_cache(cache: Arc<foveonic::disk_cache::Cache>, paths: Vec<PathBuf>
     foveonic::platform::thread::spawn(move || {
         for path in paths {
             // A busy cache writer drops an entry, so open again until it is there.
-            while cache.selection(&path).is_none() {
+            for _ in 0..PRIME_OPENS {
+                if cache.selection(&path).is_some() {
+                    break;
+                }
                 let _ = cache.open(&path, |_| {});
                 let deadline = Instant::now() + PRIME_ENTRY_WAIT;
                 while cache.selection(&path).is_none() && Instant::now() < deadline {

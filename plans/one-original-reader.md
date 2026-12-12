@@ -92,11 +92,13 @@ Agreed behaviour (owner, 2026-12-11):
 Progress on `work/remove-read-ahead`:
 
 - [x] Specification: [disk cache](../docs/specs/disk-cache.md), [browser previews](../docs/specs/browser-previews.md) and the scheduling and architecture mentions.
-- [ ] Behavioural tests for trust at use, outside recipe edits and LRU eviction.
-- [ ] Remove read-ahead, its settings, status and browser ordering.
-- [ ] Tock, independent review, checks and comparison with main.
+- [x] Behavioural tests for trust at use, outside recipe edits and LRU eviction.
+- [x] Remove read-ahead, its settings, status and browser ordering.
+- [x] Tock and independent review.
+- [ ] Checks and comparison with main.
 
 Discoveries:
 
-- Selection records copied the saved recipe, and only reading ahead refreshed that copy from the sidecar. Without it an outside edit would never reach the record, so records no longer hold the recipe: readers take it from the sidecar, its one owner, at a cost of one small file read per use. This also removes the pending-recipe updates the app's own saves needed.
+- Selection records copied the saved recipe, and only reading ahead refreshed that copy from the sidecar. Without it an outside edit would never reach the record, so records no longer hold the recipe: readers take it from the sidecar, its one owner, at a cost of one small file read per use. This also removes the pending-recipe updates the app's own saves needed, and a record is no longer lost when the recipe changes or is malformed while it is written.
 - The verified identities the cache keeps also serve the display's replaced-original check (`source_origin`). Read-ahead refreshed them for neighbours. Now every identity check at use refreshes them, and they last while their folder is open.
+- With read-ahead gone, nothing in production starts a new speculative epoch (`Gate::interrupt_speculative`), so it is now test-only. Viewport demand still interrupts speculative work. Whether the epoch itself can go is left for a later look.

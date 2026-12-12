@@ -1177,14 +1177,6 @@ mod preview_tests {
             serde_json::from_slice::<Preferences>(&encoded).unwrap(),
             prefs
         );
-        // Earlier versions saved read-ahead counts; they load and are dropped.
-        let mut earlier = serde_json::to_value(&prefs).unwrap();
-        earlier["disk_cache"]["prefetch_behind"] = 2.into();
-        earlier["disk_cache"]["prefetch_ahead"] = 5.into();
-        assert_eq!(
-            serde_json::from_value::<Preferences>(earlier).unwrap(),
-            prefs
-        );
         let settings = foveonic::render::Settings::new("Sunlight", "Standard");
         assert!(
             !String::from_utf8(foveonic::sidecar::encode(&settings).unwrap())

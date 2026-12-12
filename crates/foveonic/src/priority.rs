@@ -209,7 +209,10 @@ impl Gate {
             .iter()
             .all(|count| count.load(Ordering::Acquire) == 0)
     }
-    pub fn interrupt_speculative(&self) {
+    /// Only tests start a new speculative epoch since read-ahead went; viewport
+    /// demand still interrupts speculative work through `interrupted`.
+    #[cfg(test)]
+    pub(crate) fn interrupt_speculative(&self) {
         let _guard = self.lock.lock().unwrap();
         self.speculative_epoch.fetch_add(1, Ordering::AcqRel);
         self.attempt_epochs[Priority::Speculative.index()].fetch_add(1, Ordering::AcqRel);

@@ -3,7 +3,7 @@
 use super::{lru, previews, Cache, Identity, Settings, TEMP_SEQUENCE};
 use crate::{
     preview::Preview,
-    render, sidecar,
+    sidecar,
     source::{MetadataSummary, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -113,7 +113,6 @@ pub(super) fn prepare(
 
 pub(super) struct PreparedSelection {
     identity: Identity,
-    recipe: Option<render::Settings>,
     preview: Option<previews::PreparedPreview>,
     record: PreparedRecord,
 }
@@ -124,7 +123,8 @@ pub(super) fn prepare_assets(
     identity: &Identity,
     record: &MetadataSummary,
 ) -> Result<PreparedSelection> {
-    let recipe = recorded_recipe(path)?;
+    // Only the embedded preview is keyed by the recipe; its publication checks it again.
+    let recipe = sidecar::load(path)?.settings();
     let small = crate::preview::read(path).ok();
     crate::priority::checkpoint_or_cancel()?;
     let large = crate::preview::read_full(path)
@@ -154,7 +154,6 @@ pub(super) fn prepare_assets(
     };
     Ok(PreparedSelection {
         identity: identity.clone(),
-        recipe,
         preview,
         record: prepare_record(identity, selection)?,
     })
@@ -169,34 +168,20 @@ pub(super) fn publish(
 ) -> Result<()> {
     let PreparedSelection {
         identity,
-        recipe,
         preview,
         record,
     } = prepared;
     if !current() {
         return Ok(());
     }
-    let snapshot_current = || {
-        current()
-            && Identity::read(path).is_ok_and(|now| now == identity)
-            && recorded_recipe(path).is_ok_and(|now| now == recipe)
-    };
+    let snapshot_current = || current() && Identity::read(path).is_ok_and(|now| now == identity);
     if !snapshot_current() {
-        return Err("source or saved recipe changed during cache preparation".into());
+        return Err("source changed during cache preparation".into());
     }
     if let Some(preview) = preview {
         previews::publish(root, preview, settings, current)?;
     }
     publish_record(root, &identity, record, settings, &snapshot_current)
-}
-
-/// The recipe an embedded preview is keyed by. A malformed recipe leaves the
-/// photo uncached, so readers of the sidecar report it.
-pub(super) fn recorded_recipe(path: &Path) -> Result<Option<render::Settings>> {
-    match sidecar::load(path)? {
-        sidecar::Saved::Malformed(error) => Err(error),
-        saved => Ok(saved.settings()),
-    }
 }
 
 struct PreparedRecord {
