@@ -635,8 +635,8 @@ impl Value {
 /// Camera options are checked against the camera where the rendering uses them.
 pub(super) fn validate(settings: &Settings, record: &MetadataSummary) -> Result<()> {
     let family = super::family(record.family);
+    let camera = recipe(&super::camera_settings(record, Some(settings.rendering))?);
     let recipe = recipe(settings);
-    let camera = recipe_of_camera(record, settings.rendering)?;
     for control in CONTROLS {
         let Some(value) = recipe.pointer(control.id) else {
             continue;
@@ -668,12 +668,6 @@ pub(super) fn validate(settings: &Settings, record: &MetadataSummary) -> Result<
         }
     }
     Ok(())
-}
-
-/// The camera's default recipe as JSON, against which controls a family
-/// does not offer are checked.
-fn recipe_of_camera(record: &MetadataSummary, rendering: super::Rendering) -> Result<Json> {
-    Ok(recipe(&super::camera_settings(record, Some(rendering))?))
 }
 
 fn capitalized(label: &str) -> String {
@@ -786,11 +780,7 @@ fn parse<'a>(
     flag: &str,
 ) -> Result<Json> {
     let number = |text: &str| -> Result<Json> {
-        let number: f32 = text
-            .parse()
-            .ok()
-            .filter(|number: &f32| number.is_finite())
-            .ok_or_else(|| format!("--{flag} must be a number"))?;
+        let number = finite(text).map_err(|_| format!("--{flag} must be a number"))?;
         Ok(Json::from(number))
     };
     Ok(match kind {
@@ -860,19 +850,11 @@ pub fn help() -> String {
                 (Form::Custom { form, .. }, _) => Some(form.into()),
                 (Form::OnOff(..), _) | (Form::Value, Value::Switch) => None,
                 (Form::Value, Value::CameraOption(_)) => Some("NAME".into()),
-                (Form::Value, Value::Number(low, high)) => {
-                    Some(match (low.is_finite(), high.is_finite()) {
-                        (true, true) => format!("{low}..{high}"),
-                        (true, false) => format!("{low}.."),
-                        _ => "N".into(),
-                    })
-                }
+                (Form::Value, Value::Number(low, high)) => Some(numbers(low, high)),
                 (Form::Value, Value::Whole(low, high)) => Some(format!("{low}..{high}")),
-                (Form::Value, Value::Automatic(low, high)) => Some(if high.is_finite() {
-                    format!("auto|{low}..{high}")
-                } else {
-                    format!("auto|{low}..")
-                }),
+                (Form::Value, Value::Automatic(low, high)) => {
+                    Some(format!("auto|{}", numbers(low, high)))
+                }
                 (Form::Value, Value::Choice(choices)) => Some(spellings(choices, "|")),
                 (Form::Value, _) => Some("VALUE".into()),
             };
@@ -888,6 +870,15 @@ pub fn help() -> String {
         }
     }
     lines.join("\n")
+}
+
+/// A number range's value form in help.
+fn numbers(low: f32, high: f32) -> String {
+    match (low.is_finite(), high.is_finite()) {
+        (true, true) => format!("{low}..{high}"),
+        (true, false) => format!("{low}.."),
+        _ => "N".into(),
+    }
 }
 
 /// Where help descriptions start, after the flag and its value form.
