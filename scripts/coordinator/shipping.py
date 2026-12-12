@@ -34,19 +34,11 @@ class Repository:
         return None if shown.returncode else shown.stdout
 
     def extract(self, revision, path, directory):
-        """Write the files under `path` at `revision` into `directory`, keeping their paths."""
+        """Write the files `path` matches at `revision` into `directory`, keeping their paths."""
         archive = subprocess.run(['git', 'archive', '--format=tar', revision, path], cwd=self.root,
                                  capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(directory, filter='data')
-
-    def rust_sources(self, revision, paths):
-        """The text of each Rust file under `paths` at `revision`, by path."""
-        archive = subprocess.run(['git', 'archive', '--format=tar', revision, *paths], cwd=self.root,
-                                 capture_output=True, check=True).stdout
-        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-            return {member.name: files.extractfile(member).read().decode('utf-8') for member in files
-                    if member.isfile() and member.name.endswith('.rs')}
 
     def has_commit(self, revision):
         return self.git('cat-file', '-e', revision + '^{commit}', check=False).returncode == 0

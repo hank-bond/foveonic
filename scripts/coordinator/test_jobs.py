@@ -2,18 +2,22 @@
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from change_gate import PYTHON_SUITES
 from coordinator.hosts import parse_registry
-from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS, RUST_INVENTORY,
+from coordinator.jobs import (ACCEPTANCE_CATALOG, CHANGE_GATE, GATE_SETTINGS,
                               SLIDER_STRIPES, STAGES, Job,
                               acceptance_jobs, compare_job, load_jobs, plan, stage_order)
 from coordinator.layout import HOST_TOOL, TOOLS, from_checkout
-from rust_test_inventory import declared_tests, groups as test_groups, read_local_sources
 
 ROOT = Path(__file__).resolve().parents[2]
-JOBS = load_jobs(lambda path: (ROOT / path).read_text(), read_local_sources)
+# The groups as the coordinator gets them, from the planner of the tested revision: here, this checkout.
+GROUPS = json.loads(subprocess.run([sys.executable, str(ROOT / 'scripts/profiling/rust_test_inventory.py'), '--groups'],
+                                  capture_output=True, text=True, check=True).stdout)
+JOBS = load_jobs(lambda path: (ROOT / path).read_text(), GROUPS)
 
 
 TOOL = from_checkout(TOOLS, HOST_TOOL)
@@ -134,13 +138,11 @@ class PlanTests(unittest.TestCase):
 class CatalogJobTests(unittest.TestCase):
     def test_every_catalog_job_and_inventory_group_becomes_a_job_but_the_compared_workflows(self):
         catalog = json.loads((ROOT / ACCEPTANCE_CATALOG).read_text())
-        inventory = json.loads((ROOT / RUST_INVENTORY).read_text())
         for entry in catalog['jobs']:
             self.assertEqual(entry['id'] in JOBS, entry.get('driver') != 'latency')
         for name in catalog['change_gate']['jobs']:
             self.assertTrue(JOBS[name].change_gate or JOBS[name + '-change-gate'].change_gate)
-        groups = test_groups(inventory, declared_tests(inventory, read_local_sources))
-        for name, group in groups.items():
+        for name, group in GROUPS.items():
             self.assertEqual((JOBS[name].change_gate, len(JOBS[name].shards)),
                              (group['change_gate'], group['shards'] if group['shards'] > 1 else 0))
 
@@ -190,7 +192,7 @@ class CatalogJobTests(unittest.TestCase):
         def older(path):
             return None if path == GATE_SETTINGS else (ROOT / path).read_text()
         with self.assertRaisesRegex(ValueError, 'predates the test coordinator'):
-            load_jobs(older, read_local_sources)
+            load_jobs(older, GROUPS)
 
     def test_an_unknown_driver_fails(self):
         with self.assertRaisesRegex(ValueError, 'unknown driver'):

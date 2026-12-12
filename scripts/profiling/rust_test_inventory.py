@@ -45,10 +45,13 @@ def platforms(marked):
     return frozenset(marked).intersection(PLATFORMS) or frozenset(PLATFORMS)
 
 
-def declared_tests(document, read_sources):
+def declared_tests(document, read_sources=None):
     """Every ignored test in the suites' sources, as (suite, path, function, reason).
-    `read_sources(paths)` gives the text of each Rust file under the paths, by path.
+    `read_sources(paths)` gives the text of each Rust file under the paths, by path; by default,
+    this checkout's.
     """
+    validate_inventory(document)
+    read_sources = read_sources or read_local_sources
     declared = []
     for suite in document['suites']:
         for path, text in sorted(read_sources(suite['sources']).items()):
@@ -69,12 +72,13 @@ def groups(document, declared):
     """The groups the declared tests' markers make, by name: each suite's tests with one set of
     markers, with the inventory's settings for that group. A setting for no group fails.
     """
-    validate_inventory(document)
     found = {}
     for suite, path, function, reason in declared:
         marked = markers(reason, f'{path} {function}')
         if marked is not None:
             name = '-'.join((suite, *marked))
+            if found.get(name, {'suite': suite})['suite'] != suite:
+                raise ValueError(f'two suites make the group name {name}')
             found[name] = {'suite': suite, 'markers': marked, 'platforms': platforms(marked),
                            'change_gate': False, 'shards': 1}
     for name, settings in document['groups'].items():
@@ -94,7 +98,8 @@ def validate_inventory(document):
         if (re.fullmatch(r'[A-Za-z0-9_-]+', suite['id']) is None or suite['id'] in ids or key in keys
                 or not suite['sources'] or not all(isinstance(path, str) and path for path in suite['sources'])):
             raise ValueError('inventory suites need unique identities and their sources')
-        ids.add(suite['id']); keys.add(key)
+        ids.add(suite['id'])
+        keys.add(key)
     for name, settings in document['groups'].items():
         if (not set(settings) <= {'change_gate', 'shards'}
                 or not isinstance(settings.get('change_gate', False), bool)
@@ -214,7 +219,7 @@ def classify(document, declared, discovered, platform=HOST_PLATFORM):
     if missing := set(suites) - listed:
         raise ValueError(f'missing compiler test targets: {sorted(missing)}')
     problems = [f'{suite} {path} {function} ({reason!r}): declared but not compiled on {platform}; '
-                f'mark the platforms it compiles on' for suite, path, function, reason in expected - compiled]
+                f'check its cfg, and if it compiles only on some platforms, mark them' for suite, path, function, reason in expected - compiled]
     problems += [f'{suite} {path} {function} ({reason!r}): compiled on {platform} but not declared '
                  f'for it in the sources' for suite, path, function, reason in compiled - expected]
     if problems:
@@ -340,20 +345,28 @@ def command_plan(document, declared, discovered, fixtures, environ=None, platfor
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler-json', type=Path, required=True,
+    parser.add_argument('--groups', action='store_true',
+                        help="print the groups this checkout's ignored tests make, and nothing else")
+    parser.add_argument('--compiler-json', type=Path,
                         help='stdout from cargo test --workspace --no-run --message-format=json; never builds here')
     parser.add_argument('--manifest', type=Path, default=MANIFEST)
-    parser.add_argument('--fixture-dir', type=Path, required=True, help='disposable full-copy directory with the declared original set')
+    parser.add_argument('--fixture-dir', type=Path, help='disposable full-copy directory with the declared original set')
     parser.add_argument('--output', type=Path, help='new JSON command-plan file; default stdout')
     args = parser.parse_args()
+    if not args.groups and not (args.compiler_json and args.fixture_dir):
+        parser.error('a plan needs --compiler-json and --fixture-dir')
     try:
         document = json.loads(args.manifest.read_text())
-        validate_inventory(document)
+        declared = declared_tests(document)
+        if args.groups:
+            print(json.dumps({name: {**group, 'platforms': sorted(group['platforms'])}
+                              for name, group in groups(document, declared).items()}, indent=2))
+            return
         found = discover(compiler_artifacts(args.compiler_json.read_text()))
         hashes = input_hashes(document, json.loads((HERE / 'test_inputs.json').read_text()),
                               json.loads((HERE / 'external_raw_samples.json').read_text()))
         fixtures = verify_inputs(document, hashes, {'standard': args.fixture_dir})
-        report = command_plan(document, declared_tests(document, read_local_sources), found, fixtures)
+        report = command_plan(document, declared, found, fixtures)
         report['inputs'] = {name: {'path': str(path.resolve()), 'sha256': digest(path)} for name, path in
                             [('inventory', args.manifest), ('compiler_json', args.compiler_json),
                              ('input_definitions', HERE / 'test_inputs.json'),

@@ -1,18 +1,11 @@
 """Build coordinator jobs from the tested revision's test catalogs and plan which registered hosts run each one."""
 from dataclasses import dataclass, field
 import json
-from pathlib import Path
-import sys
 from typing import Callable
 
 from coordinator.layout import COMPARISON, HOST_TOOL, TOOLS, WEB_CHECK, from_checkout
 
-# The test planner derives the ignored-test groups from the markers in the tested revision's sources.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'profiling'))
-from rust_test_inventory import declared_tests, groups as test_groups  # noqa: E402
-
 ACCEPTANCE_CATALOG = 'scripts/profiling/acceptance_cases.json'
-RUST_INVENTORY = 'scripts/profiling/rust_test_inventory.json'
 # The change gate's Python suites and test stack. A revision without it predates the coordinator.
 GATE_SETTINGS = 'scripts/change_gate.json'
 # Jobs whose result does not depend on the host's platform. Selected for several hosts, they
@@ -175,7 +168,7 @@ def group_jobs(groups, settings):
     def group_job(name, group, job_id, *stripe, **fields):
         def steps(host):
             return [Step(job_id, host_tool(host, 'group', name, *stripe), stack)]
-        return Job(job_id, group['platforms'], frozenset(group['markers']) & {'gpu'}, steps,
+        return Job(job_id, frozenset(group['platforms']), frozenset(group['markers']) & {'gpu'}, steps,
                    stages=('plan',), **fields)
     jobs = []
     for name, group in groups.items():
@@ -256,10 +249,10 @@ def command_job(argv, stall_seconds=None):
                lambda host: [Step(EXEC_STEP, tuple(argv), stall_seconds=stall_seconds)])
 
 
-def load_jobs(read, read_sources):
+def load_jobs(read, test_groups):
     """Every job of a revision, by ID. `read(path)` returns a repository file's text at that revision,
-    or None when the revision has no such file, and `read_sources(paths)` the text of each Rust file
-    under the paths, by path.
+    or None when the revision has no such file. `test_groups` are the revision's ignored-test groups,
+    as its planner's `--groups` gives them.
     """
     settings = read(GATE_SETTINGS)
     if settings is None:
@@ -267,9 +260,7 @@ def load_jobs(read, read_sources):
                          'Test a revision from the coordinator\'s merge on.')
     settings = json.loads(settings)
     jobs = {}
-    inventory = json.loads(read(RUST_INVENTORY))
-    groups = test_groups(inventory, declared_tests(inventory, read_sources))
-    for job in [*fixed_jobs(settings), *group_jobs(groups, settings),
+    for job in [*fixed_jobs(settings), *group_jobs(test_groups, settings),
                 *acceptance_jobs(json.loads(read(ACCEPTANCE_CATALOG)))]:
         if job.id == CHANGE_GATE:
             raise ValueError(f'{CHANGE_GATE} is reserved for the change-gate selector')

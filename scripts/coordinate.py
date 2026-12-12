@@ -195,8 +195,7 @@ def run(args, registry):
     repository = Repository(ROOT)
     revision, snapshot = tested_revision(repository, None if args.working_tree else args.revision)
     # The tested revision's own catalogs define its jobs.
-    jobs = load_jobs(lambda path: repository.read(revision, path),
-                     lambda paths: repository.rust_sources(revision, paths))
+    jobs = load_jobs(lambda path: repository.read(revision, path), test_groups(repository, revision))
     if args.list:
         for job in jobs.values():
             print(f"{job.id}: {', '.join(sorted(job.platforms))}; needs {', '.join(sorted(job.needs)) or 'nothing'}"
@@ -217,6 +216,19 @@ def run(args, registry):
     print(f"{'passed' if result['passed'] else 'FAILED'}: {directory / 'result.json'}")
     # A host left behind needs attention even when every job passed.
     return 0 if result['passed'] and not result['left_behind'] else 1
+
+
+def test_groups(repository, revision):
+    """The ignored-test groups the tested revision's planner makes from its sources, which the
+    coordinator needs before anything is built."""
+    with tempfile.TemporaryDirectory() as tree:
+        repository.extract(revision, 'scripts/profiling', tree)
+        repository.extract(revision, ':(glob)crates/**/*.rs', tree)
+        listed = subprocess.run([sys.executable, f'{tree}/scripts/profiling/rust_test_inventory.py', '--groups'],
+                                capture_output=True, text=True)
+    if listed.returncode:
+        raise ValueError(listed.stderr.strip() or 'the tested revision cannot list its test groups')
+    return json.loads(listed.stdout)
 
 
 def selected_workflows(repository, revision, options):
