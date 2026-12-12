@@ -4,11 +4,6 @@ struct Params { shape: vec4<u32>, controls: vec4<f32> }
 @group(0) @binding(2) var<storage, read> stats: array<f32>;
 @group(0) @binding(3) var<storage, read> range_weights: array<f32>;
 @group(0) @binding(4) var<storage, read_write> destination: array<f32>;
-fn divide(numerator:f32,denominator:f32)->f32 {
-    let q=numerator/denominator;
-    let residual=fma(-q,denominator,numerator);
-    return fma(1.0,q,residual/denominator);
-}
 fn sample(index:u32)->vec3<f32> {
     let base=index*3u;
     if base+2u>=arrayLength(&source) { return vec3<f32>(0.0); }
@@ -20,7 +15,7 @@ fn update(cx:u32,cy:u32,value:vec3<f32>,incoming:vec3<f32>)->vec3<f32> {
     let variance=vec3<f32>(stats[base+3u],stats[base+4u],stats[base+5u]);
     let delta=value-mean;
     let squares=fma(delta,delta,vec3<f32>(0.0));
-    let terms=vec3<f32>(divide(squares.x,variance.x),divide(squares.y,variance.y),divide(squares.z,variance.z));
+    let terms=vec3<f32>(precise_divide(squares.x,variance.x),precise_divide(squares.y,variance.y),precise_divide(squares.z,variance.z));
     let sum=fma(1.0,fma(1.0,terms.x,terms.y),terms.z);
     let scaled=fma(fma(stats[base+6u],params.controls.x,0.0),sum,0.0);
     let range_index=min(2047u,u32(fma(1.0,scaled,0.5)));

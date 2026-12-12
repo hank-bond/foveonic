@@ -5,30 +5,10 @@ struct Params { shape: vec4<u32>, controls: vec4<f32> }
 @group(0) @binding(3) var<storage, read_write> destination: array<f32>;
 @group(0) @binding(4) var<storage, read_write> transposed_guide: array<f32>;
 @group(0) @binding(5) var<storage, read_write> scratch: array<vec4<f32>>;
-fn product(a: f32, b: f32) -> vec2<f32> {
-    let high = fma(a, b, 0.0);
-    return vec2<f32>(high, fma(a, b, -high));
-}
-fn add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = fma(1.0, a.x, b.x);
-    let virtual_b = fma(-1.0, a.x, sum);
-    let remainder_a = fma(-1.0, fma(-1.0, virtual_b, sum), a.x);
-    let remainder_b = fma(-1.0, virtual_b, b.x);
-    let error = fma(1.0, fma(1.0, remainder_a, remainder_b), fma(1.0, a.y, b.y));
-    let high = fma(1.0, sum, error);
-    return vec2<f32>(high, fma(-1.0, fma(-1.0, sum, high), error));
-}
-fn multiply(value: vec2<f32>, factor: f32) -> vec2<f32> {
-    return add(product(value.x, factor), product(value.y, factor));
-}
 
 fn gain_product(value: f32, weight: f32) -> f32 {
-    let product=multiply(product(params.controls.x,weight),value);
+    let product=precise_pair_scale(precise_two_product(params.controls.x,weight),value);
     return fma(1.0,product.x,product.y);
-}
-fn divide(a:f32,b:f32)->f32 {
-    let quotient=a/b;
-    return fma(1.0,quotient,fma(-quotient,b,a)/b);
 }
 @compute @workgroup_size(64)
 fn noise_recursive_mean(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -57,7 +37,7 @@ fn noise_recursive_mean(@builtin(global_invocation_id) id:vec3<u32>) {
             for(var ch=0u;ch<3u;ch++) { numerator[ch]=fma(-1.0,source[pixel*3u+ch],fma(1.0,scratch[pixel][ch],reverse[ch])); }
         }
         let transposed=u32(x)*height+y;
-        for(var ch=0u;ch<3u;ch++) { destination[transposed*3u+ch]=divide(numerator[ch],denominator); }
+        for(var ch=0u;ch<3u;ch++) { destination[transposed*3u+ch]=precise_divide(numerator[ch],denominator); }
         transposed_guide[transposed]=guide[pixel];
     }
 }

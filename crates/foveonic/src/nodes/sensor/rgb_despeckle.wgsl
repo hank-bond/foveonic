@@ -5,7 +5,7 @@ struct Params {extent:vec2<u32>,strength:f32,radius:u32,bright_only:u32,pad0:u32
 @group(0) @binding(3) var<storage,read> matrix:array<vec2<f32>>;
 @group(0) @binding(4) var<storage,read_write> output:array<f32>;
 fn load(x:u32,y:u32)->vec3<f32>{let i=(y*p.extent.x+x)*3u;return vec3(pixels[i],pixels[i+1u],pixels[i+2u]);}
-fn color(v:vec3<f32>,base:u32)->vec3<f32>{var result:vec3<f32>;for(var c=0u;c<3u;c++){let row=base+c*3u;let first=add_pair(multiply_pair(matrix[row+1u],v.y),multiply_pair(matrix[row],v.x));let total=add_pair(first,multiply_pair(matrix[row+2u],v.z));result[c]=fma(1.,total.x,total.y);}return result;}
+fn color(v:vec3<f32>,base:u32)->vec3<f32>{var result:vec3<f32>;for(var c=0u;c<3u;c++){let row=base+c*3u;let total=precise_pair_dot(matrix[row],matrix[row+1u],matrix[row+2u],v);result[c]=fma(1.,total.x,total.y);}return result;}
 
 @compute @workgroup_size(8,8)
 fn rgb_despeckle(@builtin(global_invocation_id) id:vec3<u32>){

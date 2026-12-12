@@ -11,6 +11,8 @@ struct Gain {ordinary:vec4<f32>,mono:vec4<f32>,red_green:vec4<f32>,blue:vec4<f32
 @group(0) @binding(5) var<storage,read_write> out_rgb:array<f32>;
 @group(0) @binding(6) var<storage,read_write> out_blue:array<f32>;
 @group(0) @binding(7) var<storage,read_write> scratch:array<f32>;
+// Plain operators, unlike precise.wgsl's fma pair forms, whose ulp
+// differences later integer stages turn into code changes.
 fn multiply_pair(value:f32,gain:vec2<f32>)->f32 {
     let product=value*gain.x;
     let error=fma(value,gain.x,-product);

@@ -74,12 +74,14 @@ impl Gpu {
 /// The color field's two shader modules, as compiled.
 pub(crate) fn modules() -> [String; 2] {
     [
-        super::kernels::with_clipping_layout(format!(
+        super::kernels::with_detected_helpers(format!(
             "{}\n{}",
             include_str!("../nodes/sensor/color_field_math.wgsl"),
             include_str!("../nodes/sensor/color_field.wgsl")
         )),
-        include_str!("../nodes/sensor/color_field_solver.wgsl").to_owned(),
+        super::kernels::with_detected_helpers(
+            include_str!("../nodes/sensor/color_field_solver.wgsl").to_owned(),
+        ),
     ]
 }
 

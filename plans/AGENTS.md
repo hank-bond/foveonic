@@ -46,6 +46,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[render-scheduler](./render-scheduler.md)** Replace the separate serial and Merrill-only wide paths with one core Scheduler, working set and priority order before releasing 0.9.0.
 - **[sectional-rendering](./sectional-rendering.md)** Reduce native sectional rendering work through explicit input support and measured Whole comparisons.
 - **[self-contained-nodes](./self-contained-nodes.md)** Move each render node into one self-contained module that implements the render node contract, after surveying how today's 115 operations differ from it.
+- **[shader-helpers](./shader-helpers.md)** Share the precise-arithmetic shader helpers that 37 shaders copied: one function per exact variant, then variants merged where outputs stayed identical.
 - **[slider-session-reuse](./slider-session-reuse.md)** Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons.
 - **[startup-watch](./startup-watch.md)** Fail a test launch whose workspace is not ready within its host's limit, so a startup that waits forever for frames reports what it saw instead of hanging.
 - **[upstream-wgpu-issues](./upstream-wgpu-issues.md)** A wgpu defect for the owner to file upstream: Metal command-buffer aborts counted as completed.

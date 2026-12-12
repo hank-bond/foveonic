@@ -7,22 +7,6 @@ struct Params {
 @group(0) @binding(3) var<uniform> params: Params;
 @group(0) @binding(4) var<storage, read_write> destination: array<f32>;
 
-fn plus(a: f32, b: f32)->f32 {
-    return fma(1., a, b);
-}
-
-fn times(a: f32, b: f32)->f32 {
-    return fma(a, b, 0.);
-}
-
-fn divide(a: f32, b: f32)->f32 {
-    let q = a/b;
-    if a == 0. || b == 0. || q != q || abs(q)>3.402823e38 {
-        return q;
-    }
-    return plus(q, fma(-q, b, a)/b);
-}
-
 fn signed16(value: f32)->f32 {
     let word = u32(i32(value))&65535u;
     return f32(select(i32(word), i32(word)-65536, word >= 32768u));
@@ -30,11 +14,11 @@ fn signed16(value: f32)->f32 {
 
 fn corrected(i: u32)->vec3<f32> {
     let gain = residual[i];
-    return max(vec3(0.), vec3(times(source[i*3u], gain), times(source[i*3u+1u], gain), times(source[i*3u+2u], gain)));
+    return max(vec3(0.), vec3(precise_multiply(source[i*3u], gain), precise_multiply(source[i*3u+1u], gain), precise_multiply(source[i*3u+2u], gain)));
 }
 
 fn luma(c: vec3<f32>, factor: f32)->f32 {
-    return times(fma(c.z, .114, fma(c.x, .299, times(c.y, .587))), factor);
+    return precise_multiply(fma(c.z, .114, fma(c.x, .299, precise_multiply(c.y, .587))), factor);
 }
 
 fn doubling_weights(coordinate: u32)->vec4<i32> {
@@ -82,8 +66,8 @@ fn residual_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     let threshold = params.controls.y;
     let stronger = params.shape.z>1u;
     let factor = select(1., 3., stronger);
-    let dead = select(times(scale, min(threshold, 40.)), min(times(scale, threshold), 320.), stronger);
-    let absolute = select(divide(2000., scale), 6000., stronger);
+    let dead = select(precise_multiply(scale, min(threshold, 40.)), min(precise_multiply(scale, threshold), 320.), stronger);
+    let absolute = select(precise_divide(2000., scale), 6000., stronger);
     let relative = select(.2, .35, stronger);
     let original = corrected(i);
     let center = luma(original, factor);
@@ -91,30 +75,30 @@ fn residual_sharp(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var j = 1u;j<9u;j++) {
         let delta = (i32(j/3u)-1)*i32(w)+i32(j%3u)-1;
         let c = corrected(u32(i32(i)+delta));
-        sums = vec3(plus(sums.x, c.x), plus(sums.y, c.y), plus(sums.z, c.z));
+        sums = vec3(precise_add(sums.x, c.x), precise_add(sums.y, c.y), precise_add(sums.z, c.z));
     }
-    let mean = vec3(times(plus(sums.x, -original.x), .125), times(plus(sums.y, -original.y), .125), times(plus(sums.z, -original.z), .125));
-    let difference = plus(center, -luma(mean, factor));
+    let mean = vec3(precise_multiply(precise_add(sums.x, -original.x), .125), precise_multiply(precise_add(sums.y, -original.y), .125), precise_multiply(precise_add(sums.z, -original.z), .125));
+    let difference = precise_add(center, -luma(mean, factor));
     var result = 0.;
     if abs(difference) >= dead {
-        result = times(plus(abs(difference), -dead), sign(difference));
+        result = precise_multiply(precise_add(abs(difference), -dead), sign(difference));
     }
     result = clamp(result, -absolute, absolute);
-    let limit = times(relative, center);
+    let limit = precise_multiply(relative, center);
     result = clamp(result, -limit, limit);
     result = clamp(result, -32760., 32760.);
-    var sharp = signed16(plus(times(result, 4.), .5));
+    var sharp = signed16(precise_add(precise_multiply(result, 4.), .5));
     let damping = mask_value(id.x, id.y);
     if damping != 0u {
         let base = fma(params.controls.w, .25, 1.25);
-        let delta = times(base, times(f32(damping), -.0039));
+        let delta = precise_multiply(base, precise_multiply(f32(damping), -.0039));
         // Native widens delta before adding one and multiplying signed detail.
         // The sum/product pair keeps an integer truncation boundary without Float64.
-        let term = times(delta, sharp);
+        let term = precise_multiply(delta, sharp);
         let low = fma(delta, sharp, -term);
-        let high = plus(sharp, term);
-        let vb = plus(high, -sharp);
-        let error = plus(plus(plus(sharp, -plus(high, -vb)), plus(term, -vb)), low);
+        let high = precise_add(sharp, term);
+        let vb = precise_add(high, -sharp);
+        let error = precise_add(precise_add(precise_add(sharp, -precise_add(high, -vb)), precise_add(term, -vb)), low);
         var integer = trunc(high);
         if high == integer {
             if high>0. && error<0. {
@@ -134,16 +118,16 @@ fn residual_gain(i: u32) -> f32 {
     let adaptive = params.controls.z;
     var gain = 0.;
     if r>1. {
-        gain = fma(plus(r, -1.), adaptive, 1.);
+        gain = fma(precise_add(r, -1.), adaptive, 1.);
     }
     else {
-        gain = divide(-r, plus(fma(r, adaptive, -r), -adaptive));
+        gain = precise_divide(-r, precise_add(fma(r, adaptive, -r), -adaptive));
     }
     return gain;
 }
 
 fn apply_residual_gain(gain: f32, value: f32) -> f32 {
-    return trunc(clamp(times(gain, value), 0., 65535.));
+    return trunc(clamp(precise_multiply(gain, value), 0., 65535.));
 }
 
 @compute @workgroup_size(8, 8)

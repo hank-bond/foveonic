@@ -3,22 +3,6 @@ struct Params { shape: vec4<u32>, controls: vec4<f32> }
 @group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var<storage, read> model: array<vec2<f32>>;
 @group(0) @binding(3) var<storage, read_write> guide: array<f32>;
-fn product(a: f32, b: f32) -> vec2<f32> {
-    let high = fma(a, b, 0.0);
-    return vec2<f32>(high, fma(a, b, -high));
-}
-fn add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = fma(1.0, a.x, b.x);
-    let virtual_b = fma(-1.0, a.x, sum);
-    let remainder_a = fma(-1.0, fma(-1.0, virtual_b, sum), a.x);
-    let remainder_b = fma(-1.0, virtual_b, b.x);
-    let error = fma(1.0, fma(1.0, remainder_a, remainder_b), fma(1.0, a.y, b.y));
-    let high = fma(1.0, sum, error);
-    return vec2<f32>(high, fma(-1.0, fma(-1.0, sum, high), error));
-}
-fn multiply(value: vec2<f32>, factor: f32) -> vec2<f32> {
-    return add(product(value.x, factor), product(value.y, factor));
-}
 
 @compute @workgroup_size(8,8)
 fn noise_edge_guide(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -32,9 +16,9 @@ fn noise_edge_guide(@builtin(global_invocation_id) id: vec3<u32>) {
     var variance=vec3<f32>(0.0);
     for(var ch=0u;ch<3u;ch++) {
         let value=center[ch];
-        let linear=add(multiply(model[ch+3u],value),model[ch]);
-        let quadratic=multiply(multiply(model[ch+6u],value),value);
-        let polynomial=add(linear,quadratic);
+        let linear=precise_pair_add(precise_pair_scale(model[ch+3u],value),model[ch]);
+        let quadratic=precise_pair_scale(precise_pair_scale(model[ch+6u],value),value);
+        let polynomial=precise_pair_add(linear,quadratic);
         variance[ch]=fma(abs(fma(1.0,polynomial.x,polynomial.y)),3.0,0.0);
     }
     var count=0u;

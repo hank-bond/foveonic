@@ -9,11 +9,6 @@ fn dot_row(base: u32, value: vec3<f32>) -> f32 {
     return fma(tables[base + 2u], value.z, red);
 }
 
-fn divide(a: f32, b: f32) -> f32 {
-    let q = a / b;
-    return fma(1.0, q, fma(-q, b, a) / b);
-}
-
 @compute @workgroup_size(8, 8)
 fn sector_color(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shape.x || id.y >= shape.y {
@@ -29,7 +24,7 @@ fn sector_color(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     else {
         let denominator = fma(1.0, fma(1.0, abs(u), abs(v)), 1e-10);
-        let ratios = vec2<f32>(divide(fma(abs(u), 2048.0, 1e-10), denominator), divide(fma(abs(v), 2048.0, 1e-10), denominator));
+        let ratios = vec2<f32>(precise_divide(fma(abs(u), 2048.0, 1e-10), denominator), precise_divide(fma(abs(v), 2048.0, 1e-10), denominator));
         var quadrant = 3u;
         if u>0.0 {
             quadrant = select(4u, 1u, v>0.0);

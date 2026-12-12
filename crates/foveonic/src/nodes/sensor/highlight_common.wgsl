@@ -48,28 +48,11 @@ fn neutralization_weight(value:vec3<f32>)->f32 {
 fn load_rgb(plane:u32,index:u32)->vec3<f32>{let i=plane*p.shape.z+index*3u;return vec3(work[i],work[i+1u],work[i+2u]);}
 fn store_rgb(plane:u32,index:u32,value:vec3<f32>){let i=plane*p.shape.z+index*3u;work[i]=value.x;work[i+1u]=value.y;work[i+2u]=value.z;}
 fn finite(value:vec3<f32>)->vec3<f32>{return select(vec3(0.),value,(value==value)&(abs(value)<=vec3(3.402823466e38)));}
-fn product(a: f32, b: f32)->vec2<f32> {
-    let high=fma(a, b, 0.);
-    return vec2(high, fma(a, b, -high));
-}
-fn add_pair(a: vec2<f32>, b: vec2<f32>)->vec2<f32> {
-    let sum=fma(1., a.x, b.x);
-    let vb=fma(-1., a.x, sum);
-    let ra=fma(-1., fma(-1., vb, sum), a.x);
-    let rb=fma(-1., vb, b.x);
-    let error=fma(1., fma(1., ra, rb), fma(1., a.y, b.y));
-    let high=fma(1., sum, error);
-    return vec2(high, fma(-1., fma(-1., sum, high), error));
-}
-fn multiply_pair(a: vec2<f32>, b: f32)->vec2<f32> {
-    return add_pair(product(a.x, b), product(a.y, b));
-}
 fn color(v: vec3<f32>, base: u32)->vec3<f32> {
     var result: vec3<f32>;
     for(var c=0u;c<3u;c++) {
         let row=base+c*3u;
-        let first=add_pair(multiply_pair(matrix[row+1u], v.y), multiply_pair(matrix[row], v.x));
-        let total=add_pair(first, multiply_pair(matrix[row+2u], v.z));
+        let total=precise_pair_dot(matrix[row], matrix[row+1u], matrix[row+2u], v);
         result[c]=fma(1., total.x, total.y);
     }
     return result;

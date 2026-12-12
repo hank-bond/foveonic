@@ -20,23 +20,8 @@ const PROPAGATED_CELL=2.;
 @group(0) @binding(6) var<storage, read_write> recovery_mask: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> coefficients: array<f32>;
 
-
-
-fn plus(a: f32, b: f32)->f32 {
-    return fma(1., a, b);
-}
-fn times(a: f32, b: f32)->f32 {
-    return fma(a, b, 0.);
-}
-fn divide(a: f32, b: f32)->f32 {
-    let q=a/b;
-    if a==0.||b==0.||q!=q||abs(q)>3.402823e38 {
-        return q;
-    }
-    return plus(q, fma(-q, b, a)/b);
-}
 fn ratios(value: vec3<f32>)->vec3<f32> {
-    return vec3(divide(value.x, max(1., value.y)), divide(value.x, max(1., value.z)), divide(value.y, max(1., value.z)));
+    return vec3(precise_divide(value.x, max(1., value.y)), precise_divide(value.x, max(1., value.z)), precise_divide(value.y, max(1., value.z)));
 }
 fn median(v: vec3<f32>)->f32 {
     return max(min(v.x, v.y), min(max(v.x, v.y), v.z));
@@ -94,7 +79,7 @@ fn dynamic_range_cells(@builtin(global_invocation_id) id: vec3<u32>) {
                 let n=(id.y*CELL_SIDE+y)*p.shape.x+id.x*CELL_SIDE+x;
                 let value=load_rgb(0u, n);
                 sum=vec3(fma(value.x, CELL_MEAN_WEIGHT, sum.x), fma(value.y, CELL_MEAN_WEIGHT, sum.y), fma(value.z, CELL_MEAN_WEIGHT, sum.z));
-                maximum=max(maximum, max(divide(value.x, limits.x), max(divide(value.y, limits.y), divide(value.z, limits.z))));
+                maximum=max(maximum, max(precise_divide(value.x, limits.x), max(precise_divide(value.y, limits.y), precise_divide(value.z, limits.z))));
                 if p.controls.x!=0u&&work[p.shape.z*CLIPPED_MARKER+n]!=0. {maximum=max(maximum,1.);}
             }
         }
@@ -102,7 +87,7 @@ fn dynamic_range_cells(@builtin(global_invocation_id) id: vec3<u32>) {
     grid[index]=vec4(sum, f32(maximum>VALID_CELL_LOW&&maximum<VALID_CELL_HIGH));
 }
 fn relative(a: f32, b: f32)->f32 {
-    return abs(divide(plus(a, -b), plus(a, b)));
+    return abs(precise_divide(precise_add(a, -b), precise_add(a, b)));
 }
 fn propagate(destination_index: u32, a: u32, b: u32) {
     if grid[destination_index].w!=0.||grid[a].w==0.||grid[b].w==0. {
@@ -111,17 +96,17 @@ fn propagate(destination_index: u32, a: u32, b: u32) {
     let av=grid[a].xyz;
     let bv=grid[b].xyz;
     let tv=grid[destination_index].xyz;
-    let ar=vec2(divide(av.x, av.y), divide(av.y, av.z));
-    let br=vec2(divide(bv.x, bv.y), divide(bv.y, bv.z));
-    let tr=vec2(divide(tv.x, tv.y), divide(tv.y, tv.z));
+    let ar=vec2(precise_divide(av.x, av.y), precise_divide(av.y, av.z));
+    let br=vec2(precise_divide(bv.x, bv.y), precise_divide(bv.y, bv.z));
+    let tr=vec2(precise_divide(tv.x, tv.y), precise_divide(tv.y, tv.z));
     if !(relative(ar.x, br.x)<COLOR_COMPATIBILITY&&relative(ar.y, br.y)<COLOR_COMPATIBILITY) {
         return;
     }
     if !((relative(ar.x, tr.x)<COLOR_COMPATIBILITY&&relative(br.x, tr.x)<COLOR_COMPATIBILITY)||(relative(ar.y, tr.y)<COLOR_COMPATIBILITY&&relative(br.y, tr.y)<COLOR_COMPATIBILITY)) {
         return;
     }
-    let am=divide(plus(plus(av.x, av.y), av.z), 3.);
-    let bm=divide(plus(plus(bv.x, bv.y), bv.z), 3.);
+    let am=precise_divide(precise_add(precise_add(av.x, av.y), av.z), 3.);
+    let bm=precise_divide(precise_add(precise_add(bv.x, bv.y), bv.z), 3.);
     grid[destination_index]=vec4(select(bv, av, am>=bm), PROPAGATED_CELL);
 }
 @compute @workgroup_size(1)
@@ -146,7 +131,7 @@ fn dynamic_range_fit() {
     for(var i=0u;i<cells;i++) {
         if grid[i].w==ORIGINAL_CELL {
             let v=ratios(grid[i].xyz);
-            sum=vec3(plus(sum.x, v.x), plus(sum.y, v.y), plus(sum.z, v.z));
+            sum=vec3(precise_add(sum.x, v.x), precise_add(sum.y, v.y), precise_add(sum.z, v.z));
             count++;
         }
     }
@@ -154,7 +139,7 @@ fn dynamic_range_fit() {
     var intercepts=DEFAULT_INTERCEPTS;
     if count>=MIN_FIT_CELLS {
         let denominator=f32(count+1u);
-        let means=vec3(divide(plus(sum.x, 1.), denominator), divide(plus(sum.y, 1.), denominator), divide(plus(sum.z, 1.), denominator));
+        let means=vec3(precise_divide(precise_add(sum.x, 1.), denominator), precise_divide(precise_add(sum.y, 1.), denominator), precise_divide(precise_add(sum.z, 1.), denominator));
         var variance=vec3(0.);
         var covariance=vec3(0.);
         for(var i=0u;i<cells;i++) {
@@ -165,11 +150,11 @@ fn dynamic_range_fit() {
             }
         }
         let delta=means-vec3(1.);
-        let sd=sqrt(vec3(divide(fma(delta.x, delta.x, variance.x), denominator), divide(fma(delta.y, delta.y, variance.y), denominator), divide(fma(delta.z, delta.z, variance.z), denominator)));
+        let sd=sqrt(vec3(precise_divide(fma(delta.x, delta.x, variance.x), denominator), precise_divide(fma(delta.y, delta.y, variance.y), denominator), precise_divide(fma(delta.z, delta.z, variance.z), denominator)));
         let bounded=max(sd, vec3(MIN_STANDARD_DEVIATION));
-        covariance=vec3(divide(fma(delta.x, delta.y, covariance.x), denominator), divide(fma(delta.y, delta.z, covariance.y), denominator), divide(fma(delta.z, delta.x, covariance.z), denominator));
-        let correlation=vec3(divide(divide(covariance.x, bounded.y), bounded.x), divide(divide(covariance.y, bounded.z), bounded.y), divide(divide(covariance.z, bounded.x), bounded.z));
-        slopes=vec3(divide(times(sd.x, correlation.x), bounded.y), divide(times(sd.y, correlation.y), bounded.z), divide(times(sd.z, correlation.z), bounded.x));
+        covariance=vec3(precise_divide(fma(delta.x, delta.y, covariance.x), denominator), precise_divide(fma(delta.y, delta.z, covariance.y), denominator), precise_divide(fma(delta.z, delta.x, covariance.z), denominator));
+        let correlation=vec3(precise_divide(precise_divide(covariance.x, bounded.y), bounded.x), precise_divide(precise_divide(covariance.y, bounded.z), bounded.y), precise_divide(precise_divide(covariance.z, bounded.x), bounded.z));
+        slopes=vec3(precise_divide(precise_multiply(sd.x, correlation.x), bounded.y), precise_divide(precise_multiply(sd.y, correlation.y), bounded.z), precise_divide(precise_multiply(sd.z, correlation.z), bounded.x));
         intercepts=vec3(fma(-slopes.x, means.y, means.x), fma(-slopes.y, means.z, means.y), fma(-slopes.z, means.x, means.z));
     }
     coefficients[0]=slopes.x;
@@ -191,12 +176,12 @@ fn dynamic_range_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     var result=source;
     var mask=0u;
     if p.shape.w==CHANNEL_EXTENSION {
-        let normalized=vec3(divide(source.x, limits.x), divide(source.y, limits.y), divide(source.z, limits.z));
+        let normalized=vec3(precise_divide(source.x, limits.x), precise_divide(source.y, limits.y), precise_divide(source.z, limits.z));
         var classified=normalized;
         if p.controls.x!=0u {classified=max(normalized,original_rgb(n)/p.ceilings.xyz);}
         let maximum=max(classified.x, max(classified.y, classified.z));
         let cell=grid[(id.y/CELL_SIDE)*((p.shape.x+CELL_SIDE-1u)/CELL_SIDE)+id.x/CELL_SIDE];
-        let cell_ratios=vec3(divide(cell.x, cell.z), divide(cell.x, cell.y), divide(cell.y, cell.z));
+        let cell_ratios=vec3(precise_divide(cell.x, cell.z), precise_divide(cell.x, cell.y), precise_divide(cell.y, cell.z));
         var gb_slope=coefficients[4];
         var gb_intercept=coefficients[5];
         if !(gb_slope>=GB_SLOPE_MIN&&gb_slope<=GB_SLOPE_MAX) {
@@ -209,40 +194,40 @@ fn dynamic_range_apply(@builtin(global_invocation_id) id: vec3<u32>) {
             if !(classified[channel]>RECOVERY_START&&classified[channel]==maximum&&classified[a]<1.&&classified[b]<1.) {
                 continue;
             }
-            let amount=clamp(divide(plus(classified[channel], -RECOVERY_START), RECOVERY_SPAN), 0., 1.);
+            let amount=clamp(precise_divide(precise_add(classified[channel], -RECOVERY_START), RECOVERY_SPAN), 0., 1.);
             var reconstructed=0.;
             if channel==0u {
-                reconstructed=times(source.z, fma(divide(source.y, max(1., source.z)), coefficients[2], coefficients[3]));
+                reconstructed=precise_multiply(source.z, fma(precise_divide(source.y, max(1., source.z)), coefficients[2], coefficients[3]));
             }
             else if channel==1u {
-                reconstructed=divide(source.x, max(MIN_STANDARD_DEVIATION, fma(divide(source.x, max(1., source.z)), coefficients[0], coefficients[1])));
+                reconstructed=precise_divide(source.x, max(MIN_STANDARD_DEVIATION, fma(precise_divide(source.x, max(1., source.z)), coefficients[0], coefficients[1])));
             }
             else {
-                reconstructed=divide(source.y, max(MIN_STANDARD_DEVIATION, fma(divide(source.x, max(1., source.y)), gb_slope, gb_intercept)));
+                reconstructed=precise_divide(source.y, max(MIN_STANDARD_DEVIATION, fma(precise_divide(source.x, max(1., source.y)), gb_slope, gb_intercept)));
             }
-            var ratio=divide(reconstructed, source.z);
+            var ratio=precise_divide(reconstructed, source.z);
             if channel==1u {
-                ratio=divide(source.x, reconstructed);
+                ratio=precise_divide(source.x, reconstructed);
             }
             else if channel==2u {
-                ratio=divide(source.y, reconstructed);
+                ratio=precise_divide(source.y, reconstructed);
             }
-            if cell.w!=0.&&times(plus(cell_ratios.z, -1.), plus(ratio, -1.))<0. {
+            if cell.w!=0.&&precise_multiply(precise_add(cell_ratios.z, -1.), precise_add(ratio, -1.))<0. {
                 if channel==0u {
-                    reconstructed=times(cell_ratios.x, source.z);
+                    reconstructed=precise_multiply(cell_ratios.x, source.z);
                 }
                 else if channel==1u {
-                    reconstructed=divide(source.x, cell_ratios.y);
+                    reconstructed=precise_divide(source.x, cell_ratios.y);
                 }
                 else {
-                    reconstructed=divide(source.y, cell_ratios.z);
+                    reconstructed=precise_divide(source.y, cell_ratios.z);
                 }
             }
             var candidate=result;
-            candidate[channel]=fma(reconstructed, amount, times(plus(1., -amount), source[channel]));
-            let old_sum=plus(plus(plus(source.x, source.y), source.z), BRIGHTNESS_OFFSET);
-            let new_sum=plus(plus(plus(candidate.x, candidate.y), candidate.z), BRIGHTNESS_OFFSET);
-            result=vec3(divide(times(candidate.x, old_sum), new_sum), divide(times(candidate.y, old_sum), new_sum), divide(times(candidate.z, old_sum), new_sum));
+            candidate[channel]=fma(reconstructed, amount, precise_multiply(precise_add(1., -amount), source[channel]));
+            let old_sum=precise_add(precise_add(precise_add(source.x, source.y), source.z), BRIGHTNESS_OFFSET);
+            let new_sum=precise_add(precise_add(precise_add(candidate.x, candidate.y), candidate.z), BRIGHTNESS_OFFSET);
+            result=vec3(precise_divide(precise_multiply(candidate.x, old_sum), new_sum), precise_divide(precise_multiply(candidate.y, old_sum), new_sum), precise_divide(precise_multiply(candidate.z, old_sum), new_sum));
             mask=mask|(1u<<channel);
         }
         let clipped=vec3<u32>(normalized>=vec3(1.));

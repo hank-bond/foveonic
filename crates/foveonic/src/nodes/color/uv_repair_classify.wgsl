@@ -8,29 +8,13 @@ struct Params { shape: vec4<u32>, controls: vec4<f32>, dark: vec4<f32> }
 @group(0) @binding(6) var<storage, read_write> guide: array<i32>;
 @group(0) @binding(7) var<storage, read_write> mask: array<u32>;
 
-fn product(a: f32, b: f32) -> vec2<f32> {
-    let high = fma(a, b, 0.0);
-    return vec2<f32>(high, fma(a, b, -high));
-}
-fn add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let sum = fma(1.0, a.x, b.x);
-    let virtual_b = fma(-1.0, a.x, sum);
-    let remainder_a = fma(-1.0, fma(-1.0, virtual_b, sum), a.x);
-    let remainder_b = fma(-1.0, virtual_b, b.x);
-    let error = fma(1.0, fma(1.0, remainder_a, remainder_b), fma(1.0, a.y, b.y));
-    let high = fma(1.0, sum, error);
-    return vec2<f32>(high, fma(-1.0, fma(-1.0, sum, high), error));
-}
-fn multiply(value: vec2<f32>, factor: f32) -> vec2<f32> {
-    return add(product(value.x, factor), product(value.y, factor));
-}
 fn nonnegative(value: vec2<f32>) -> bool {
     return value.x > 0.0 || (value.x == 0.0 && value.y >= 0.0);
 }
 fn neutral_ratio(value: f32, blue: f32) -> bool {
     // Double 0.95 and 1.05 represented by high/low Float32 words.
-    let low = add(vec2<f32>(value, 0.0), -multiply(vec2<f32>(0.95, 1.1920929132713809e-8), blue));
-    let high = add(multiply(vec2<f32>(1.05, 4.7683716530855236e-8), blue), vec2<f32>(-value, 0.0));
+    let low = precise_pair_add(vec2<f32>(value, 0.0), -precise_pair_scale(vec2<f32>(0.95, 1.1920929132713809e-8), blue));
+    let high = precise_pair_add(precise_pair_scale(vec2<f32>(1.05, 4.7683716530855236e-8), blue), vec2<f32>(-value, 0.0));
     return nonnegative(low) && nonnegative(high);
 }
 const UV_WG_W: u32 = 16u;
@@ -96,7 +80,7 @@ fn uv_classify(
     var variance = vec3<f32>(0.0);
     for (var ch = 0u; ch < 3u; ch++) {
         let z = max(center_rgb[ch], 0.0);
-        let polynomial = add(multiply(add(multiply(model[ch + 6u], z), model[ch + 3u]), z), model[ch]);
+        let polynomial = precise_pair_add(precise_pair_scale(precise_pair_add(precise_pair_scale(model[ch + 6u], z), model[ch + 3u]), z), model[ch]);
         let index = 14382u - u32(floor(clamp(z, 1.0, 14382.0)));
         variance[ch] = fma(fma(1.0, polynomial.x, polynomial.y), intensity[index], 0.0);
     }
@@ -122,7 +106,7 @@ fn uv_classify(
     let excessive = u32(counts.x > 2u) + u32(counts.y > 2u) + u32(counts.z > 2u);
     let rejected = excessive >= 2u || any(counts > vec3<u32>(6u));
     let neutral = all(rgb_mean >= vec3<f32>(1.0)) && neutral_ratio(rgb_mean.x, rgb_mean.z) && neutral_ratio(rgb_mean.y, rgb_mean.z);
-    let dark = nonnegative(add(params.dark.xy, vec2<f32>(-yuv_mean.x, 0.0)));
+    let dark = nonnegative(precise_pair_add(params.dark.xy, vec2<f32>(-yuv_mean.x, 0.0)));
     var level = center_yuv.x;
     if dark || neutral || !rejected {
         destination[i + 1u] = yuv_mean.y;
