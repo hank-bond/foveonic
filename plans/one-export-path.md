@@ -264,11 +264,6 @@ Control entries (2026-12-12), taken overnight while the owner was away:
 - **Saving under an existing preset name adds to it**, and the button says "Add to". A section saved under a name another section's preset holds turns it into a whole-editor preset in the top menu. Alternative: refuse a name already used by a preset of another section.
 - **The changelog gained an `## Unreleased` section.** No section exists past 0.11.1, and the release workflow reads one named by version, so it is renamed at release. The export-path slices' own user-visible changes are not in it yet.
 
-Final review round (2026-12-12), taken overnight while the owner was away:
-
-- **Quattro offers its noise and detail switches without showing them.** The panel coverage test now checks each family in both directions and found that Quattro's table entries `/reconstruction/noise_enabled`, `/reconstruction/detail_enabled` and `/monochrome/detail_enabled` have no Quattro panel. They stay offered, so presets and pastes between Quattro photos carry them, and the test lists them as not shown. Alternative: stop offering them on Quattro, which changes what a Quattro preset holds and what validation accepts.
-- **`write_for_test` names its export's photo by the destination.** Several test sources are built in memory and have no file, and the name only groups jobs on the test's own exporter.
-
 Conversion recipes (2026-12-12), taken overnight while the owner was away:
 
 - **`convert` replaces `batch`, and `render` stays.** `convert INPUT_OR_DIR... [--output DIR]` writes beside each original by default. `render INPUT OUTPUT` keeps an exact destination, which the help-example and browser-check scripts need for names other than the photo's stem. Both are thin callers of `export::plan_conversion`, `render` with `Destination::File`, so both take `--recipe`. Alternative: drop `render` and give `convert` an exact-file form, which would need the scripts to rename outputs or a file-or-folder guess on `--output`.
@@ -278,6 +273,11 @@ Conversion recipes (2026-12-12), taken overnight while the owner was away:
 - **Core owns where the app keeps its files**: `shared_settings::storage_directory`, the folder `eframe` chose, which the app now uses too. A GUI test checks the two agree. On Windows it reads `APPDATA` where `eframe` asks the known-folder API; they name the same folder unless the environment was changed. Smoke runs keep their own folder through the app's override, which the command line does not read.
 - **The command line reads `settings.v2.json` only, and a damaged file counts as missing**, as for Quick Look. A person whose settings are still in an earlier version's file has no presets on the command line until the app brings them over.
 - **The adaptive tone limits and noise calibration stay the command line's own**: its flags and the Provided profile, not the app's preferences, whatever `--recipe` says.
+
+Final review round (2026-12-12), taken overnight while the owner was away:
+
+- **Quattro offers its noise and detail switches without showing them.** The panel coverage test now checks each family in both directions and found that Quattro's table entries `/reconstruction/noise_enabled`, `/reconstruction/detail_enabled` and `/monochrome/detail_enabled` have no Quattro panel. They stay offered, so presets and pastes between Quattro photos carry them, and the test lists them as not shown. Alternative: stop offering them on Quattro, which changes what a Quattro preset holds and what validation accepts.
+- **`write_for_test` names its export's photo by the destination.** Several test sources are built in memory and have no file, and the name only groups jobs on the test's own exporter.
 
 ## Progress and findings
 
