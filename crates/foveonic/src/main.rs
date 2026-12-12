@@ -177,12 +177,14 @@ fn export_all(
     let mut reserved = foveonic::importing::Reserved::default();
     let mut planned = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
-        let export = output(input, &reserved).and_then(|path| {
-            reserved.insert(&path);
-            plan_export(input, control_args, (&path, format), options)
-        });
+        let export = output(input, &reserved)
+            .and_then(|path| plan_export(input, control_args, (&path, format), options));
         match export {
-            Ok(export) => planned.push((index, export)),
+            Ok(export) => {
+                // A photo that failed planning writes nothing, so its name stays free.
+                reserved.insert(&export.output().path);
+                planned.push((index, export));
+            }
             Err(error) => report(index, Err(error)),
         }
     }
