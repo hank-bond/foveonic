@@ -301,8 +301,6 @@ pub(super) struct Scenario {
     results: Vec<serde_json::Value>,
     rapid_left: usize,
     ready_time: Option<f64>,
-    /// How long the step took to settle, once it has.
-    settled_after: Option<Duration>,
     failed: Option<String>,
     drag: Option<super::slider::Drag>,
     /// Completed drags, in order; `drag` is the one in progress.
@@ -597,7 +595,6 @@ impl Scenario {
             results: vec![],
             rapid_left: 0,
             ready_time: None,
-            settled_after: None,
             failed: None,
             drag: None,
             drags: Vec::new(),
@@ -1201,50 +1198,34 @@ impl Scenario {
                     self.request_next_frame(ctx);
                     return;
                 }
-                if self.settled_after.is_none() {
-                    if matches!(self.action, Some(Action::SliderDrag)) {
-                        if let Err(error) =
-                            self.drag.as_mut().expect("slider gesture started").check()
-                        {
-                            self.failed = Some(error);
-                            self.finish(app, smoke);
-                            return;
-                        }
+                if matches!(self.action, Some(Action::SliderDrag)) {
+                    if let Err(error) = self.drag.as_mut().expect("slider gesture started").check()
+                    {
+                        self.failed = Some(error);
+                        self.finish(app, smoke);
+                        return;
                     }
-                    let progress = app.worker.progress.snapshot();
-                    assert!(
-                        progress.is_none_or(|progress| !progress.running()),
-                        "scenario progress did not settle with desired renders"
-                    );
-                    if matches!(self.action, Some(Action::Switch(_))) {
-                        for path in &self.targets {
-                            let cached = self.cached[path]
-                                .upgrade()
-                                .expect("cached selection discarded its image");
-                            assert!(
-                                Arc::ptr_eq(&cached, &self.frame(app, path).unwrap().texture),
-                                "unchanged selection replaced cached pixels"
-                            );
-                        }
+                }
+                let progress = app.worker.progress.snapshot();
+                assert!(
+                    progress.is_none_or(|progress| !progress.running()),
+                    "scenario progress did not settle with desired renders"
+                );
+                if matches!(self.action, Some(Action::Switch(_))) {
+                    for path in &self.targets {
+                        let cached = self.cached[path]
+                            .upgrade()
+                            .expect("cached selection discarded its image");
+                        assert!(
+                            Arc::ptr_eq(&cached, &self.frame(app, path).unwrap().texture),
+                            "unchanged selection replaced cached pixels"
+                        );
                     }
-                    self.marker(
-                        "settled",
-                        serde_json::json!({"worker_busy":false,"progress_running":false}),
-                    );
-                    self.settled_after = Some(self.began.elapsed());
                 }
-                // The step's memory reading counts its images. Its timing
-                // ended when it settled.
-                let memory = app.worker.memory_status();
-                if !self
-                    .targets
-                    .iter()
-                    .filter_map(|path| self.frame(app, path))
-                    .all(|frame| memory.counts(frame.request.id))
-                {
-                    self.request_next_frame(ctx);
-                    return;
-                }
+                self.marker(
+                    "settled",
+                    serde_json::json!({"worker_busy":false,"progress_running":false}),
+                );
                 let photos = self.targets.iter().map(|path| {
                     let frame = self.frame(app, path).unwrap();
                     let display_size_points = app.viewports.view(Some(path)).image_rectangles()
@@ -1265,8 +1246,8 @@ impl Scenario {
                         "worker_elapsed_ms":frame.milliseconds,
                         "settings":self.settings(app,path)})
                 }).collect::<Vec<_>>();
-                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness | Action::Pan)) {self.settled_after.map(|settled| settled.as_secs_f64()*1000.)}else{None},"photos":photos,"retained":memory.resources}));
-                self.settled_after = None;
+                // The worker publishes memory from the trim after a delivery, so this reading can be one trim early.
+                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness | Action::Pan)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
                 if matches!(self.action, Some(Action::PrepareGrid)) {
                     self.results.last_mut().unwrap()["exposure_delta"] = 0.125.into();
                 }
@@ -1824,7 +1805,6 @@ impl Scenario {
         self.step += 1;
         self.observed.clear();
         self.ready_time = None;
-        self.settled_after = None;
         self.began = Instant::now();
         if self.ui_started.is_none() {
             let started = Instant::now();

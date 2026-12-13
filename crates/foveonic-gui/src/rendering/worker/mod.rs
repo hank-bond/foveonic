@@ -336,17 +336,6 @@ pub struct MemoryStatus {
     /// `None` before the first trim.
     pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
-    /// The highest request a delivered render answered when the trim that
-    /// published this status began. `None` before the first delivery.
-    pub covers: Option<RequestId>,
-}
-impl MemoryStatus {
-    /// Whether this status counts a delivered render of `request`. A render
-    /// delivered after another of the same or a later request, from another
-    /// photo or another image of one view, may read as counted one trim early.
-    pub fn counts(&self, request: RequestId) -> bool {
-        self.covers >= Some(request)
-    }
 }
 
 pub struct Worker {
@@ -2816,29 +2805,6 @@ pub(crate) mod tests {
     fn tighten_target(worker: &TestWorker) {
         let retained = worker.memory_status().resources.total_bytes;
         worker.set_memory_preference(Some(retained), Default::default());
-    }
-
-    #[test]
-    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
-    fn memory_status_is_measured_after_each_delivered_render() {
-        let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
-        for (revision, exposure) in [(1, 0.), (2, 0.25)] {
-            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
-            settings.exposure = exposure;
-            worker.submit(merrill_request(revision, settings));
-            let frame = receive(&worker).result.unwrap_rendered();
-            // A failure is a hang, never a missed time limit.
-            let status = loop {
-                let status = worker.memory_status();
-                if status.counts(frame.request.id) {
-                    break status;
-                }
-                foveonic::platform::thread::yield_now();
-            };
-            // The first status to cover a render comes from the trim after it.
-            assert_eq!(status.covers, Some(RequestId(revision)));
-            assert!(status.resources.total_bytes > 0);
-        }
     }
 
     #[test]

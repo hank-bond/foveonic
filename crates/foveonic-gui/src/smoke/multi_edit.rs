@@ -194,7 +194,10 @@ impl App {
                 .paths()
                 .iter()
                 .map(|path| {
-                    let frame = self.smoke_multi_frame(path);
+                    let frame = self
+                        .active_image()
+                        .filter(|frame| frame.request.path == *path)
+                        .or_else(|| self.photo_layers(path)[0]);
                     let cached = smoke.multi_paths.iter().position(|candidate| candidate == path)
                         .and_then(|index| smoke.multi_cached_textures.get(index))
                         .and_then(std::sync::Weak::upgrade);
@@ -206,6 +209,7 @@ impl App {
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
                 .collect();
+            // The worker publishes memory from the trim after a delivery, so this reading can be one trim early.
             let memory = self.worker.memory_status();
             std::fs::write(smoke.directory.join(format!("{target}.json")),
                 serde_json::to_vec_pretty(&serde_json::json!({"target":target,
@@ -298,16 +302,6 @@ impl App {
         );
     }
 
-    /// The image shown for an editing photo.
-    fn smoke_multi_frame(
-        &self,
-        path: &std::path::Path,
-    ) -> Option<&crate::rendering::worker::RenderResult> {
-        self.active_image()
-            .filter(|frame| frame.request.path == path)
-            .or_else(|| self.photo_layers(path)[0])
-    }
-
     fn smoke_multi_ready(&mut self, smoke: &Smoke, target: &str) -> bool {
         if target == "preview" {
             return self
@@ -322,17 +316,6 @@ impl App {
                 && !self.worker.busy();
         }
         if !smoke.direct_events.is_empty() || self.worker.busy() {
-            return false;
-        }
-        // The capture's memory reading counts its images.
-        let memory = self.worker.memory_status();
-        if !self
-            .edit_selection
-            .paths()
-            .iter()
-            .filter_map(|path| self.smoke_multi_frame(path))
-            .all(|frame| memory.counts(frame.request.id))
-        {
             return false;
         }
         if PICK_TARGETS.contains(&target)

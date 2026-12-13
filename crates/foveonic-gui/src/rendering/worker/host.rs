@@ -134,11 +134,8 @@ pub(super) struct WorkerHost {
         Option<std::path::PathBuf>,
     ),
     pub(super) disconnected: bool,
-    /// A job finished or a result was delivered since the last trim, so memory
-    /// may need restoring to the target.
+    /// A job finished since the last trim, so memory may need restoring to the target.
     finished_since_trim: bool,
-    /// The highest request a delivered render answered.
-    delivered: Option<crate::rendering::request::RequestId>,
     /// The last synced plan held a photo.
     photo_open: bool,
     /// The plan stopped holding any photo since the last trim.
@@ -185,7 +182,6 @@ impl WorkerHost {
             observed: Default::default(),
             disconnected: false,
             finished_since_trim: false,
-            delivered: None,
             photo_open: false,
             emptied: false,
             #[cfg(test)]
@@ -350,10 +346,6 @@ impl WorkerHost {
         if !std::mem::take(&mut self.finished_since_trim) && scheduler.admitted().next().is_some() {
             return;
         }
-        let _span = foveonic::diagnostics::scope(
-            foveonic::diagnostics::Category::Memory,
-            "memory.worker_trim",
-        );
         let plan = self.slot.0.lock().unwrap().plan.clone();
         self.protect(scheduler, &plan);
         let inventory = memory_inventory(
@@ -390,12 +382,9 @@ impl WorkerHost {
             over_target_bytes: trim.over_target_bytes,
             automatic_preference_bytes,
             reduced_sources: self.photos.reduced_sources(working),
-            covers: self.delivered,
         };
         let (changed, freed) = {
             let mut previous = self.memory_updates.lock().unwrap();
-            // Counting a new delivery alone is no change.
-            previous.covers = status.covers;
             let changed = *previous != status;
             let freed = status.resources.total_bytes < previous.resources.total_bytes;
             *previous = status;
@@ -840,10 +829,6 @@ impl WorkerHost {
                 .push(crate::memory::PendingImage::new(frame));
             self.diagnostic_work
                 .before_delivery(&request.path, request.id.0);
-            self.delivered = self.delivered.max(Some(request.id));
-            // A result composed from cached images finishes no job, and its
-            // reader waits for this trim all the same.
-            self.finished_since_trim = true;
         }
         crate::timing::task(
             &task.stamp,
