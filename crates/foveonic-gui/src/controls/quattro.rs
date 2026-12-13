@@ -167,7 +167,7 @@ fn noise_and_detail(
     changed
 }
 
-/// A switch for the noise control at `pointer`.
+/// A switch for the noise or detail stage at `pointer`.
 fn switch(ui: &mut egui::Ui, pointer: &str, label: &str, enabled: bool) -> bool {
     crate::multi_edit_controls::choice(ui, pointer, enabled, |ui, enabled| {
         crate::widgets::checkbox(ui, enabled, label).changed()

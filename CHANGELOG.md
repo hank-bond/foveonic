@@ -9,6 +9,7 @@ kind: reference
 
 ### New functionality
 
+- Quattro: Noise and Detail have switches that turn off noise cleanup and Smooth/Crisp in color and monochrome.
 - Merrill: Open photographs from the original SIGMA SD1. They use the same processing as the SD1 Merrill. The SD1 has no FCBlue color mode.
 
 ### Behavior changes

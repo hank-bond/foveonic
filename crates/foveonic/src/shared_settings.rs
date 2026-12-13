@@ -146,11 +146,11 @@ impl Library {
         Ok(match source {
             RecipeSource::Camera => Cow::Owned(Entries::new()),
             RecipeSource::Defaults => Cow::Borrowed(self.defaults.entries(family)),
-            // As the app applies a preset to a photo opened without edits:
-            // over the family's defaults.
+            // As the app applies a preset to a photo opened without edits.
             RecipeSource::Preset(name) => {
-                let mut entries = self.defaults.entries(family).clone();
-                entries.extend(self.existing_preset(name)?.entries.clone());
+                let preset = &self.existing_preset(name)?.entries;
+                let mut entries = self.defaults.opening(None, family).into_owned();
+                entries.extend(preset.clone());
                 Cow::Owned(entries)
             }
             RecipeSource::Sidecar => self.defaults.opening(saved, family),

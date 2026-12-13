@@ -20,7 +20,8 @@ const CONTROLS: &[(&str, &str)] = &[
     ("/monochrome/noise", "MQ"),
     ("/monochrome/banding", "M"),
     ("/monochrome_smoothness", "Q"),
-    ("/monochrome/detail_enabled", "MQ"),
+    // Quattro offered it without ever reading it.
+    ("/monochrome/detail_enabled", "M"),
     ("/monochrome/texture/fine", "M"),
     ("/monochrome/texture/coarse", "M"),
     ("/monochrome/texture/fine_size", "M"),

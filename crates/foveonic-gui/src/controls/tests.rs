@@ -5596,8 +5596,8 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
 
 /// The panels and the engine's table agree, family by family. Every field a
 /// family's panels edit is a control it offers, a part of one, or on a short
-/// list of groups and roots. Every control a family offers is edited by a panel drawn
-/// for it, or is on a short list of controls no panel shows. Presets,
+/// list of groups and roots. Every control a family offers is edited by a panel
+/// drawn for it. Presets,
 /// pastes, defaults and the command line apply the table, so a panel field
 /// missing from it, or a control no panel edits, fails here.
 #[test]
@@ -5610,8 +5610,6 @@ fn panels_and_the_engines_table_agree_for_each_family() {
     // Roots Merrill's detail panel builds its color and monochrome pointers
     // on. They name no edit themselves.
     const ROOTS: &[&str] = &["/monochrome", "/reconstruction"];
-    // Offered controls no panel shows, each with why.
-    const NOT_SHOWN: &[(ProcessingFamily, &str)] = &[];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
@@ -5688,10 +5686,7 @@ fn panels_and_the_engines_table_agree_for_each_family() {
                     && (within(pointer, control.id)
                         || GROUPS.contains(&pointer.as_str()) && within(control.id, pointer))
             });
-            if offers_control(family, control.id)
-                && !shown
-                && !NOT_SHOWN.contains(&(family, control.id))
-            {
+            if offers_control(family, control.id) && !shown {
                 problems.push(format!("no {family:?} panel edits {}", control.id));
             }
         }
