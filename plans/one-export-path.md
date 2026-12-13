@@ -80,6 +80,12 @@ All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones mos
 - **windows-box (Intel UHD 630):** workspace tests and `capture_export-gpu-exiftool-originals` passed. `foveonic-gpu-originals` failed 119 of 213, 110 of them with "Parent device is lost"; every failure is either among main's 117 or, for two tests main's group does not run, the same device loss. `foveonic-gui-gpu-originals` failed only `continuous_drag_makes_progress_then_settles_with_matching_scopes` ("detail starved image publication"), as main does on this host. `command_line-gpu-originals` failed `convert_writes_beside_the_original_with_each_recipe`, new on this branch, twice in a row: the `defaults` conversion (Merrill monochrome defaults over three photos) loses the device after `preset:Mono` succeeded. Main has no such test and passes its three. This is the host's known device loss under Merrill renders, but it is reproducible and new coverage, so it is listed for the owner rather than waved through.
 - Commits after `58c0b086` change only this plan.
 
+### Checks at `a55a05f6` (owner decisions)
+
+- **This Mac:** formatting, native and browser Clippy, workspace tests and the documentation index: passed.
+- **MacBook:** `command_line-gpu-originals`, `smoke-editor`, `smoke-keys` (copy and paste), `smoke-multi`, `smoke-noise` and `scenario-lifecycle-journey`: passed.
+- **media-box:** `command_line-gpu-originals`, `foveonic-gui-gpu-originals` (no `gui_correctness-standard` job exists; this group holds the GUI correctness tests), `quicklook_preview-gpu-originals` and the Python suites: passed.
+
 ### Measurements
 
 - **Memory and latency** (`coordinate.py compare --memory` on the MacBook against `3f385a4f`, default workflows): within noise. Warm edit 16.7 → 16.7 ms, cached switch 33.1 → 33.2 ms, initial selection 1,082.7 → 1,087.6 ms; peak memory 840.4 → 842.0 MiB (warm edit) and 1,595.8 → 1,612.4 MiB (cached switch, p 0.065, below its 47.9 MiB floor).
