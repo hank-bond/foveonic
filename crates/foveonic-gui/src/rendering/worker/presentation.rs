@@ -755,6 +755,9 @@ mod tests {
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
+            // Holding the first delivery queues both edits before the worker
+            // can start the exposure alone.
+            let hold = worker.hold_delivery(path.clone(), 1);
             worker.submit(request(
                 &path,
                 1,
@@ -763,8 +766,7 @@ mod tests {
                 &settings,
                 initially_framing,
             ));
-            let base = receive(&worker, 1);
-            let quality = base.artifact.settings.parameters.working_scale;
+            hold.reached.recv().unwrap();
             let loads = worker.checks.source_loads.load(Ordering::Relaxed);
             settings.exposure = 0.5;
             worker.submit(request(
@@ -785,6 +787,12 @@ mod tests {
                 &settings,
                 !initially_framing,
             ));
+            drop(hold);
+            let quality = receive(&worker, 1)
+                .artifact
+                .settings
+                .parameters
+                .working_scale;
             let frame = receive(&worker, 3);
             assert_eq!(frame.artifact.settings.exposure, 0.5);
             assert_eq!(
