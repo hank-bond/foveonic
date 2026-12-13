@@ -76,8 +76,8 @@ pub enum RecipeSource {
     Camera,
     /// The app's defaults for the photo's family.
     Defaults,
-    /// A preset, by name, over the camera's defaults, as a Finder preview
-    /// with that preset renders.
+    /// A preset, by name, over the app's defaults for the photo's family, as
+    /// the app applies it to a photo opened without edits.
     Preset(String),
     /// The photo's own saved recipe, or the app's defaults without one, as
     /// the app opens it.
@@ -146,7 +146,13 @@ impl Library {
         Ok(match source {
             RecipeSource::Camera => Cow::Owned(Entries::new()),
             RecipeSource::Defaults => Cow::Borrowed(self.defaults.entries(family)),
-            RecipeSource::Preset(name) => Cow::Borrowed(&self.existing_preset(name)?.entries),
+            // As the app applies a preset to a photo opened without edits:
+            // over the family's defaults.
+            RecipeSource::Preset(name) => {
+                let mut entries = self.defaults.entries(family).clone();
+                entries.extend(self.existing_preset(name)?.entries.clone());
+                Cow::Owned(entries)
+            }
             RecipeSource::Sidecar => self.defaults.opening(saved, family),
         })
     }

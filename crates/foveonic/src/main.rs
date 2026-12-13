@@ -29,7 +29,7 @@ Each photograph starts from the recipe --recipe names, and the editing options
 below change it:
   camera        the camera's defaults (default)
   defaults      the app's defaults for the photo's camera family
-  preset:NAME   the app's preset NAME over the camera's defaults
+  preset:NAME   the app's preset NAME over the app's family defaults
   sidecar       the photo's saved edits as the app opens them, or the app's
                 defaults when it has none. Saved edits that cannot be read
                 fail that photo

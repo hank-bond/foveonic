@@ -214,3 +214,34 @@ fn each_recipe_source_gives_its_own_entries() {
     let missing = library.entries(&RecipeSource::Preset("Vivid".into()), family, None);
     assert!(missing.unwrap_err().to_string().contains("Vivid"));
 }
+
+/// A preset applies over the family's defaults, as the app applies it to a
+/// photo opened without edits: what the preset does not name keeps them.
+#[test]
+fn a_preset_applies_over_the_familys_defaults() {
+    let mut library = settings_with_two_looks().editor;
+    let family = ProcessingFamily::Merrill;
+    library
+        .defaults
+        .0
+        .get_mut(&family)
+        .unwrap()
+        .insert("/exposure".into(), json!(0.5));
+    let entries = library
+        .entries(&RecipeSource::Preset("Muted".into()), family, None)
+        .unwrap();
+    assert_eq!(entries["/exposure"], json!(0.5));
+    assert_eq!(entries["/saturation"], json!(0.4));
+    // Another family has no defaults here, so the preset alone applies.
+    let quattro = library
+        .entries(
+            &RecipeSource::Preset("Muted".into()),
+            ProcessingFamily::Quattro,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        quattro.into_owned(),
+        library.preset("Muted").unwrap().entries
+    );
+}
