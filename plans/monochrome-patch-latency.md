@@ -133,7 +133,7 @@ The owner decided that delivery ends a render: the worker trims the working set 
 | 2 photos: last patch | 788 (787–798) | 795 (735–830) |
 | Paused drag, each | 8.3 | 8.4 |
 
-The differences are within launch-to-launch spread. The trim itself has no timing span yet, so its share is not measured directly. A result whose tick ends as a photo view starts moving now waits with the trim for the motion to rest; no workflow measured here hit that case. The `run_ahead_work_waits_until_viewport_work_rests` test no longer holds a delivery to model a long viewport step, since a held delivery now pauses after the tick. The multi-edit smoke no longer records `over_target_bytes`, which only memory status carries.
+The differences are within launch-to-launch spread. The trim itself has no timing span yet, so its share is not measured directly. A result whose tick ends as a photo view starts moving now waits with the trim for the motion to rest; no workflow measured here hit that case. The `run_ahead_work_waits_until_viewport_work_rests` test no longer holds a delivery to model a long viewport step, since a held delivery now pauses after the tick. The worker also takes up new work right after it delivers, so `composition_keeps_pending_exposure_and_explicit_quality_changes_are_numerical` could start the exposure edit alone before the composition replaced it (4 of 6 runs on the RTX 3050); it now holds the first delivery until both edits are queued. The multi-edit smoke no longer records `over_target_bytes`, which only memory status carries.
 
 ## Remaining decisions
 
