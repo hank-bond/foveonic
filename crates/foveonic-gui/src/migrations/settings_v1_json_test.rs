@@ -6,8 +6,13 @@ use foveonic::render::Settings;
 use foveonic::source::ProcessingFamily;
 use serde_json::json;
 
-fn fixture_library() -> Value {
-    serde_json::from_str::<Value>(STEP.fixture).unwrap()["editor"].clone()
+/// The library 0.11.1 brought over unchanged from `settings.json`: for each
+/// family a whole-editor preset "{family} newer look", a Tone preset "Shared
+/// tone" and a Tone family default.
+fn earlier_library() -> Value {
+    serde_json::from_str::<Value>(crate::migrations::unversioned_settings_json::STEP.fixture)
+        .unwrap()["editor"]
+        .clone()
 }
 
 fn family(name: &str) -> ProcessingFamily {
@@ -25,7 +30,7 @@ fn today(recipe: &Value, family_name: &str, scope: Scope) -> Value {
 /// name from three families agree, so they arrive as one.
 #[test]
 fn whole_recipes_become_the_entries_todays_editor_saves() {
-    let library = fixture_library();
+    let library = earlier_library();
     let converted = super::library(library.clone());
     let presets = converted["presets"].as_array().unwrap();
     for preset in library["presets"].as_array().unwrap() {
@@ -55,7 +60,22 @@ fn whole_recipes_become_the_entries_todays_editor_saves() {
         1,
         "{names:?}"
     );
-    for (family, recipe) in library["defaults"]["families"].as_object().unwrap() {
+    tone_defaults_arrive_as_todays_entries(&library);
+}
+
+/// A saved file's Tone family default arrives as the entries today's editor
+/// saves for it.
+#[test]
+fn a_saved_tone_default_becomes_the_entries_todays_editor_saves() {
+    let saved = serde_json::from_str::<Value>(STEP.fixture).unwrap()["editor"].clone();
+    tone_defaults_arrive_as_todays_entries(&saved);
+}
+
+fn tone_defaults_arrive_as_todays_entries(library: &Value) {
+    let converted = super::library(library.clone());
+    let families = library["defaults"]["families"].as_object().unwrap();
+    assert!(!families.is_empty());
+    for (family, recipe) in families {
         let tone = &recipe["tools"]["Tone"];
         assert_eq!(
             converted["defaults"][family],
@@ -87,7 +107,7 @@ fn presets_of_one_name_that_disagree_stay_apart() {
 /// What today's settings hold wins, by preset name and by family.
 #[test]
 fn bringing_over_keeps_todays_presets_and_defaults() {
-    let earlier = json!({"editor": fixture_library(), "multi_edit_limit": 3});
+    let earlier = json!({"editor": earlier_library(), "multi_edit_limit": 3});
     let current = json!({
         "editor": {
             "presets": [{"name": "Shared tone", "entries": {"/exposure": 1.0}}],

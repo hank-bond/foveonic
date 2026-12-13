@@ -209,11 +209,11 @@ pub(super) static STEP: super::Step = super::Step {
         });
     },
     clean_up: None,
-    // `settings.v1.json` holding what `unversioned-settings.json` holds, as
-    // 0.11.1 brought it over: for each family a whole-editor preset
-    // "{family} newer look", a Tone preset "Shared tone" and a Tone family
-    // default, from the camera's recipe with Exposure -0.4, Saturation 0.6
-    // and Tone on.
+    // The owner's own `settings.v1.json`, with its last folder replaced. It
+    // was last written by a build of main before `settings.v2.json`, still
+    // in this format, not by 0.11.1. It has no presets and a Tone family
+    // default for Merrill. Its tests cover presets with the library 0.11.1
+    // brought over from `unversioned-settings.json` unchanged.
     #[cfg(test)]
     fixture: include_str!("fixtures/settings-v1.json"),
     #[cfg(test)]
