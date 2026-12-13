@@ -175,7 +175,6 @@ pub(crate) fn apply(
     let bytes = u64::from(pw) * u64::from(ph) * 4;
     let mut a = gpu.storage("Wavelet first plane", bytes)?;
     let mut b = gpu.storage("Wavelet second plane", bytes)?;
-    let mut output = gpu.storage("Wavelet local contrast", input.size())?;
     let params = gpu.uniform(&prepared.params)?;
     let gains = gpu.upload("Wavelet detail gains", &prepared.gains)?;
     let kernel = gpu.upload("Lowest-band sharpening kernel", &prepared.kernel)?;
@@ -258,6 +257,8 @@ pub(crate) fn apply(
             &mut trace,
         );
     }
+    drop(a);
+    let mut output = gpu.storage("Wavelet local contrast", input.size())?;
     gpu.dispatch(
         Kernel::DwtCopyback,
         &mut [

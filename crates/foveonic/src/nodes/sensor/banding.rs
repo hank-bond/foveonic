@@ -418,6 +418,7 @@ pub(crate) fn apply(
             &mut trace,
         );
     }
+    drop(residuals);
     gpu.dispatch(
         Kernel::BandingReduce,
         &mut [

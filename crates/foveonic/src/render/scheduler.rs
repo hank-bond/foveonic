@@ -260,6 +260,7 @@ struct Admitted<J> {
     job: J,
     /// When the target was first submitted.
     order: u64,
+    retried: bool,
     execution: RenderExecution,
     profile: Profile,
     outcome: Option<Result<()>>,
@@ -279,10 +280,6 @@ pub struct Scheduler<J: Job> {
     admitted: Vec<Admitted<J>>,
     image_cache: ImageCache,
     widest: usize,
-    /// Targets retried once after GPU memory ran out or their GPU work did
-    /// not run. They run alone, and another such failure fails them. A
-    /// target leaves when its job ends.
-    retried: Vec<J::Target>,
 }
 
 impl<J: Job> Scheduler<J> {
@@ -296,7 +293,6 @@ impl<J: Job> Scheduler<J> {
             admitted: Vec::new(),
             image_cache,
             widest: 0,
-            retried: Vec::new(),
         }
     }
 
@@ -401,16 +397,52 @@ impl<J: Job> Scheduler<J> {
         }
     }
 
-    /// Make room for a job its caller has just put back in the queue for its
-    /// one retry. Requeueing first returned the failed attempt's storage as
-    /// spare. The job's photo is guarded meanwhile, so the retry still finds
-    /// it and its stored stages.
-    fn retry(&mut self, retry: Retry, photo: PhotoKey, host: &mut impl Host<J>) {
-        if retry == Retry::OutOfMemory {
+    /// Both starting and stepping a render can fail. Return true if requeued.
+    fn retry_or_finish(
+        &mut self,
+        mut queued: Queued<J>,
+        photo: PhotoKey,
+        error: Box<dyn std::error::Error + Send + Sync>,
+        cause: Option<Retry>,
+        cancelled: bool,
+        host: &mut impl Host<J>,
+    ) -> bool {
+        let Some(cause) = cause else {
+            host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
+            return false;
+        };
+        // Cancellation can arrive while retiring GPU work. A replacement
+        // waiting for the same target has its own retry.
+        let wanted = !cancelled
+            && !self.queue.contains(queued.job.target())
+            && host.interruption(&queued.job) != Interruption::Cancel;
+        let retry = wanted && !queued.retried;
+        if cause == Retry::OutOfMemory {
+            crate::diagnostics::event(
+                crate::diagnostics::Category::Memory,
+                "memory.out_of_gpu_memory",
+                |fields| {
+                    fields.bool("retried", retry);
+                },
+            );
+        }
+        if !retry {
+            let outcome = if wanted {
+                Outcome::Failed(error)
+            } else {
+                Outcome::Cancelled
+            };
+            host.finish(&mut self.engine, queued.job, outcome);
+            return false;
+        }
+        queued.retried = true;
+        self.queue.put_back(queued);
+        if cause == Retry::OutOfMemory {
             // Absent when it was never loaded, or when a job for it still runs.
             let _guard = self.working.guard(photo).ok();
             self.make_room(&host.retained(), Release::Everything);
         }
+        true
     }
 
     /// Make room on the device for a job that will run alone: release cache
@@ -524,10 +556,6 @@ impl<J: Job> Scheduler<J> {
     /// through `Host::interruption`.
     pub fn retain_queued(&mut self, keep: impl FnMut(&J) -> bool) {
         self.queue.retain(keep);
-        let (queue, admitted) = (&self.queue, &self.admitted);
-        self.retried.retain(|target| {
-            queue.contains(target) || admitted.iter().any(|a| a.job.target() == target)
-        });
     }
 
     /// Drop every queued and admitted job without delivering them.
@@ -542,7 +570,6 @@ impl<J: Job> Scheduler<J> {
             );
         }
         self.queue.clear();
-        self.retried.clear();
     }
 
     /// Run one tick. Returns false when nothing could run.
@@ -620,18 +647,18 @@ impl<J: Job> Scheduler<J> {
         let mut progressed = false;
         loop {
             let full = self.width_cap.is_some_and(|cap| self.admitted.len() >= cap)
-                || self.admitted.iter().any(|admitted| {
-                    admitted.job.exclusive() || self.retried.contains(admitted.job.target())
-                });
+                || self
+                    .admitted
+                    .iter()
+                    .any(|admitted| admitted.job.exclusive() || admitted.retried);
             if full {
                 return progressed;
             }
             let (admitted, working) = (&self.admitted, &self.working);
-            let short = &self.retried;
             let Some(next) = self.queue.next(tier, |queued| {
                 let job = &queued.job;
                 host.ready(working, job, queued.waiting)
-                    && (admitted.is_empty() || !short.contains(job.target()))
+                    && (admitted.is_empty() || !queued.retried)
                     && !admitted.iter().any(|admitted| {
                         admitted.job.target() == job.target()
                             || job.photo().is_some() && admitted.job.photo() == job.photo()
@@ -698,14 +725,8 @@ impl<J: Job> Scheduler<J> {
         let started = match started {
             Ok(started) => started,
             Err(error) => {
-                let Some(retry) = self.retries_once(&*error, queued.job.target()) else {
-                    self.forget_retry(queued.job.target());
-                    host.finish(&mut self.engine, queued.job, Outcome::Failed(error));
-                    return true;
-                };
-                self.queue.put_back(queued);
-                self.retry(retry, render.key, host);
-                return false;
+                let cause = Retry::for_error(&*error);
+                return !self.retry_or_finish(queued, render.key, error, cause, false, host);
             }
         };
         let mut execution = match started {
@@ -775,6 +796,7 @@ impl<J: Job> Scheduler<J> {
         self.admitted.push(Admitted {
             job: queued.job,
             order: queued.order,
+            retried: queued.retried,
             execution,
             profile: render.profile,
             outcome: None,
@@ -994,14 +1016,6 @@ impl<J: Job> Scheduler<J> {
             if outcome.is_err() && host.interruption(&admitted.job) == Interruption::Yield {
                 host.yielded(&admitted.job);
                 self.requeue(admitted, None);
-            } else if let Some(retry) = outcome
-                .as_ref()
-                .err()
-                .and_then(|error| self.retries_once(&**error, admitted.job.target()))
-            {
-                let key = admitted.execution.key();
-                self.requeue(admitted, None);
-                self.retry(retry, key, host);
             } else {
                 self.finish(admitted, outcome, host);
             }
@@ -1022,44 +1036,45 @@ impl<J: Job> Scheduler<J> {
         let Admitted {
             job,
             order,
+            retried,
             execution,
             mut profile,
             ..
         } = admitted;
         let key = execution.key();
-        // `step_all` already offered a step's retryable error its one retry,
-        // so the target has had it.
-        let offered = outcome.as_ref().is_err_and(|error| retryable(&**error));
-        let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
-        // Work that did not run is found when the job retires its work, here,
-        // and packaging its results can run out of memory. Its execution has
-        // ended, so it goes back as it came.
-        if let Some(retry) = rendered
+        // Retire before deciding whether to retry. A failed submission can
+        // surface here even when a cancellation ended the graph.
+        let cancelled = outcome
+            .as_ref()
+            .is_err_and(|error| error.is::<Superseded>());
+        let step_retry = outcome
             .as_ref()
             .err()
-            .filter(|_| !offered)
-            .and_then(|error| self.retries_once(&**error, job.target()))
-        {
-            self.memory_changed();
-            self.queue.put_back(Queued {
-                job,
-                order,
-                waiting: false,
-                deferred: false,
-                short_of_room: false,
-                short_of_memory_since: None,
-            });
-            self.retry(retry, key, host);
-            return;
-        }
+            .and_then(|error| Retry::for_error(&**error));
+        let rendered = execution.finish(&self.engine, &mut self.working, outcome, &mut profile);
+        self.memory_changed();
         let outcome = match rendered {
             Ok(PhotoRender::Rendered(artifacts)) => Outcome::Rendered(artifacts, profile),
             Ok(PhotoRender::Superseded) => Outcome::Cancelled,
             Ok(PhotoRender::NeedsOriginal(_)) => Outcome::NeedsOriginal,
-            Err(error) => Outcome::Failed(error),
+            Err(error) => {
+                // Retirement can replace a shortage with a submission failure.
+                // Its stages are gone, but the retry must still make room.
+                let cause = match Retry::for_error(&*error) {
+                    Some(Retry::WorkFailed) => step_retry.or(Some(Retry::WorkFailed)),
+                    cause => cause,
+                };
+                self.retry_or_finish(
+                    Queued::new(job, order, retried),
+                    key,
+                    error,
+                    cause,
+                    cancelled,
+                    host,
+                );
+                return;
+            }
         };
-        self.memory_changed();
-        self.forget_retry(job.target());
         host.finish(&mut self.engine, job, outcome);
     }
 
@@ -1068,7 +1083,6 @@ impl<J: Job> Scheduler<J> {
             host.yielded(&queued.job);
             self.queue.put_back(queued);
         } else {
-            self.forget_retry(queued.job.target());
             host.finish(&mut self.engine, queued.job, Outcome::Cancelled);
         }
     }
@@ -1158,6 +1172,7 @@ impl<J: Job> Scheduler<J> {
         let Admitted {
             job,
             order,
+            retried,
             execution,
             mut profile,
             ..
@@ -1169,48 +1184,7 @@ impl<J: Job> Scheduler<J> {
             &mut profile,
         );
         self.memory_changed();
-        Queued {
-            job,
-            order,
-            waiting: false,
-            deferred: false,
-            short_of_room: false,
-            short_of_memory_since: None,
-        }
-    }
-
-    /// Whether a job gets its one retry, and why: after GPU memory ran out,
-    /// when `retry` makes room, or after its GPU work did not run, which is
-    /// transient.
-    fn retries_once(
-        &mut self,
-        error: &(dyn std::error::Error + Send + Sync + 'static),
-        target: &J::Target,
-    ) -> Option<Retry> {
-        let out_of_memory = error.is::<crate::gpu::OutOfGpuMemory>();
-        let retried = retryable(error) && !self.retried.contains(target);
-        if out_of_memory {
-            crate::diagnostics::event(
-                crate::diagnostics::Category::Memory,
-                "memory.out_of_gpu_memory",
-                |fields| {
-                    fields.bool("retried", retried);
-                },
-            );
-        }
-        if !retried {
-            return None;
-        }
-        self.retried.push(target.clone());
-        Some(if out_of_memory {
-            Retry::OutOfMemory
-        } else {
-            Retry::WorkFailed
-        })
-    }
-
-    fn forget_retry(&mut self, target: &J::Target) {
-        self.retried.retain(|short| short != target);
+        Queued::new(job, order, retried)
     }
 
     fn retire_all(&mut self) {
@@ -1220,10 +1194,16 @@ impl<J: Job> Scheduler<J> {
     }
 }
 
-/// Whether an error gets a job its one retry: GPU memory ran out, or its GPU
-/// work did not run, which is transient.
-fn retryable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
-    error.is::<crate::gpu::OutOfGpuMemory>() || crate::gpu::work_failed(error)
+impl Retry {
+    fn for_error(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<Self> {
+        if error.is::<crate::gpu::OutOfGpuMemory>() {
+            Some(Self::OutOfMemory)
+        } else if crate::gpu::work_failed(error) {
+            Some(Self::WorkFailed)
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

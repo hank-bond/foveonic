@@ -155,6 +155,7 @@ Follow-ups still wanted belong in the open plan that will do them, in the [plans
 - **[release-test-efficiency](./release-test-efficiency.md)** _(archived)._ Reduce healthy release validation toward thirty minutes with bounded correctness workers, reusable verification and explicit isolation.
 - **[remove-sensor-gain](./remove-sensor-gain.md)** _(archived)._ Remove global Sensor gain and migrate local sidecars directly without a legacy reader.
 - **[render-coordination-consistency](./render-coordination-consistency.md)** _(archived)._ Inventory coordination, scheduling and cache inconsistencies before choosing small current-architecture cleanup slices.
+- **[render-engine-research](./render-engine-research.md)** _(archived)._ Render benchmarks support shorter scratch lifetimes and show the tradeoffs of split buffers and checkpoint moves.
 - **[render-progress](./render-progress.md)** _(archived)._ Replace loading text with discrete source/render progress and request-to-image milliseconds.
 - **[render-resources-and-optimization](./render-resources-and-optimization.md)** _(archived)._ Profile conversion, establish owned GPU render resources, and optimize decoding and scratch allocation without interactive caching.
 - **[render-runtime](./render-runtime.md)** _(archived)._ Clarify render ownership and responsibilities through one owner-reviewed concept at a time. Execution now belongs to the render scheduler plan.

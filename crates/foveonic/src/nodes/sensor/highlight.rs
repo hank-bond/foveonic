@@ -551,6 +551,7 @@ pub(crate) fn apply(
             [1, 1],
             &mut trace,
         );
+        drop((marks, counts, donors, sorted, histogram, starts));
         let mut output = gpu.storage("Highlight restored layers", size * 3)?;
         // Keep the donor map unchanged during correction. Reading earlier output
         // writes would make later pixels depend on the order they were processed.

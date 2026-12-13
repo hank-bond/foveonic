@@ -7,6 +7,8 @@ pub(super) struct Queued<J> {
     pub job: J,
     /// When the target joined the line. Replacing a queued job keeps it.
     pub order: u64,
+    /// A retry runs alone and may not retry again. A replacement starts fresh.
+    pub retried: bool,
     /// Waiting for an input the host is acquiring.
     pub waiting: bool,
     /// Did not fit or could not start. It retries after a job finishes or retires,
@@ -19,6 +21,20 @@ pub(super) struct Queued<J> {
     /// When admission first put it back for lack of memory, for measuring
     /// how long jobs wait. Replacing a queued job keeps it.
     pub short_of_memory_since: Option<web_time::Instant>,
+}
+
+impl<J> Queued<J> {
+    pub fn new(job: J, order: u64, retried: bool) -> Self {
+        Self {
+            job,
+            order,
+            retried,
+            waiting: false,
+            deferred: false,
+            short_of_room: false,
+            short_of_memory_since: None,
+        }
+    }
 }
 
 pub(super) struct Queue<J> {
@@ -59,18 +75,12 @@ impl<J: Job> Queue<J> {
                 queued.short_of_room = false;
             }
             queued.job = job;
+            queued.retried = false;
             queued.waiting = false;
             return;
         }
         self.next_order += 1;
-        self.entries.push(Queued {
-            job,
-            order: self.next_order,
-            waiting: false,
-            deferred: false,
-            short_of_room: false,
-            short_of_memory_since: None,
-        });
+        self.entries.push(Queued::new(job, self.next_order, false));
     }
 
     /// Return a started job to its place, unless a newer job already replaced it.
