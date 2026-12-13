@@ -19,6 +19,7 @@ struct TestJob {
     whole: bool,
     /// The host completes the job itself without rendering.
     finishes: bool,
+    expect_cancelled: bool,
 }
 
 impl Job for TestJob {
@@ -135,9 +136,10 @@ impl Host<TestJob> for RecordingHost {
                     let shown = artifacts[0].content.shown().expect("a shown image");
                     delivered.push((job.target, engine.readback_image(shown).unwrap()));
                 }
+                assert!(!job.expect_cancelled);
                 self.rendered.push(job.target);
             }
-            (Outcome::Cancelled, _) if self.cancel == Some(job.target) => {
+            (Outcome::Cancelled, _) if self.cancel == Some(job.target) || job.expect_cancelled => {
                 self.cancelled.push(job.target);
             }
             (Outcome::Failed(error), Some(failed)) => failed.push((job.target, error.to_string())),
@@ -188,6 +190,7 @@ fn job(target: &'static str, photo: u64, loads: bool) -> TestJob {
         rank: 0,
         whole: false,
         finishes: false,
+        expect_cancelled: false,
     }
 }
 
@@ -1573,4 +1576,145 @@ fn spare_storage_does_not_count_against_the_gpu_limit() {
     assert_eq!(photo_bytes(&scheduler.working, leftover.photo), before);
     assert!(events.named("memory.over_limit_alone").is_empty());
     while scheduler.tick(&mut host) {}
+}
+
+#[cfg(macos)]
+fn running_failed_submission(failing_starts: u32) -> (Scheduler<TestJob>, RecordingHost) {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failing_starts,
+        failing_submission: 1,
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
+    scheduler.submit(TestJob {
+        expect_cancelled: true,
+        ..job("view", 1, false)
+    });
+    for _ in 0..3 {
+        assert!(scheduler.tick(&mut host));
+    }
+    (scheduler, host)
+}
+
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn a_cancelled_job_with_failed_gpu_work_does_not_restart() {
+    let (mut scheduler, mut host) = running_failed_submission(1);
+    host.cancel = Some("view");
+    assert!(scheduler.tick(&mut host));
+    assert!(scheduler.is_idle());
+    assert_eq!(host.starts.len(), 1);
+    assert_eq!(host.cancelled, ["view"]);
+}
+
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn a_failed_submission_leaves_the_replacement_its_retry() {
+    for cancel in [true, false] {
+        let (mut scheduler, mut host) = running_failed_submission(2);
+        if cancel {
+            host.cancel = Some("view");
+            host.waiting = Some("view");
+        }
+        scheduler.submit(job("view", 1, false));
+        if cancel {
+            assert!(scheduler.tick(&mut host));
+            assert_eq!(queued(&scheduler), ["view"]);
+            host.cancel = None;
+            host.waiting = None;
+            scheduler.submit(job("view", 1, false));
+        }
+        while scheduler.tick(&mut host) {}
+        assert_eq!(host.cancelled, ["view"]);
+        assert_eq!(host.starts.len(), if cancel { 4 } else { 3 });
+        assert!(host.failed.unwrap().is_empty());
+        assert_eq!(host.rendered, ["view"]);
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn a_shortage_leaves_the_replacement_its_retry() {
+    let events = test_events::start();
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
+    scheduler.submit(TestJob {
+        expect_cancelled: true,
+        ..job("view", 1, false)
+    });
+    assert!(scheduler.tick(&mut host));
+    scheduler.submit(job("view", 1, false));
+    fail_allocations(&mut scheduler, 2);
+    while scheduler.tick(&mut host) {}
+    assert!(host.failed.unwrap().is_empty());
+    assert_eq!(host.cancelled, ["view"]);
+    assert_eq!(host.rendered, ["view"]);
+    assert_eq!(host.starts.len(), 3);
+    let shortages = events.named("memory.out_of_gpu_memory");
+    assert_eq!(shortages.len(), 2);
+    assert_eq!(shortages[0].bool("retried"), Some(false));
+    assert_eq!(shortages[1].bool("retried"), Some(true));
+}
+
+#[test]
+#[ignore = "gpu originals macos"]
+#[cfg(macos)]
+fn a_failed_submission_does_not_hide_an_allocation_shortage() {
+    let events = test_events::start();
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failing_starts: 1,
+        failing_submission: 1,
+        ..Default::default()
+    };
+    scheduler.submit(job("view", 1, false));
+    for _ in 0..3 {
+        assert!(scheduler.tick(&mut host));
+    }
+    fail_allocations(&mut scheduler, 1);
+    while scheduler.tick(&mut host) {}
+    assert_eq!(host.starts.len(), 2);
+    assert_eq!(host.rendered, ["view"]);
+    let shortages = events.named("memory.out_of_gpu_memory");
+    assert_eq!(shortages.len(), 1);
+    assert_eq!(shortages[0].bool("retried"), Some(true));
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn replacing_a_queued_retry_gives_the_new_job_its_own_retry() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost {
+        failed: Some(Vec::new()),
+        ..Default::default()
+    };
+    fail_allocations(&mut scheduler, 2);
+    scheduler.submit(job("view", 1, false));
+    assert!(scheduler.tick(&mut host));
+    assert_eq!(queued(&scheduler), ["view"]);
+    scheduler.submit(job("view", 1, false));
+    while scheduler.tick(&mut host) {}
+    assert!(host.failed.unwrap().is_empty());
+    assert_eq!(host.rendered, ["view"]);
+    assert_eq!(host.starts.len(), 3);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn cancellation_after_a_failed_step_prevents_retry() {
+    let mut scheduler = scheduler();
+    let mut host = RecordingHost::default();
+    scheduler.submit(job("view", 1, false));
+    assert!(scheduler.tick(&mut host));
+    let admitted = scheduler.admitted.pop().unwrap();
+    host.cancel = Some("view");
+    scheduler.finish(admitted, Err(Box::new(crate::gpu::WorkFailed)), &mut host);
+    assert_eq!(host.cancelled, ["view"]);
+    assert!(scheduler.is_idle());
 }
