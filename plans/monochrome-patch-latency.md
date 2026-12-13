@@ -122,22 +122,13 @@ The `zoom-pan` and `loupe-pan` scenarios time the trade-off in the real app with
 
 The loupe goes through the same planner as a zoomed view: `view_plan::plan` with `ViewMode::Loupe`, the same `patch_for` reuse test, the same 120 ms settle, the same publication order (patches first) and the same rectangle request, so the engine's reach and rectangle storage are shared. It reuses a current full-size image. Two differences remain. It plans no full-size follow-up, which [viewport workflows](../docs/specs/viewport-workflows.md) requires ("Loupe movement must not unconditionally start a whole-image render"). And its patch region adds its own 32-pixel overscan in `loupe_tool::geometry`, where a zoomed patch uses `smart::patch_region`'s 64. Unifying the overscan is a one-line change with identical output, but it changes the loupe's patch size and so its timing; it is proposed below rather than made here.
 
-## Delivery after the trim (2026-12-12)
+## Delivery and memory readings (2026-12-13)
 
-The owner decided that delivery ends a render: the worker trims the working set before it sends the result, so the memory a result carries counts it. This replaced timestamps on results and memory status (`9971e7c7`). Whether the trim delays the patch was measured with `zoom-pan` in monochrome on the M1 Pro, before (`865280c9`) and after (`aa15696b`), alternating, one discarded and three measured launches per case, ms from the zoom:
+On 2026-12-12 the owner had the worker trim before delivering, with each result carrying its trim's memory total. On the M1 Pro that order left zoom and loupe motion unchanged: the trim took 1–1.7 ms per tick at the median and at most 3.7 ms. A four-photo slider drag lost a frame, though: the median time from input to update went from 8.4 ms to 16.7 ms. The owner reversed the order on 2026-12-13. The worker delivers first, as on main, then trims, and the status that trim publishes names the highest request a delivered render answered (`MemoryStatus::covers`). The scenario readers wait for a status that counts their images. Requests replace the timestamps on results and statuses.
 
-| Median (range) | Before | After |
-|---|---:|---:|
-| 1 photo: patch covers the view | 379 (375–400) | 407 (388–410) |
-| 2 photos: first patch | 398 (388–403) | 388 (362–408) |
-| 2 photos: last patch | 788 (787–798) | 795 (735–830) |
-| Paused drag, each | 8.3 | 8.4 |
+Several images can answer one request, such as a view's patch and its full image, and photos can finish out of request order. Either way, a render delivered after another of the same or a later request reads as counted one trim early. A delivery count would be exact, but it needs a second field. That decision belongs to the owner.
 
-The differences are within launch-to-launch spread.
-
-A second comparison (same builds and host, three alternating launches each, the trim now under a `memory.worker_trim` span) covered motion and continuous drags. The trim takes 0.8–1.7 ms at the median and at most 3.7 ms per tick, and a result now reaches the reply 1–2 ms after its job finishes (at most 5.6 ms). No delivery waited for a view to stop moving in `loupe-pan`, `zoom-pan` or `smoothness`. Their frame gaps, fast-move coverage and pan updates match the base within spread. Dragging a slider across four photographs is the exception. The update gaps are unchanged (p90 16.9 ms), but the median time from input to the update doubled from 8.4 ms to 16.7 ms in each launch. The trim pushes the delivery past the next frame about half the time.
-
-The `run_ahead_work_waits_until_viewport_work_rests` test holds the tick that finishes the viewport job (`finish_hold`). This preserves its long-step coverage, and it fails when the scheduler stops arming the rest at the end of the tick. The worker now takes up new work right after it delivers. As a result, `composition_keeps_pending_exposure_and_explicit_quality_changes_are_numerical` could render revision 2's exposure alone before revision 3 replaced it (4 of 6 runs on the RTX 3050). That is the scheduler's normal handling of an edit that arrives first, and revision 3 still carried the exposure. The test now holds the first delivery, so it pins one numerical render deterministically. The multi-edit smoke no longer records `over_target_bytes`, which only memory status carries.
+The composition test still holds the first delivery, so the worker sees only revision 3. The run-ahead test now times the run-ahead job's first progress report instead of its delivery, so its own render time no longer counts as waiting.
 
 ## Remaining decisions
 

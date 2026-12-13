@@ -134,11 +134,11 @@ pub(super) struct WorkerHost {
         Option<std::path::PathBuf>,
     ),
     pub(super) disconnected: bool,
-    /// A job finished since the last trim, so memory may need restoring to the target.
+    /// A job finished or a result was delivered since the last trim, so memory
+    /// may need restoring to the target.
     finished_since_trim: bool,
-    /// Replies that wait for the trim after their tick, so each result
-    /// carries the memory counted with it.
-    undelivered: Vec<Reply>,
+    /// The highest request a delivered render answered.
+    delivered: Option<crate::rendering::request::RequestId>,
     /// The last synced plan held a photo.
     photo_open: bool,
     /// The plan stopped holding any photo since the last trim.
@@ -185,7 +185,7 @@ impl WorkerHost {
             observed: Default::default(),
             disconnected: false,
             finished_since_trim: false,
-            undelivered: Vec::new(),
+            delivered: None,
             photo_open: false,
             emptied: false,
             #[cfg(test)]
@@ -343,18 +343,14 @@ impl WorkerHost {
         std::mem::take(&mut self.emptied) || asked
     }
 
-    /// Trim to the target, publish memory status and send the tick's replies
-    /// after a job finishes or while nothing is admitted. Protection is
-    /// refreshed first, so a photo loaded during this tick is already protected.
+    /// Trim to the target and publish memory status after a job finishes or while
+    /// nothing is admitted. Protection is refreshed first, so a photo loaded during
+    /// this tick is already protected.
     pub(super) fn trim(&mut self, scheduler: &mut Scheduler<WorkJob>) {
-        if !std::mem::take(&mut self.finished_since_trim)
-            && self.undelivered.is_empty()
-            && scheduler.admitted().next().is_some()
-        {
+        if !std::mem::take(&mut self.finished_since_trim) && scheduler.admitted().next().is_some() {
             return;
         }
-        // Ends before the replies, so traces time the trim apart from delivery.
-        let span = foveonic::diagnostics::scope(
+        let _span = foveonic::diagnostics::scope(
             foveonic::diagnostics::Category::Memory,
             "memory.worker_trim",
         );
@@ -394,9 +390,12 @@ impl WorkerHost {
             over_target_bytes: trim.over_target_bytes,
             automatic_preference_bytes,
             reduced_sources: self.photos.reduced_sources(working),
+            covers: self.delivered,
         };
         let (changed, freed) = {
             let mut previous = self.memory_updates.lock().unwrap();
+            // Counting a new delivery alone is no change.
+            previous.covers = status.covers;
             let changed = *previous != status;
             let freed = status.resources.total_bytes < previous.resources.total_bytes;
             *previous = status;
@@ -405,8 +404,6 @@ impl WorkerHost {
         if freed {
             scheduler.memory_changed();
         }
-        drop(span);
-        self.send_replies(trim.resources);
         // A trim that another thread asked for began after the request, so
         // it saw everything published before the request.
         #[cfg(test)]
@@ -762,12 +759,10 @@ impl WorkerHost {
             comparison,
             milliseconds: started.began.elapsed().as_secs_f64() * 1000.,
             queued_at: task.queued_at,
-            retained: Default::default(),
         }))
     }
 
-    /// Hold one result for the trim that follows this tick, which sends it.
-    /// `Ok(None)` is a cancelled task.
+    /// Send one result to the coordinator. `Ok(None)` is a cancelled task.
     fn reply(
         &mut self,
         task: &Task,
@@ -834,6 +829,7 @@ impl WorkerHost {
         if let Some(defaults) = &mut reset_settings {
             defaults.dehaze.shadow = dehaze_estimate;
         }
+        let publication = crate::timing::Span::new(request.id.0, "reply_publication");
         crate::timing::task(&task.stamp, "execution_finished", || {
             serde_json::json!({
             "outcome":match &result {RenderOutcome::Rendered(_)=>"rendered",RenderOutcome::Cancelled=>"cancelled",RenderOutcome::Failed(_)=>"failed"},
@@ -842,45 +838,40 @@ impl WorkerHost {
         if let RenderOutcome::Rendered(frame) = &result {
             self.pending_images
                 .push(crate::memory::PendingImage::new(frame));
+            self.diagnostic_work
+                .before_delivery(&request.path, request.id.0);
+            self.delivered = self.delivered.max(Some(request.id));
+            // A result composed from cached images finishes no job, and its
+            // reader waits for this trim all the same.
+            self.finished_since_trim = true;
         }
-        self.undelivered.push(Reply {
-            handling: None,
-            stamp: task.stamp.clone(),
-            request: task.request.clone(),
-            metadata,
-            settings,
-            numeric_settings,
-            reset_settings,
-            result,
-        });
-    }
-
-    /// Send the replies the last tick produced, each result carrying
-    /// `retained`, what the trim that followed the tick left.
-    fn send_replies(&mut self, retained: foveonic::render::MemoryResources) {
-        for mut reply in std::mem::take(&mut self.undelivered) {
-            let (stamp, revision) = (reply.stamp.clone(), reply.request.id.0);
-            if let RenderOutcome::Rendered(frame) = &mut reply.result {
-                frame.retained = retained;
-                self.diagnostic_work
-                    .before_delivery(&reply.request.path, revision);
-            }
-            let publication = crate::timing::Span::new(revision, "reply_publication");
-            crate::timing::task(
-                &stamp,
-                "reply_ready",
-                || serde_json::json!({"mailbox":"image_replies","capacity":crate::rendering::REPLY_SLOTS}),
-            );
-            if self.tx.send(Update::Image(Box::new(reply))).is_err() {
-                self.disconnected = true;
-            }
-            drop(publication);
-            crate::timing::task(
-                &stamp,
-                "reply_send_returned",
-                || serde_json::json!({"mailbox":"image_replies"}),
-            );
+        crate::timing::task(
+            &task.stamp,
+            "reply_ready",
+            || serde_json::json!({"mailbox":"image_replies","capacity":crate::rendering::REPLY_SLOTS}),
+        );
+        if self
+            .tx
+            .send(Update::Image(Box::new(Reply {
+                handling: None,
+                stamp: task.stamp.clone(),
+                request: task.request.clone(),
+                metadata,
+                settings,
+                numeric_settings,
+                reset_settings,
+                result,
+            })))
+            .is_err()
+        {
+            self.disconnected = true;
         }
+        drop(publication);
+        crate::timing::task(
+            &task.stamp,
+            "reply_send_returned",
+            || serde_json::json!({"mailbox":"image_replies"}),
+        );
     }
 
     fn start_pick(
@@ -1119,7 +1110,11 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         if let Work::Render(render) = &job.work {
             #[cfg(test)]
             if render.task.speculative {
-                super::hold_thread(&self.observations.speculative_hold);
+                let hold = self.observations.speculative_hold.lock().unwrap().take();
+                if let Some((reached, release)) = hold {
+                    let _ = reached.send(());
+                    let _ = release.recv();
+                }
             }
             crate::progress::Reporter::new(self.progress.clone(), render.task.request.id.0)
                 .rendered(progress);
@@ -1148,8 +1143,6 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
 
     fn finish(&mut self, engine: &mut Engine, job: WorkJob, outcome: Outcome) {
         self.finished_since_trim = true;
-        #[cfg(test)]
-        super::hold_thread(&self.observations.finish_hold);
         let WorkJob {
             target,
             purpose,

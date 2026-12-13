@@ -4,7 +4,7 @@ use super::Smoke;
 use crate::{
     loupe_tool::{self, Options, Size, Zoom},
     photo_tools,
-    rendering::worker::RenderResult,
+    rendering::{request::RequestId, worker::RenderResult},
     App,
 };
 use eframe::egui;
@@ -64,6 +64,11 @@ pub(super) struct Driver {
     moved_request: u64,
     /// The person's loupe options, put back on release.
     saved_loupe: Option<Options>,
+    /// The latest request a delivered image answered.
+    last_delivered: Option<RequestId>,
+    /// Marked rows still waiting for a retained count that includes every
+    /// image delivered before their mark.
+    unread: Vec<(usize, Option<RequestId>)>,
     covered: Vec<bool>,
     rows: Vec<Value>,
 }
@@ -78,6 +83,8 @@ impl Driver {
             offset: egui::Vec2::ZERO,
             moved_request: 0,
             saved_loupe: None,
+            last_delivered: None,
+            unread: Vec::new(),
             covered: vec![false; photos],
             rows: Vec::new(),
         }
@@ -101,6 +108,7 @@ impl Driver {
         let Some(photo) = paths.iter().position(|path| path == &frame.request.path) else {
             return;
         };
+        self.last_delivered = self.last_delivered.max(Some(frame.request.id));
         let during = match self.step {
             // The clock starts once Fit is ready.
             Step::Start | Step::Fit => return,
@@ -115,12 +123,31 @@ impl Driver {
             "worker_ms":frame.milliseconds,"region":frame.artifact.settings.parameters.preview_region}));
     }
 
-    fn mark(&mut self, event: &str, smoke: &Smoke, extra: Value) {
-        let mut row = json!({"event":event,"elapsed_ms":self.ms(),"retained":smoke.retained});
+    /// The worker publishes the retained count only after it has delivered a
+    /// render, so a row's count is filled in once the worker publishes one
+    /// that covers the last image delivered before the mark.
+    fn mark(&mut self, event: &str, app: &App, extra: Value) {
+        let mut row = json!({"event":event,"elapsed_ms":self.ms()});
         if let (Some(row), Value::Object(extra)) = (row.as_object_mut(), extra) {
             row.extend(extra);
         }
         self.rows.push(row);
+        self.unread.push((self.rows.len() - 1, self.last_delivered));
+        self.read_retained(app);
+    }
+
+    /// Fills in each marked row whose retained count is now current. With no
+    /// image delivered yet (`None`), any published count is current.
+    fn read_retained(&mut self, app: &App) {
+        let memory = app.worker.memory_status();
+        let rows = &mut self.rows;
+        self.unread.retain(|&(row, after)| {
+            let current = after.is_none_or(|request| memory.counts(request));
+            if current {
+                rows[row]["retained"] = json!(memory.resources);
+            }
+            !current
+        });
     }
 
     /// The image that shows the first photo's current view in full detail.
@@ -214,6 +241,7 @@ impl Driver {
         smoke: &mut Smoke,
         paths: &[PathBuf],
     ) -> Result<bool, String> {
+        self.read_retained(app);
         if !smoke.direct_events.is_empty() {
             return Ok(false);
         }
@@ -232,7 +260,7 @@ impl Driver {
                     return Ok(false);
                 }
                 self.started = Instant::now();
-                self.mark("open", smoke, json!({}));
+                self.mark("open", app, json!({}));
                 self.anchor = super::smoothness::Driver::photo_center(app, first)?;
                 match self.tool {
                     Tool::Zoom => {
@@ -271,7 +299,7 @@ impl Driver {
                         "covered_by":kind(frame),"request":frame.request.id.0}));
                 }
                 if self.covered[..opened].iter().all(|covered| *covered) {
-                    self.mark("covered", smoke, json!({"move":"open"}));
+                    self.mark("covered", app, json!({"move":"open"}));
                     self.step = Step::Looking(0, Instant::now());
                 }
             }
@@ -293,7 +321,7 @@ impl Driver {
                 let row = json!({"move":index,"since_move_ms":moved.elapsed().as_secs_f64()*1000.,
                     "covered_by":kind(frame),"request":frame.request.id.0,
                     "planned_after_move":frame.request.id.0 > self.moved_request});
-                self.mark("covered", smoke, row);
+                self.mark("covered", app, row);
                 self.step = Step::Looking(index + 1, Instant::now());
             }
             Step::Looking(next, since) => {
@@ -303,7 +331,7 @@ impl Driver {
                 if next < MOVES {
                     self.queue_move(app, smoke, first, next)?;
                 } else {
-                    self.mark("close", smoke, json!({}));
+                    self.mark("close", app, json!({}));
                     match self.tool {
                         Tool::Zoom => {
                             for path in paths {
@@ -322,11 +350,12 @@ impl Driver {
                 if app.view_busy() || paths.iter().any(|path| app.current_image(path).is_none()) {
                     return Ok(false);
                 }
-                self.mark("fit-current", smoke, json!({}));
+                self.mark("fit-current", app, json!({}));
                 self.release(app, ctx);
                 self.step = Step::Done;
             }
-            Step::Done => return Ok(true),
+            // The steps never wait for a count, so the timings stay as they were.
+            Step::Done => return Ok(self.unread.is_empty()),
         }
         Ok(false)
     }

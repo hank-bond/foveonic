@@ -194,10 +194,7 @@ impl App {
                 .paths()
                 .iter()
                 .map(|path| {
-                    let frame = self
-                        .active_image()
-                        .filter(|frame| frame.request.path == *path)
-                        .or_else(|| self.photo_layers(path)[0]);
+                    let frame = self.smoke_multi_frame(path);
                     let cached = smoke.multi_paths.iter().position(|candidate| candidate == path)
                         .and_then(|index| smoke.multi_cached_textures.get(index))
                         .and_then(std::sync::Weak::upgrade);
@@ -209,12 +206,14 @@ impl App {
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
                 .collect();
+            let memory = self.worker.memory_status();
             std::fs::write(smoke.directory.join(format!("{target}.json")),
                 serde_json::to_vec_pretty(&serde_json::json!({"target":target,
                     "process_id":std::process::id(),"browser_count":self.browser.processing_selection(self.selected.as_deref()).len(),
                     "active":self.selected,"request_revision":self.view_images.last_request_id(),"worker_busy":self.worker.busy(),
                     "progress_running":progress.map(|progress| progress.running()),"progress_fraction":progress.map(|progress| progress.fraction),
-                    "photos":photos,"retained":smoke.retained,"sweep_group_ms":smoke.multi_sweep_ms,
+                    "photos":photos,"retained":memory.resources,
+                    "over_target_bytes":memory.over_target_bytes,"sweep_group_ms":smoke.multi_sweep_ms,
                     "pick":PICK_TARGETS.contains(&target).then(|| smoke.multi_pick.as_ref().map(|pick| &pick.attempts))})).unwrap()).unwrap();
             smoke.diagnostic_checked(self.active_image(), self.worker.busy());
             smoke.index += 1;
@@ -299,6 +298,16 @@ impl App {
         );
     }
 
+    /// The image shown for an editing photo.
+    fn smoke_multi_frame(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<&crate::rendering::worker::RenderResult> {
+        self.active_image()
+            .filter(|frame| frame.request.path == path)
+            .or_else(|| self.photo_layers(path)[0])
+    }
+
     fn smoke_multi_ready(&mut self, smoke: &Smoke, target: &str) -> bool {
         if target == "preview" {
             return self
@@ -313,6 +322,17 @@ impl App {
                 && !self.worker.busy();
         }
         if !smoke.direct_events.is_empty() || self.worker.busy() {
+            return false;
+        }
+        // The capture's memory reading counts its images.
+        let memory = self.worker.memory_status();
+        if !self
+            .edit_selection
+            .paths()
+            .iter()
+            .filter_map(|path| self.smoke_multi_frame(path))
+            .all(|frame| memory.counts(frame.request.id))
+        {
             return false;
         }
         if PICK_TARGETS.contains(&target)

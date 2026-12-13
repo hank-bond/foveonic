@@ -34,26 +34,13 @@ use std::sync::Arc;
 /// How long an idle worker waits before rechecking for work without a notification.
 const IDLE_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Holds the render thread: signals the first channel, then waits on the second.
-#[cfg(test)]
-type ThreadHold = (crate::channels::Sender<()>, crate::channels::Receiver<()>);
-#[cfg(test)]
-fn hold_thread(hold: &Mutex<Option<ThreadHold>>) {
-    let hold = hold.lock().unwrap().take();
-    if let Some((reached, release)) = hold {
-        let _ = reached.send(());
-        let _ = release.recv();
-    }
-}
 #[cfg(test)]
 #[derive(Default)]
 struct Checks {
     source_loads: std::sync::atomic::AtomicU64,
     deferred: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     recipes: Mutex<Vec<(u64, u64)>>,
-    speculative_hold: Mutex<Option<ThreadHold>>,
-    /// Holds the next job's finish, inside its tick.
-    finish_hold: Mutex<Option<ThreadHold>>,
+    speculative_hold: Mutex<Option<(crate::channels::Sender<()>, crate::channels::Receiver<()>)>>,
     yielded: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     /// The most jobs admitted together.
     widest: std::sync::atomic::AtomicU64,
@@ -115,9 +102,6 @@ pub struct RenderResult {
     pub comparison: Option<Comparison>,
     pub milliseconds: f64,
     pub queued_at: web_time::Instant,
-    /// What the worker held once the trim after this render had run,
-    /// this image included: the worker delivers a result only after that trim.
-    pub retained: foveonic::render::MemoryResources,
 }
 impl RenderResult {
     /// The processing quality the render actually used.
@@ -352,6 +336,17 @@ pub struct MemoryStatus {
     /// `None` before the first trim.
     pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
+    /// The highest request a delivered render answered when the trim that
+    /// published this status began. `None` before the first delivery.
+    pub covers: Option<RequestId>,
+}
+impl MemoryStatus {
+    /// Whether this status counts a delivered render of `request`. A render
+    /// delivered after another of the same or a later request, from another
+    /// photo or another image of one view, may read as counted one trim early.
+    pub fn counts(&self, request: RequestId) -> bool {
+        self.covers >= Some(request)
+    }
 }
 
 pub struct Worker {
@@ -1326,24 +1321,29 @@ pub(crate) mod tests {
         region.id = RequestId(1);
         region.detail = true;
         region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
-        // The tick that finishes the region outlasts the rest: it is held.
-        let (reached, waiting) = crate::channels::bounded(1);
+        // The run-ahead render is held at its first progress report, so its
+        // render time is not counted as waiting.
+        let (reached, started) = crate::channels::bounded(1);
         let (release, resume) = crate::channels::bounded(1);
-        *worker.checks.finish_hold.lock().unwrap() = Some((reached, resume));
+        *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
+        // The region's last step outlasts the rest: its delivery is held.
+        let hold = worker.hold_delivery(path.clone(), 1);
         worker.plan_images(vec![(region, false), (whole, true)]);
-        waiting.recv().unwrap();
+        hold.reached.recv().unwrap();
         foveonic::platform::thread::sleep(foveonic::priority::VIEWPORT_WORK_REST * 2);
-        release.send(()).unwrap();
+        drop(hold);
         assert_eq!(receive(&worker).request.id, RequestId(1));
         let delivered = web_time::Instant::now();
+        started.recv().unwrap();
+        let waited = delivered.elapsed();
+        release.send(()).unwrap();
         assert_eq!(receive(&worker).request.id, RequestId(2));
-        // The rest runs from the end of the viewport tick, however long its
+        // The rest runs from the end of the viewport work, however long its
         // steps took. The margin covers handing the reply to this thread.
         const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
-        let waited = delivered.elapsed();
         assert!(
             waited + HANDOFF >= foveonic::priority::VIEWPORT_WORK_REST,
-            "run-ahead work was delivered {waited:?} after the viewport work"
+            "run-ahead work started {waited:?} after the viewport work"
         );
     }
     /// A frame talks to the worker through these calls alone. Each returns
@@ -2818,19 +2818,26 @@ pub(crate) mod tests {
         worker.set_memory_preference(Some(retained), Default::default());
     }
 
-    /// A result arrives after the trim that followed its render, so it and
-    /// the published status both count it, from the first render on.
     #[test]
     #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
-    fn a_delivered_render_carries_the_memory_its_trim_left() {
+    fn memory_status_is_measured_after_each_delivered_render() {
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         for (revision, exposure) in [(1, 0.), (2, 0.25)] {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.exposure = exposure;
             worker.submit(merrill_request(revision, settings));
             let frame = receive(&worker).result.unwrap_rendered();
-            assert!(frame.retained.total_bytes > 0);
-            assert_eq!(frame.retained, worker.memory_status().resources);
+            // A failure is a hang, never a missed time limit.
+            let status = loop {
+                let status = worker.memory_status();
+                if status.counts(frame.request.id) {
+                    break status;
+                }
+                foveonic::platform::thread::yield_now();
+            };
+            // The first status to cover a render comes from the trim after it.
+            assert_eq!(status.covers, Some(RequestId(revision)));
+            assert!(status.resources.total_bytes > 0);
         }
     }
 

@@ -540,8 +540,6 @@ pub struct Smoke {
     multi_pick: Option<multi_edit::Pick>,
     /// Where the Exposure row sat at the first compared step.
     multi_exposure_top: Option<f32>,
-    /// What the worker held as of the last image it delivered.
-    retained: Option<foveonic::render::MemoryResources>,
     /// Screenshots land by callback, each under the name it was requested with.
     delivered_screenshots: std::sync::Arc<foveonic::platform::sync::Mutex<Vec<Screenshot>>>,
     /// The screenshots that landed before this frame, readable for its whole pass.
@@ -552,10 +550,6 @@ pub struct Smoke {
 }
 type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
-    /// Every image the app receives, accepted or not.
-    pub(crate) fn observe_delivered(&mut self, frame: &crate::rendering::worker::RenderResult) {
-        self.retained = Some(frame.retained);
-    }
     pub(crate) fn observe_admitted(
         &mut self,
         frame: &crate::rendering::worker::RenderResult,
@@ -747,7 +741,6 @@ impl Smoke {
             multi_pick_events: None,
             multi_pick: None,
             multi_exposure_top: None,
-            retained: None,
             delivered_screenshots: Default::default(),
             screenshots: Vec::new(),
             injected_modifiers: false,
