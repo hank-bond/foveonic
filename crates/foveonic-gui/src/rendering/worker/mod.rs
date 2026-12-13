@@ -102,6 +102,7 @@ pub struct RenderResult {
     pub comparison: Option<Comparison>,
     pub milliseconds: f64,
     pub queued_at: web_time::Instant,
+    pub finished_at: web_time::Instant,
 }
 impl RenderResult {
     /// The processing quality the render actually used.
@@ -336,6 +337,9 @@ pub struct MemoryStatus {
     /// `None` before the first trim.
     pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
+    /// When the trim that published this status began: it counts every
+    /// render that finished before then. `None` before the first trim.
+    pub measured_at: Option<web_time::Instant>,
 }
 
 pub struct Worker {
@@ -2798,6 +2802,22 @@ pub(crate) mod tests {
     fn tighten_target(worker: &TestWorker) {
         let retained = worker.memory_status().resources.total_bytes;
         worker.set_memory_preference(Some(retained), Default::default());
+    }
+
+    #[test]
+    #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
+    fn memory_status_is_measured_after_each_delivered_render() {
+        let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
+        for (revision, exposure) in [(1, 0.), (2, 0.25)] {
+            let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
+            settings.exposure = exposure;
+            worker.submit(merrill_request(revision, settings));
+            let frame = receive(&worker).result.unwrap_rendered();
+            // A failure is a hang, never a missed time limit.
+            while worker.memory_status().measured_at < Some(frame.finished_at) {
+                foveonic::platform::thread::yield_now();
+            }
+        }
     }
 
     #[test]

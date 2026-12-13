@@ -346,6 +346,7 @@ impl WorkerHost {
         if !std::mem::take(&mut self.finished_since_trim) && scheduler.admitted().next().is_some() {
             return;
         }
+        let measured_at = web_time::Instant::now();
         let plan = self.slot.0.lock().unwrap().plan.clone();
         self.protect(scheduler, &plan);
         let inventory = memory_inventory(
@@ -382,9 +383,12 @@ impl WorkerHost {
             over_target_bytes: trim.over_target_bytes,
             automatic_preference_bytes,
             reduced_sources: self.photos.reduced_sources(working),
+            measured_at: Some(measured_at),
         };
         let (changed, freed) = {
             let mut previous = self.memory_updates.lock().unwrap();
+            // A new measurement alone is no change.
+            previous.measured_at = status.measured_at;
             let changed = *previous != status;
             let freed = status.resources.total_bytes < previous.resources.total_bytes;
             *previous = status;
@@ -748,6 +752,7 @@ impl WorkerHost {
             comparison,
             milliseconds: started.began.elapsed().as_secs_f64() * 1000.,
             queued_at: task.queued_at,
+            finished_at: web_time::Instant::now(),
         }))
     }
 
