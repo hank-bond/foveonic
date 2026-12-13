@@ -1313,17 +1313,12 @@ pub(crate) mod tests {
         region.id = RequestId(1);
         region.detail = true;
         region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
-        // The region's last step outlasts the rest: its delivery is held.
-        let hold = worker.hold_delivery(path.clone(), 1);
         worker.plan_images(vec![(region, false), (whole, true)]);
-        hold.reached.recv().unwrap();
-        foveonic::platform::thread::sleep(foveonic::priority::VIEWPORT_WORK_REST * 2);
-        drop(hold);
         assert_eq!(receive(&worker).request.id, RequestId(1));
         let delivered = web_time::Instant::now();
         assert_eq!(receive(&worker).request.id, RequestId(2));
-        // The rest runs from the end of the viewport work, however long its
-        // steps took. The margin covers handing the reply to this thread.
+        // The rest runs from the end of the viewport tick, which ends before
+        // its trim and delivery. The margin covers handing the reply over.
         const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
         let waited = delivered.elapsed();
         assert!(

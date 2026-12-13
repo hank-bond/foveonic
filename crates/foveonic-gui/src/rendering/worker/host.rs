@@ -347,7 +347,10 @@ impl WorkerHost {
     /// after a job finishes or while nothing is admitted. Protection is
     /// refreshed first, so a photo loaded during this tick is already protected.
     pub(super) fn trim(&mut self, scheduler: &mut Scheduler<WorkJob>) {
-        if !std::mem::take(&mut self.finished_since_trim) && scheduler.admitted().next().is_some() {
+        if !std::mem::take(&mut self.finished_since_trim)
+            && self.undelivered.is_empty()
+            && scheduler.admitted().next().is_some()
+        {
             return;
         }
         let plan = self.slot.0.lock().unwrap().plan.clone();
@@ -834,7 +837,6 @@ impl WorkerHost {
             self.pending_images
                 .push(crate::memory::PendingImage::new(frame));
         }
-        self.finished_since_trim = true;
         self.undelivered.push(Reply {
             handling: None,
             stamp: task.stamp.clone(),

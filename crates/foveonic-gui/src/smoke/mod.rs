@@ -552,7 +552,7 @@ pub struct Smoke {
 }
 type Screenshot = (&'static str, std::sync::Arc<egui::ColorImage>);
 impl Smoke {
-    /// Every delivered image, accepted or not.
+    /// Every image the app receives, accepted or not.
     pub(crate) fn observe_delivered(&mut self, frame: &crate::rendering::worker::RenderResult) {
         self.retained = Some(frame.retained);
     }
