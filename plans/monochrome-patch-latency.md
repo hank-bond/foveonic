@@ -108,14 +108,14 @@ The `zoom-pan` and `loupe-pan` scenarios time the trade-off in the real app with
 | Paused drag, each | 8 | 8 | 8 | 8 |
 | Fast move | 6 | 8 | 8 | 8 |
 | Return to Fit | 12 | 11 | 7 | 11 |
-| Retained after the patch / after full size, MiB | 307 / 767 | 51 / 768 | 526 / 1483 | 277 / 1484 |
+| Retained after the patch / after full size, MiB | 307 / 767 | 308 / 768 | 526 / 1483 | 527 / 1484 |
 | Loupe: first patch | 572 | 403 | 559 | 436 |
 | Loupe: paused move, each | 153 | 179 | 152 | 179 |
 | Loupe: twelve paused moves | 1893 | 2123 | 1862 | 2143 |
 | Loupe: fast move | 168 | 183 | 154 | 236 |
 
 - **The full-size follow-up serves every zoomed move on both builds.** It completed about 0.5 s after the patch on the base and 0.6 s on the branch, so the branch's whole histogram arrives no later in time from the zoom. Every drag and the fast move were covered by it, without a patch render, and returning to Fit reused the tile's whole image on both. The headless harness's slower moves and return appear in the app only when a person moves within about 0.6 s of the zoom, before the full-size image completes, since a move cancels it.
-- **Retained memory is the same once the full-size image is kept.** Before it, the branch holds less (51 against 307 MiB for one photo).
+- **Retained memory is the same on both builds.** The branch's gain is the faster first zoom, not memory. The scenario first recorded 51 and 277 MiB after the branch's patches. Those readings were taken before the worker had counted the patch. The scenario now waits for a count measured after the last delivered image (`9971e7c7`). Rerun on the branch, it records 308 / 768 MiB for one photo and 527 / 1484 MiB for two. In colour it records 598 / 1177 MiB for one photo. Under the loupe the branch keeps about 300 MiB for one mono photo and 455 MiB in colour. The base was not rerun. Its figures match the branch's.
 - **The loupe is the one place the trade-off shows.** It never gets a full-size image, so every lens move renders a patch: about 26 ms more per move on the branch (patch render medians 20 → 37 ms for one photo), which cancels the 170 ms first-patch gain after about six moves.
 
 ### The loupe's render path
