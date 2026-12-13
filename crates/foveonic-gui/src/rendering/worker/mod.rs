@@ -102,7 +102,9 @@ pub struct RenderResult {
     pub comparison: Option<Comparison>,
     pub milliseconds: f64,
     pub queued_at: web_time::Instant,
-    pub finished_at: web_time::Instant,
+    /// What the worker held once the trim after this render had run,
+    /// this image included: the worker delivers a result only after that trim.
+    pub retained: foveonic::render::MemoryResources,
 }
 impl RenderResult {
     /// The processing quality the render actually used.
@@ -337,9 +339,6 @@ pub struct MemoryStatus {
     /// `None` before the first trim.
     pub automatic_preference_bytes: Option<u64>,
     pub reduced_sources: Vec<(PathBuf, foveonic::source::SourceOrigin)>,
-    /// When the trim that published this status began: it counts every
-    /// render that finished before then. `None` before the first trim.
-    pub measured_at: Option<web_time::Instant>,
 }
 
 pub struct Worker {
@@ -2804,19 +2803,19 @@ pub(crate) mod tests {
         worker.set_memory_preference(Some(retained), Default::default());
     }
 
+    /// A result arrives after the trim that followed its render, so it and
+    /// the published status both count it, from the first render on.
     #[test]
     #[ignore = "requires GPU and FOVEONIC_FIXTURE_DIR with Merrill originals"]
-    fn memory_status_is_measured_after_each_delivered_render() {
+    fn a_delivered_render_carries_the_memory_its_trim_left() {
         let worker = TestWorker::new(foveonic::render::Engine::new().unwrap(), Default::default());
         for (revision, exposure) in [(1, 0.), (2, 0.25)] {
             let mut settings = foveonic::render::Settings::new("Sunlight", "Standard");
             settings.exposure = exposure;
             worker.submit(merrill_request(revision, settings));
             let frame = receive(&worker).result.unwrap_rendered();
-            // A failure is a hang, never a missed time limit.
-            while worker.memory_status().measured_at < Some(frame.finished_at) {
-                foveonic::platform::thread::yield_now();
-            }
+            assert!(frame.retained.total_bytes > 0);
+            assert_eq!(frame.retained, worker.memory_status().resources);
         }
     }
 

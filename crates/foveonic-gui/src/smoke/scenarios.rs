@@ -1246,7 +1246,7 @@ impl Scenario {
                         "worker_elapsed_ms":frame.milliseconds,
                         "settings":self.settings(app,path)})
                 }).collect::<Vec<_>>();
-                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness | Action::Pan)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":app.worker.memory_status().resources}));
+                self.results.push(serde_json::json!({"step":self.step,"action":self.action.unwrap().name(),"coverage":self.action.unwrap().coverage(),"baseline_elapsed_ms":if self.config.mode==Mode::Off && !matches!(self.action,Some(Action::CacheWorkflow | Action::Smoothness | Action::Pan)) {Some(self.began.elapsed().as_secs_f64()*1000.)}else{None},"photos":photos,"retained":smoke.retained}));
                 if matches!(self.action, Some(Action::PrepareGrid)) {
                     self.results.last_mut().unwrap()["exposure_delta"] = 0.125.into();
                 }

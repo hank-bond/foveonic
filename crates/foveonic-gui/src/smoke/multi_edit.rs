@@ -209,14 +209,12 @@ impl App {
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
                 .collect();
-            let memory = self.worker.memory_status();
             std::fs::write(smoke.directory.join(format!("{target}.json")),
                 serde_json::to_vec_pretty(&serde_json::json!({"target":target,
                     "process_id":std::process::id(),"browser_count":self.browser.processing_selection(self.selected.as_deref()).len(),
                     "active":self.selected,"request_revision":self.view_images.last_request_id(),"worker_busy":self.worker.busy(),
                     "progress_running":progress.map(|progress| progress.running()),"progress_fraction":progress.map(|progress| progress.fraction),
-                    "photos":photos,"retained":memory.resources,
-                    "over_target_bytes":memory.over_target_bytes,"sweep_group_ms":smoke.multi_sweep_ms,
+                    "photos":photos,"retained":smoke.retained,"sweep_group_ms":smoke.multi_sweep_ms,
                     "pick":PICK_TARGETS.contains(&target).then(|| smoke.multi_pick.as_ref().map(|pick| &pick.attempts))})).unwrap()).unwrap();
             smoke.diagnostic_checked(self.active_image(), self.worker.busy());
             smoke.index += 1;

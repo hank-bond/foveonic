@@ -816,6 +816,11 @@ impl App {
                 &reply.settings,
             );
         }
+        if let (Some(smoke), worker::RenderOutcome::Rendered(frame)) =
+            (&mut self.smoke, &reply.result)
+        {
+            smoke.observe_delivered(frame);
+        }
         match reply.result {
             worker::RenderOutcome::Rendered(frame) if handling.accepted => {
                 timing::image_received(
