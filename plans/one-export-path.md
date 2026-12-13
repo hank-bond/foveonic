@@ -19,6 +19,7 @@ For the owner's review of `work/track-c-2` against main (`3f385a4f`). The sectio
 - **Conversion recipes.** `convert INPUT_OR_DIR... [--recipe camera|defaults|preset:NAME|sidecar] [--output DIR]` replaces `batch`; `render INPUT OUTPUT` stays. Both call `export::plan_conversion`.
 - **Whole-scope review** fixes (see "Final review round").
 - **This round:** the three failing scenarios' checks, and tightening (below).
+- **Owner decisions (2026-12-13):** main merged at `c91cd3d5`; the outcomes are in the decision list below.
 
 ### Scenario check changes (this round)
 
@@ -47,15 +48,16 @@ Non-test Rust in `crates/*/src` (excluding `*_test.rs`, `tests.rs`, `tests/` fol
 
 All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones most worth a look:
 
-- Settings move to `settings.v2.json` with a migration; the `settings-v1.json` fixture is derived, not saved by 0.11.1 (replace before release).
+- Settings move to `settings.v2.json` with a migration. The `settings-v1.json` fixture is now the owner's own file, last written by a build of main in v1 format, not by 0.11.1 (owner, 2026-12-13). It has no presets, so the preset cases use the library 0.11.1 brought over from `unversioned-settings.json` unchanged.
 - Converted presets merge by name only within one scope and when they agree, otherwise `Name (Family Scope)`; a merged preset joins only the first of its name.
 - Out-of-range values are skipped, not clamped; controls a family lacks are skipped silently; choices a camera lacks and out-of-range values are reported.
 - Opening a photo no longer saves a fitted recipe; validation refuses non-default values in fields a family does not offer.
 - The clipboard holds entries; 0.11.1 clipboards do not paste.
-- `convert` replaces `batch`; `preset:NAME` applies over camera defaults; `sidecar` fails a photo whose sidecar is unreadable; flags replace the recipe's entries in one apply; the command line reads `settings.v2.json` only.
+- `convert` replaces `batch`; `preset:NAME` applies over the family defaults, as the app applies a preset to a photo opened without edits, and a Finder preview with a preset follows (owner, 2026-12-13); `sidecar` fails a photo whose sidecar is unreadable; flags replace the recipe's entries in one apply; the command line reads `settings.v2.json` only.
 - The app's batch opens each original before submitting its exports (alternative: a source-ready handle on the request), and plans every photo before the first export.
-- Quattro offers its noise and detail switches without showing them.
-- **Quattro's `validate_photographic`/`normalize_photographic` whitelist stays** beside the table. Removing it needs behavioural tests first: a Quattro render refuses, through `validate_for_camera` alone, every non-default field Quattro does not offer (Merrill speckle, banding, shadow, ColorDQ and noise-method fields); a Quattro photo with Corrections on renders the same pixels with `repair`, `despeckle` and `highlight_restoration` set or cleared (the quirk the whitelist keeps); a recipe from an older version with exposure or sharpening beyond ±2 renders at the clamped value; and a Smooth/Crisp `detail` that maps to no level is refused.
+- Quattro's graph reads `/reconstruction/noise_enabled` and `/reconstruction/detail_enabled` (`recipes/quattro.rs` zeroes noise, or sets Smooth/Crisp to one half, in both renderings), so its Noise and Detail section now shows them. It never reads `/monochrome/detail_enabled`, so that switch is offered on Merrill only and paste skips it for Quattro (owner, 2026-12-13).
+- Monochrome noise stays one control shared by Merrill and Quattro: the levels mean the same thing directionally (owner, 2026-12-13).
+- **Follow-up slice after the merge (owner-approved): remove Quattro's `validate_photographic`/`normalize_photographic` whitelist**, which stays beside the table until then. It still keeps `/monochrome/detail_enabled`, which the table no longer offers on Quattro. Removing it needs behavioural tests first: a Quattro render refuses, through `validate_for_camera` alone, every non-default field Quattro does not offer (Merrill speckle, banding, shadow, ColorDQ and noise-method fields); a Quattro photo with Corrections on renders the same pixels with `repair`, `despeckle` and `highlight_restoration` set or cleared (the quirk the whitelist keeps); a recipe from an older version with exposure or sharpening beyond ±2 renders at the clamped value; and a Smooth/Crisp `detail` that maps to no level is refused.
 - Panels and sections stay GUI-only layout that refers to control ids (owner decision).
 
 ### Shared and per-family controls
@@ -64,9 +66,9 @@ All are under [decisions](#decisions-taken-for-the-owner-to-check); the ones mos
 
 - **Shared by all three families (44):** white balance, color mode, rendering, automatic exposure and its source, tone method, base response, tone (contrast, shadows, highlights), the four HDR tonal ranges, brightness, local contrast, dehaze amount and haze color, warmth, tint, picked neutral, saturation and its method, universal saturation, saturation contrast and the three band saturations, clipping protection, the three color-editor values, the five universal sharpening values, the five section switches, crop and rotation.
 - **Shared, with per-family values (3):** exposure and camera sharpening (Quattro ±2, others unlimited); bad-pixel repair (Merrill any threshold, Classic camera or off).
-- **Merrill and Quattro (7):** monochrome mix, monochrome noise, monochrome detail switch, noise and detail switches, chroma and luma noise.
+- **Merrill and Quattro (6):** monochrome mix, monochrome noise, noise and detail switches, chroma and luma noise.
 - **Merrill and Classic (2):** despeckle, highlight restoration.
-- **Merrill only (28):** monochrome banding and texture (5), speckle method, threshold and size, the four shadow-neutralization values, highlight threshold, method and the two color-field values, row correction, ColorDQ gain, column noise, the four texture-restoration values, noise method, and the four banding-correction values.
+- **Merrill only (29):** monochrome detail switch, monochrome banding and texture (5), speckle method, threshold and size, the four shadow-neutralization values, highlight threshold, method and the two color-field values, row correction, ColorDQ gain, column noise, the four texture-restoration values, noise method, and the four banding-correction values.
 - **Quattro only (3):** monochrome Smooth/Crisp, highlight recovery, Smooth/Crisp.
 - **Classic only (1):** noise reduction as a whole (`/reconstruction`, on or off).
 
@@ -331,7 +333,7 @@ The owner asked for judgment calls to be recorded here rather than held for answ
 Control entries (2026-12-12), taken overnight while the owner was away:
 
 - **Settings move to `settings.v2.json`**, with a migration step from `settings.v1.json`. Presets and defaults held whole recipes keyed by family and scope, and now hold entries, so a 0.11.1 file would read with a different meaning. Alternative: keep the name and convert on load, which the migrations spec forbids.
-- **The `settings-v1.json` fixture is derived, not saved by 0.11.1.** It is `unversioned-settings.json` with the two keys 0.11.1 changed (`memory_cache_bytes` null for Automatic, the disk cache's prefetch keys dropped). The spec asks for a file saved by the release's own code. Replace it with one saved by the 0.11.1 app before release.
+- **The `settings-v1.json` fixture is derived, not saved by 0.11.1.** It is `unversioned-settings.json` with the two keys 0.11.1 changed (`memory_cache_bytes` null for Automatic, the disk cache's prefetch keys dropped). The spec asks for a file saved by the release's own code. Replace it with one saved by the 0.11.1 app before release. Superseded on 2026-12-13: the owner's own `settings.v1.json`, `last_folder` replaced, last written by a build of main in v1 format and not by 0.11.1. It holds no presets, only a Merrill Tone default, so the preset tests read the library 0.11.1 brought over from `unversioned-settings.json` unchanged.
 - **Converted presets merge by name where they share a scope and agree**, and otherwise each becomes `Name (Family Scope)`, such as `Soft (Quattro Tone)`. Merging them all would let one family's values overwrite another's for the controls they share, and merging across scopes would give one family's whole-editor values to photos of another (fixed in review, 2026-12-12). Alternative: always suffix, which multiplies menu entries for presets saved once per family.
 - **Converted defaults**: a family's whole-editor defaults, then its section defaults over them, become its one set of entries, as 0.11.1 applied them.
 - **A preset is listed in a section's menu when all its entries belong to that section for the photo's family**, and in the top menu otherwise. The Finder preview lists top-menu presets. The section is derived from the entries rather than stored. Alternative: store the section with the preset, which is a second copy of what the entries say.
@@ -359,7 +361,7 @@ Conversion recipes (2026-12-12), taken overnight while the owner was away:
 
 Final review round (2026-12-12), taken overnight while the owner was away:
 
-- **Quattro offers its noise and detail switches without showing them.** The panel coverage test now checks each family in both directions and found that Quattro's table entries `/reconstruction/noise_enabled`, `/reconstruction/detail_enabled` and `/monochrome/detail_enabled` have no Quattro panel. They stay offered, so presets and pastes between Quattro photos carry them, and the test lists them as not shown. Alternative: stop offering them on Quattro, which changes what a Quattro preset holds and what validation accepts.
+- **Quattro offers its noise and detail switches without showing them.** The panel coverage test now checks each family in both directions and found that Quattro's table entries `/reconstruction/noise_enabled`, `/reconstruction/detail_enabled` and `/monochrome/detail_enabled` have no Quattro panel. They stay offered, so presets and pastes between Quattro photos carry them, and the test lists them as not shown. Alternative: stop offering them on Quattro, which changes what a Quattro preset holds and what validation accepts. Superseded on 2026-12-13: Quattro's graph reads the first two, so its panel shows them; it does not read `/monochrome/detail_enabled`, which is now Merrill only.
 - **A converted preset merges only into the first preset of its name.** Merrill "Look" over the whole editor, then Quattro and Classic "Look" over Tone, become "Look", "Look (Quattro Tone)" and "Look (Classic Tone)", though the two Tone presets agree. Merging the second into the first suffixed one would give it a name that names one family. Alternative: merge into any preset of the name and scope, under a name without the family.
 - **`profile_pipeline` takes `--profile` with `--settings-snapshot`.** `--profile` moved from the shared editing parser to the example's own options, so a snapshot run can now be profiled, where before it was refused as a render option.
 - **`write_for_test` names its export's photo by the destination.** Several test sources are built in memory and have no file, and the name only groups jobs on the test's own exporter.
@@ -463,3 +465,4 @@ Final review round (2026-12-12), taken overnight while the owner was away:
   - The Mac's free space was 39.7 GB at the end, below the 40 GB floor. No incremental folder older than six hours was left to delete.
 
 - 2026-12-12: scenario checks and tightening, recorded in the [review guide](#review-guide-2026-12-12). The three scenario failures were checks written for whole-recipe paste and for a batch that opened its first photo at once; each now checks the agreed behaviour, and the trace analysis places a batch photo's elapsed interval by its own recorded end. Tightening removed 32 production lines. An independent review found the first paste-check fix looped over the photo's entries, which would let an unapplied copied entry pass; fixed.
+- 2026-12-13: merged main (`c91cd3d5`) and applied the owner's decisions: the owner's `settings.v1.json` is the v1 fixture; `preset:NAME` and Finder presets apply over the family defaults (`Library::entries`); Quattro shows its noise and detail switches and `/monochrome/detail_enabled` is Merrill only; monochrome noise stays shared; the Quattro whitelist removal is a follow-up slice.
