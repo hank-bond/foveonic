@@ -51,21 +51,6 @@ fn column(@builtin(global_invocation_id)id:vec3<u32>){
         output_pixels[p]=value;
     }
 }
-// The histogram reads its guide only within `radius` of the image edge, so
-// only that frame is stored, on a grid `2*radius` wide. Each image row first
-// holds its left and right columns. The interiors of the top and bottom rows
-// follow, one frame row per image column.
-fn border_index(x:u32,y:u32)->u32{
-    let w=params.source.x;let h=params.source.y;let radius=params.spatial.x;
-    if x<radius||x+radius>=w{return y*2u*radius+select(x+2u*radius-w,x,x<radius);}
-    return (h+x-radius)*2u*radius+select(y+2u*radius-h,y,y<radius);
-}
-@compute @workgroup_size(8,8)
-fn border(@builtin(global_invocation_id)id:vec3<u32>){
-    let w=params.source.x;let h=params.source.y;let radius=params.spatial.x;
-    if !valid(id)||(id.x>=radius&&id.x+radius<w&&id.y>=radius&&id.y+radius<h){return;}
-    output_pixels[border_index(id.x,id.y)]=input_pixels[id.y*w+id.x];
-}
 // Each lane owns one column's bins in bin-major GPU scratch. Neighboring lanes
 // can access neighboring columns together without a large private histogram or
 // an 8 KiB workgroup allocation for just one active lane. Reuse bins across the
@@ -80,11 +65,11 @@ fn histogram(@builtin(global_invocation_id)id:vec3<u32>){
     // Outside the filter support the directional guide supplies the output.
     let edge=x<radius||x+radius>=w;
     for(var y=bounds.y;y<select(min(bounds.w,radius),bounds.w,edge);y++){
-        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[border_index(x,y)];
+        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[y*w+x];
     }
     if edge{return;}
     for(var y=max(bounds.y,h-radius);y<bounds.w;y++){
-        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[border_index(x,y)];
+        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[y*w+x];
     }
     // Walk from the original strip edge in the original column's direction.
     // Updates before the patch affect rounding even after their samples leave.

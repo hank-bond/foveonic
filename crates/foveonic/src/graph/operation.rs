@@ -430,9 +430,7 @@ impl Operation {
             | Self::AdaptiveToneGuide { guide, .. }
             | Self::ExpandBrightnessGuide { guide, .. } => guide.extent(),
             Self::ImageRegion { prepared, .. } => prepared.extent(),
-            Self::Monochrome {
-                stage, prepared, ..
-            } => stage.extent(&prepared.params),
+            Self::Monochrome { stage, .. } => stage.extent(inherited),
             // An inverted rectangle has no extent here and is refused when it runs.
             Self::Color {
                 rectangle: Some([left, top, right, bottom]),
@@ -1384,7 +1382,7 @@ impl Operation {
             ),
             Self::Monochrome { stage, space, .. } => match stage {
                 MonoStage::Mix => (vec![CalibratedLayers], Monochrome),
-                MonoStage::Directional | MonoStage::Border => (vec![Monochrome], Monochrome),
+                MonoStage::Directional => (vec![Monochrome], Monochrome),
                 MonoStage::Column | MonoStage::Histogram(_) | MonoStage::Despeckle => {
                     (vec![Monochrome, Monochrome], Monochrome)
                 }

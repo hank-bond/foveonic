@@ -19,7 +19,7 @@ pub(crate) fn apply(
 ) -> Result<ReadGuard> {
     let mut p = prepared.params;
     let [width, height, _, strips] = p.source;
-    let [columns, rows] = stage.extent(&p);
+    let [columns, rows] = stage.extent([width, height]);
     if let Stage::Histogram(bounds) = stage {
         p.area = bounds.unwrap_or([0, 0, width, height]);
     }
@@ -50,7 +50,6 @@ pub(crate) fn apply(
         Stage::Mix => Kernel::MonoMix,
         Stage::Directional => Kernel::MonoDirectional,
         Stage::Column => Kernel::MonoColumn,
-        Stage::Border => Kernel::MonoBorder,
         Stage::Histogram(_) => Kernel::MonoHistogram,
         Stage::Despeckle => Kernel::MonoDespeckle,
         Stage::Signal => Kernel::MonoSignal,

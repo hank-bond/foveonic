@@ -114,8 +114,7 @@ pub(super) fn build(
     };
     let (mono, neighbors) =
         if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
-            let border = node!(Stage::Border, &[directional]);
-            let filtered = node!(Stage::Histogram(None), &[column, border]);
+            let filtered = node!(Stage::Histogram(None), &[column, directional]);
             (filtered, filtered)
         } else {
             (column, directional)

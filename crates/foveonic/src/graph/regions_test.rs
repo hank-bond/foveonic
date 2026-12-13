@@ -693,7 +693,7 @@ fn side_outputs_keep_their_declared_extents() {
 fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
     use crate::{color_space::ColorSpace, nodes::monochrome};
     let prepared = std::sync::Arc::new(monochrome::tests::prepared(64, 48));
-    for border_kept_first in [false, true] {
+    for guide_kept_first in [false, true] {
         let mut graph = Graph::default();
         let input = |graph: &mut Graph| {
             graph
@@ -705,7 +705,7 @@ fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
                 )
                 .unwrap()
         };
-        let (column, border) = (input(&mut graph), input(&mut graph));
+        let (column, guide) = (input(&mut graph), input(&mut graph));
         let filtered = graph
             .add(
                 Operation::Monochrome {
@@ -713,11 +713,11 @@ fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
                     prepared: prepared.clone(),
                     space: ColorSpace::Srgb,
                 },
-                &[column, border],
+                &[column, guide],
             )
             .unwrap();
-        if border_kept_first {
-            graph.retain_for_session(border);
+        if guide_kept_first {
+            graph.retain_for_session(guide);
         }
         graph.retain_for_session(filtered);
         graph
@@ -734,6 +734,6 @@ fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
             Some([10, 12, 30, 20])
         );
         // The inputs take the histogram's place, in slot order.
-        assert_eq!(graph.session_outputs, [column, border]);
+        assert_eq!(graph.session_outputs, [column, guide]);
     }
 }

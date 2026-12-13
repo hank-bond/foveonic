@@ -28,8 +28,6 @@ pub(crate) enum Stage {
     Mix,
     Directional,
     Column,
-    /// The directional guide on the frame the histogram cannot filter.
-    Border,
     Histogram(Option<[u32; 4]>),
     Despeckle,
     Signal,
@@ -121,7 +119,6 @@ impl Prepared {
             Stage::Mix => key.slice(&p.mix[..3]).with(&p.area),
             Stage::Directional => key.with(&p.source[2]).with(&p.filter[0]).with(&p.detail[3]),
             Stage::Column => key.with(&p.source).with(&p.filter[2]).with(&p.spatial[1]),
-            Stage::Border => key.with(&p.spatial[0]),
             Stage::Histogram(bounds) => match bounds {
                 Some(b) => key.with(&b),
                 None => key,
@@ -180,14 +177,10 @@ impl Prepared {
     }
 }
 impl Stage {
-    pub(crate) fn extent(self, params: &Parameters) -> [u32; 2] {
-        let [width, height, ..] = params.source;
-        let radius = params.spatial[0];
+    pub(crate) fn extent(self, source: [u32; 2]) -> [u32; 2] {
         match self {
-            // Two columns of the frame's width per row, then its top and bottom rows' interiors.
-            Self::Border => [2 * radius, height + width - 2 * radius],
             Self::Histogram(Some([left, top, right, bottom])) => [right - left, bottom - top],
-            _ => [width, height],
+            _ => source,
         }
     }
 
@@ -196,7 +189,6 @@ impl Stage {
             Self::Mix => "submit mono mixing",
             Self::Directional => "submit mono directional",
             Self::Column => "submit mono column",
-            Self::Border => "submit mono border",
             Self::Histogram(_) => "submit mono histogram",
             Self::Despeckle => "submit mono despeckle",
             Self::Signal => "submit mono detail",
@@ -208,7 +200,6 @@ impl Stage {
             Self::Mix => "mono.mix",
             Self::Directional => "mono.directional",
             Self::Column => "mono.column",
-            Self::Border => "mono.border",
             Self::Histogram(_) => "mono.filtered",
             Self::Despeckle => "mono.despeckle",
             Self::Signal => "detail.signal",

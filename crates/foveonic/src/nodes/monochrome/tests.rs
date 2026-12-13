@@ -110,7 +110,7 @@ fn mono_shaders_declare_only_their_guarded_output_writable() {
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
         .unwrap();
-    assert_eq!(module.entry_points.len(), 8);
+    assert_eq!(module.entry_points.len(), 7);
     for (i, entry) in module.entry_points.iter().enumerate() {
         let mut writes = Vec::new();
         for (handle, var) in module
@@ -157,18 +157,10 @@ fn dedicated_filters_keep_their_fixture_output() {
         &mut profile,
     )
     .unwrap();
-    let border = apply(
-        &gpu,
-        Stage::Border,
-        &[&directional],
-        &prepared,
-        &mut profile,
-    )
-    .unwrap();
     let histogram = apply(
         &gpu,
         Stage::Histogram(None),
-        &[&column, &border],
+        &[&column, &directional],
         &prepared,
         &mut profile,
     )
@@ -326,15 +318,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
         .collect();
     let borders: Vec<f32> = (0..source.len()).map(|p| -123. - (p % 31) as f32).collect();
     let input = gpu.upload("Strip-reset histogram source", &source).unwrap();
-    let guide = gpu.upload("Distinct histogram borders", &borders).unwrap();
-    let neighbors = apply(
-        &gpu,
-        Stage::Border,
-        &[&guide],
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let neighbors = gpu.upload("Distinct histogram borders", &borders).unwrap();
     for divisor in [0.5, 0.3, 0.05] {
         prepared.params.filter[1] = divisor;
         let expected = rolling_histogram(&source, &borders, &prepared);
@@ -403,7 +387,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
         bytemuck::cast_slice::<f32, u8>(&source)
     );
     assert_eq!(
-        gpu.readback(&guide).unwrap(),
+        gpu.readback(&neighbors).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&borders)
     );
 }
@@ -455,18 +439,10 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
     let input = gpu
         .upload("Highlight ramp crossing histogram ceiling", &samples)
         .unwrap();
-    let border = apply(
-        &gpu,
-        Stage::Border,
-        &[&input],
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
     let filtered = apply(
         &gpu,
         Stage::Histogram(None),
-        &[&input, &border],
+        &[&input, &input],
         &prepared,
         &mut Profile::default(),
     )
