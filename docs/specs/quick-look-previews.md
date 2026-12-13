@@ -27,7 +27,7 @@ The application's settings window **must** offer, on macOS, how space-bar previe
 
 - Size: the reduced working scale above, or full size.
 - Processing: Speed or Quality.
-- A recipe for each camera family: the camera's defaults, the family's default recipe, or one of the family's named whole-editor presets. Section presets and other families' presets are not offered. A chosen preset that no longer exists, or a recipe that cannot be used, gives the camera's defaults.
+- A recipe for each camera family: the camera's defaults, the family's default recipe, or one of the family's named whole-editor presets, applied over the family's default recipe as the app applies a preset to a photo opened without edits. Section presets and other families' presets are not offered. A chosen preset that no longer exists, or a recipe that cannot be used, gives the camera's defaults.
 
 The defaults are the reduced size, Speed and camera defaults. The choices are [application settings](./gui-workspace.md), saved in the application's settings file with the presets and family defaults they name. The preview extension **must** read that file on every preview, so a change applies to the next one, and a missing or unreadable file **must** give the defaults. Thumbnails do not follow these settings.
 

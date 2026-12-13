@@ -102,6 +102,15 @@ def events_from_tables(tables):
              'args': args.get(row['arg_set_id'], {})} for row in tables['slices']]
 
 
+def active_at(event, ts):
+    """Whether a slice or an elapsed interval spans `ts`."""
+    if event['args'].get('interval_kind') == 'elapsed_cpu_clock':
+        # Its endpoints are on the backend's CPU clock, which need not be the
+        # trace's, so measure back from when it was recorded at its end.
+        return event['ts'] - event['args']['duration_ns'] <= ts < event['ts']
+    return event['ts'] <= ts < event['ts'] + event['dur']
+
+
 def distribution(values):
     values = sorted(values)
     return {'count': len(values), 'median': statistics.median(values) if values else None,
@@ -548,8 +557,8 @@ def analyze_tables(tables, capture_summary):
         issues.extend(work_issues)
         if begin['args'].get('action') == 'background-edit':
             edits = [event for event in window if event['name'] == 'scenario.background_edit']
-            overlapping = [event for event in events if event['name'] == 'batch.photo' and event['dur'] > 0
-                           and any(event['ts'] <= edit['ts'] < event['ts'] + event['dur'] for edit in edits)]
+            overlapping = [event for event in events if event['name'] == 'batch.photo'
+                           and any(active_at(event, edit['ts']) for edit in edits)]
             work['background_overlap'] = {'edit_markers':len(edits), 'active_batch_photos':len(overlapping)}
             if len(edits) != 1 or not overlapping:
                 issues.append('foreground edit did not overlap an actual batch photo operation')

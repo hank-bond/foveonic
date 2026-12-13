@@ -15,6 +15,7 @@ Follow [saved-file migrations](../../../../docs/specs/saved-file-migrations.md).
 - **[arrival_tests.rs](./arrival_tests.rs)** Checks that everything each earlier format's fixture holds arrives in today's settings file, except what the steps declare they change.
 - **[mod.rs](./mod.rs)** Brings what earlier versions saved into the current settings format, so the code that reads settings knows only the current one.
 - **[offer.rs](./offer.rs)** Asks once at startup whether to bring earlier settings over, and lists them in Settings until they are removed.
+- **[settings_v1_json.rs](./settings_v1_json.rs)** The step from `settings.v1.json`, whose presets and family defaults held whole recipes, to `settings.v2.json`, where they hold control entries.
 - **[unversioned_app_ron.rs](./unversioned_app_ron.rs)** The step from the `ui.preferences` entry in eframe's `app.ron` to the unversioned settings file: it brings presets and family defaults, and removes the cache folder this format's releases left.
 - **[unversioned_settings_json.rs](./unversioned_settings_json.rs)** The step from the unversioned `settings.json` to the current settings file, whose name carries its format version.
 

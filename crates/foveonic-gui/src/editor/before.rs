@@ -28,7 +28,7 @@ impl Before {
         }
         let metadata = metadata.ok_or("camera metadata is not ready")?;
         let mut baseline = match self.active {
-            Rendition::Defaults => defaults.for_record(&metadata.record)?,
+            Rendition::Defaults => defaults.open(None, &metadata.record)?.0,
             _ => foveonic::render::camera_settings(&metadata.record, None)?,
         };
         baseline.parameters.working_scale = current.parameters.working_scale;
@@ -104,7 +104,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use foveonic::render::{EditScope, EditSection, PhotographicMethod, RecipeDefaults, Settings};
+    use foveonic::render::{PhotographicMethod, RecipeDefaults, Settings};
+
+    /// Defaults that make Merrill's tone universal.
+    fn universal_tone() -> RecipeDefaults {
+        let mut defaults = RecipeDefaults::default();
+        defaults.0.insert(
+            foveonic::source::ProcessingFamily::Merrill,
+            [(
+                "/photographic/tone_method".into(),
+                serde_json::json!("universal"),
+            )]
+            .into(),
+        );
+        defaults
+    }
     #[test]
     fn camera_and_default_renditions_never_replace_authored_values() {
         let metadata = crate::metadata::test_metadata(
@@ -120,14 +134,7 @@ mod tests {
         current.rotation.turns = 1;
         current.rotation.degrees = 3.;
         current.parameters.output_size = Some([1200, 800]);
-        let mut defaults = RecipeDefaults::default();
-        let mut default = Settings::default();
-        default.photographic.tone_method = PhotographicMethod::Universal;
-        defaults.set(
-            foveonic::source::ProcessingFamily::Merrill,
-            EditScope::Tool(EditSection::Tone),
-            &default,
-        );
+        let defaults = universal_tone();
         let mut before = Before {
             active: Rendition::Camera,
         };
@@ -165,19 +172,7 @@ mod tests {
         let metadata = ["SIGMA DP2 Merrill", "SIGMA SD14"].map(|model| {
             crate::metadata::test_metadata([("CAMMODEL".into(), model.into())].into())
         });
-        let mut defaults = RecipeDefaults::default();
-        let universal = Settings {
-            photographic: foveonic::render::PhotographicControls {
-                tone_method: PhotographicMethod::Universal,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        defaults.set(
-            foveonic::source::ProcessingFamily::Merrill,
-            EditScope::Tool(EditSection::Tone),
-            &universal,
-        );
+        let defaults = universal_tone();
         let mut currents = [
             Settings::new("Sunlight", "Standard"),
             Settings::new("Cloudy", "Standard"),

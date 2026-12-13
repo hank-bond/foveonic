@@ -1772,12 +1772,7 @@ impl TransitionJourney {
                     .turns
                     + 1)
                     % 4;
-                app.multi_edit.replace(
-                    &paths[1..2],
-                    &distinct_b,
-                    &|path| app.browser.record(path),
-                    &mut app.sidecars,
-                );
+                app.smoke_paste(&paths[1..2], &distinct_b);
                 for (index, gesture) in [
                     (0, crate::viewport_selection::Gesture::Replace),
                     (1, crate::viewport_selection::Gesture::Toggle),
@@ -1825,8 +1820,9 @@ impl TransitionJourney {
                         .shared
                         .editor
                         .defaults
-                        .for_record(&frame.artifact.metadata.record)
-                        .map_err(|e| e.to_string())?;
+                        .open(None, &frame.artifact.metadata.record)
+                        .map_err(|e| e.to_string())?
+                        .0;
                     for baseline in [&mut camera, &mut defaults] {
                         baseline.parameters.working_scale = current.parameters.working_scale;
                         baseline.parameters.output_size = current.parameters.output_size;
@@ -2034,12 +2030,7 @@ impl TransitionJourney {
             }
             Step::GroupBeforeEnd => {
                 let group = self.group_before.as_ref().ok_or("missing group restore")?;
-                app.multi_edit.replace(
-                    &paths[1..2],
-                    &group.original_b,
-                    &|path| app.browser.record(path),
-                    &mut app.sidecars,
-                );
+                app.smoke_paste(&paths[1..2], &group.original_b);
                 app.preferences.value.background_full_image_completion = group.idle_completion;
                 for path in paths {
                     app.viewports.view_mut(Some(path)).reset();

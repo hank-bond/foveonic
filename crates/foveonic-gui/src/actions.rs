@@ -6,7 +6,10 @@ use crate::{
     App,
 };
 use eframe::egui;
-use foveonic::{render::Settings, sidecar};
+use foveonic::{
+    render::{controls::Entries, Settings},
+    source::ProcessingFamily,
+};
 
 pub enum Edit {
     CopySettings,
@@ -142,26 +145,25 @@ impl App {
                         .operation("Copy settings is available when editing one photo");
                 }
                 Edit::CopySettings => {
-                    match sidecar::encode(
-                        self.selected_settings()
-                            .expect("actions wait for loaded settings"),
-                    )
-                    .and_then(|bytes| Ok(String::from_utf8(bytes)?))
-                    {
-                        Ok(recipe) => {
-                            ctx.copy_text(recipe);
+                    let settings = self
+                        .selected_settings()
+                        .expect("actions wait for loaded settings");
+                    // A photo whose summary is not read has no family to copy for.
+                    match self.selected_family() {
+                        Some(family) => {
+                            ctx.copy_text(clipboard_text(settings, family));
                             self.activity.operation("Copied image settings");
                         }
-                        Err(error) => {
-                            self.fail(format!("Cannot copy settings: {error}"));
+                        None => {
+                            self.fail("Cannot copy settings before the photo is read".to_owned())
                         }
                     }
                 }
-                Edit::PasteSettings(text) => match clipboard_settings(&text) {
+                Edit::PasteSettings(text) => match clipboard_entries(&text) {
                     Ok(copied) => {
                         let paths = self.browser.processing_selection(self.selected.as_deref());
                         let count = paths.len();
-                        let edited = self.multi_edit.replace(
+                        let edited = self.multi_edit.apply(
                             &paths,
                             &copied,
                             &|path| self.browser.record(path),
@@ -196,8 +198,32 @@ impl App {
     }
 }
 
-fn clipboard_settings(text: &str) -> foveonic::source::Result<Settings> {
-    sidecar::decode(text.as_bytes())
+/// Copied settings on the clipboard: the copied photo's control entries for
+/// its family, under a marker that ordinary text does not have.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Clipboard {
+    foveonic_settings: u32,
+    entries: Entries,
+}
+
+/// The clipboard form's version. Another version is refused.
+const CLIPBOARD_VERSION: u32 = 1;
+
+fn clipboard_text(settings: &Settings, family: ProcessingFamily) -> String {
+    let clipboard = Clipboard {
+        foveonic_settings: CLIPBOARD_VERSION,
+        entries: foveonic::render::controls::entries(settings, family),
+    };
+    serde_json::to_string_pretty(&clipboard).expect("entries serialize")
+}
+
+pub(crate) fn clipboard_entries(text: &str) -> foveonic::source::Result<Entries> {
+    let clipboard: Clipboard = serde_json::from_str(text)?;
+    if clipboard.foveonic_settings != CLIPBOARD_VERSION {
+        return Err("settings copied by another version".into());
+    }
+    Ok(clipboard.entries)
 }
 
 #[cfg(test)]
@@ -205,20 +231,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipboard_recipes_copy_requested_edits_without_transient_preview_state() {
+    fn copied_settings_are_the_familys_entries_without_render_parameters() {
         let mut source = Settings::new("Shade", "Vivid");
         source.exposure = 0.7;
         source.tone_enabled = false;
+        source.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
         source.parameters.working_scale = foveonic::render::Scale::new(2).unwrap();
-        source.parameters.preview_region = Some([10, 20, 100, 200]);
-        let encoded = String::from_utf8(sidecar::encode(&source).unwrap()).unwrap();
-        let copied = clipboard_settings(&encoded).unwrap();
-        source.parameters.working_scale = foveonic::render::Scale::NATIVE;
-        source.parameters.preview_region = None;
-        assert_eq!(copied, source);
-        assert!(clipboard_settings("ordinary clipboard text").is_err());
+        let text = clipboard_text(&source, ProcessingFamily::Quattro);
+        let copied = clipboard_entries(&text).unwrap();
+        assert_eq!(copied["/exposure"], 0.7);
+        assert_eq!(copied["/tone_enabled"], false);
         assert!(
-            clipboard_settings(&encoded.replace("\"version\": 1", "\"version\": 999")).is_err()
+            !copied.contains_key("/merrill_noise_method"),
+            "not Quattro's"
         );
+        assert!(!text.contains("working_scale"));
+        assert!(clipboard_entries("ordinary clipboard text").is_err());
+        assert!(clipboard_entries("{\"exposure\": 1}").is_err());
+        let newer = text.replace("\"foveonic_settings\": 1", "\"foveonic_settings\": 999");
+        assert!(clipboard_entries(&newer).is_err());
     }
 }

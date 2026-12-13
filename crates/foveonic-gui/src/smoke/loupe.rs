@@ -612,12 +612,7 @@ impl Driver {
                 settings.crop.bounds = [0.1, 0.2, 0.9, 0.8];
                 settings.rotation.turns = 1;
                 settings.rotation.degrees = 0.;
-                app.multi_edit.replace(
-                    &[self.target().to_path_buf()],
-                    &settings,
-                    &|path| app.browser.record(path),
-                    &mut app.sidecars,
-                );
+                app.smoke_paste(&[self.target().to_path_buf()], &settings);
                 self.transient_settings = Some(settings);
                 app.submit_photos();
                 self.phase = Phase::TransientComposed;
@@ -731,12 +726,7 @@ impl Driver {
                     settings.parameters.processing_sections.tone = true;
                     settings.photographic.tone_method = PhotographicMethod::Universal;
                     settings.photographic.base_response = BaseResponse::Natural;
-                    app.multi_edit.replace(
-                        std::slice::from_ref(target),
-                        &settings,
-                        &|path| app.browser.record(path),
-                        &mut app.sidecars,
-                    );
+                    app.smoke_paste(std::slice::from_ref(target), &settings);
                     app.submit_photos();
                     self.phase = Phase::AdaptiveReady;
                 } else {
@@ -1059,12 +1049,7 @@ impl Driver {
     fn begin_single(&mut self, app: &mut App) {
         let saved = self.saved.as_ref().unwrap();
         for (path, settings) in &saved.settings {
-            app.multi_edit.replace(
-                std::slice::from_ref(path),
-                settings,
-                &|path| app.browser.record(path),
-                &mut app.sidecars,
-            );
+            app.smoke_paste(std::slice::from_ref(path), settings);
         }
         let origin = app.browser.arrow_origin(app.selected.as_deref());
         let index = app
@@ -1088,12 +1073,7 @@ impl Driver {
     fn restore(&mut self, app: &mut App, ctx: &egui::Context) {
         let saved = self.saved.as_ref().unwrap();
         for (path, settings) in &saved.settings {
-            app.multi_edit.replace(
-                std::slice::from_ref(path),
-                settings,
-                &|path| app.browser.record(path),
-                &mut app.sidecars,
-            );
+            app.smoke_paste(std::slice::from_ref(path), settings);
         }
         app.preferences.value.processing_quality = saved.quality;
         app.preferences.value.multi_edit_limit = saved.limit;

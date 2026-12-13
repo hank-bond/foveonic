@@ -2,7 +2,7 @@
 
 use super::Merrill;
 use crate::{
-    render::{Family, MerrillNoiseMethod, Rendering, Scale, Settings},
+    render::{Family, Rendering, Scale, Settings},
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
 
@@ -43,14 +43,6 @@ impl Family for Merrill {
         Scale::new(8).expect("preview scales are powers of two")
     }
 
-    fn exposure_range(&self) -> [f32; 2] {
-        [-4., 4.]
-    }
-
-    fn reference_sharpening_range(&self) -> [f32; 2] {
-        [0., 2.]
-    }
-
     fn default_noise_controls(&self) -> crate::noise::Controls {
         Default::default()
     }
@@ -88,54 +80,8 @@ impl Family for Merrill {
         true
     }
 
-    fn color_dq_adjustable(&self) -> bool {
-        true
-    }
-
-    fn noise_adjustable(&self) -> bool {
-        true
-    }
-
     fn noise_holds_speckles(&self) -> bool {
         true
-    }
-
-    fn owns_field(&self, pointer: &str) -> bool {
-        pointer.starts_with("/merrill_")
-            || pointer.starts_with("/color_field")
-            || matches!(pointer, "/highlight_mode" | "/highlight_threshold_ev")
-    }
-
-    fn clear_own_controls(&self, settings: &mut Settings) -> bool {
-        let changed = settings.neutralize_shadows != Default::default()
-            || settings.merrill_speckles != Default::default()
-            || settings.merrill_banding != Default::default()
-            || settings.merrill_noise_method != MerrillNoiseMethod::Reference;
-        settings.neutralize_shadows = Default::default();
-        settings.merrill_speckles = Default::default();
-        settings.merrill_banding = Default::default();
-        settings.merrill_noise_method = MerrillNoiseMethod::Reference;
-        changed
-    }
-
-    fn reject_own_controls(&self, settings: &Settings) -> Result<()> {
-        if settings.neutralize_shadows != Default::default() {
-            return Err("Neutralize shadows is available only for Merrill cameras".into());
-        }
-        if settings.merrill_speckles != Default::default() {
-            return Err(
-                "speckle threshold and size controls are available only for Merrill cameras".into(),
-            );
-        }
-        if settings.merrill_banding != Default::default() {
-            return Err(
-                "directional banding controls are available only for Merrill cameras".into(),
-            );
-        }
-        if settings.merrill_noise_method != MerrillNoiseMethod::Reference {
-            return Err("multiscale noise methods are available only for Merrill cameras".into());
-        }
-        Ok(())
     }
 
     fn inspection_outputs(
@@ -156,18 +102,12 @@ impl Family for Merrill {
     }
 
     fn normalize(&self, settings: &mut Settings) -> bool {
-        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
         // Off is stored as controls with noise disabled. Missing controls,
         // as 0.3.0 to 0.4.0 saved an off checkbox, mean the camera default.
         let missing = settings.reconstruction.is_none();
         settings
             .reconstruction
             .get_or_insert(self.default_noise_controls());
-        others_changed || missing
-    }
-
-    fn validate(&self, settings: &Settings) -> Result<()> {
-        crate::render::family::validate_shared(settings)?;
-        crate::render::family::reject_other_families(self.id(), settings)
+        missing
     }
 }

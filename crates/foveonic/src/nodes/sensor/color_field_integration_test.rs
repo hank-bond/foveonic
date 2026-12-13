@@ -272,14 +272,7 @@ fn gpu_color_field_session_and_dng_preserve_chosen_controls_and_owned_images() {
             .unwrap()
             .as_nanos()
     ));
-    crate::dng::write_source(
-        &engine,
-        session.source(),
-        &settings,
-        &destination,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    crate::export::write_for_test(&engine, &session.source, &settings, &destination).unwrap();
     assert!(std::fs::metadata(&destination).unwrap().len() > 80_000_000);
     let mut file = std::fs::File::open(&destination).unwrap();
     let mut header = [0_u8; 4];

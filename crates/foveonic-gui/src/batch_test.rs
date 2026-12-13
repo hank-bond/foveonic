@@ -6,17 +6,31 @@ use foveonic::priority::Priority;
 use std::time::Duration;
 use web_time::Instant;
 
-/// A renderer for copy-only imports, whose exports fail.
-fn copy_only(exports: &crate::rendering::worker::Exports) -> Renderer<'_> {
-    Renderer {
-        exports,
-        calibration: None,
-        stop: &|| false,
+/// Import `photo` alone without rendering, recording it with `commit`, and
+/// return the copy's path in `destination`.
+fn copy_only_import(
+    photo: &Photo,
+    destination: &std::path::Path,
+    output: &Output,
+    commit: impl FnOnce(&std::path::Path) -> Result<()>,
+) -> Result<PathBuf> {
+    assert!(output.formats.is_empty(), "a copy-only import");
+    let mut planned = PhotoExport::new(photo, destination, output, true);
+    if planned.plan(&mut importing::Reserved::default()) {
+        let exports = crate::rendering::worker::Exports::disconnected();
+        assert!(!planned.start(&exports, &None, &Default::default(), |_, _| ()));
     }
+    let mut relative = None;
+    planned
+        .finish(|path| {
+            relative = Some(path.to_owned());
+            commit(path)
+        })
+        .map(|()| relative.unwrap())
 }
 
 #[test]
-#[ignore = "gpu originals"]
+#[ignore = "originals"]
 fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_error() {
     let path = foveonic::test_originals().join("blue-parking-sign.x3f");
     let source_sidecar = fs::read(foveonic::sidecar::path(&path)).ok();
@@ -34,9 +48,6 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
         path: path.clone(),
         settings: settings.clone(),
     };
-    // Copy-only imports never render: any export through this handle fails.
-    let exports = crate::rendering::worker::Exports::disconnected();
-    let renderer = copy_only(&exports);
     let mut output = Output {
         formats: vec![],
         options: foveonic::export::OutputOptions {
@@ -46,14 +57,9 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
             conflict: ConflictPolicy::Overwrite,
         },
     };
-    let error = import_photo(
-        &renderer,
-        &photo,
-        destination.path(),
-        &output,
-        &mut importing::Reserved::default(),
-        |_| Err("history could not be saved".into()),
-    )
+    let error = copy_only_import(&photo, destination.path(), &output, |_| {
+        Err("history could not be saved".into())
+    })
     .unwrap_err();
     assert!(error.to_string().contains("history could not be saved"));
     let report = &error
@@ -89,15 +95,7 @@ fn copy_only_import_honors_overwrite_and_rename_and_keeps_completed_files_on_err
     );
     photo.settings.exposure = 1.25;
     output.options.conflict = ConflictPolicy::Rename;
-    let renamed = import_photo(
-        &renderer,
-        &photo,
-        destination.path(),
-        &output,
-        &mut importing::Reserved::default(),
-        |_| Ok(()),
-    )
-    .unwrap();
+    let renamed = copy_only_import(&photo, destination.path(), &output, |_| Ok(())).unwrap();
     assert_eq!(renamed, PathBuf::from("blue-parking-sign-1.x3f"));
     assert_eq!(
         foveonic::sidecar::load(&destination.path().join(renamed))
@@ -423,9 +421,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
     );
     assert_eq!(Identity::read(&original).unwrap(), identity);
     fs::create_dir(&copied).unwrap();
-    let exports = crate::rendering::worker::Exports::disconnected();
-    let relative = import_photo(
-        &copy_only(&exports),
+    let relative = copy_only_import(
         &Photo {
             rating: Default::default(),
             path: path.clone(),
@@ -442,7 +438,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
                 conflict: ConflictPolicy::Rename,
             },
         },
-        &mut importing::Reserved::default(),
         |_| Ok(()),
     )
     .unwrap();
@@ -459,8 +454,7 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
         )
         .unwrap(),
     );
-    let error = import_photo(
-        &copy_only(&exports),
+    let error = copy_only_import(
         &Photo {
             rating: Default::default(),
             path: path.clone(),
@@ -477,7 +471,6 @@ fn frozen_batch_matches_full_exports_and_does_not_block_foreground_or_write_sour
                 conflict: ConflictPolicy::Rename,
             },
         },
-        &mut importing::Reserved::default(),
         |_| Err("cannot publish history".into()),
     )
     .unwrap_err();
@@ -618,4 +611,95 @@ fn a_finished_export_leaves_nothing_kept_for_reuse_over_the_target() {
     while engine.reuse_storage_bytes() != 0 {
         foveonic::platform::thread::yield_now();
     }
+}
+
+/// A batch told to stop while it plans reads no further photos, so quitting
+/// during the planning of a large card does not wait for every header.
+#[test]
+fn a_stopped_batch_plans_no_further_photos() {
+    let folder = tempfile::tempdir().unwrap();
+    let photos = (0..3)
+        .map(|index| {
+            let path = folder.path().join(format!("{index}.x3f"));
+            std::fs::write(&path, b"not an original").unwrap();
+            Photo {
+                identity: Identity::read(&path).unwrap(),
+                path,
+                settings: Settings::default(),
+                rating: Default::default(),
+            }
+        })
+        .collect();
+    let batch = Batch {
+        calibration: None,
+        destination: folder.path().join("exports"),
+        photos,
+        operation: Operation::Browse,
+        output: Output {
+            formats: vec![Format::Jpeg],
+            options: Default::default(),
+        },
+    };
+    let progress = Mutex::new(Progress::default());
+
+    run_batch(
+        &crate::rendering::worker::Exports::disconnected(),
+        batch,
+        &progress,
+        &egui::Context::default(),
+        || true,
+    );
+
+    let progress = progress.into_inner().unwrap();
+    assert_eq!(progress.errors, Vec::<String>::new());
+    assert_eq!(progress.completed, 0);
+}
+
+/// Quitting during a batch stops it: dropping the worker cancels the
+/// exports it submitted, waits for its thread and publishes nothing more.
+#[test]
+#[ignore = "gpu originals"]
+fn quitting_mid_batch_cancels_its_exports_and_ends() {
+    // Enough that the batch cannot finish between its first export and the quit.
+    const PHOTOS: usize = 16;
+    let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+    let destination = tempfile::tempdir().unwrap();
+    let engine = foveonic::render::Engine::new().unwrap();
+    let render = crate::rendering::worker::Worker::new(
+        engine.executor(foveonic::priority::Priority::Viewport),
+        egui::Context::default(),
+    );
+    let worker = Worker::new(
+        render.exports(),
+        render.cache.clone(),
+        egui::Context::default(),
+    );
+    let photo = Photo {
+        rating: Default::default(),
+        identity: Identity::read(&path).unwrap(),
+        path,
+        settings: Settings::new("Sunlight", "Standard"),
+    };
+    assert!(worker.submit(Batch {
+        calibration: None,
+        destination: destination.path().to_owned(),
+        photos: vec![photo; PHOTOS],
+        operation: Operation::Browse,
+        output: Output {
+            formats: vec![Format::Jpeg],
+            options: Default::default(),
+        },
+    }));
+    while worker.summary().completed == 0 {
+        assert!(worker.summary().running, "{:?}", worker.progress().errors);
+        foveonic::platform::thread::yield_now();
+    }
+
+    drop(worker);
+
+    let written = || std::fs::read_dir(destination.path()).unwrap().count();
+    let after_quit = written();
+    assert!(after_quit < PHOTOS, "every export finished before the quit");
+    drop(render);
+    assert_eq!(written(), after_quit);
 }

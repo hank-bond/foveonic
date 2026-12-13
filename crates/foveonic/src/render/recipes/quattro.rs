@@ -4,8 +4,8 @@ mod appearance;
 mod controls;
 mod dng;
 pub(crate) use controls::mark_monochrome_capture;
-pub(in crate::render) use controls::validate_photographic;
 use controls::{captured_noise_controls, smooth_crisp_level};
+pub(in crate::render) use controls::{validate_photographic, EXPOSURE_RANGE, SHARPENING_RANGE};
 mod highlights;
 
 mod calibration;

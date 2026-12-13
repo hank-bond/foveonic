@@ -355,7 +355,7 @@ fn mono_originals_keep_finite_neutral_samples_and_valid_metadata() {
 #[ignore = "gpu originals"]
 fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
     let engine = Engine::test_executor();
-    let source = source();
+    let source = std::sync::Arc::new(source());
     let mut s = settings();
     s.sharpen_amount = Some(0.75);
     let base = crate::dng::prepare_base(&engine, &source, &s, &mut Profile::default()).unwrap();
@@ -425,8 +425,7 @@ fn mono_tiff_and_dng_keep_neutral_samples_and_defer_only_presentation() {
     let mut curve = None;
     for (i, settings) in [&s, &appearance].into_iter().enumerate() {
         let path = root.join(format!("mono-{i}.dng"));
-        crate::dng::write_source(&engine, &source, settings, &path, &mut Profile::default())
-            .unwrap();
+        crate::export::write_for_test(&engine, &source, settings, &path).unwrap();
         let bytes = std::fs::read(path).unwrap();
         assert_eq!(tag(&bytes, 50936).2, b"Foveonic Monochrome\0");
         let neutral = tag(&bytes, 50728);

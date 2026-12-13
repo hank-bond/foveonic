@@ -1826,8 +1826,8 @@ impl eframe::App for App {
         photo_tools::source(ctx, self.selected.as_deref());
         photo_tools::displayed(ctx, &self.viewport_selection);
         self.sidecars.receive();
-        let (fitted, kept) = self.sidecars.take_fitted();
-        for path in &fitted {
+        let (applied, kept) = self.sidecars.take_applied();
+        for path in &applied {
             self.previews.invalidate_path(path);
         }
         self.report_kept(&kept);

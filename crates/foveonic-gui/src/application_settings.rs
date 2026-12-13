@@ -238,7 +238,9 @@ fn finder_previews(ui: &mut egui::Ui, shared: &mut foveonic::shared_settings::Sh
                         CAMERA_DEFAULTS,
                     );
                     ui.selectable_value(&mut chosen, PreviewRecipe::FamilyDefault, FAMILY_DEFAULT);
-                    for (_, preset) in shared.editor.choices(family, crate::editor::Scope::All) {
+                    let listed =
+                        crate::editor::listed(&shared.editor, family, crate::editor::Scope::All);
+                    for (_, preset) in listed {
                         let choice = PreviewRecipe::Preset(preset.name.clone());
                         ui.selectable_value(&mut chosen, choice, &preset.name);
                     }

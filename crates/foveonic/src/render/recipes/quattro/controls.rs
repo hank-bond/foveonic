@@ -15,8 +15,8 @@ pub(super) fn smooth_crisp_level(value: f32) -> Result<u8> {
     Ok((f64::from(scaled) + 0.1) as u8)
 }
 
-const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
-const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
+pub(in crate::render) const EXPOSURE_RANGE: [f32; 2] = [-2., 2.];
+pub(in crate::render) const SHARPENING_RANGE: [f32; 2] = [-2., 2.];
 
 /// Validate the supported photographic and reconstruction controls.
 pub(in crate::render) fn validate_photographic(settings: &Settings) -> Result<()> {
@@ -277,7 +277,10 @@ fn apply_capture_defaults(settings: &mut Settings, record: &MetadataSummary) -> 
             captured.highlights,
         )
     };
-    settings.exposure = exposure.unwrap_or(0.);
+    // A recorded exposure beyond what the family offers opens at its limit.
+    settings.exposure = exposure
+        .unwrap_or(0.)
+        .clamp(EXPOSURE_RANGE[0], EXPOSURE_RANGE[1]);
     settings.tone.contrast = f64::from(contrast.unwrap_or(0.));
     settings.tone.shadows = f64::from(shadows.unwrap_or(0.));
     settings.tone.highlights = f64::from(highlights.unwrap_or(0.));
@@ -348,23 +351,12 @@ impl crate::render::Family for super::Quattro {
         crate::render::Scale::new(8).expect("preview scales are powers of two")
     }
 
-    fn exposure_range(&self) -> [f32; 2] {
-        EXPOSURE_RANGE
-    }
-
-    fn reference_sharpening_range(&self) -> [f32; 2] {
-        SHARPENING_RANGE
-    }
-
     fn default_noise_controls(&self) -> crate::noise::Controls {
         default_noise_controls()
     }
 
-    fn default_noise_controls_for_metadata(
-        &self,
-        metadata: &Metadata,
-    ) -> Result<crate::noise::Controls> {
-        captured_noise_controls(&metadata.record)
+    fn recorded_noise_controls(&self, record: &MetadataSummary) -> Result<crate::noise::Controls> {
+        captured_noise_controls(record)
     }
 
     fn default_rendering(&self, record: &MetadataSummary) -> Result<Rendering> {
@@ -404,42 +396,8 @@ impl crate::render::Family for super::Quattro {
         false
     }
 
-    fn color_dq_adjustable(&self) -> bool {
-        false
-    }
-
-    fn noise_adjustable(&self) -> bool {
-        true
-    }
-
     fn noise_holds_speckles(&self) -> bool {
         false
-    }
-
-    fn owns_field(&self, pointer: &str) -> bool {
-        pointer == "/monochrome_smoothness"
-    }
-
-    fn clear_own_controls(&self, settings: &mut Settings) -> bool {
-        let changed =
-            settings.highlight_amount.is_some() || settings.monochrome_smoothness.is_some();
-        settings.highlight_amount = None;
-        settings.monochrome_smoothness = None;
-        changed
-    }
-
-    /// Other families also keep sharpening unsigned, which only Quattro's control lets go negative.
-    fn reject_own_controls(&self, settings: &Settings) -> Result<()> {
-        if settings.monochrome_smoothness.is_some() {
-            return Err("monochrome Smooth/Crisp is unavailable for this camera family".into());
-        }
-        if settings.highlight_amount.is_some() {
-            return Err("this recipe uses its existing highlight threshold controls".into());
-        }
-        if settings.sharpen_amount.is_some_and(|value| value < 0.) {
-            return Err("sharpening amount must be nonnegative for this camera".into());
-        }
-        Ok(())
     }
 
     fn inspection_outputs(
@@ -463,13 +421,6 @@ impl crate::render::Family for super::Quattro {
     }
 
     fn normalize(&self, settings: &mut Settings) -> bool {
-        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
-        normalize_photographic(settings) || others_changed
-    }
-
-    fn validate(&self, settings: &Settings) -> Result<()> {
-        crate::render::family::validate_shared(settings)?;
-        crate::render::family::reject_other_families(self.id(), settings)?;
-        validate_photographic(settings)
+        normalize_photographic(settings)
     }
 }

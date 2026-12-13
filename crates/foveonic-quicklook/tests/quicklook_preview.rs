@@ -57,7 +57,6 @@ fn channel_spread(image: &EncodedImage) -> f64 {
 /// settings. It must keep choosing a preset without color as the settings format changes.
 #[test]
 fn the_release_check_settings_choose_a_merrill_preset_without_color() {
-    use foveonic::render::EditScope;
     use foveonic::shared_settings::{PreviewRecipe, SharedSettings};
     use foveonic::source::ProcessingFamily;
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,18 +65,14 @@ fn the_release_check_settings_choose_a_merrill_preset_without_color() {
     let PreviewRecipe::Preset(name) = shared.preview_choice(ProcessingFamily::Merrill) else {
         panic!("the file does not read as settings, or chooses no preset that exists");
     };
-    let (_, preset) = shared
-        .editor
-        .choices(ProcessingFamily::Merrill, EditScope::All)
-        .find(|(_, preset)| preset.name == name)
-        .unwrap();
-    assert_eq!(preset.settings.saturation, 0.);
+    let preset = shared.editor.preset(&name).unwrap();
+    assert_eq!(preset.entries["/saturation"], 0.);
 }
 
 #[test]
 #[ignore = "gpu originals"]
 fn previews_follow_the_applications_size_and_recipe_choices() {
-    use foveonic::render::{camera_settings, EditScope, Settings};
+    use foveonic::render::{camera_settings, controls, Settings};
     use foveonic::shared_settings::{PreviewRecipe, PreviewResolution, SharedSettings};
     use foveonic::source::{ProcessingFamily, Source};
     let path = photograph("blue-parking-sign.x3f");
@@ -94,10 +89,8 @@ fn previews_follow_the_applications_size_and_recipe_choices() {
         saturation: 0.,
         ..camera_settings(&metadata.record, None).unwrap()
     };
-    shared
-        .editor
-        .save(ProcessingFamily::Merrill, EditScope::All, "Muted", &muted)
-        .unwrap();
+    let entries = controls::entries(&muted, ProcessingFamily::Merrill);
+    shared.editor.save("Muted", |_| true, entries).unwrap();
     shared.finder_preview.recipes.insert(
         ProcessingFamily::Merrill,
         PreviewRecipe::Preset("Muted".into()),

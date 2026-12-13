@@ -1,21 +1,21 @@
-//! Checks that family control validation and saved-setting normalization agree.
+//! Checks that each family's validation and saved-setting normalization agree.
 
 use super::*;
 use crate::render::{HighlightMode, MerrillNoiseMethod, RepairThreshold};
 
 #[test]
-fn directional_banding_is_merrill_only_and_preserves_its_inactive_choices() {
+fn directional_banding_is_merrill_only_and_merrill_keeps_its_inactive_choices() {
     for model in ["SIGMA SD14", "SIGMA dp2 Quattro"] {
         let family = camera(model);
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.merrill_banding.method = crate::render::MerrillBandingMethod::Directional;
         settings.exposure = 0.5;
-        assert!(family.validate(&settings).is_err());
-        assert!(family.normalize(&mut settings));
-        assert_eq!(settings.merrill_banding, Default::default());
-        assert_eq!(settings.exposure, 0.5);
-        assert!(family.validate(&settings).is_ok());
-        assert!(!family.normalize(&mut settings));
+        assert!(validate(family, &settings).is_err());
+        let entries = crate::render::controls::entries(&settings, family.id());
+        assert!(!entries.contains_key("/merrill_banding/method"));
+        assert_eq!(entries["/exposure"], serde_json::json!(0.5));
+        settings.merrill_banding = Default::default();
+        assert!(validate(family, &settings).is_ok());
     }
     let family = camera("SIGMA DP2 Merrill");
     for rendering in [Rendering::Color, Rendering::Monochrome] {
@@ -23,7 +23,7 @@ fn directional_banding_is_merrill_only_and_preserves_its_inactive_choices() {
         settings.rendering = rendering;
         settings.merrill_banding.rows.bands[1].strength = 0.7;
         let before = settings.clone();
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
         assert_eq!(settings, before);
     }
@@ -83,6 +83,24 @@ fn merrill_settings() -> Settings {
     }
 }
 
+/// Check `settings` the way a photo of `family`'s camera checks them, but
+/// for the camera options, which these made-up cameras do not offer.
+fn validate(family: &dyn Family, settings: &Settings) -> Result<()> {
+    let model = match family.id() {
+        crate::source::ProcessingFamily::Classic => "SIGMA SD14",
+        crate::source::ProcessingFamily::Merrill => "SIGMA DP2 Merrill",
+        crate::source::ProcessingFamily::Quattro => "SIGMA dp2 Quattro",
+    };
+    let metadata = Metadata::synthetic(
+        family.id(),
+        [1, 1],
+        [("CAMMODEL".into(), model.into())].into(),
+    );
+    settings.validate_values()?;
+    validate_shared(settings)?;
+    crate::render::controls::validate(settings, &metadata.record)
+}
+
 fn camera(model: &str) -> &'static dyn Family {
     crate::render::family_of(&Metadata::synthetic(
         crate::source::ProcessingFamily::from_camera_model(model).unwrap(),
@@ -93,7 +111,7 @@ fn camera(model: &str) -> &'static dyn Family {
 }
 
 #[test]
-fn multiscale_methods_are_rejected_and_normalized_outside_merrill() {
+fn multiscale_methods_are_merrill_only() {
     for model in ["SIGMA SD14", "SIGMA dp2 Quattro"] {
         let family = camera(model);
         for method in [
@@ -105,12 +123,11 @@ fn multiscale_methods_are_rejected_and_normalized_outside_merrill() {
                 exposure: 0.5,
                 ..Settings::new("Sunlight", "Standard")
             };
-            assert!(family.validate(&settings).is_err());
-            assert!(family.normalize(&mut settings));
-            assert_eq!(settings.merrill_noise_method, MerrillNoiseMethod::Reference);
-            assert_eq!(settings.exposure, 0.5);
-            assert!(family.validate(&settings).is_ok());
-            assert!(!family.normalize(&mut settings));
+            assert!(validate(family, &settings).is_err());
+            let entries = crate::render::controls::entries(&settings, family.id());
+            assert!(!entries.contains_key("/merrill_noise_method"));
+            settings.merrill_noise_method = MerrillNoiseMethod::Reference;
+            assert!(validate(family, &settings).is_ok());
         }
     }
     let family = camera("SIGMA DP2 Merrill");
@@ -120,7 +137,7 @@ fn multiscale_methods_are_rejected_and_normalized_outside_merrill() {
             merrill_noise_method: MerrillNoiseMethod::MultiscaleRowsAndColumns,
             ..merrill_settings()
         };
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
         assert_eq!(
             settings.merrill_noise_method,
@@ -133,7 +150,7 @@ fn multiscale_methods_are_rejected_and_normalized_outside_merrill() {
 fn merrill_texture_defaults_keep_manual_sharpening_independent() {
     let mut s = Settings::new("Sunlight", "Standard");
     s.reconstruction = Some(Default::default());
-    assert!(camera("SIGMA DP2 Merrill").validate(&s).is_ok());
+    assert!(validate(camera("SIGMA DP2 Merrill"), &s).is_ok());
     let metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Merrill,
         [4928, 3264],
@@ -166,9 +183,9 @@ fn classic_models_share_supported_controls_and_preserve_effect_selections() {
         settings.highlight_threshold_ev = Some(1.);
         settings.color_dq_gain = Some(2.);
         settings.exposure = 0.7;
-        assert!(family.validate(&settings).is_err());
+        assert!(validate(family, &settings).is_err());
         assert!(family.normalize(&mut settings));
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
         assert!(!family.normalize(&mut settings));
         assert!(!settings.highlight_restoration);
         assert!(settings.reconstruction.is_none());
@@ -185,10 +202,10 @@ fn classic_resets_noise_adjustments_without_disabling_reconstruction() {
         ..Default::default()
     };
     settings.reconstruction = Some(noise);
-    assert!(family.validate(&settings).is_err());
+    assert!(validate(family, &settings).is_err());
     assert!(family.normalize(&mut settings));
     assert_eq!(settings.reconstruction, Some(Default::default()));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
 }
 
 #[test]
@@ -206,7 +223,7 @@ fn classic_camera_defaults_reconstruct_in_color_and_monochrome() {
             Some(Default::default()),
             "{rendering:?}"
         );
-        assert!(family.validate(&fresh).is_ok(), "{rendering:?}");
+        assert!(validate(family, &fresh).is_ok(), "{rendering:?}");
     }
 }
 
@@ -235,7 +252,7 @@ fn merrill_recipes_without_noise_controls_get_the_camera_default_and_keep_an_exp
     .unwrap();
     assert!(family.normalize(&mut saved));
     assert_eq!(saved.reconstruction, fresh.reconstruction);
-    assert!(family.validate(&saved).is_ok());
+    assert!(validate(family, &saved).is_ok());
     let mut off = fresh.clone();
     off.reconstruction.as_mut().unwrap().noise_enabled = false;
     let before = off.clone();
@@ -251,9 +268,12 @@ fn merrill_retains_its_supported_adjustments() {
     settings.row_correction = false;
     settings.highlight_threshold_ev = Some(1.);
     settings.color_dq_gain = Some(2.);
-    assert!(family.noise_adjustable());
+    assert!(crate::render::controls::offers(
+        family.id(),
+        "/reconstruction/chroma"
+    ));
     assert!(!family.normalize(&mut settings));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
 }
 
 #[test]
@@ -273,9 +293,9 @@ fn every_unsupported_classic_adjustment_is_rejected_and_normalized() {
     };
     requests[6].reconstruction = Some(noise);
     for mut settings in requests {
-        assert!(family.validate(&settings).is_err(), "{settings:?}");
+        assert!(validate(family, &settings).is_err(), "{settings:?}");
         assert!(family.normalize(&mut settings));
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
     }
 }
 
@@ -291,7 +311,7 @@ fn classic_monochrome_preserves_color_preferences_and_effect_selections() {
     assert!(family.color_mode_active(&settings));
     assert!(!family.highlights_active(&settings));
     assert!(!family.normalize(&mut settings));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     assert_eq!(settings, before);
 }
 
@@ -308,12 +328,12 @@ fn classic_normalizes_saved_merrill_monochrome_adjustments() {
         }
         let saved = crate::sidecar::encode(&settings).unwrap();
         let mut restored = crate::sidecar::decode(&saved).unwrap();
-        assert!(family.validate(&restored).is_err());
+        assert!(validate(family, &restored).is_err());
         assert!(family.normalize(&mut restored));
         let mut expected = settings;
         expected.monochrome = Default::default();
         assert_eq!(restored, expected);
-        assert!(family.validate(&restored).is_ok());
+        assert!(validate(family, &restored).is_ok());
         assert!(!family.normalize(&mut restored));
     }
 }
@@ -324,7 +344,7 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.tiff_color_space = Some(crate::render::TiffColorSpace::ProPhotoRgb);
     settings.parameters.output_size = Some([1356, 904]);
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     settings.white_balance = "Auto".into();
     settings.exposure = 1.;
     settings.tone.contrast = 0.5;
@@ -333,28 +353,28 @@ fn quattro_preserves_photographic_edits_and_resets_unsupported_controls() {
     settings.saturation = 0.7;
     settings.sharpen_amount = Some(1.);
     assert!(family.white_balance_active(&settings));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     settings.reconstruction = Some(crate::noise::Controls {
         chroma: 2,
         luminance: 3,
         detail: 0.5,
         ..family.default_noise_controls()
     });
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     let supported = settings.clone();
     settings.despeckle = false;
     settings.reconstruction.as_mut().unwrap().banding = 4;
-    assert!(family.validate(&settings).is_err());
+    assert!(validate(family, &settings).is_err());
     assert!(family.normalize(&mut settings));
     assert_eq!(settings, supported);
     settings.despeckle = false;
-    assert!(family.validate(&settings).is_err());
+    assert!(validate(family, &settings).is_err());
     settings = supported;
     settings.exposure = -3.;
-    assert!(family.validate(&settings).is_err());
+    assert!(validate(family, &settings).is_err());
     assert!(family.normalize(&mut settings));
     assert_eq!(settings.exposure, -2.);
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
 }
 
 #[test]
@@ -387,7 +407,7 @@ fn quattro_color_modes_preserve_camera_order_and_hide_incomplete_routes() {
     );
     let mut settings = Settings::new("Shade", "Vivid");
     assert!(!family.normalize(&mut settings));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     // A mode the camera does not offer is the photo's catalogue's to refuse,
     // not the family's to replace.
     settings.color_mode = "Unknown".into();
@@ -426,18 +446,25 @@ fn a_choice_the_camera_does_not_offer_keeps_the_photos_own() {
         let current = Settings::new("Shade", "Vivid");
         let mut applied = Settings::new("AutoLSP", "Cinema");
         applied.exposure = 0.5;
-        let kept = super::fit_to_photo(&metadata.record, &mut applied, &current);
+        let apply = |applied: &Settings, current: &Settings| {
+            let family = metadata.record.family;
+            crate::render::controls::apply(
+                &crate::render::controls::entries(applied, family),
+                current,
+                &metadata.record,
+            )
+        };
+        let (applied, skipped) = apply(&applied, &current);
+        let skipped: Vec<_> = skipped
+            .iter()
+            .map(|skip| (skip.id.as_str(), skip.value.as_str().unwrap(), &skip.why))
+            .collect();
+        let missing = crate::render::controls::Why::CameraDoesNotOffer;
         assert_eq!(
-            kept,
+            skipped,
             [
-                super::KeptChoice {
-                    choice: super::CameraChoice::WhiteBalance,
-                    unavailable: "AutoLSP".into(),
-                },
-                super::KeptChoice {
-                    choice: super::CameraChoice::ColorMode,
-                    unavailable: "Cinema".into(),
-                },
+                ("/color_mode", "Cinema", &missing),
+                ("/white_balance", "AutoLSP", &missing),
             ],
             "{model}"
         );
@@ -449,15 +476,16 @@ fn a_choice_the_camera_does_not_offer_keeps_the_photos_own() {
         assert_eq!(applied.exposure, 0.5, "{model}");
 
         // Offered choices and As Shot apply.
-        let mut applied = Settings::new("Sunlight", crate::render::AS_SHOT);
-        assert!(super::fit_to_photo(&metadata.record, &mut applied, &current).is_empty());
+        let (applied, skipped) =
+            apply(&Settings::new("Sunlight", crate::render::AS_SHOT), &current);
+        assert!(skipped.is_empty());
         assert_eq!(applied.white_balance, "Sunlight");
         assert_eq!(applied.color_mode, crate::render::AS_SHOT);
 
         // A choice the photo already had is its own, so nothing is kept.
         let own = Settings::new("AutoLSP", "Vivid");
-        let mut applied = own.clone();
-        assert!(super::fit_to_photo(&metadata.record, &mut applied, &own).is_empty());
+        let (applied, skipped) = apply(&own, &own);
+        assert!(skipped.is_empty());
         assert_eq!(applied.white_balance, "AutoLSP");
     }
 }
@@ -648,7 +676,7 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     ]);
     let family = crate::render::family_of(&metadata).unwrap();
     let missing = family
-        .default_noise_controls_for_metadata(&quattro_capture_metadata(&[]))
+        .recorded_noise_controls(&quattro_capture_metadata(&[]).record)
         .unwrap();
     assert_eq!(
         (
@@ -659,9 +687,7 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
         ),
         (2, 2, 2, 0.5)
     );
-    let selected = family
-        .default_noise_controls_for_metadata(&metadata)
-        .unwrap();
+    let selected = family.recorded_noise_controls(&metadata.record).unwrap();
     // Native noise steps truncate instead of rounding to the nearest quarter.
     assert_eq!(
         (selected.chroma, selected.luminance, selected.banding),
@@ -681,15 +707,11 @@ fn quattro_saved_noise_uses_native_steps_and_preserves_explicit_edits() {
     let edits = settings.clone();
     let _ = family.default_white_balance(&metadata).unwrap();
     let _ = family.default_color_mode(&metadata);
-    let _ = family
-        .default_noise_controls_for_metadata(&metadata)
-        .unwrap();
+    let _ = family.recorded_noise_controls(&metadata.record).unwrap();
     assert!(!family.normalize(&mut settings));
     assert_eq!(settings, edits);
     let invalid = quattro_capture_metadata(&[("CHROMA_NOISE", "1.1")]);
-    assert!(family
-        .default_noise_controls_for_metadata(&invalid)
-        .is_err());
+    assert!(family.recorded_noise_controls(&invalid.record).is_err());
 }
 
 #[test]
@@ -728,7 +750,7 @@ fn quattro_capture_initializer_maps_signed_photographic_controls() {
     settings.rendering = Rendering::Color;
     assert_eq!(settings.monochrome.noise, 3);
     assert!(settings.validate_values().is_ok());
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
 }
 
 #[test]
@@ -738,18 +760,18 @@ fn quattro_signed_sharpness_and_highlight_domains_are_checked() {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.sharpen_amount = Some(amount);
         assert!(settings.validate_values().is_ok());
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
     }
     for amount in [-2.01, 2.01] {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.sharpen_amount = Some(amount);
-        assert!(family.validate(&settings).is_err());
+        assert!(validate(family, &settings).is_err());
     }
     for amount in [0., 0.5, 1.] {
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.highlight_amount = Some(amount);
         assert!(settings.validate_values().is_ok());
-        assert!(family.validate(&settings).is_ok());
+        assert!(validate(family, &settings).is_ok());
     }
     for amount in [-0.01, 1.01, f32::NAN] {
         let mut settings = Settings::new("Sunlight", "Standard");
@@ -765,16 +787,14 @@ fn quattro_color_noise_and_monochrome_smoothing_remain_independent() {
     let mut settings = Settings::new("Auto", "Standard");
     settings.reconstruction = Some(crate::noise::Controls {
         chroma: 4,
-        ..family
-            .default_noise_controls_for_metadata(&metadata)
-            .unwrap()
+        ..family.recorded_noise_controls(&metadata.record).unwrap()
     });
     assert_eq!(settings.reconstruction.unwrap().detail, 0.25);
     assert_eq!(settings.monochrome_smoothness, None);
     settings.rendering = Rendering::Monochrome;
     settings.monochrome_smoothness = Some(1.);
     assert!(!family.normalize(&mut settings));
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     assert_eq!(settings.reconstruction.unwrap().detail, 0.25);
     assert_eq!(settings.monochrome_smoothness, Some(1.));
     settings.rendering = Rendering::Color;
@@ -927,7 +947,10 @@ fn family_normalization_preserves_inactive_smooth_crisp_and_merrill_texture() {
     settings.reconstruction = Some(serde_json::from_str(r#"{"detail":0.7,"chroma":3,"texture":{"fine":0.8,"coarse":0.2,"fine_size":0.75,"coarse_size":1.6}}"#).unwrap());
     let original = settings.clone();
     let merrill = camera("SIGMA DP2 Merrill");
-    assert!(merrill.validate(&settings).is_ok());
+    // Smooth/Crisp is Quattro's: a Merrill photo never takes it, so a recipe
+    // holding another value is refused rather than kept inactive.
+    let error = validate(merrill, &settings).unwrap_err().to_string();
+    assert!(error.contains("not available on Merrill"), "{error}");
     assert!(!merrill.normalize(&mut settings));
     assert_eq!(settings.reconstruction.unwrap().detail, 0.7);
     assert_eq!(
@@ -935,7 +958,6 @@ fn family_normalization_preserves_inactive_smooth_crisp_and_merrill_texture() {
         original.reconstruction.unwrap().texture
     );
     assert_eq!(settings.reconstruction.unwrap().chroma, 3);
-    assert!(merrill.validate(&settings).is_ok());
     assert!(!merrill.normalize(&mut settings));
     let mut quattro = original;
     let family = camera("SIGMA dp0 Quattro");
@@ -950,7 +972,7 @@ fn quattro_accepts_shared_edits_and_transient_gui_analysis_requests() {
     let mut settings = Settings::new("Sunlight", "Standard");
     // The editor asks for the Auto swatch even when Amount is zero.
     settings.parameters.dehaze_estimate = true;
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     assert!(!family.normalize(&mut settings));
     settings.dehaze.amount = 35.;
     settings.dehaze.shadow = Some([0.1, 0.2, 0.3]);
@@ -960,7 +982,7 @@ fn quattro_accepts_shared_edits_and_transient_gui_analysis_requests() {
     settings.exposure_auto_compensation = crate::render::AutoExposureCompensation::Dial;
     settings.prevent_color_clipping = false;
     let before = settings.clone();
-    assert!(family.validate(&settings).is_ok());
+    assert!(validate(family, &settings).is_ok());
     assert!(!family.normalize(&mut settings));
     assert_eq!(settings, before);
 }
@@ -970,8 +992,8 @@ fn each_family_takes_edits_only_to_fields_it_offers() {
     use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
     for (pointer, takers) in [
         ("/exposure", &[Classic, Merrill, Quattro][..]),
-        ("/merrill_banding/strength", &[Merrill]),
-        ("/color_field/enabled", &[Merrill]),
+        ("/merrill_banding", &[Merrill]),
+        ("/color_field/approach", &[Merrill]),
         ("/highlight_mode", &[Merrill]),
         ("/highlight_threshold_ev", &[Merrill]),
         ("/monochrome_smoothness", &[Quattro]),
@@ -980,7 +1002,7 @@ fn each_family_takes_edits_only_to_fields_it_offers() {
     ] {
         for id in crate::source::ProcessingFamily::ALL {
             assert_eq!(
-                adjusts_field(family(id), pointer),
+                crate::render::controls::offers(id, pointer),
                 takers.contains(&id),
                 "{id:?} {pointer}"
             );
@@ -1005,26 +1027,13 @@ fn every_family_is_listed_and_selects_its_own_implementation() {
 }
 
 #[test]
-fn a_family_fits_and_rejects_what_only_the_other_families_offer() {
-    use crate::source::ProcessingFamily::{Classic, Merrill, Quattro};
-    let merrill_only = Settings {
-        merrill_noise_method: MerrillNoiseMethod::MultiscaleRows,
-        ..Default::default()
-    };
+fn a_family_rejects_what_only_quattro_offers() {
+    use crate::source::ProcessingFamily::{Classic, Merrill};
     let quattro_only = Settings {
         monochrome_smoothness: Some(0.25),
         ..Default::default()
     };
-    for (recipe, owner) in [(&merrill_only, Merrill), (&quattro_only, Quattro)] {
-        for id in [Classic, Merrill, Quattro] {
-            let mut fitted = recipe.clone();
-            family(id).normalize(&mut fitted);
-            let kept = fitted.merrill_noise_method == recipe.merrill_noise_method
-                && fitted.monochrome_smoothness == recipe.monochrome_smoothness;
-            assert_eq!(kept, id == owner, "{id:?} fitting {owner:?}'s control");
-            if id != owner {
-                assert!(family(id).validate(recipe).is_err(), "{id:?} {owner:?}");
-            }
-        }
+    for id in [Classic, Merrill] {
+        assert!(validate(family(id), &quattro_only).is_err(), "{id:?}");
     }
 }

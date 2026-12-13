@@ -38,7 +38,7 @@ Numeric sliders show the minimum and maximum values of the viewport-selected pho
 
 Dropdowns display “Multi” when their selected values differ. Choosing an option assigns it to every editing target. A mixed label is a display state and must not become a saved photographic value. Shared controls must preserve camera capabilities and valid per-photo settings. The implementation must not silently apply an active photograph’s unrelated settings to other targets.
 
-Import keeps edits in memory under its existing write policy. Browse persists each photograph’s requested settings through the existing asynchronous sidecar owner. Paste reaches every photograph in the browser selection. Copy settings, Save preset and Set as default read one photograph's recipe and are available only when one photograph is edited.
+Import keeps edits in memory under its existing write policy. Browse persists each photograph’s requested settings through the existing asynchronous sidecar owner. Paste reaches every photograph in the browser selection. A preset reaches every editing target, and each photo takes the entries its family holds in the preset's section, as with paste. Copy settings, Save preset and Set as default read one photograph's recipe and are available only when one photograph is edited.
 
 ## Interactive latency
 

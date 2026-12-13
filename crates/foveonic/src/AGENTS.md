@@ -36,7 +36,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[diagnostics.rs](./diagnostics.rs)** Records bounded application traces through Perfetto with shared clocks and scalar correlation.
 - **[diagnostics_capture.rs](./diagnostics_capture.rs)** Runs capture control on one thread and saves bounded Perfetto captures outside the frontend.
 - **[dng.rs](./dng.rs)** Exports original-derived linear DNG samples with explicit baked edits and separate camera appearance.
-- **[export.rs](./export.rs)** Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, and names batch outputs.
+- **[export.rs](./export.rs)** Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, names batch outputs and plans conversions from a recipe source.
 - **[file_permissions.rs](./file_permissions.rs)** Gives files published by renaming a temporary file the permissions an ordinary write would give.
 - **[gpu.rs](./gpu.rs)** Owns the GPU device, compute kernels, buffer uploads, and export readback.
 - **[graph.rs](./graph.rs)** Builds typed dependency-ordered graphs and validates connections between operation ports.
@@ -48,7 +48,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[json_file.rs](./json_file.rs)** Reads whole JSON files within a size limit and replaces them atomically.
 - **[lib.rs](./lib.rs)** Shares X3F decoding and GPU photo processing between photographic and DNG exports.
 - **[main.rs](./main.rs)** Inspects supported X3Fs and exports photographs or linear DNG through shared rendering settings.
-- **[options.rs](./options.rs)** Shares photographic CLI option parsing between conversion and the completed-processing profiler.
+- **[options.rs](./options.rs)** Parses a command line's editing flags once into control entries, for conversion and the profiling examples.
 - **[output.rs](./output.rs)** Packages photographic RGB samples with destination colors and shared capture metadata.
 - **[preview.rs](./preview.rs)** Decodes embedded bitmap and JPEG previews while retaining their declared colors at RGB16 precision.
 - **[preview_color.rs](./preview_color.rs)** Preserves embedded display colors from camera metadata and JPEG profiles in declared RGB16 spaces.
@@ -60,7 +60,7 @@ Image arithmetic belongs in WGSL beside its owning [node group](./nodes/AGENTS.m
 - **[review.rs](./review.rs)** Persists independent star ratings in a bounded per-folder review file without touching editing recipes.
 - **[rotation.rs](./rotation.rs)** Composes saved quarter turns and fine rotation with an interior photographic crop.
 - **[scopes.rs](./scopes.rs)** Builds histograms and smooth waveform traces from GPU image regions.
-- **[shared_settings.rs](./shared_settings.rs)** Defines the application settings the app saves and the macOS Finder extensions read: presets, family defaults and preview choices.
+- **[shared_settings.rs](./shared_settings.rs)** Defines the application settings the app saves and the command line and macOS Finder extensions read: where they are kept, presets, family defaults, recipe sources and preview choices.
 - **[sidecar.rs](./sidecar.rs)** Keeps bounded editing recipes in a visible source-folder subdirectory with atomic replacement.
 - **[source.rs](./source.rs)** Owns original sensor storage layouts and typed camera metadata.
 - **[test_fixtures.rs](./test_fixtures.rs)** Loads checked-in fixtures of Foveonic's own stage output and rewrites them on request.

@@ -4,7 +4,6 @@ use eframe::egui;
 use foveonic::diagnostics as trace;
 use foveonic::export;
 use foveonic::output::Format;
-use foveonic::platform::sync::mpsc::RecvTimeoutError;
 use foveonic::platform::sync::{Condvar, Mutex};
 use foveonic::priority::Priority;
 use foveonic::support::{self, Level, OperationContext};
@@ -543,10 +542,10 @@ fn read_settings(scan: &Scan, cache: &Cache, superseded: impl Fn() -> bool) -> O
                 );
                 result.errors.push(format!("{}: {error}", path.display()));
             }
-            saved
-                .settings()
-                .map(Ok)
-                .unwrap_or_else(|| scan.defaults.for_record(&cache.metadata_summary(&path)?))
+            match saved.settings() {
+                Some(settings) => Ok(settings),
+                None => Ok(scan.defaults.open(None, &cache.metadata_summary(&path)?)?.0),
+            }
         })()
         .map_err(|error| {
             scan_failure(
@@ -620,6 +619,17 @@ fn apply_decisions(history: &mut History, destination: &std::path::Path, decisio
     }
 }
 
+/// How many photos a batch keeps open. Each holds its decoded original until
+/// its exports finish, so this bounds a batch's memory, while the next photo
+/// opens as the current one renders.
+const PHOTOS_OPEN: usize = 2;
+/// How often a batch waiting for its exports checks whether it should stop.
+const STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Plan every photo, reserving its output names, then submit each photo's
+/// exports to the render thread once its original is open and publish each
+/// export as it finishes. Stopping submits nothing more and cancels the
+/// exports already submitted.
 fn run_batch(
     exports: &crate::rendering::worker::Exports,
     batch: Batch,
@@ -653,112 +663,76 @@ fn run_batch(
                 Some(history)
             }
         };
+        let import = history.is_some();
+        let mut settle = |photo: &mut PhotoExport| {
+            let result = photo.finish(|original| {
+                let Some(history) = &mut history else {
+                    return Ok(());
+                };
+                // Record imports only after all requested files finish.
+                let mut updated = history.clone();
+                updated.set(Record {
+                    identity: photo.photo.identity.clone(),
+                    source: photo.photo.path.to_string_lossy().into_owned(),
+                    disposition: Disposition::Imported {
+                        original: original.to_owned(),
+                    },
+                });
+                updated.save(&batch.destination)?;
+                *history = updated;
+                Ok(())
+            });
+            photo.settled(progress, result);
+            context.request_repaint();
+        };
         let mut reserved: importing::Reserved =
             batch.photos.iter().map(|photo| &photo.path).collect();
-        let renderer = Renderer {
-            exports,
-            calibration: batch.calibration.clone(),
-            stop: &stop,
-        };
+        let mut photos = Vec::new();
         for photo in &batch.photos {
-            let purpose = if history.is_some() {
-                "batch_import"
-            } else {
-                "batch_export"
-            };
-            let _context = trace::enabled()
-                .then(|| trace::enter(crate::timing::context_for(0, 0, &photo.path, purpose)));
-            let _photo = trace::scope_with(trace::Category::Cpu, "batch.photo", |fields| {
-                fields
-                    .str("source", &photo.path.to_string_lossy())
-                    .str("operation", purpose)
-                    .str(
-                        "settings",
-                        &serde_json::to_string(&photo.settings).unwrap_or_default(),
-                    );
-            });
-            let started = crate::timing::enabled().then(Instant::now);
+            // Each plan reads the photo's header, which adds up on a card.
             if stop() {
                 break;
             }
-            let result = if let Some(history) = &mut history {
-                import_photo(
-                    &renderer,
-                    photo,
-                    &batch.destination,
-                    &batch.output,
-                    &mut reserved,
-                    |original| {
-                        // Record imports only after all requested files finish.
-                        let mut updated = history.clone();
-                        updated.set(Record {
-                            identity: photo.identity.clone(),
-                            source: photo.path.to_string_lossy().into_owned(),
-                            disposition: Disposition::Imported {
-                                original: original.to_owned(),
-                            },
-                        });
-                        updated.save(&batch.destination)?;
-                        *history = updated;
-                        Ok(())
-                    },
-                )
-                .map(|original| {
-                    let mut status = progress.lock().unwrap();
-                    status.operations.push(format!(
-                        "Imported: {}",
-                        batch.destination.join(&original).display()
-                    ));
-                    for format in &batch.output.formats {
-                        let path = batch
-                            .destination
-                            .join(original.file_name().unwrap())
-                            .with_extension(format.extension());
-                        status.operations.push(format!(
-                            "Saved {}: {}",
-                            format.label(),
-                            path.display()
-                        ));
-                    }
-                })
+            let mut planned = PhotoExport::new(photo, &batch.destination, &batch.output, import);
+            if planned.plan(&mut reserved) {
+                photos.push(planned);
             } else {
-                export_photo(
-                    &renderer,
-                    photo,
-                    &batch.destination,
-                    &batch.output,
-                    &mut reserved,
-                    |path| {
-                        progress
-                            .lock()
-                            .unwrap()
-                            .operations
-                            .push(format!("Saved: {}", path.display()))
-                    },
-                )
-            };
-            if let Some(started) = started {
-                crate::timing::emit("batch_photo", || {
-                    serde_json::json!({
-                        "source":photo.path,"destination":batch.destination,
-                        "operation":if history.is_some(){"import"}else{"browse"},
-                        "completed_ms":started.elapsed().as_secs_f64()*1000.,
-                        "status":if result.is_ok(){"complete"}else{"error"},
-                        "error":result.as_ref().err().map(ToString::to_string),
-                    })
-                });
+                settle(&mut planned);
             }
-            let mut status = progress.lock().unwrap();
-            status.completed += 1;
-            match result {
-                Ok(()) if history.is_some() => status.imported.push(photo.path.clone()),
-                Ok(()) => (),
-                Err(error) => status
-                    .errors
-                    .push(format!("{}: {error}", photo.path.display())),
+        }
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (reply, answers) = foveonic::platform::sync::mpsc::channel();
+        let (mut next, mut open, mut stopping) = (0, 0, false);
+        loop {
+            if !stopping && stop() {
+                stopping = true;
+                exports.cancel(&cancelled);
             }
-            drop(status);
-            context.request_repaint();
+            while !stopping && open < PHOTOS_OPEN && next < photos.len() {
+                let photo = next;
+                next += 1;
+                let reply = reply.clone();
+                let submitted = photos[photo].start(
+                    exports,
+                    &batch.calibration,
+                    &cancelled,
+                    move |export, result| drop(reply.send((photo, export, result))),
+                );
+                if submitted {
+                    open += 1;
+                } else {
+                    settle(&mut photos[photo]);
+                }
+            }
+            if open == 0 && (stopping || next == photos.len()) {
+                break;
+            }
+            if let Ok((photo, export, encoded)) = answers.recv_timeout(STOP_CHECK) {
+                if photos[photo].publish(export, encoded) {
+                    open -= 1;
+                    settle(&mut photos[photo]);
+                }
+            }
         }
         Ok(())
     })();
@@ -768,169 +742,353 @@ fn run_batch(
     }
 }
 
-fn export_photo(
-    renderer: &Renderer,
-    photo: &Photo,
-    destination: &std::path::Path,
-    output: &Output,
-    reserved: &mut importing::Reserved,
-    record: impl Fn(&std::path::Path),
-) -> Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let operation_id = format!("export_photo-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let mut phase = "open-source";
-    let mut published = Vec::new();
-    support::event(
-        Level::Info,
-        "operation.started",
-        "Photo operation started",
-        serde_json::json!({"operation":photo_context(&operation_id, photo, destination, output, phase, &published)}),
-    );
-    let result = (|| -> Result<()> {
-        // Exports decode without filling the browsing cache, which would
-        // compete with the requested output.
-        let source = Arc::new(foveonic::source::Source::open(&photo.path)?);
-        source_loaded(&photo.path, &source, None);
-        for &format in &output.formats {
-            phase = "choose-output-path";
-            let path = export::output_path(
-                &photo.path,
-                destination,
-                format,
-                output.options.conflict,
-                reserved,
-            )?;
-            reserved.insert(&path);
-            phase = "write-output";
-            write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
-            published.push(path.clone());
-            record(&path);
-        }
-        Ok(())
-    })();
-    let operation = photo_context(&operation_id, photo, destination, output, phase, &published);
-    match result {
-        Ok(value) => {
-            support::event(
-                Level::Info,
-                "operation.completed",
-                "Photo operation completed",
-                serde_json::json!({"operation":operation}),
-            );
-            Ok(value)
-        }
-        Err(error) => Err(support::reported_error("batch.photo", error, operation)),
-    }
+/// One photo of a batch: the exports planned for it and what is written so far.
+struct PhotoExport<'a> {
+    photo: &'a Photo,
+    destination: &'a std::path::Path,
+    output: &'a Output,
+    /// Where its exports read the original: the photo itself, or its imported copy.
+    original: PathBuf,
+    /// Whether the photo is imported: copied with its sidecar and rating
+    /// before its exports render from the copy.
+    import: bool,
+    exports: Vec<Arc<export::Export>>,
+    unanswered: usize,
+    operation_id: String,
+    phase: &'static str,
+    published: Vec<PathBuf>,
+    /// The first failure. The photo's other files still finish.
+    error: Option<Box<dyn std::error::Error + Send + Sync>>,
+    /// When the photo started, while timing is recorded.
+    started: Option<Instant>,
 }
 
-// Import copies are unavailable in the browser build.
-#[allow(clippy::disallowed_methods)]
-fn import_photo(
-    renderer: &Renderer,
-    photo: &Photo,
-    destination: &std::path::Path,
-    output: &Output,
-    reserved: &mut importing::Reserved,
-    finish: impl FnOnce(&std::path::Path) -> Result<()>,
-) -> Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let operation_id = format!("import_photo-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let mut phase = "create-original-directory";
-    let mut published = Vec::new();
-    support::event(
-        Level::Info,
-        "operation.started",
-        "Photo operation started",
-        serde_json::json!({"operation":photo_context(&operation_id, photo, destination, output, phase, &published)}),
-    );
-    let result = (|| -> Result<PathBuf> {
-        let formats = &output.formats;
-        let originals = if formats.is_empty() {
-            destination.to_owned()
+impl<'a> PhotoExport<'a> {
+    fn new(
+        photo: &'a Photo,
+        destination: &'a std::path::Path,
+        output: &'a Output,
+        import: bool,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let kind = if import {
+            "import_photo"
         } else {
-            destination.join("x3f")
+            "export_photo"
         };
-        fs::create_dir_all(&originals)?;
-        let extensions: Vec<_> = formats.iter().map(|format| format.extension()).collect();
-        phase = "choose-import-paths";
-        let name = importing::available_name(
-            &photo.path,
-            &originals,
+        Self {
+            photo,
             destination,
-            &extensions,
-            output.options.conflict,
-            reserved,
-        )?;
-        let original = originals.join(&name);
-        let sidecar = foveonic::sidecar::path(&original);
-        let rendered: Vec<_> = formats
-            .iter()
-            .map(|format| destination.join(&name).with_extension(format.extension()))
-            .collect();
-        for path in std::iter::once(&original)
-            .chain([&sidecar])
-            .chain(&rendered)
-        {
+            output,
+            original: photo.path.clone(),
+            import,
+            exports: Vec::new(),
+            unanswered: 0,
+            operation_id: format!("{kind}-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            phase: "plan",
+            published: Vec::new(),
+            error: None,
+            started: None,
+        }
+    }
+
+    /// The trace context the photo's work is recorded in.
+    fn trace(&self) -> Option<impl Drop> {
+        trace::enabled().then(|| {
+            let purpose = if self.import {
+                "batch_import"
+            } else {
+                "batch_export"
+            };
+            trace::enter(crate::timing::context_for(0, 0, &self.photo.path, purpose))
+        })
+    }
+
+    /// Choose and reserve every file the photo will write, and plan its
+    /// exports. Returns false when planning failed.
+    fn plan(&mut self, reserved: &mut importing::Reserved) -> bool {
+        let result = self.plan_outputs(reserved);
+        self.succeeded(result).is_some()
+    }
+
+    fn plan_outputs(&mut self, reserved: &mut importing::Reserved) -> Result<()> {
+        let formats = &self.output.formats;
+        let conflict = self.output.options.conflict;
+        let mut outputs = Vec::new();
+        if self.import {
+            let originals = if formats.is_empty() {
+                self.destination.to_owned()
+            } else {
+                self.destination.join("x3f")
+            };
+            let extensions: Vec<_> = formats.iter().map(|format| format.extension()).collect();
+            self.phase = "choose-import-paths";
+            let name = importing::available_name(
+                &self.photo.path,
+                &originals,
+                self.destination,
+                &extensions,
+                conflict,
+                reserved,
+            )?;
+            self.original = originals.join(&name);
+            for &format in formats {
+                let path = self
+                    .destination
+                    .join(&name)
+                    .with_extension(format.extension());
+                outputs.push((path, format));
+            }
+        } else {
+            self.phase = "choose-output-path";
+            for &format in formats {
+                let path = export::output_path(
+                    &self.photo.path,
+                    self.destination,
+                    format,
+                    conflict,
+                    reserved,
+                )?;
+                outputs.push((path, format));
+            }
+        }
+        if !outputs.is_empty() {
+            self.phase = "plan-export";
+            let metadata = foveonic::render::read_metadata(&self.photo.path)?;
+            // A sidecar the editor never opened exports as the editor would
+            // open it, so the batch never refuses what the editor shows. The
+            // photo has settings, so no defaults apply.
+            let (settings, _) = foveonic::render::RecipeDefaults::default()
+                .open(Some(&self.photo.settings), &metadata.record)?;
+            for (path, format) in &outputs {
+                let file = self.output.file(path.clone(), *format);
+                let export = export::Export::plan(&settings, &metadata, &self.original, &file)?;
+                self.exports.push(Arc::new(export));
+            }
+        }
+        // A photo that failed planning writes nothing, so its names stay free.
+        if self.import {
+            reserved.insert(&self.original);
+            reserved.insert(&foveonic::sidecar::path(&self.original));
+        }
+        for (path, _) in &outputs {
             reserved.insert(path);
         }
+        Ok(())
+    }
 
-        phase = "copy-original";
-        importing::copy_original(
-            &photo.path,
-            &original,
-            &photo.identity,
-            output.options.conflict,
-        )?;
-        published.push(original.clone());
-        published_artifact(&operation_id, &photo.path, &original, "original");
-        phase = "write-sidecar";
+    /// Copy an import's original, sidecar and rating, open the original and
+    /// submit the photo's exports, each answering through `answer` with its
+    /// index. Returns whether any export was submitted.
+    fn start(
+        &mut self,
+        exports: &crate::rendering::worker::Exports,
+        calibration: &Option<Arc<foveonic::noise_calibration::Calibration>>,
+        cancelled: &Arc<std::sync::atomic::AtomicBool>,
+        answer: impl Fn(usize, crate::rendering::worker::ExportResult) + Clone + Send + 'static,
+    ) -> bool {
+        let _context = self.trace();
+        self.started = crate::timing::enabled().then(Instant::now);
+        support::event(
+            Level::Info,
+            "operation.started",
+            "Photo operation started",
+            serde_json::json!({"operation":self.context()}),
+        );
+        let result = self.copy().and_then(|()| {
+            if self.exports.is_empty() {
+                return Ok(None);
+            }
+            // Decode the completed local copy of an import rather than the card.
+            self.phase = "open-source";
+            let source = Arc::new(Source::open(&self.original)?);
+            let copied = self.import.then_some(self.original.as_path());
+            source_loaded(&self.photo.path, &source, copied);
+            Ok(Some(source))
+        });
+        let Some(Some(source)) = self.succeeded(result) else {
+            return false;
+        };
+        self.phase = "write-output";
+        for (index, export) in self.exports.iter().enumerate() {
+            let answer = answer.clone();
+            exports.render(
+                export.clone(),
+                source.clone(),
+                calibration.clone(),
+                cancelled.clone(),
+                move |result| answer(index, result),
+            );
+        }
+        self.unanswered = self.exports.len();
+        true
+    }
+
+    // Import copies are unavailable in the browser build.
+    #[allow(clippy::disallowed_methods)]
+    fn copy(&mut self) -> Result<()> {
+        if !self.import {
+            return Ok(());
+        }
+        let sidecar = foveonic::sidecar::path(&self.original);
+        let (photo, original, conflict) = (
+            self.photo,
+            self.original.clone(),
+            self.output.options.conflict,
+        );
+        self.phase = "create-original-directory";
+        fs::create_dir_all(original.parent().ok_or("original has no parent")?)?;
+        self.phase = "copy-original";
+        importing::copy_original(&photo.path, &original, &photo.identity, conflict)?;
+        self.published.push(original.clone());
+        published_artifact(&self.operation_id, &photo.path, &original, "original");
+        self.phase = "write-sidecar";
         let recipe = foveonic::sidecar::encode(&photo.settings)?;
         fs::create_dir_all(sidecar.parent().ok_or("sidecar has no parent")?)?;
-        importing::write_output(&sidecar, output.options.conflict, |temporary| {
+        importing::write_output(&sidecar, conflict, |temporary| {
             fs::write(temporary, &recipe)?;
             Ok(())
         })?;
-        published.push(sidecar.clone());
-        published_artifact(&operation_id, &photo.path, &sidecar, "sidecar");
-        phase = "save-rating";
+        self.published.push(sidecar.clone());
+        published_artifact(&self.operation_id, &photo.path, &sidecar, "sidecar");
+        self.phase = "save-rating";
         foveonic::review::save(&original, photo.rating)?;
-        let ratings = foveonic::review::path(&originals);
         support::event(
             Level::Info,
             "import.rating_saved",
             "Imported photo rating saved",
-            serde_json::json!({"operation_id":operation_id,"source":photo.path.to_string_lossy(),
-                "rating_file":ratings.to_string_lossy(),"rating":photo.rating}),
+            serde_json::json!({"operation_id":self.operation_id,"source":photo.path.to_string_lossy(),
+                "rating_file":foveonic::review::path(original.parent().unwrap_or(self.destination)).to_string_lossy(),"rating":photo.rating}),
         );
-        if !formats.is_empty() {
-            // Decode the completed local copy rather than the card.
-            phase = "open-imported-source";
-            let source = Arc::new(foveonic::source::Source::open(&original)?);
-            source_loaded(&photo.path, &source, Some(&original));
-            for (&format, path) in formats.iter().zip(rendered) {
-                phase = "write-output";
-                write_export(renderer, &source, photo, &output.file(path.clone(), format))?;
-                published.push(path);
+        Ok(())
+    }
+
+    /// Write one export's result. Returns whether it was the photo's last.
+    fn publish(&mut self, index: usize, encoded: crate::rendering::worker::ExportResult) -> bool {
+        let _context = self.trace();
+        let export = &self.exports[index];
+        let output = export.output();
+        let result = export.publish(encoded, &mut Profile::new(crate::timing::mode()));
+        if let Some(started) = self.started {
+            crate::timing::emit("export", || {
+                serde_json::json!({
+                    "frontend":"batch","source":self.photo.path,"destination":output.path,
+                    "format":output.format.extension(),"settings":self.photo.settings,
+                    "completed_ms":started.elapsed().as_secs_f64()*1000.,
+                    "status":if result.is_ok(){"complete"}else{"error"},
+                })
+            });
+        }
+        let path = output.path.clone();
+        if self.succeeded(result).is_some() {
+            self.published.push(path);
+        }
+        self.unanswered -= 1;
+        self.unanswered == 0
+    }
+
+    /// Keep the first failure. Returns the value on success.
+    fn succeeded<T>(&mut self, result: Result<T>) -> Option<T> {
+        result
+            .map_err(|error| _ = self.error.get_or_insert(error))
+            .ok()
+    }
+
+    /// Finish the photo once nothing more is written for it: an import's
+    /// files are complete, so `commit` records it with the copy's path in
+    /// the destination. Reports the photo's result.
+    fn finish(&mut self, commit: impl FnOnce(&std::path::Path) -> Result<()>) -> Result<()> {
+        let result = match self.error.take() {
+            Some(error) => Err(error),
+            None if self.import => (|| {
+                let relative = self.original.strip_prefix(self.destination)?.to_owned();
+                self.phase = "save-import-history";
+                commit(&relative)?;
+                self.published.push(History::path(self.destination));
+                Ok(())
+            })(),
+            None => Ok(()),
+        };
+        match result {
+            Ok(()) => {
+                support::event(
+                    Level::Info,
+                    "operation.completed",
+                    "Photo operation completed",
+                    serde_json::json!({"operation":self.context()}),
+                );
+                Ok(())
             }
+            Err(error) => Err(support::reported_error(
+                "batch.photo",
+                error,
+                self.context(),
+            )),
         }
-        let relative = original.strip_prefix(destination)?.to_owned();
-        phase = "save-import-history";
-        finish(&relative)?;
-        published.push(History::path(destination));
-        Ok(relative)
-    })();
-    let operation = photo_context(&operation_id, photo, destination, output, phase, &published);
-    match result {
-        Ok(value) => {
-            support::event(
-                Level::Info,
-                "operation.completed",
-                "Photo operation completed",
-                serde_json::json!({"operation":operation}),
+    }
+
+    /// Count the finished photo in the batch's progress.
+    fn settled(&self, progress: &Mutex<Progress>, result: Result<()>) {
+        let _context = self.trace();
+        if let Some(started) = self.started {
+            trace::elapsed_interval(
+                trace::Category::Cpu,
+                "batch.photo",
+                started,
+                Instant::now(),
+                |fields| {
+                    fields.str("source", &self.photo.path.to_string_lossy());
+                },
             );
-            Ok(value)
+            crate::timing::emit("batch_photo", || {
+                serde_json::json!({
+                    "source":self.photo.path,"destination":self.destination,
+                    "operation":if self.import{"import"}else{"browse"},
+                    "completed_ms":started.elapsed().as_secs_f64()*1000.,
+                    "status":if result.is_ok(){"complete"}else{"error"},
+                    "error":result.as_ref().err().map(ToString::to_string),
+                })
+            });
         }
-        Err(error) => Err(support::reported_error("batch.photo", error, operation)),
+        let mut status = progress.lock().unwrap();
+        status.completed += 1;
+        match result {
+            Ok(()) if self.import => {
+                status.imported.push(self.photo.path.clone());
+                status
+                    .operations
+                    .push(format!("Imported: {}", self.original.display()));
+                for export in &self.exports {
+                    let output = export.output();
+                    status.operations.push(format!(
+                        "Saved {}: {}",
+                        output.format.label(),
+                        output.path.display()
+                    ));
+                }
+            }
+            Ok(()) => {
+                for export in &self.exports {
+                    status
+                        .operations
+                        .push(format!("Saved: {}", export.output().path.display()));
+                }
+            }
+            Err(error) => status
+                .errors
+                .push(format!("{}: {error}", self.photo.path.display())),
+        }
+    }
+
+    fn context(&self) -> OperationContext {
+        photo_context(
+            &self.operation_id,
+            self.photo,
+            self.destination,
+            self.output,
+            self.phase,
+            &self.published,
+        )
     }
 }
 
@@ -1015,75 +1173,6 @@ fn source_loaded(
             })
         });
     }
-}
-
-/// What a batch renders its exports with.
-struct Renderer<'a> {
-    exports: &'a crate::rendering::worker::Exports,
-    calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
-    /// Whether the batch is stopping, checked while a render waits.
-    stop: &'a dyn Fn() -> bool,
-}
-
-/// How often a waiting export checks whether the batch stopped.
-const STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
-
-impl Renderer<'_> {
-    /// Have the render thread render and encode `export`, cancelling it if
-    /// the batch stops.
-    fn render(
-        &self,
-        export: &Arc<export::Export>,
-        source: &Arc<Source>,
-    ) -> Result<export::Encoded> {
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let answer = self.exports.render(
-            export.clone(),
-            source.clone(),
-            self.calibration.clone(),
-            cancelled.clone(),
-        );
-        loop {
-            match answer.recv_timeout(STOP_CHECK) {
-                Ok(result) => return result,
-                Err(RecvTimeoutError::Timeout) => {
-                    if !cancelled.load(Ordering::Relaxed) && (self.stop)() {
-                        self.exports.cancel(&cancelled);
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("the render thread has stopped".into())
-                }
-            }
-        }
-    }
-}
-
-fn write_export(
-    renderer: &Renderer,
-    source: &Arc<Source>,
-    photo: &Photo,
-    output: &export::Output,
-) -> Result<()> {
-    let mut profile = Profile::new(crate::timing::mode());
-    let started = crate::timing::enabled().then(Instant::now);
-    let result = export::Export::plan(&photo.settings, &source.metadata, &photo.path, output)
-        .map(Arc::new)
-        .and_then(|export| {
-            let encoded = renderer.render(&export, source);
-            export.publish(encoded, &mut profile)
-        });
-    if let Some(started) = started {
-        crate::timing::emit("export", || {
-            serde_json::json!({
-                "frontend":"batch","source":photo.path,"destination":output.path,
-                "format":output.format.extension(),"settings":photo.settings,
-                "completed_ms":started.elapsed().as_secs_f64()*1000.,
-                "status":if result.is_ok(){"complete"}else{"error"},
-            })
-        });
-    }
-    result
 }
 
 #[cfg(test)]

@@ -3,8 +3,7 @@
 use super::Classic;
 use crate::{
     render::{
-        ColorFieldControls, Family, HighlightMode, MonochromeControls, Rendering, RepairThreshold,
-        Scale, Settings,
+        ColorFieldControls, Family, HighlightMode, Rendering, RepairThreshold, Scale, Settings,
     },
     source::{Metadata, MetadataSummary, ProcessingFamily, Result},
 };
@@ -45,14 +44,6 @@ impl Family for Classic {
         Scale::new(4).expect("preview scales are powers of two")
     }
 
-    fn exposure_range(&self) -> [f32; 2] {
-        [-4., 4.]
-    }
-
-    fn reference_sharpening_range(&self) -> [f32; 2] {
-        [0., 2.]
-    }
-
     fn default_noise_controls(&self) -> crate::noise::Controls {
         Default::default()
     }
@@ -88,28 +79,8 @@ impl Family for Classic {
         !settings.is_monochrome()
     }
 
-    fn color_dq_adjustable(&self) -> bool {
-        false
-    }
-
-    fn noise_adjustable(&self) -> bool {
-        false
-    }
-
     fn noise_holds_speckles(&self) -> bool {
         false
-    }
-
-    fn owns_field(&self, _pointer: &str) -> bool {
-        false
-    }
-
-    fn clear_own_controls(&self, _settings: &mut Settings) -> bool {
-        false
-    }
-
-    fn reject_own_controls(&self, _settings: &Settings) -> Result<()> {
-        Ok(())
     }
 
     fn inspection_outputs(
@@ -130,7 +101,6 @@ impl Family for Classic {
     }
 
     fn normalize(&self, settings: &mut Settings) -> bool {
-        let others_changed = crate::render::family::clear_other_families(self.id(), settings);
         let fitted = |settings: &Settings| {
             (
                 settings.monochrome,
@@ -152,61 +122,6 @@ impl Family for Classic {
         settings.row_correction = true;
         settings.repair = settings.repair.map(|_| RepairThreshold::Camera);
         settings.color_dq_gain = None;
-        others_changed || before != fitted(settings)
-    }
-
-    fn validate(&self, settings: &Settings) -> Result<()> {
-        crate::render::family::validate_shared(settings)?;
-        crate::render::family::reject_other_families(self.id(), settings)?;
-        if settings.is_monochrome()
-            && settings.monochrome != Default::default()
-            && settings.monochrome
-                != (MonochromeControls {
-                    detail_enabled: settings.parameters.processing_sections.detail,
-                    ..Default::default()
-                })
-        {
-            return Err("Classic monochrome uses its camera mixture and reconstruction. Merrill monochrome mix, noise and banding overrides are unsupported".into());
-        }
-        if settings
-            .repair
-            .is_some_and(|value| value != RepairThreshold::Camera)
-        {
-            return Err("Classic repair uses its exposure-derived cutoff, manual Merrill badness is unsupported".into());
-        }
-        if settings.highlight_restoration
-            && (settings.highlight_mode != HighlightMode::Classic
-                || settings.highlight_threshold_ev.is_some())
-        {
-            return Err("Classic rendering currently supports its camera highlight threshold and streaming neutralization".into());
-        }
-        if !settings.row_correction {
-            return Err(
-                "Classic calibration currently requires its camera row-correction contract".into(),
-            );
-        }
-        if settings.color_field != ColorFieldControls::default() {
-            return Err("Classic rendering does not support color-field controls".into());
-        }
-        if settings.color_dq_gain.is_some() {
-            return Err(
-                "Classic nonlinear camera color does not yet support a ColorDQ gain override"
-                    .into(),
-            );
-        }
-        if settings.reconstruction.is_some_and(|controls| {
-            controls != crate::noise::Controls::default()
-                && controls
-                    != crate::noise::Controls {
-                        noise_enabled: settings.parameters.processing_sections.noise,
-                        detail_enabled: settings.parameters.processing_sections.detail,
-                        ..Default::default()
-                    }
-        }) {
-            return Err(
-                "Classic reconstruction currently supports the reference control defaults".into(),
-            );
-        }
-        Ok(())
+        before != fitted(settings)
     }
 }

@@ -28,8 +28,8 @@ fn stored_ranges_are_compact_bounded_and_validated() {
 }
 
 #[test]
-fn ranges_follow_section_scopes_and_preview_is_not_authored() {
-    use crate::render::{EditScope, EditSection, Settings};
+fn ranges_are_a_control_and_preview_is_not_authored() {
+    use crate::render::Settings;
     let mut settings = Settings::default();
     settings.photographic.color_editor.advanced.push(Range {
         name: "Sky".try_into().unwrap(),
@@ -56,18 +56,19 @@ fn ranges_follow_section_scopes_and_preview_is_not_authored() {
     );
     assert!(settings.color_editor_active());
     assert!(settings.color_editor_chromatic_active());
-    let mut target = Settings::default();
-    EditScope::Tool(EditSection::ColorEditor).apply(
-        &settings,
-        &mut target,
-        crate::source::ProcessingFamily::Merrill,
-    );
+    let entries =
+        crate::render::controls::entries(&settings, crate::source::ProcessingFamily::Merrill);
     assert_eq!(
-        target.photographic.color_editor,
-        settings.photographic.color_editor
+        entries["/photographic/color_editor/advanced"],
+        serde_json::from_str::<serde_json::Value>(
+            &serde_json::to_string(&settings.photographic.color_editor.advanced).unwrap()
+        )
+        .unwrap()
     );
-    assert_eq!(target.parameters.color_range_preview, None);
-    target.color_editor_enabled = false;
+    let target = Settings {
+        color_editor_enabled: false,
+        ..settings.clone()
+    };
     assert!(!target.color_editor_active());
     assert!(!target.advanced_color_active());
     assert_eq!(settings.dng_settings().parameters.color_range_preview, None);

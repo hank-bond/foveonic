@@ -1066,12 +1066,15 @@ fn color_guide(
     // The neutral color look is independent of the authored rendering and mono mix:
     // Standard where the camera offers it, otherwise the recorded mode.
     let standard = crate::render::family::STANDARD_COLOR_MODE;
-    color.color_mode =
-        if crate::render::CameraChoice::ColorMode.offered(&source.metadata().record, standard) {
-            standard.into()
-        } else {
-            crate::render::AS_SHOT.into()
-        };
+    color.color_mode = if crate::render::controls::camera_offers(
+        "/color_mode",
+        &source.metadata().record,
+        standard,
+    ) {
+        standard.into()
+    } else {
+        crate::render::AS_SHOT.into()
+    };
     let mut color = color.with_camera_choices(source.metadata()).into_owned();
     color.parameters.processing_sections.noise = true;
     color.parameters.processing_sections.detail = true;

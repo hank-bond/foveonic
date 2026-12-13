@@ -1,4 +1,4 @@
-//! Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, and names batch outputs.
+//! Plans, schedules, encodes and writes one photo's photographic or DNG output for the app and the command line, names batch outputs and plans conversions from a recipe source.
 
 use crate::diagnostics as trace;
 use crate::support::{self, Level, OperationContext};
@@ -8,10 +8,13 @@ use crate::{
     output::{EncodingOptions, Format},
     profile::{Mode, Profile},
     render::{
-        self, EncodedImage, Engine, ImageCache, Interruption, MemoryReservation, NativePhoto,
-        Outcome, Outputs, PhotoKey, ProcessingSections, Purpose, Render, RenderProgress,
-        Resolution, Scheduler, Settings, Start, TiffColorSpace, WorkingSet,
+        self,
+        controls::{Entries, Skipped},
+        EncodedImage, Engine, ImageCache, NativePhoto, Outcome, Outputs, PhotoKey,
+        ProcessingSections, Purpose, Render, RenderParameters, Resolution, Scheduler, Settings,
+        Start, TiffColorSpace, WorkingSet,
     },
+    shared_settings::{Library, RecipeSource},
     source::{Metadata, Result, Source},
 };
 use std::{
@@ -64,6 +67,139 @@ pub fn output_path(
         }
     }
     Err("no free output filename".into())
+}
+
+/// Where a conversion writes each photo's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    /// In each original's own folder.
+    BesideOriginals,
+    /// In one folder.
+    Folder(PathBuf),
+    /// To exactly this file. It names one photo's output.
+    File(PathBuf),
+}
+impl Destination {
+    /// The output path for the photo at `input`, by the one batch naming
+    /// rule unless the destination is a file.
+    pub fn path(
+        &self,
+        input: &Path,
+        format: Format,
+        conflict: ConflictPolicy,
+        reserved: &Reserved,
+    ) -> Result<PathBuf> {
+        let directory = match self {
+            Self::File(path) => return Ok(path.clone()),
+            Self::Folder(directory) => directory,
+            Self::BesideOriginals => input.parent().ok_or("original has no folder")?,
+        };
+        output_path(input, directory, format, conflict, reserved)
+    }
+}
+
+/// What a conversion makes of each photo: its recipe and the edits over
+/// it, how it renders, and where and how its file is written.
+#[derive(Clone, Debug)]
+pub struct Conversion {
+    pub recipe: RecipeSource,
+    /// Entries over the recipe's own, such as the command line's flags.
+    /// They replace the recipe's entry for the same control, and the photo
+    /// takes them all in one apply.
+    pub entries: Entries,
+    pub parameters: RenderParameters,
+    pub destination: Destination,
+    pub format: Format,
+    pub options: OutputOptions,
+}
+
+impl Conversion {
+    /// The entries a photo of `family` takes: its recipe's, with this
+    /// conversion's own in place of any for the same control. `saved` is
+    /// the photo's own recipe, which only `Sidecar` reads.
+    fn entries_for(
+        &self,
+        library: &Library,
+        family: crate::source::ProcessingFamily,
+        saved: Option<&Settings>,
+    ) -> Result<Entries> {
+        let mut entries = library.entries(&self.recipe, family, saved)?.into_owned();
+        entries.extend(self.entries.clone());
+        Ok(entries)
+    }
+}
+
+/// A photo's planned export, with the entries its camera did not take.
+pub type Planned = (Export, Vec<Skipped>);
+
+/// Plan converting each of `inputs`, with presets and defaults from
+/// `library`, the app's. Output names are reserved as each photo is
+/// planned, so photos sharing a stem get distinct files. Fails before any
+/// photo when the encoding, the preset or the destination cannot serve any
+/// photo. Otherwise returns each input's plan or why it cannot be converted.
+pub fn plan_conversion(
+    inputs: &[PathBuf],
+    conversion: &Conversion,
+    library: &Library,
+) -> Result<Vec<Result<Planned>>> {
+    conversion.options.encoding.validate(conversion.format)?;
+    // Each photo looks its preset up again. This only fails early.
+    if let RecipeSource::Preset(name) = &conversion.recipe {
+        library.existing_preset(name)?;
+    }
+    if matches!(conversion.destination, Destination::File(_)) && inputs.len() != 1 {
+        return Err("an output file names one photo's output".into());
+    }
+    let mut reserved = Reserved::default();
+    Ok(inputs
+        .iter()
+        .map(|input| {
+            let planned = plan_photo(input, conversion, library, &reserved);
+            if let Ok((export, _)) = &planned {
+                // A photo that failed planning writes nothing, so its name stays free.
+                reserved.insert(&export.output().path);
+            }
+            planned
+        })
+        .collect())
+}
+
+fn plan_photo(
+    input: &Path,
+    conversion: &Conversion,
+    library: &Library,
+    reserved: &Reserved,
+) -> Result<Planned> {
+    let Conversion {
+        format, options, ..
+    } = *conversion;
+    let path = conversion
+        .destination
+        .path(input, format, options.conflict, reserved)?;
+    let metadata = render::read_metadata(input)?;
+    let saved = match conversion.recipe {
+        RecipeSource::Sidecar => saved_recipe(input)?,
+        _ => None,
+    };
+    let entries = conversion.entries_for(library, metadata.record.family, saved.as_ref())?;
+    let (mut settings, skipped) = render::camera_settings_with(&entries, &metadata.record)?;
+    settings.parameters = conversion.parameters.clone();
+    let output = Output {
+        path,
+        format,
+        options,
+    };
+    Ok((Export::plan(&settings, &metadata, input, &output)?, skipped))
+}
+
+/// The photo's saved recipe, or None when it has none. A recipe that
+/// cannot be read or used is an error: the app would open the photo with
+/// its defaults, which a conversion must not pass off as the photo's edits.
+fn saved_recipe(input: &Path) -> Result<Option<Settings>> {
+    match crate::sidecar::load(input)? {
+        crate::sidecar::Saved::Malformed(error) => Err(error),
+        saved => Ok(saved.settings()),
+    }
 }
 
 /// An export whose recipe and output were checked, for the scheduler to
@@ -324,10 +460,6 @@ struct Host<'a> {
 }
 
 impl render::Host<Job> for Host<'_> {
-    fn ready(&self, _: &WorkingSet, _: &Job, waiting: bool) -> bool {
-        !waiting
-    }
-
     fn start(
         &mut self,
         engine: &mut Engine,
@@ -363,14 +495,6 @@ impl render::Host<Job> for Host<'_> {
         Start::Render(Box::new(render))
     }
 
-    fn interruption(&self, _: &Job) -> Interruption {
-        Interruption::Continue
-    }
-
-    fn progress(&self, _: &Job, _: RenderProgress) {}
-
-    fn yielded(&mut self, _: &Job) {}
-
     fn finish(&mut self, engine: &mut Engine, mut job: Job, outcome: Outcome) {
         let source = job
             .source
@@ -381,10 +505,6 @@ impl render::Host<Job> for Host<'_> {
             // Nothing releases a command-line export's photo while it runs.
             .unwrap_or_else(|| Err("export render did not complete".into()));
         self.done.push((job.index, encoded, job.profile));
-    }
-
-    fn retained(&mut self) -> MemoryReservation {
-        MemoryReservation::default()
     }
 }
 
@@ -445,6 +565,33 @@ impl Exporter {
         // Exclusive jobs always start alone, so every queued job ran.
         debug_assert!(self.scheduler.queued().next().is_none());
     }
+}
+
+/// Write `source` with `settings` to `destination`, in the format its
+/// extension names, as a batch of one on an exporter of its own, for tests
+/// of a file's contents. The export names its photo by `destination`, since
+/// a test's source may be built in memory with no file of its own.
+#[cfg(test)]
+pub(crate) fn write_for_test(
+    engine: &Engine,
+    source: &Arc<Source>,
+    settings: &Settings,
+    destination: &Path,
+) -> Result<()> {
+    let output = Output {
+        path: destination.to_owned(),
+        format: Format::from_extension(destination)?,
+        options: OutputOptions::default(),
+    };
+    let export = Export::plan(settings, &source.metadata, destination, &output)?;
+    let mut written = None;
+    Exporter::new(engine.executor(crate::priority::Priority::Viewport)).run(
+        &[export],
+        Mode::Off,
+        |_| Ok(source.clone()),
+        |_, result, _| written = Some(result),
+    );
+    written.expect("a batch of one reports its export")
 }
 
 #[cfg(test)]

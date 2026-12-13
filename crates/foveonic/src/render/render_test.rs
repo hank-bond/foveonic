@@ -1537,10 +1537,10 @@ fn every_offered_choice_renders_and_another_cameras_is_kept_out() {
     let directory = crate::test_originals();
     let sources = ["blue-parking-sign", "sd-quattro", "sd14"]
         .map(|name| crate::source::Source::open(directory.join(format!("{name}.x3f"))).unwrap());
-    let named = |choice: CameraChoice| -> std::collections::BTreeSet<String> {
+    let named = |id: &str| -> std::collections::BTreeSet<String> {
         sources
             .iter()
-            .flat_map(|source| choice.options(&source.metadata.record))
+            .flat_map(|source| controls::camera_options(id, &source.metadata.record))
             .map(str::to_owned)
             .collect()
     };
@@ -1550,13 +1550,12 @@ fn every_offered_choice_renders_and_another_cameras_is_kept_out() {
         let mut camera = camera_settings(record, Some(Rendering::Color)).unwrap();
         camera.parameters.working_scale = Scale::new(8).unwrap();
         let mut rendered = Vec::new();
-        for choice in [CameraChoice::WhiteBalance, CameraChoice::ColorMode] {
-            for option in named(choice) {
-                let mut settings = camera.clone();
-                *choice.value_mut(&mut settings) = option.clone();
-                let kept = fit_to_photo(record, &mut settings, &camera);
-                let offered = choice.options(record).contains(&option.as_str());
-                assert_eq!(kept.is_empty(), offered, "{:?} {option}", record.family);
+        for id in ["/white_balance", "/color_mode"] {
+            for option in named(id) {
+                let entries = [(id.to_owned(), serde_json::json!(option))].into();
+                let (settings, skipped) = controls::apply(&entries, &camera, record);
+                let offered = controls::camera_options(id, record).contains(&option.as_str());
+                assert_eq!(skipped.is_empty(), offered, "{:?} {option}", record.family);
                 if rendered.contains(&settings) {
                     continue;
                 }

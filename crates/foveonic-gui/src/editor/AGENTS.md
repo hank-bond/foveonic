@@ -14,15 +14,15 @@ Reset and comparison baselines must come from the camera adapter. Keep display-o
 
 ### Source files
 
-- **[actions.rs](./actions.rs)** Applies queued editor actions through shared recipe scopes and the existing editing session.
+- **[actions.rs](./actions.rs)** Applies queued editor actions, presets, resets and defaults through the existing editing session.
 - **[advanced_color.rs](./advanced_color.rs)** Stores transient color-tab selection and range-name editing apart from saved adjustments.
 - **[before.rs](./before.rs)** Selects the Before look (Camera or Defaults) and derives its settings without changing authored edits.
 - **[dehaze.rs](./dehaze.rs)** Tracks automatic shadow colors and asynchronous patch picking while rejecting stale replies.
 - **[direct_color.rs](./direct_color.rs)** Routes on-image color gestures into existing range sliders using asynchronous guide picks.
 - **[direct_color_settings.rs](./direct_color_settings.rs)** Stores direct-color gesture preferences and draws the eyedropper and configuration popover.
-- **[menus.rs](./menus.rs)** Collects scoped recipe actions from header buttons and a named-preset dialog.
-- **[mod.rs](./mod.rs)** Owns editing-tool identities and the menus and actions for scoped recipes and presets, separately from rendered images.
-- **[sections.rs](./sections.rs)** Maintains visual editing-tool order using processing-owned photographic section identities.
+- **[menus.rs](./menus.rs)** Collects section actions, presets and defaults from header buttons and a named-preset dialog.
+- **[mod.rs](./mod.rs)** Owns editing sections, which controls each holds, and the menus and actions for presets and defaults, separately from rendered images.
+- **[sections.rs](./sections.rs)** Names the editor's sections, which controls each holds for a camera family, and their visual order.
 - **[white_balance.rs](./white_balance.rs)** Selects a neutral patch asynchronously and keeps Custom balance separate from camera presets.
 
 <!-- INDEX:END -->

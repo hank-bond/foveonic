@@ -12,7 +12,7 @@ pub const REPORTS_PRESENT: bool = true;
 pub fn storage_directory() -> Option<PathBuf> {
     std::env::var_os("FOVEONIC_GUI_SMOKE_DIR")
         .map(PathBuf::from)
-        .or_else(|| eframe::storage_dir(preferences::APP_ID))
+        .or_else(foveonic::shared_settings::storage_directory)
 }
 
 /// Native folders open from a dialog or the command line, never from a page.

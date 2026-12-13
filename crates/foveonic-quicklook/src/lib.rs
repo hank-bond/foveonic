@@ -397,24 +397,18 @@ mod tests {
 
     #[test]
     fn the_chosen_quality_and_size_replace_what_a_recipe_was_saved_with() {
-        use foveonic::render::{EditScope, ProcessingQuality};
+        use foveonic::render::ProcessingQuality;
         use foveonic::shared_settings::PreviewRecipe;
         use foveonic::source::ProcessingFamily::Merrill;
         let metadata = merrill();
         let mut shared = SharedSettings::default();
-        let saved = Settings {
-            parameters: foveonic::render::RenderParameters {
-                processing_quality: ProcessingQuality::Quality,
-                working_scale: Scale::new(4).unwrap(),
-                ..Default::default()
-            },
-            saturation: 1.3,
-            // Named, since this bare photograph records no As Shot choices.
-            white_balance: "Sunlight".into(),
-            color_mode: "Standard".into(),
-            ..camera_settings(&metadata.record, None).unwrap()
-        };
-        shared.editor.defaults.set(Merrill, EditScope::All, &saved);
+        // Named choices, since this bare photograph records no As Shot choices.
+        let saved = [
+            ("/saturation".into(), serde_json::json!(1.3)),
+            ("/white_balance".into(), serde_json::json!("Sunlight")),
+            ("/color_mode".into(), serde_json::json!("Standard")),
+        ];
+        shared.editor.defaults.0.insert(Merrill, saved.into());
         let recipes = &mut shared.finder_preview.recipes;
         recipes.insert(Merrill, PreviewRecipe::FamilyDefault);
         let settings = preview_settings(&metadata, &shared, MERRILL_HIGH).unwrap();
@@ -437,21 +431,15 @@ mod tests {
 
     #[test]
     fn a_recipe_the_camera_cannot_use_gives_camera_defaults() {
-        use foveonic::render::EditScope;
         use foveonic::shared_settings::{Preset, PreviewRecipe};
         use foveonic::source::ProcessingFamily::Merrill;
         let metadata = merrill();
         let camera = preview_settings(&metadata, &SharedSettings::default(), MERRILL_HIGH).unwrap();
         let mut shared = SharedSettings::default();
-        // Saved by hand: the application would refuse this value.
+        // As Shot needs choices this bare photograph does not record.
         shared.editor.presets.push(Preset {
             name: "Broken".into(),
-            family: Merrill,
-            scope: EditScope::All,
-            settings: Settings {
-                saturation: -1.,
-                ..camera.clone()
-            },
+            entries: [("/saturation".into(), serde_json::json!(0.5))].into(),
         });
         let recipes = &mut shared.finder_preview.recipes;
         recipes.insert(Merrill, PreviewRecipe::Preset("Broken".into()));

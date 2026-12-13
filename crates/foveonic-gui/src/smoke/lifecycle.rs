@@ -337,12 +337,13 @@ impl LifecycleJourney {
                 });
                 let decoded = copied
                     .as_ref()
-                    .and_then(|text| foveonic::sidecar::decode(text.as_bytes()).ok());
+                    .and_then(|text| crate::actions::clipboard_entries(text).ok());
+                let expected = app.selected_family().map(|family| {
+                    foveonic::render::controls::entries(self.review.as_ref().unwrap(), family)
+                });
                 self.check(
                     "copy-requested-settings",
-                    decoded
-                        .as_ref()
-                        .is_some_and(|s| Self::matches(s, self.review.as_ref().unwrap())),
+                    decoded.is_some() && decoded == expected,
                     json!({"clipboard_output":copied.is_some()}),
                 )?;
                 self.clipboard = copied;
@@ -420,26 +421,42 @@ impl LifecycleJourney {
                 self.phase = Phase::PastedHighlighted;
             }
             Phase::PastedHighlighted => {
-                // The writer fits the recipe to each photo whose settings are not loaded.
-                if app.sidecars.fitting() {
+                // The writer applies the recipe to each photo whose settings are not loaded.
+                if app.sidecars.applying() {
                     return Ok(false);
                 }
-                let review = self.review.as_ref().unwrap();
-                let photos = paths
-                    .iter()
-                    .map(|path| {
-                        let loaded = app.multi_edit.settings(path);
-                        let recorded = app.sidecars.requested_settings(path);
-                        json!({"source":path,"loaded":loaded.is_some(),
-                            "loaded_matches":loaded.is_none_or(|settings| Self::matches(settings, review)),
-                            "recorded_matches":recorded.is_some_and(|settings| Self::matches(settings, review))})
-                    })
-                    .collect::<Vec<_>>();
+                let copied = crate::actions::clipboard_entries(self.clipboard.as_ref().unwrap())
+                    .map_err(|error| error.to_string())?;
+                let mut photos = Vec::new();
+                for path in paths {
+                    let family = app
+                        .browser
+                        .record(path)
+                        .ok_or("paste needs read photos")?
+                        .family;
+                    // Each photo holds every copied entry its family offers.
+                    let differing = |settings: &Settings| {
+                        let held = foveonic::render::controls::entries(settings, family);
+                        copied
+                            .iter()
+                            .filter(|(id, value)| {
+                                foveonic::render::controls::offers_control(family, id)
+                                    && held.get(*id) != Some(*value)
+                            })
+                            .map(|(id, _)| id.clone())
+                            .collect::<Vec<_>>()
+                    };
+                    let loaded = app.multi_edit.settings(path).map(differing);
+                    let recorded = app.sidecars.requested_settings(path).map(differing);
+                    // An unloaded photo's paste reaches only its recorded recipe.
+                    photos.push(json!({"source":path,
+                        "took":loaded.as_ref().is_none_or(Vec::is_empty)
+                            && recorded.as_ref().is_some_and(Vec::is_empty),
+                        "loaded_differing":loaded,"recorded_differing":recorded}));
+                }
                 self.check(
                     "paste-reaches-every-highlighted-photo",
-                    photos.iter().all(|photo| {
-                        photo["loaded_matches"] == true && photo["recorded_matches"] == true
-                    }),
+                    photos.iter().all(|photo| photo["took"] == true),
                     json!({"photos":photos}),
                 )?;
                 self.phase = Phase::ResetHighlighted;
@@ -580,7 +597,8 @@ impl LifecycleJourney {
                     ),
                     crate::editor::Action::Apply(
                         crate::editor::Scope::Tool(crate::editor::Section::Saturation),
-                        Box::new(preset),
+                        crate::editor::Scope::Tool(crate::editor::Section::Saturation)
+                            .entries(&preset, foveonic::source::ProcessingFamily::Merrill),
                     ),
                 ]);
                 self.expected_menu = Some(current);

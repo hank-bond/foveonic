@@ -629,7 +629,7 @@ mod tests {
             .replace(['\n', '\t'], "");
         entitlements_match(preview, signed.as_bytes(), &source).unwrap();
 
-        let narrowed = signed.replace("foveonic/</string>", "foveonic/settings.v1.json</string>");
+        let narrowed = signed.replace("foveonic/</string>", "foveonic/settings.v2.json</string>");
         assert!(entitlements_match(preview, narrowed.as_bytes(), &source).is_err());
         let thumbnail_source = sources.join(thumbnail.entitlements);
         assert!(entitlements_match(thumbnail, signed.as_bytes(), &thumbnail_source).is_err());

@@ -5594,11 +5594,22 @@ fn every_family_tone_panel_offers_adaptive_only_for_universal() {
     }
 }
 
-/// Every field a panel edits is a command-line control, or the engine's table
-/// says why it is not offered. A new panel control fails here until it is added.
+/// The panels and the engine's table agree, family by family. Every field a
+/// family's panels edit is a control it offers, a part of one, or on a short
+/// list of groups and roots. Every control a family offers is edited by a panel
+/// drawn for it. Presets,
+/// pastes, defaults and the command line apply the table, so a panel field
+/// missing from it, or a control no panel edits, fails here.
 #[test]
-fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
-    use foveonic::render::controls::{CONTROLS, NOT_OFFERED};
+fn panels_and_the_engines_table_agree_for_each_family() {
+    use foveonic::render::controls::{offers_control, CONTROLS};
+    use foveonic::source::ProcessingFamily::{self, Classic, Merrill, Quattro};
+    // Fields holding several controls that a panel edits together: the
+    // bias tool sets warmth, tint and the picked neutral at once.
+    const GROUPS: &[&str] = &["/white_balance_bias"];
+    // Roots Merrill's detail panel builds its color and monochrome pointers
+    // on. They name no edit themselves.
+    const ROOTS: &[&str] = &["/monochrome", "/reconstruction"];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
@@ -5608,40 +5619,93 @@ fn every_field_a_panel_edits_is_offered_on_the_command_line_or_listed_as_not() {
             name.ends_with(".rs") && !name.contains("test")
         })
         .collect();
-    files.push(source.join("multi_edit_controls.rs"));
-    let under =
-        |pointer: &str, field: &str| pointer == field || pointer.starts_with(&format!("{field}/"));
-    let mut checked = 0;
+    for shared in ["multi_edit_controls.rs", "mixer.rs", "photo_tools.rs"] {
+        files.push(source.join(shared));
+    }
+    // A family's own panels are its files. The rest are drawn for every family.
+    let families_of = |file: &std::path::Path| -> Vec<ProcessingFamily> {
+        let name = file.file_stem().unwrap().to_string_lossy();
+        match () {
+            _ if name.starts_with("merrill") => vec![Merrill],
+            _ if name.starts_with("quattro") => vec![Quattro],
+            _ if name.starts_with("classic") => vec![Classic],
+            _ => ProcessingFamily::ALL.to_vec(),
+        }
+    };
+    // Whether the field `pointer` lies within the field `id`. A formatted
+    // part, such as `{index}` or a root `{pointer}`, stands for any one part.
+    let within = |pointer: &str, id: &str| {
+        let pointer: Vec<_> = pointer.trim_start_matches('/').split('/').collect();
+        let id: Vec<_> = id.trim_start_matches('/').split('/').collect();
+        pointer.len() >= id.len()
+            && id
+                .iter()
+                .zip(&pointer)
+                .all(|(id, part)| id == part || part.starts_with('{'))
+    };
+    let mut edited: Vec<(ProcessingFamily, String)> = Vec::new();
+    let mut problems = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         // Inline tests name fields that do not exist on purpose.
         let text = text.split("#[cfg(test)]").next().unwrap();
+        let families = families_of(&file);
         for literal in text.split('"').skip(1).step_by(2) {
-            if !literal.starts_with('/') || literal.len() == 1 || literal.contains(' ') {
+            let formatted_root = literal.starts_with('{') && literal.contains("}/");
+            if !(literal.starts_with('/') || formatted_root)
+                || literal.len() == 1
+                || literal.contains(' ')
+                || ROOTS.contains(&literal)
+            {
                 continue;
             }
-            checked += 1;
-            // A formatted pointer, such as one band of several, or a group a
-            // helper extends, is covered by the entries below it. Any other
-            // pointer needs a control of its own.
-            let base = literal.split('{').next().unwrap();
-            let listed = CONTROLS
+            let offering: Vec<_> = families
                 .iter()
-                .map(|control| control.pointer)
-                .chain(NOT_OFFERED.iter().map(|(field, _)| *field))
-                .filter(|pointer| !pointer.is_empty());
-            let covered = CONTROLS.iter().any(|control| control.pointer == literal)
-                || listed
+                .copied()
+                .filter(|family| {
+                    GROUPS.contains(&literal)
+                        || CONTROLS.iter().any(|control| {
+                            offers_control(*family, control.id) && within(literal, control.id)
+                        })
+                })
+                .collect();
+            if offering.is_empty() {
+                problems.push(format!("{} edits {literal}", file.display()));
+            }
+            edited.extend(
+                offering
                     .into_iter()
-                    .any(|pointer| pointer != base && pointer.starts_with(base));
-            // A field the app edits as a whole, such as the crop, also covers its parts.
-            let excluded = NOT_OFFERED.iter().any(|(field, _)| under(literal, field));
-            assert!(
-                covered || excluded,
-                "{} edits {literal}, which the command line neither offers nor lists in NOT_OFFERED",
-                file.display()
+                    .map(|family| (family, literal.to_owned())),
             );
         }
     }
-    assert!(checked > 50, "found {checked} fields");
+    for family in ProcessingFamily::ALL {
+        for control in CONTROLS {
+            let shown = edited.iter().any(|(edited_for, pointer)| {
+                *edited_for == family
+                    && (within(pointer, control.id)
+                        || GROUPS.contains(&pointer.as_str()) && within(control.id, pointer))
+            });
+            if offers_control(family, control.id) && !shown {
+                problems.push(format!("no {family:?} panel edits {}", control.id));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn sliders_span_each_familys_own_limits_within_their_widest_span() {
+    use foveonic::source::ProcessingFamily::{Classic, Merrill, Quattro};
+    for (family, exposure, sharpening) in [
+        (Merrill, [-4., 4.], [0., 2.]),
+        (Classic, [-4., 4.], [0., 2.]),
+        (Quattro, [-2., 2.], [-2., 2.]),
+    ] {
+        assert_eq!(slider_span(family, "/exposure", EXPOSURE_SPAN), exposure);
+        assert_eq!(
+            slider_span(family, "/sharpen_amount", CAMERA_SHARPENING_SPAN),
+            sharpening
+        );
+    }
 }

@@ -22,20 +22,11 @@ pub trait Family {
     /// The working scale of the Thumb preview.
     fn thumb_scale(&self) -> super::Scale;
 
-    /// Authored exposure limits before extending the row to a captured automatic value.
-    fn exposure_range(&self) -> [f32; 2];
-
-    /// The signed range of the original sharpening control.
-    fn reference_sharpening_range(&self) -> [f32; 2];
-
     /// The recipe's noise and detail baseline when the file records none.
     fn default_noise_controls(&self) -> crate::noise::Controls;
 
     /// The noise and detail choices the file records, over that baseline.
-    fn default_noise_controls_for_metadata(
-        &self,
-        _metadata: &Metadata,
-    ) -> Result<crate::noise::Controls> {
+    fn recorded_noise_controls(&self, _record: &MetadataSummary) -> Result<crate::noise::Controls> {
         Ok(self.default_noise_controls())
     }
 
@@ -53,7 +44,7 @@ pub trait Family {
     fn default_color_mode(&self, metadata: &Metadata) -> String {
         let record = &metadata.record;
         match record.choices.color_mode.value() {
-            Ok(mode) if CameraChoice::ColorMode.offered(record, mode) => mode.clone(),
+            Ok(mode) if super::controls::camera_offers("/color_mode", record, mode) => mode.clone(),
             _ => STANDARD_COLOR_MODE.into(),
         }
     }
@@ -90,25 +81,9 @@ pub trait Family {
     /// Whether highlight reconstruction applies to these settings.
     fn highlights_active(&self, settings: &Settings) -> bool;
 
-    /// Whether the ColorDQ gain can be overridden.
-    fn color_dq_adjustable(&self) -> bool;
-
-    /// Whether the noise and detail controls can leave their defaults.
-    fn noise_adjustable(&self) -> bool;
-
     /// Whether the Noise section holds the speckle, row and shadow-neutralizing
     /// controls, which otherwise sit under Corrections.
     fn noise_holds_speckles(&self) -> bool;
-
-    /// Whether the recipe field at this JSON pointer is one only this family offers.
-    fn owns_field(&self, pointer: &str) -> bool;
-
-    /// Restore the adjustments only this family offers to their defaults, and
-    /// report whether anything changed.
-    fn clear_own_controls(&self, settings: &mut Settings) -> bool;
-
-    /// Reject the adjustments only this family offers.
-    fn reject_own_controls(&self, settings: &Settings) -> Result<()>;
 
     /// The camera stages that can be inspected, in pipeline order. Without
     /// full metadata, only what decoding establishes.
@@ -132,10 +107,6 @@ pub trait Family {
     /// report whether anything changed. Preserve effect on/off selections and
     /// photographic edits.
     fn normalize(&self, settings: &mut Settings) -> bool;
-
-    /// Reject unsupported requests without silently changing processing choices.
-    /// Numeric validity and camera metadata requirements are checked separately.
-    fn validate(&self, settings: &Settings) -> Result<()>;
 }
 
 /// The family with this saved identity.
@@ -155,111 +126,37 @@ pub fn standard_replaces_recorded_color_mode(record: &MetadataSummary) -> bool {
         .choices
         .color_mode
         .value()
-        .is_ok_and(|mode| CameraChoice::ColorMode.offered(record, mode))
+        .is_ok_and(|mode| super::controls::camera_offers("/color_mode", record, mode))
 }
 
-/// A recipe field that names one of the camera's own choices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CameraChoice {
-    WhiteBalance,
-    ColorMode,
-}
-
-impl CameraChoice {
-    const ALL: [Self; 2] = [Self::WhiteBalance, Self::ColorMode];
-
-    /// The field's name in messages.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::WhiteBalance => "white balance",
-            Self::ColorMode => "color mode",
-        }
-    }
-
-    /// The options a photo's camera offers for this field, in camera order,
-    /// with As Shot first.
-    pub fn options(self, record: &MetadataSummary) -> Vec<&str> {
-        std::iter::once(AS_SHOT)
-            .chain(self.offered_names(record).iter().map(String::as_str))
-            .collect()
-    }
-
-    pub(crate) fn offered(self, record: &MetadataSummary, option: &str) -> bool {
-        option == AS_SHOT || self.offered_names(record).iter().any(|name| name == option)
-    }
-
-    fn offered_names(self, record: &MetadataSummary) -> &[String] {
-        match self {
-            Self::WhiteBalance => &record.offers.white_balances,
-            Self::ColorMode => &record.offers.color_modes,
-        }
-    }
-
-    fn active(self, settings: &Settings, family: &dyn Family) -> bool {
-        match self {
-            Self::WhiteBalance => family.white_balance_active(settings),
-            Self::ColorMode => family.color_mode_active(settings),
-        }
-    }
-
-    fn value(self, settings: &Settings) -> &str {
-        match self {
-            Self::WhiteBalance => &settings.white_balance,
-            Self::ColorMode => &settings.color_mode,
-        }
-    }
-
-    pub(crate) fn value_mut(self, settings: &mut Settings) -> &mut String {
-        match self {
-            Self::WhiteBalance => &mut settings.white_balance,
-            Self::ColorMode => &mut settings.color_mode,
-        }
-    }
-}
-
-/// A choice a photo kept because its camera does not offer the one applied.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeptChoice {
-    pub choice: CameraChoice,
-    /// The option the photo's camera does not offer.
-    pub unavailable: String,
-}
-
-/// Fit `settings`, which another photo or a saved source gave a photo whose
-/// settings were `current`, to that photo: each camera choice its camera does
-/// not offer keeps `current`'s, and its family fits the rest. Returns the
-/// choices kept.
-pub fn fit_to_photo(
-    record: &MetadataSummary,
-    settings: &mut Settings,
-    current: &Settings,
-) -> Vec<KeptChoice> {
-    let mut kept = Vec::new();
-    for choice in CameraChoice::ALL {
-        let own = choice.value(current);
-        let applied = choice.value_mut(settings);
-        if applied.as_str() != own && !choice.offered(record, applied) {
-            kept.push(KeptChoice {
-                choice,
-                unavailable: std::mem::replace(applied, own.to_owned()),
-            });
-        }
-    }
-    family(record.family).normalize(settings);
-    kept
-}
-
-/// The first camera choice `settings` render with that the photo's camera
-/// does not offer. A stored choice the rendering does not use stays as it is.
+/// The first camera option `settings` render with that the photo's camera
+/// does not offer, with its control's label. A stored option the rendering
+/// does not use stays as it is.
 pub(super) fn unoffered_choice(
     record: &MetadataSummary,
     settings: &Settings,
-) -> Option<(CameraChoice, String)> {
+) -> Option<(&'static str, String)> {
     let family = family(record.family);
-    CameraChoice::ALL.into_iter().find_map(|choice| {
-        let option = choice.value(settings);
-        (choice.active(settings, family) && !choice.offered(record, option))
-            .then(|| (choice, option.to_owned()))
+    [
+        (
+            "/white_balance",
+            &settings.white_balance,
+            family.white_balance_active(settings),
+        ),
+        (
+            "/color_mode",
+            &settings.color_mode,
+            family.color_mode_active(settings),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(id, option, active)| {
+        (active && !super::controls::camera_offers(id, record, option)).then(|| {
+            (
+                super::controls::find(id).expect("a control").label,
+                option.clone(),
+            )
+        })
     })
 }
 
@@ -270,41 +167,6 @@ pub fn option_label(option: &str) -> &str {
     } else {
         option
     }
-}
-
-/// Whether `family`'s photos take an edit to the recipe field at this JSON
-/// pointer. Several photos edited together share only such fields.
-pub fn adjusts_field(family: &dyn Family, pointer: &str) -> bool {
-    let shared = if pointer == "/color_dq_gain" {
-        family.color_dq_adjustable()
-    } else if pointer.starts_with("/reconstruction/") {
-        family.noise_adjustable()
-    } else {
-        true
-    };
-    shared && other_families(family.id()).all(|other| !other.owns_field(pointer))
-}
-
-fn other_families(own: ProcessingFamily) -> impl Iterator<Item = &'static dyn Family> {
-    ProcessingFamily::ALL
-        .into_iter()
-        .filter(move |&id| id != own)
-        .map(family)
-}
-
-/// Restore what only the other families offer to its defaults, and report
-/// whether anything changed.
-pub(super) fn clear_other_families(own: ProcessingFamily, settings: &mut Settings) -> bool {
-    let mut changed = false;
-    for other in other_families(own) {
-        changed |= other.clear_own_controls(settings);
-    }
-    changed
-}
-
-/// Reject what only the other families offer.
-pub(super) fn reject_other_families(own: ProcessingFamily, settings: &Settings) -> Result<()> {
-    other_families(own).try_for_each(|other| other.reject_own_controls(settings))
 }
 
 /// The requests every family rejects.

@@ -224,13 +224,11 @@ mod tests {
                 settings
             );
             for family in crate::source::ProcessingFamily::ALL {
-                let mut target = crate::render::Settings::default();
-                crate::render::EditScope::Tool(crate::render::EditSection::WhiteBalance).apply(
-                    &settings,
-                    &mut target,
-                    family,
+                let entries = crate::render::controls::entries(&settings, family);
+                assert_eq!(
+                    entries["/white_balance_bias/warmth"],
+                    serde_json::json!(controls.warmth)
                 );
-                assert_eq!(target.white_balance_bias, controls);
             }
         }
         for xyz in [

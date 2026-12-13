@@ -137,6 +137,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
         .properties
         .insert("RESOLUTION".into(), "LOW".into());
     source.validate().unwrap();
+    let source = std::sync::Arc::new(source);
     let original = source.samples().to_vec();
     let engine = Engine::test_executor();
     let exports = tempfile::tempdir().unwrap();
@@ -227,8 +228,7 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
                 .unwrap(),
             expected
         );
-        crate::dng::write_source(&engine, &source, &settings, &dng, &mut Profile::default())
-            .unwrap();
+        crate::export::write_for_test(&engine, &source, &settings, &dng).unwrap();
     }
     assert_eq!(source.samples(), original);
 }

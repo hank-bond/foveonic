@@ -363,43 +363,53 @@ pub struct Worker {
 pub struct ExportRequest {
     pub(super) id: u64,
     pub(super) export: Arc<foveonic::export::Export>,
-    /// The original the export renders, loaded by the batch.
+    /// The original the export renders, opened by the batch.
     pub(super) source: Arc<foveonic::source::Source>,
     pub(super) calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
     pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
-    reply: Mutex<Option<foveonic::platform::sync::mpsc::Sender<ExportResult>>>,
+    answer: Mutex<Option<Answer>>,
 }
 pub type ExportResult = foveonic::source::Result<foveonic::export::Encoded>;
+type Answer = Box<dyn FnOnce(ExportResult) + Send>;
 impl ExportRequest {
     /// Answer the request. Later answers are dropped.
     pub(super) fn answer(&self, result: ExportResult) {
-        if let Some(reply) = self.reply.lock().unwrap().take() {
-            let _ = reply.send(result);
+        let answer = self.answer.lock().unwrap().take();
+        if let Some(answer) = answer {
+            answer(result);
         }
+    }
+}
+/// A request dropped unanswered, as when the render thread stops with it
+/// queued, is answered, so its batch never waits for it forever.
+impl Drop for ExportRequest {
+    fn drop(&mut self) {
+        self.answer(Err("the render thread has stopped".into()));
     }
 }
 /// Submits exports to the render thread from another thread.
 #[derive(Clone)]
 pub struct Exports(std::sync::Weak<(Mutex<Pending>, Condvar)>);
 impl Exports {
-    /// Render `export`. Setting `cancelled` abandons it. The answer is an
-    /// error if the render thread has gone.
+    /// Render `export` as an Export job, and call `answer` with its result
+    /// once. Setting `cancelled` abandons it. The answer is an error if the
+    /// render thread has gone.
     pub fn render(
         &self,
         export: Arc<foveonic::export::Export>,
         source: Arc<foveonic::source::Source>,
         calibration: Option<Arc<foveonic::noise_calibration::Calibration>>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
-    ) -> foveonic::platform::sync::mpsc::Receiver<ExportResult> {
+        answer: impl FnOnce(ExportResult) + Send + 'static,
+    ) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
         let request = Arc::new(ExportRequest {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             export,
             source,
             calibration,
             cancelled,
-            reply: Mutex::new(Some(reply)),
+            answer: Mutex::new(Some(Box::new(answer))),
         });
         match self.0.upgrade() {
             Some(pending) => {
@@ -410,7 +420,6 @@ impl Exports {
             }
             None => request.answer(Err("the render thread has stopped".into())),
         }
-        answer
     }
     /// A handle with no render thread, whose exports all fail.
     #[cfg(test)]
@@ -1301,13 +1310,67 @@ pub(crate) mod tests {
             .demand(foveonic::priority::Priority::Viewport);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let exports = worker.exports();
-        let answer = exports.render(std::sync::Arc::new(export), source, None, cancelled.clone());
+        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
+        exports.render(
+            std::sync::Arc::new(export),
+            source,
+            None,
+            cancelled.clone(),
+            move |result| drop(reply.send(result)),
+        );
         exports.cancel(&cancelled);
         let result = answer
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("the cancelled export was not answered");
         assert_eq!(result.err().unwrap().to_string(), "export cancelled");
         drop(viewport);
+        assert!(!output.path.exists());
+    }
+    /// An export still queued when the render thread stops is answered with
+    /// an error, so a batch waiting for it ends rather than waiting forever.
+    #[test]
+    #[ignore = "gpu originals"]
+    fn an_export_queued_when_the_render_thread_stops_is_answered() {
+        let path = foveonic::test_originals().join("blue-parking-sign.x3f");
+        let worker = TestWorker::new(
+            foveonic::render::Engine::new().unwrap(),
+            eframe::egui::Context::default(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let output = foveonic::export::Output {
+            path: directory.path().join("photo.jpg"),
+            format: foveonic::output::Format::Jpeg,
+            options: Default::default(),
+        };
+        let source = std::sync::Arc::new(foveonic::source::Source::open(&path).unwrap());
+        let export = foveonic::export::Export::plan(
+            &foveonic::render::Settings::new("Sunlight", "Standard"),
+            &source.metadata,
+            &path,
+            &output,
+        )
+        .unwrap();
+        // The photo view's work holds the export in the queue.
+        let viewport = worker
+            .cache
+            .priority()
+            .demand(foveonic::priority::Priority::Viewport);
+        let (reply, answer) = foveonic::platform::sync::mpsc::channel();
+        // The batch keeps a sender of its own, so only an answer ends its wait.
+        let _batch = reply.clone();
+        worker.exports().render(
+            std::sync::Arc::new(export),
+            source,
+            None,
+            Default::default(),
+            move |result| drop(reply.send(result)),
+        );
+        drop(worker);
+        drop(viewport);
+        let result = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the queued export was not answered");
+        assert!(result.is_err());
         assert!(!output.path.exists());
     }
     /// An export after editing a photo makes room on a device too full for
@@ -1334,9 +1397,21 @@ pub(crate) mod tests {
         let report = window.report();
         let alone = report.peak_bytes - report.opened_bytes;
         drop(window);
-        worker.submit(whole_image(&path, 1));
+        // The photo view edits the recipe the batch exports, as the editor
+        // and the batch open a photo the same way.
+        let record = foveonic::render::read_metadata(&path).unwrap().record;
+        let (opened, _) = foveonic::render::RecipeDefaults::default()
+            .open(
+                Some(&foveonic::render::Settings::new("Sunlight", "Standard")),
+                &record,
+            )
+            .unwrap();
+        let mut view = whole_image(&path, 1);
+        view.settings = opened.clone();
+        worker.submit(view);
         receive(&worker).result.unwrap_rendered();
         let mut edited = whole_image(&path, 2);
+        edited.settings = opened;
         edited.settings.exposure = 0.5;
         worker.submit(edited);
         receive(&worker).result.unwrap_rendered();
@@ -2691,9 +2766,7 @@ pub(crate) mod tests {
                 revision += 1;
                 let mut request = whole_image(&path, revision);
                 request.preview_scale = preview_scale;
-                request.settings = foveonic::render::fitted_settings(&record, |_, _| {})
-                    .unwrap()
-                    .0;
+                request.settings = foveonic::render::camera_settings(&record, None).unwrap();
                 request.settings.rendering = rendering;
                 worker.submit(request);
                 let reply = receive(&worker);

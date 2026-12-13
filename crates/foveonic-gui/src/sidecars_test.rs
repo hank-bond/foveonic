@@ -12,7 +12,9 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A photo's settings when the user has no default recipe.
 fn capture_defaults(summary: MetadataSummary) -> foveonic::source::Result<Settings> {
-    foveonic::render::RecipeDefaults::default().for_record(&summary)
+    foveonic::render::RecipeDefaults::default()
+        .open(None, &summary)
+        .map(|(settings, _)| settings)
 }
 
 struct Directory(PathBuf);
@@ -37,12 +39,17 @@ impl Drop for Directory {
     }
 }
 /// A photo's settings as the editing runtime resolves them.
+/// The photo's settings as the editor opens them, with the summary the
+/// editor reads first. A file that is no photo has none.
 fn load(session: &mut Session, path: &std::path::Path) -> Settings {
+    let record = foveonic::render::read_metadata(path)
+        .ok()
+        .map(|metadata| metadata.record);
     session.resolve_settings(&[path.to_path_buf()]);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         session.receive();
-        if let Some(reply) = session.take_resolved(|_| true).pop() {
+        if let Some(reply) = session.take_resolved(|_| true, |_| record.as_ref()).pop() {
             assert_eq!(reply.path, path);
             return reply.settings;
         }
@@ -124,9 +131,53 @@ fn an_edit_recorded_after_a_read_finishes_replaces_what_was_read() {
     let mut pasted = Settings::new("Sunlight", "Standard");
     pasted.exposure = 0.7;
     session.apply(a.clone(), pasted.clone());
-    let taken = session.take_resolved(|_| true);
+    let taken = session.take_resolved(|_| true, |_| None);
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].settings, pasted);
+}
+
+/// Settings open with the summary the caller has read, which these fake
+/// photos' files could not give, so the writer never reads it again.
+#[test]
+fn read_recipes_open_for_the_summary_the_caller_gives() {
+    let directory = Directory::new();
+    let [saved_path, fresh_path] = ["saved.x3f", "fresh.x3f"].map(|name| directory.input(name));
+    let saved = Settings {
+        exposure: 0.3,
+        merrill_noise_method: foveonic::render::MerrillNoiseMethod::MultiscaleRows,
+        ..Default::default()
+    };
+    sidecar::save(&saved_path, &saved).unwrap();
+    let properties = [
+        ("CAMMODEL".into(), "SIGMA dp2 Quattro".into()),
+        ("X3F_ADJUSTMENT_EXPOSURE".into(), "0.75".into()),
+    ]
+    .into();
+    let quattro = MetadataSummary::new(properties, Default::default()).unwrap();
+    let mut session = session(true);
+    session.resolve_settings(&[saved_path.clone(), fresh_path.clone()]);
+    wait(&mut session, "the reads did not finish", |session| {
+        session.resolved.len() == 2
+    });
+    let opened: BTreeMap<_, _> = session
+        .take_resolved(|_| true, |_| Some(&quattro))
+        .into_iter()
+        .map(|resolved| (resolved.path, resolved.settings))
+        .collect();
+    let defaults = foveonic::render::RecipeDefaults::default();
+    assert_eq!(
+        opened[&saved_path],
+        defaults.open(Some(&saved), &quattro).unwrap().0
+    );
+    assert_eq!(
+        opened[&saved_path].merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::Reference,
+        "a Quattro photo does not take a Merrill noise method"
+    );
+    assert_eq!(
+        opened[&fresh_path],
+        capture_defaults(quattro.clone()).unwrap()
+    );
 }
 
 #[test]
@@ -318,6 +369,77 @@ fn fresh_capture_defaults_enable_noise_before_rendering() {
     }
 }
 
+/// A paste onto photos whose settings have not loaded reaches each through
+/// the writer once its summary is read, and each takes what its family
+/// offers.
+#[test]
+#[ignore = "originals"]
+fn a_paste_onto_unloaded_photos_gives_each_what_its_family_offers() {
+    let directory = Directory::new();
+    let merrill = directory.input("merrill.x3f");
+    let quattro = directory.input("quattro.x3f");
+    link_or_copy(
+        foveonic::test_originals().join("blue-parking-sign.x3f"),
+        &merrill,
+    );
+    link_or_copy(foveonic::test_originals().join("dp2-quattro.x3f"), &quattro);
+    let mut session = session(true);
+    let pasted: foveonic::render::controls::Entries = [
+        ("/exposure".into(), serde_json::json!(0.5)),
+        (
+            "/merrill_noise_method".into(),
+            serde_json::json!("multiscale_rows"),
+        ),
+    ]
+    .into();
+    session.apply_unloaded(merrill.clone(), pasted.clone());
+    session.apply_unloaded(quattro.clone(), pasted);
+    wait(&mut session, "the writer applied nothing", |session| {
+        !session.applying()
+    });
+    let (applied, kept) = session.take_applied();
+    assert_eq!(applied, [merrill.clone(), quattro.clone()].into());
+    assert!(
+        kept.iter().all(|(_, skipped)| !skipped.why.reported()),
+        "{kept:?}"
+    );
+    let merrill_settings = load(&mut session, &merrill);
+    let quattro_settings = load(&mut session, &quattro);
+    assert_eq!(
+        (merrill_settings.exposure, quattro_settings.exposure),
+        (0.5, 0.5)
+    );
+    assert_eq!(
+        merrill_settings.merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::MultiscaleRows
+    );
+    assert_eq!(
+        quattro_settings.merrill_noise_method,
+        foveonic::render::MerrillNoiseMethod::default()
+    );
+}
+
+/// A saved recipe opens with the controls its photo's family offers, over
+/// the camera's defaults, whatever else it holds.
+#[test]
+#[ignore = "originals"]
+fn a_saved_recipe_opens_with_only_its_familys_controls() {
+    let directory = Directory::new();
+    let path = directory.input("classic.x3f");
+    link_or_copy(foveonic::test_originals().join("sd14.x3f"), &path);
+    let mut session = session(true);
+    let camera = load(&mut session, &path);
+    let mut saved = camera.clone();
+    saved.exposure = 0.5;
+    saved.merrill_noise_method = foveonic::render::MerrillNoiseMethod::MultiscaleRows;
+    saved.monochrome_smoothness = Some(0.25);
+    sidecar::save(&path, &saved).unwrap();
+    let opened = load(&mut session, &path);
+    assert_eq!(opened.exposure, 0.5);
+    assert_eq!(opened.merrill_noise_method, camera.merrill_noise_method);
+    assert_eq!(opened.monochrome_smoothness, camera.monochrome_smoothness);
+}
+
 #[test]
 #[ignore = "originals"]
 fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
@@ -336,15 +458,19 @@ fn merrill_capture_defaults_are_not_saved_and_saved_off_stays_off() {
         "viewing must not create a recipe"
     );
 
+    // Merrill stores off as controls with noise and detail disabled.
     let mut session = self::session(true);
-    settings.reconstruction = None;
+    let off = settings.reconstruction.as_mut().unwrap();
+    off.noise_enabled = false;
+    off.detail_enabled = false;
+    let off = settings.reconstruction;
     session.apply(path.clone(), settings);
     drop(session);
     let saved = fs::read(sidecar::path(&path)).unwrap();
-    assert_eq!(sidecar::decode(&saved).unwrap().reconstruction, None);
+    assert_eq!(sidecar::decode(&saved).unwrap().reconstruction, off);
 
     let mut session = self::session(true);
-    assert_eq!(load(&mut session, &path).reconstruction, None);
+    assert_eq!(load(&mut session, &path).reconstruction, off);
     drop(session);
     assert_eq!(fs::read(sidecar::path(&path)).unwrap(), saved);
 }
@@ -450,7 +576,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     let deadline = Instant::now() + Duration::from_secs(5);
     let resolved = loop {
         session.receive();
-        let replies = session.take_resolved(|_| true);
+        let replies = session.take_resolved(|_| true, |_| None);
         if !replies.is_empty() {
             break replies;
         }
@@ -465,7 +591,7 @@ fn editing_subset_resolution_replaces_old_reads_and_keeps_import_edits_in_memory
     edited.exposure = 1.7;
     session.apply(b.clone(), edited.clone());
     session.resolve_settings(std::slice::from_ref(&b));
-    let resolved = session.take_resolved(|_| true);
+    let resolved = session.take_resolved(|_| true, |_| None);
     assert_eq!(resolved[0].settings, edited);
     drop(session);
     assert_eq!(sidecar::load(&b).unwrap().settings(), Some(saved));
