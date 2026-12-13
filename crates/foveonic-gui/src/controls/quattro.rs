@@ -88,69 +88,90 @@ fn noise_and_detail(
 ) -> bool {
     common::section_header(ui, EditingSection::Noise, "Noise and Detail", None);
     let mono = settings.is_monochrome();
-    let mut changed = false;
     let noise_defaults = defaults
         .reconstruction
         .unwrap_or_else(|| family.default_noise_controls());
     let mut noise = settings.reconstruction.unwrap_or(noise_defaults);
-    if !mono {
-        changed |= crate::multi_edit_controls::field(ui, "/reconstruction/chroma", |ui| {
-            common::adjustment(
-                ui,
-                "Chroma noise",
-                &mut noise.chroma,
-                0..=4,
-                noise_defaults.chroma,
-            )
-        });
-        changed |= crate::multi_edit_controls::field(ui, "/reconstruction/luminance", |ui| {
-            common::adjustment(
-                ui,
-                "Luma noise",
-                &mut noise.luminance,
-                0..=4,
-                noise_defaults.luminance,
-            )
-        });
-    } else {
-        let mut mono_noise = settings.monochrome.noise;
-        changed |= crate::multi_edit_controls::field(ui, "/monochrome/noise", |ui| {
-            common::adjustment(
-                ui,
-                "Mono noise",
-                &mut mono_noise,
-                0..=4,
-                defaults.monochrome.noise,
-            )
-        });
-        noise.detail = settings
-            .monochrome_smoothness
-            .unwrap_or(defaults.monochrome_smoothness.unwrap_or(0.5));
-    }
-    let detail_default = if mono {
-        defaults.monochrome_smoothness.unwrap_or(0.5)
-    } else {
-        noise_defaults.detail
-    };
-    changed |= crate::multi_edit_controls::field(
+    // The switches turn off cleanup and Smooth/Crisp in either rendering.
+    let mut changed = switch(
         ui,
-        if mono {
-            "/monochrome_smoothness"
-        } else {
-            "/reconstruction/detail"
-        },
-        |ui| {
-            common::stepped_adjustment(
-                ui,
-                "Smooth / Crisp",
-                &mut noise.detail,
-                0. ..=1.,
-                detail_default,
-                1. / 6.,
-            )
-        },
+        "/reconstruction/noise_enabled",
+        "Noise",
+        noise.noise_enabled,
     );
+    ui.add_enabled_ui(noise.noise_enabled, |ui| {
+        if !mono {
+            changed |= crate::multi_edit_controls::field(ui, "/reconstruction/chroma", |ui| {
+                common::adjustment(
+                    ui,
+                    "Chroma noise",
+                    &mut noise.chroma,
+                    0..=4,
+                    noise_defaults.chroma,
+                )
+            });
+            changed |= crate::multi_edit_controls::field(ui, "/reconstruction/luminance", |ui| {
+                common::adjustment(
+                    ui,
+                    "Luma noise",
+                    &mut noise.luminance,
+                    0..=4,
+                    noise_defaults.luminance,
+                )
+            });
+        } else {
+            let mut mono_noise = settings.monochrome.noise;
+            changed |= crate::multi_edit_controls::field(ui, "/monochrome/noise", |ui| {
+                common::adjustment(
+                    ui,
+                    "Mono noise",
+                    &mut mono_noise,
+                    0..=4,
+                    defaults.monochrome.noise,
+                )
+            });
+        }
+    });
+    changed |= switch(
+        ui,
+        "/reconstruction/detail_enabled",
+        "Detail",
+        noise.detail_enabled,
+    );
+    let (mut detail, detail_default) = if mono {
+        let default = defaults.monochrome_smoothness.unwrap_or(0.5);
+        (settings.monochrome_smoothness.unwrap_or(default), default)
+    } else {
+        (noise.detail, noise_defaults.detail)
+    };
+    ui.add_enabled_ui(noise.detail_enabled, |ui| {
+        changed |= crate::multi_edit_controls::field(
+            ui,
+            if mono {
+                "/monochrome_smoothness"
+            } else {
+                "/reconstruction/detail"
+            },
+            |ui| {
+                common::stepped_adjustment(
+                    ui,
+                    "Smooth / Crisp",
+                    &mut detail,
+                    0. ..=1.,
+                    detail_default,
+                    1. / 6.,
+                )
+            },
+        );
+    });
     changed
+}
+
+/// A switch for the noise control at `pointer`.
+fn switch(ui: &mut egui::Ui, pointer: &str, label: &str, enabled: bool) -> bool {
+    crate::multi_edit_controls::choice(ui, pointer, enabled, |ui, enabled| {
+        crate::widgets::checkbox(ui, enabled, label).changed()
+    })
 }
 
 fn corrections(ui: &mut egui::Ui, settings: &Settings, defaults: &Settings) -> bool {

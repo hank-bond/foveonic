@@ -231,7 +231,7 @@ pub const CONTROLS: &[Control] = &[
         .flags(&[flag("mono-banding", "Merrill monochrome column correction. Selects monochrome").also(MONOCHROME)]),
     control("/monochrome_smoothness", "monochrome Smooth/Crisp", &offered([Quattro], Value::Automatic(0., 1.)))
         .flags(&[flag("mono-smoothness", "Quattro monochrome Smooth/Crisp. Selects monochrome").also(MONOCHROME)]),
-    control("/monochrome/detail_enabled", "monochrome detail", &offered([Merrill, Quattro], Value::Switch)),
+    control("/monochrome/detail_enabled", "monochrome detail", &offered([Merrill], Value::Switch)),
     control("/monochrome/texture/fine", "monochrome fine detail", &offered([Merrill], DETAIL)),
     control("/monochrome/texture/coarse", "monochrome coarse detail", &offered([Merrill], DETAIL)),
     control("/monochrome/texture/fine_size", "monochrome fine size", &offered([Merrill], BOUNDARY)),

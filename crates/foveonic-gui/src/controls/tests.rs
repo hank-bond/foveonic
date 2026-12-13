@@ -5611,13 +5611,7 @@ fn panels_and_the_engines_table_agree_for_each_family() {
     // on. They name no edit themselves.
     const ROOTS: &[&str] = &["/monochrome", "/reconstruction"];
     // Offered controls no panel shows, each with why.
-    const NOT_SHOWN: &[(ProcessingFamily, &str)] = &[
-        // Quattro's panel has no noise or detail switch. The switches keep
-        // what the photo opened with and travel with presets and pastes.
-        (Quattro, "/reconstruction/noise_enabled"),
-        (Quattro, "/reconstruction/detail_enabled"),
-        (Quattro, "/monochrome/detail_enabled"),
-    ];
+    const NOT_SHOWN: &[(ProcessingFamily, &str)] = &[];
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<_> = std::fs::read_dir(source.join("controls"))
         .unwrap()
