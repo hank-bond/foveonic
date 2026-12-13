@@ -688,3 +688,52 @@ fn side_outputs_keep_their_declared_extents() {
     let layers = graph.named_output(tiles, "noise.layers").unwrap();
     assert_eq!(graph.extents([512, 384])[layers], p.output_extent());
 }
+
+#[test]
+fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
+    use crate::{color_space::ColorSpace, nodes::monochrome};
+    let prepared = std::sync::Arc::new(monochrome::tests::prepared(64, 48));
+    for guide_kept_first in [false, true] {
+        let mut graph = Graph::default();
+        let input = |graph: &mut Graph| {
+            graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::Monochrome,
+                    },
+                    &[],
+                )
+                .unwrap()
+        };
+        let (column, guide) = (input(&mut graph), input(&mut graph));
+        let filtered = graph
+            .add(
+                Operation::Monochrome {
+                    stage: monochrome::Stage::Histogram(None),
+                    prepared: prepared.clone(),
+                    space: ColorSpace::Srgb,
+                },
+                &[column, guide],
+            )
+            .unwrap();
+        if guide_kept_first {
+            graph.retain_for_session(guide);
+        }
+        graph.retain_for_session(filtered);
+        graph
+            .resolve_regions(
+                &[(filtered, Demand::Region([10, 12, 30, 20]))],
+                [64, 48],
+                |_, _| false,
+            )
+            .unwrap();
+        assert_eq!(
+            graph.nodes[graph.outputs[filtered].producer]
+                .operation
+                .stored(),
+            Some([10, 12, 30, 20])
+        );
+        // The inputs take the histogram's place, in slot order.
+        assert_eq!(graph.session_outputs, [column, guide]);
+    }
+}

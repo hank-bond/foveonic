@@ -335,6 +335,20 @@ Native renders did not change, and editing sessions held 60–340 MiB more with 
 
 **Other measurements from this round, not yet acted on.** Direct-mapped uploads on DX12 integrated GPUs (trial build): Radeon −2 to −5% on fresh renders, Intel UHD 630 −1.4 to −6.6% at quarter scale, native unchanged, output identical. The decoded-source cache on Windows makes a new folder per launch and deletes the previous one, and a second running instance deletes the first one's live folder.
 
+## Quattro working memory and sparse repair (2026-12-12)
+
+Tested against `fdb323a6`. Figures below are medians from six alternating fresh processes per build with `profile_pipeline --render-only --profile gpu --warm 0 --wb Sunlight --mode Standard`. Memory is the renderer's peak attributed to the node. The application can peak at another stage.
+
+- [x] **Finish highlights as they are interpolated.** This removes a temporary RGB image. On the M1 Pro the DP2 Quattro node fell from 356 to 232 MiB and the two passes together fell from 2.58 to 0.93 ms. On the sd Quattro H the changes were 498 to 327 MiB and 2.97 to 1.20 ms. On the RTX 3050 the times fell from 2.45 to 0.99 ms and 3.37 to 1.38 ms. Whole-graph GPU peaks on Metal stayed at 1017 and 1459 MiB. On Vulkan they fell from 1390 to 1370 MiB and 1714 to 1629 MiB.
+- [x] **Smooth blue in place.** Each invocation owns its four samples and reads neighboring medians from separate storage. DP2 Quattro sparse repair fell from 398 to 315 MiB on Metal. The timing difference was inconclusive.
+- [x] **Dispatch the sparse grid directly.** Five phases use one lane per 16 × 4 cell and density uses one per bucket per row. Together they launch 765,440 lanes on the DP2 Quattro, down from 32.5 million. The first implementation took 26.9 ms for the node on Metal against 32.0 ms before this step. The simplified version retained the improvement in a separate run (33.9 against 40.7 ms).
+
+On the RTX 3050 one six-run comparison suggested a sparse repair slowdown (13.4 to 15.2 ms). Repeating with 18 alternating launches per build gave 14.1 ms on main, 13.4 ms with the first in-place blue implementation and 11.6 ms with all changes. The last build ranged from 11.59 to 11.72 ms. Total GPU time fell from 199 to 196 ms.
+
+Across seven Quattro originals, full colour, full monochrome, Fast and Draft matched main on Metal and Vulkan after the highlight change. The five DP originals also matched on Vulkan after both sparse changes, including the native repaired blue plane.
+
+On the M1 Pro, `coordinate.py compare --memory` against main put application latency and peak memory within noise after highlights, after sparse repair and in the combined build. The final comparison used six trials with separate memory runs. Peak footprint changed by +10 MiB on initial selection (8 photos), −5 MiB on cache workflow (2), +7 MiB on warm edit (8) and −24 MiB on memory pressure (8). See the separate [monochrome zoom measurements](./monochrome-patch-latency.md#native-application-check) and [GPU pressure diagnosis](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12).
+
 ## Queue
 
 Ordered by expected value. Classes are the tolerance tiers above.

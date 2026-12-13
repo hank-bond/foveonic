@@ -1506,6 +1506,11 @@ pub(crate) mod tests {
         region.id = RequestId(1);
         region.detail = true;
         region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        // The run-ahead render is held at its first progress report, so its
+        // render time is not counted as waiting.
+        let (reached, started) = crate::channels::bounded(1);
+        let (release, resume) = crate::channels::bounded(1);
+        *worker.checks.speculative_hold.lock().unwrap() = Some((reached, resume));
         // The region's last step outlasts the rest: its delivery is held.
         let hold = worker.hold_delivery(path.clone(), 1);
         worker.plan_images(vec![(region, false), (whole, true)]);
@@ -1514,14 +1519,16 @@ pub(crate) mod tests {
         drop(hold);
         assert_eq!(receive(&worker).request.id, RequestId(1));
         let delivered = web_time::Instant::now();
+        started.recv().unwrap();
+        let waited = delivered.elapsed();
+        release.send(()).unwrap();
         assert_eq!(receive(&worker).request.id, RequestId(2));
         // The rest runs from the end of the viewport work, however long its
         // steps took. The margin covers handing the reply to this thread.
         const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
-        let waited = delivered.elapsed();
         assert!(
             waited + HANDOFF >= foveonic::priority::VIEWPORT_WORK_REST,
-            "run-ahead work was delivered {waited:?} after the viewport work"
+            "run-ahead work started {waited:?} after the viewport work"
         );
     }
     /// A frame talks to the worker through these calls alone. Each returns

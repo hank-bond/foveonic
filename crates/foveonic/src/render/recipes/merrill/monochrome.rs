@@ -114,18 +114,17 @@ pub(super) fn build(
     };
     let (mono, neighbors) =
         if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
-            let filtered = node!(Stage::Histogram, &[column, directional]);
+            let filtered = node!(Stage::Histogram(None), &[column, directional]);
             (filtered, filtered)
         } else {
             (column, directional)
         };
     let (mono, neighbors) = if let Some(region) = region {
-        // Column blocks and histogram recurrences retain the native strip geometry.
-        // Extract their results only after those whole-frame operations have completed.
         let source = metadata.record.extent.stored;
         let patch = region.sampling.is_some();
         let mut extract = |input, output| {
-            // A moved patch cuts the same whole-frame results again.
+            // A moved patch cuts the same results again. The planner keeps a
+            // histogram's inputs instead when it stores only the patch.
             if patch {
                 recipe.graph.retain_for_session(input);
             }

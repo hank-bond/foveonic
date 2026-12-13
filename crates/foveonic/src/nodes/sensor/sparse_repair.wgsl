@@ -15,16 +15,17 @@ struct Feature { value: array<f32,6> }
 struct Scratch { eligible: atomic<u32>, values: array<f32> }
 @group(0) @binding(6) var<storage,read_write> scratch: Scratch;
 @group(0) @binding(7) var<storage,read> response: array<f32>;
-@group(0) @binding(8) var<storage,read_write> final_blue: array<f32>;
 
 fn point(x:u32,y:u32)->u32 { return y*params.shape.x+x; }
 fn rgb_only()->bool { return params.controls.w!=0.; }
 fn feature_count()->u32 { return select(6u, 3u, rgb_only()); }
 fn phase_position(p:vec2<u32>,phase:u32)->u32 { return (p.y*2u+phase/2u)*params.shape.x*2u+p.x*2u+phase%2u; }
-fn on_grid(p:vec2<u32>)->bool { return p.x%16u==0u && p.y%4u==0u; }
-fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=16u && p.x+1u<params.shape.x && p.y>=4u; }
-fn grid_cell(p:vec2<u32>)->u32 { return (p.y/4u)*params.offsets.w+p.x/16u; }
-fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+3u)/4u); }
+// The sampling grid; GRID_X and GRID_Y in sparse_repair.rs size its buffers.
+const GRID=vec2(16u,4u);
+fn on_grid(p:vec2<u32>)->bool { return all(p%GRID==vec2(0u)); }
+fn selected(p:vec2<u32>)->bool { return on_grid(p) && p.x>=GRID.x && p.x+1u<params.shape.x && p.y>=GRID.y; }
+fn grid_cell(p:vec2<u32>)->u32 { return (p.y/GRID.y)*params.offsets.w+p.x/GRID.x; }
+fn grid_cells()->u32 { return params.offsets.w*((params.shape.y+GRID.y-1u)/GRID.y); }
 fn hot(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cell(p)]; }
 fn mask_bits(p:vec2<u32>)->u32 { if !on_grid(p) {return 0u;} return defects[grid_cells()+grid_cell(p)]; }
 fn interior(p:vec2<u32>)->bool { return p.x>0u && p.y>0u && p.x+1u<params.shape.x && p.y+1u<params.shape.y; }
@@ -244,14 +245,28 @@ fn median_blue(p:vec2<u32>) {
     scratch.values[params.offsets.x*4u+point(p.x,p.y)]=sorted(block)[4];
 }
 fn smooth_blue(p:vec2<u32>) {
-    var alpha=0.;if interior(p) {var block:array<f32,9>;for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];}}alpha=min(1.,precise_divide(abs(high_pass(block)),200.));}
-    let other=precise_subtract(1.,alpha);for(var k=0u;k<4u;k++) {let i=phase_position(p,k);if interior(p) {final_blue[i]=fma(other,blue[i],precise_multiply(alpha,scratch.values[k*params.offsets.x+point(p.x,p.y)]));}else {final_blue[i]=blue[i];}}
+    if !interior(p) {return;}
+    // Neighbors come from the median guide. Each invocation owns its four blue samples.
+    var block:array<f32,9>;
+    for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {
+        let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));
+        block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];
+    }}
+    let alpha=min(1.,precise_divide(abs(high_pass(block)),200.));
+    let other=precise_subtract(1.,alpha);
+    for(var k=0u;k<4u;k++) {
+        let i=phase_position(p,k);
+        let original=scratch.values[k*params.offsets.x+point(p.x,p.y)];
+        blue[i]=fma(other,blue[i],precise_multiply(alpha,original));
+    }
 }
 @compute @workgroup_size(8,8)
 fn sparse_repair(@builtin(global_invocation_id) id:vec3<u32>) {
     let phase=params.shape.z;
     if phase==7u {density_bucket(id.x,id.y);return;}
-    if any(id.xy>=params.shape.xy) {return;}let p=id.xy;let i=point(p.x,p.y);let n=params.offsets.x;
+    let p=select(id.xy,id.xy*GRID,params.offsets.z!=0u);
+    if any(p>=params.shape.xy) {return;}
+    let i=point(p.x,p.y);let n=params.offsets.x;
     if phase==0u {if i==0u {atomicStore(&scratch.eligible,0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}if on_grid(p) {defects[grid_cell(p)]=0u;defects[grid_cells()+grid_cell(p)]=0u;}}
     else if phase==1u {hot_pixel(p);}
     else if phase==2u {fill_mask(p);}

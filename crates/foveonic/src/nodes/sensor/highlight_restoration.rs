@@ -15,7 +15,7 @@ const MINIMUM_CAMERA_LEVEL: f32 = 5000.;
 const DIRECTIONAL_GREEN_DIFFERENCE: f32 = 9000.;
 const NEUTRALIZATION_START: f32 = 11000.;
 const NEUTRALIZATION_SPAN: f32 = 3500.;
-const WORK_FLOATS_PER_PIXEL: u64 = 13;
+const WORK_FLOATS_PER_PIXEL: u64 = 7;
 // These tags are shared by the directional and channel-extension shaders.
 const DIRECTIONAL_ONLY: u32 = 0;
 const CHANNEL_EXTENSION: u32 = 1;
@@ -332,7 +332,7 @@ pub(crate) fn apply(
         .unwrap_or((input, input));
     let params = gpu.uniform(&prepared.params)?;
     let matrix = gpu.upload("Highlight camera matrices", &prepared.matrix)?;
-    // Three RGB work planes and four scalar classifications share one allocation.
+    // One RGB work plane and four scalar classifications share one allocation.
     let mut work = gpu.storage(
         "Directional highlight work",
         cells * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
@@ -343,7 +343,7 @@ pub(crate) fn apply(
         "Highlight green mask",
         super::byte_mask::bytes(prepared.extent()),
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
+    let mut trace = gpu.trace(profile.mode.gpu(), 3);
     let recovery_mask = if prepared.has_recovery_mask() {
         Some(super::dynamic_range::prepare(
             gpu,
@@ -384,12 +384,6 @@ pub(crate) fn apply(
             (8, Read(evidence)),
             (10, Read(unfiltered)),
         ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::HighlightInterpolate,
-        &mut [(1, Read(&params)), (3, Write(work.write()))],
         [w.div_ceil(8), h.div_ceil(8)],
         &mut trace,
     );

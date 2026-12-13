@@ -47,7 +47,7 @@ fn dynamic_range_prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     if count>=2u {
         value=vec3(median(limits));
     }
-    store_rgb(0u, n, value);
+    store_rgb(n, value);
     var total=0.;
     if x>=2u&&x<p.shape.x-2u&&y>=2u&&y<p.shape.y-1u {
         for(var dy=-1;dy<=1;dy++) {
@@ -77,7 +77,7 @@ fn dynamic_range_cells(@builtin(global_invocation_id) id: vec3<u32>) {
         for(var y=0u;y<CELL_SIDE;y++) {
             for(var x=0u;x<CELL_SIDE;x++) {
                 let n=(id.y*CELL_SIDE+y)*p.shape.x+id.x*CELL_SIDE+x;
-                let value=load_rgb(0u, n);
+                let value=load_rgb(n);
                 sum=vec3(fma(value.x, CELL_MEAN_WEIGHT, sum.x), fma(value.y, CELL_MEAN_WEIGHT, sum.y), fma(value.z, CELL_MEAN_WEIGHT, sum.z));
                 maximum=max(maximum, max(precise_divide(value.x, limits.x), max(precise_divide(value.y, limits.y), precise_divide(value.z, limits.z))));
                 if p.controls.x!=0u&&work[p.shape.z*CLIPPED_MARKER+n]!=0. {maximum=max(maximum,1.);}
@@ -171,7 +171,7 @@ fn dynamic_range_apply(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let n=id.y*p.shape.x+id.x;
-    let source=load_rgb(0u, n);
+    let source=load_rgb(n);
     let limits=p.ceilings.xyz*p.gains.xyz;
     var result=source;
     var mask=0u;
@@ -235,7 +235,7 @@ fn dynamic_range_apply(@builtin(global_invocation_id) id: vec3<u32>) {
             result=vec3(median(limits));
         }
     }
-    store_rgb(0u, n, result);
+    store_rgb(n, result);
     if mask!=0u {
         atomicOr(&recovery_mask[byte_word(id.x, id.y, p.shape.x)], mask<<byte_shift(id.x));
     }

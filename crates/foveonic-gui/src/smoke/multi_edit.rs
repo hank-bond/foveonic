@@ -209,6 +209,7 @@ impl App {
                     "same_cached_texture":frame.zip(cached.as_ref()).map(|(frame,cached)| std::sync::Arc::ptr_eq(&frame.texture,cached))})
                 })
                 .collect();
+            // The worker publishes memory from the trim after a delivery, so this reading can be one trim early.
             let memory = self.worker.memory_status();
             std::fs::write(smoke.directory.join(format!("{target}.json")),
                 serde_json::to_vec_pretty(&serde_json::json!({"target":target,

@@ -31,7 +31,7 @@ fn mixing_controls_validate_and_keep_pure_layers() {
     );
 }
 
-pub(super) fn prepared(width: u32, height: u32) -> Prepared {
+pub(crate) fn prepared(width: u32, height: u32) -> Prepared {
     Prepared {
         params: Parameters {
             source: [width, height, 15, 1],
@@ -90,12 +90,12 @@ fn monochrome_range_tables_use_pooled_variance_in_native_code_units() {
             native.key(if directional {
                 Stage::Directional
             } else {
-                Stage::Histogram
+                Stage::Histogram(None)
             }),
             reduced.key(if directional {
                 Stage::Directional
             } else {
-                Stage::Histogram
+                Stage::Histogram(None)
             })
         );
     }
@@ -159,7 +159,7 @@ fn dedicated_filters_keep_their_fixture_output() {
     .unwrap();
     let histogram = apply(
         &gpu,
-        Stage::Histogram,
+        Stage::Histogram(None),
         &[&column, &directional],
         &prepared,
         &mut profile,
@@ -300,17 +300,19 @@ fn rolling_histogram(source: &[f32], borders: &[f32], prepared: &Prepared) -> Ve
 #[test]
 #[ignore = "gpu"]
 fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs() {
+    const WIDTH: u32 = 83;
+    const HEIGHT: u32 = 344;
     let gpu = Context::test();
-    let mut prepared = prepared(83, 344);
+    let mut prepared = prepared(WIDTH, HEIGHT);
     prepared.params.source[3] = 8;
-    let source: Vec<f32> = (0..83 * 344)
+    let source: Vec<f32> = (0..WIDTH * HEIGHT)
         .map(|p| {
             if p % 127 == 0 {
                 32766.
             } else if p % 73 == 0 {
                 0.
             } else {
-                100. + ((p * 17 + p / 83 * 73) % 521) as f32 / 7.
+                100. + ((p * 17 + p / WIDTH * 73) % 521) as f32 / 7.
             }
         })
         .collect();
@@ -324,7 +326,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
         for _ in 0..3 {
             let output = apply(
                 &gpu,
-                Stage::Histogram,
+                Stage::Histogram(None),
                 &[&input, &neighbors],
                 &prepared,
                 &mut Profile::default(),
@@ -339,9 +341,9 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 .fold(0_f32, f32::max);
             assert!(actual.iter().all(|v| v.is_finite()));
             assert!(max < 0.005, "divisor {divisor}: {max}");
-            for y in 0..344 {
-                for x in 0..83 {
-                    let p = y * 83 + x;
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let p = (y * WIDTH + x) as usize;
                     if !(9..74).contains(&x) || !(9..335).contains(&y) {
                         assert_eq!(actual[p], borders[p]);
                     }
@@ -352,6 +354,32 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
             } else {
                 previous = Some(bytes);
             }
+        }
+        let full = previous.unwrap();
+        let full: &[f32] = bytemuck::cast_slice(&full);
+        // Odd origins reverse local column parity. Cross a strip seam and
+        // include borders that read the guide instead of histogram bins.
+        for bounds @ [left, top, right, bottom] in [
+            [0, 0, 7, 12],
+            [9, 37, 32, 55],
+            [12, 120, 77, 210],
+            [71, 321, WIDTH, HEIGHT],
+        ] {
+            let patch = apply(
+                &gpu,
+                Stage::Histogram(Some(bounds)),
+                &[&input, &neighbors],
+                &prepared,
+                &mut Profile::default(),
+            )
+            .unwrap();
+            let bytes = gpu.readback(&patch).unwrap();
+            let actual: &[f32] = bytemuck::cast_slice(&bytes);
+            let expected: Vec<_> = (top..bottom)
+                .flat_map(|y| &full[(y * WIDTH + left) as usize..(y * WIDTH + right) as usize])
+                .copied()
+                .collect();
+            assert_eq!(actual, expected, "{bounds:?}");
         }
     }
     assert_eq!(
@@ -413,7 +441,7 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
         .unwrap();
     let filtered = apply(
         &gpu,
-        Stage::Histogram,
+        Stage::Histogram(None),
         &[&input, &input],
         &prepared,
         &mut Profile::default(),

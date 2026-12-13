@@ -25,7 +25,7 @@ from process_memory import MemoryGuardExceeded, wait_measured
 import scenario_memory
 from correctness_cohort import CohortStopped
 
-NAMES = ('initial', 'warm-disk', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness')
+NAMES = ('initial', 'warm-disk', 'warm-edit', 'cached-switch', 'rapid-supersession', 'memory-pressure', 'slider-drag', 'selection-journey', 'selection-pressure', 'background-edit', 'transition-journey', 'lifecycle-journey', 'browser-journey', 'collection-journey', 'choice-journey', 'source-loading', 'cache-workflow', 'smoothness', 'zoom-pan', 'loupe-pan')
 EDIT_KINDS = ('exposure', 'shadows', 'highlights', 'saturation', 'clarity', 'sharpen', 'wb', 'noise')
 
 

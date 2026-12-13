@@ -12,10 +12,10 @@ use crate::{
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Parameters {
-    pub source: [u32; 4], // width, height, directional window, algorithmic strips
-    pub mix: [f32; 4],    // three WB-normalized amounts, processing gain
-    pub filter: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
-    pub area: [u32; 4],
+    pub source: [u32; 4],  // width, height, directional window, algorithmic strips
+    pub mix: [f32; 4],     // three WB-normalized amounts, processing gain
+    pub filter: [f32; 4],  // directional divisor, histogram divisor, column gate, speckle gate
+    pub area: [u32; 4],    // valid sensor area for mixing, output rectangle for histogram
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
     pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
@@ -28,7 +28,7 @@ pub(crate) enum Stage {
     Mix,
     Directional,
     Column,
-    Histogram,
+    Histogram(Option<[u32; 4]>),
     Despeckle,
     Signal,
     Expand,
@@ -119,11 +119,14 @@ impl Prepared {
             Stage::Mix => key.slice(&p.mix[..3]).with(&p.area),
             Stage::Directional => key.with(&p.source[2]).with(&p.filter[0]).with(&p.detail[3]),
             Stage::Column => key.with(&p.source).with(&p.filter[2]).with(&p.spatial[1]),
-            Stage::Histogram => key
-                .with(&p.source[3])
-                .with(&p.filter[1])
-                .with(&p.spatial[0])
-                .with(&p.detail[3]),
+            Stage::Histogram(bounds) => match bounds {
+                Some(b) => key.with(&b),
+                None => key,
+            }
+            .with(&p.source[3])
+            .with(&p.filter[1])
+            .with(&p.spatial[0])
+            .with(&p.detail[3]),
             Stage::Despeckle => key.with(&p.filter[3]),
             Stage::Signal => key.with(&p.mix[3]).slice(&p.detail[1..3]),
             Stage::Expand => key.with(&p.mix[3]),
@@ -174,12 +177,19 @@ impl Prepared {
     }
 }
 impl Stage {
+    pub(crate) fn extent(self, source: [u32; 2]) -> [u32; 2] {
+        match self {
+            Self::Histogram(Some([left, top, right, bottom])) => [right - left, bottom - top],
+            _ => source,
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Mix => "submit mono mixing",
             Self::Directional => "submit mono directional",
             Self::Column => "submit mono column",
-            Self::Histogram => "submit mono histogram",
+            Self::Histogram(_) => "submit mono histogram",
             Self::Despeckle => "submit mono despeckle",
             Self::Signal => "submit mono detail",
             Self::Expand => "submit mono gain",
@@ -190,7 +200,7 @@ impl Stage {
             Self::Mix => "mono.mix",
             Self::Directional => "mono.directional",
             Self::Column => "mono.column",
-            Self::Histogram => "mono.filtered",
+            Self::Histogram(_) => "mono.filtered",
             Self::Despeckle => "mono.despeckle",
             Self::Signal => "detail.signal",
             Self::Expand => "monochrome.rgb",

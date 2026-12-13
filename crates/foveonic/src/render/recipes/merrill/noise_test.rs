@@ -32,14 +32,17 @@ fn settings() -> Settings {
 }
 
 fn cached(engine: &Engine, session: &mut NativePhoto, settings: &Settings) -> RenderedImage {
+    cached_with_profile(engine, session, settings, &mut Profile::default())
+}
+
+fn cached_with_profile(
+    engine: &Engine,
+    session: &mut NativePhoto,
+    settings: &Settings,
+    profile: &mut Profile,
+) -> RenderedImage {
     let mut artifacts = engine
-        .render_native_photo(
-            session,
-            settings,
-            &["final"],
-            || false,
-            &mut Profile::default(),
-        )
+        .render_native_photo(session, settings, &["final"], || false, profile)
         .unwrap()
         .unwrap();
     let image = Box::new(artifacts.remove(0).content.into_image().expect("image"));
@@ -195,7 +198,7 @@ fn monochrome_native_methods_keep_layer_order_and_shared_export_preparation() {
                 matches!(
                     op,
                     Operation::Monochrome {
-                        stage: Stage::Histogram,
+                        stage: Stage::Histogram(_),
                         ..
                     }
                 )
@@ -729,8 +732,23 @@ fn monochrome_regional_views_match_whole_frame() {
                 [w / 2 - 150, h / 2 - 150, w / 2 + 150, h / 2 + 150],
                 [w - 200, h - 220, w, h],
             ] {
-                settings.parameters.preview_region = Some(rect);
-                let regional = cached(&engine, &mut session, &settings);
+                let moved = settings.parameters.preview_region.replace(rect).is_some();
+                let mut profile = Profile::new(crate::profile::Mode::Wall);
+                let regional = cached_with_profile(&engine, &mut session, &settings, &mut profile);
+                if moved {
+                    for node in profile.nodes.iter().filter(|node| node.executed) {
+                        for output in &node.outputs {
+                            assert!(
+                                !matches!(
+                                    output.name.as_str(),
+                                    "mono.mix" | "mono.directional" | "mono.column"
+                                ),
+                                "pan recomputed {}",
+                                output.name
+                            );
+                        }
+                    }
+                }
                 assert_eq!(
                     regional.view().extent,
                     [rect[2] - rect[0], rect[3] - rect[1]]

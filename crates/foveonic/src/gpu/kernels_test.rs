@@ -114,6 +114,10 @@ fn nodes_size_dispatches_by_the_workgroup_their_shaders_declare() {
         (Kernel::UvConvert, uv),
         (Kernel::UvClassify, uv),
         (Kernel::RawColorChroma, uv),
+        (
+            Kernel::SparseRepair,
+            [crate::nodes::sensor::sparse_repair::WORKGROUP; 2],
+        ),
     ] {
         let source = &sources[kernel as usize];
         let module = wgsl::parse_str(&kernel_code(kernel as usize, &source.module)).unwrap();

@@ -59,24 +59,44 @@ struct HistogramBin { count:u32, sum:f32 }
 @group(0) @binding(6) var<storage,read_write> histogram_bins:array<HistogramBin>;
 @compute @workgroup_size(64)
 fn histogram(@builtin(global_invocation_id)id:vec3<u32>){
-    let w=params.source.x;let h=params.source.y;let radius=params.spatial.x;let columns=w-2u*radius;if id.x>=columns{return;}let x=id.x+radius;
-    let rows=h/params.source.w;let down=id.x%2u==0u;
-    for(var strip=0u;strip<params.source.w;strip++){
-        let first=max(strip*rows,radius);let last=min((strip+1u)*rows-1u,h-radius-1u);if first>last{continue;}
+    let w=params.source.x;let h=params.source.y;let radius=params.spatial.x;let bounds=params.area;
+    let columns=bounds.z-bounds.x;if id.x>=columns{return;}
+    let x=bounds.x+id.x;
+    // Outside the filter support the directional guide supplies the output.
+    let edge=x<radius||x+radius>=w;
+    for(var y=bounds.y;y<select(min(bounds.w,radius),bounds.w,edge);y++){
+        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[y*w+x];
+    }
+    if edge{return;}
+    for(var y=max(bounds.y,h-radius);y<bounds.w;y++){
+        output_pixels[(y-bounds.y)*columns+id.x]=neighbor_pixels[y*w+x];
+    }
+    // Walk from the original strip edge in the original column's direction.
+    // Updates before the patch affect rounding even after their samples leave.
+    // Every row lies in a strip: Prepared::new requires a height divisible by 8.
+    let rows=h/params.source.w;
+    let down=(x-radius)%2u==0u;
+    for(var strip=bounds.y/rows;strip<params.source.w;strip++){
+        let first=max(strip*rows,radius);let last=min((strip+1u)*rows-1u,h-radius-1u);
+        let top=max(first,bounds.y);let bottom=min(last,bounds.w-1u);
+        if top>bottom{continue;}
+        let stop=select(top,bottom,down);
         var y=select(last,first,down);
         for(var k=0u;k<1024u;k++){let i=k*columns+id.x;histogram_bins[i].count=0u;histogram_bins[i].sum=0.0;}
         for(var yy=y-radius;yy<=y+radius;yy++){for(var xx=x-radius;xx<=x+radius;xx++){
             let sample=histogram_value(input_pixels[yy*w+xx]);let i=bin(sample)*columns+id.x;histogram_bins[i].sum=sample+histogram_bins[i].sum;histogram_bins[i].count+=1u;
         }}
         loop{
-            let center=bin(input_pixels[y*w+x]);let offset=indexes[center*3u];let first_bin=indexes[center*3u+1u];let count=indexes[center*3u+2u];
-            var total=0.0;var weight_sum=0.0;
-            for(var k=0u;k<count;k++){let i=(first_bin+k)*columns+id.x;if histogram_bins[i].count!=0u{let weight=weights[offset+k];total=fma(weight,histogram_bins[i].sum,total);weight_sum=fma(weight,f32(histogram_bins[i].count),weight_sum);}}
-            // Filter the modeled base and carry each pixel's excess signal through.
-            // Bounding sums as well as bin indexes prevents bright neighbors
-            // from contaminating pixels just below the histogram ceiling.
-            output_pixels[y*w+x]=total/weight_sum+max(input_pixels[y*w+x]-HISTOGRAM_MAX_CODE,0.);
-            if (down && y==last) || (!down && y==first){break;}
+            if y>=bounds.y&&y<bounds.w{
+                let center=bin(input_pixels[y*w+x]);let offset=indexes[center*3u];let first_bin=indexes[center*3u+1u];let count=indexes[center*3u+2u];
+                var total=0.0;var weight_sum=0.0;
+                for(var k=0u;k<count;k++){let i=(first_bin+k)*columns+id.x;if histogram_bins[i].count!=0u{let weight=weights[offset+k];total=fma(weight,histogram_bins[i].sum,total);weight_sum=fma(weight,f32(histogram_bins[i].count),weight_sum);}}
+                // Filter the modeled base and carry each pixel's excess signal through.
+                // Bounding sums as well as bin indexes prevents bright neighbors
+                // from contaminating pixels just below the histogram ceiling.
+                output_pixels[(y-bounds.y)*columns+id.x]=total/weight_sum+max(input_pixels[y*w+x]-HISTOGRAM_MAX_CODE,0.);
+            }
+            if y==stop{break;}
             let leaving=select(y+radius,y-radius,down);let entering=select(y-radius-1u,y+radius+1u,down);
             for(var xx=x-radius;xx<=x+radius;xx++){let sample=histogram_value(input_pixels[leaving*w+xx]);let i=bin(sample)*columns+id.x;histogram_bins[i].sum-=sample;histogram_bins[i].count-=1u;}
             for(var xx=x-radius;xx<=x+radius;xx++){let sample=histogram_value(input_pixels[entering*w+xx]);let i=bin(sample)*columns+id.x;histogram_bins[i].sum=sample+histogram_bins[i].sum;histogram_bins[i].count+=1u;}
