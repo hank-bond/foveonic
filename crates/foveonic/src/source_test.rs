@@ -47,6 +47,7 @@ fn accepts_merrill_models() {
         "SIGMA DP2 Merrill",
         "SIGMA DP3 Merrill",
         "SIGMA SD1 Merrill",
+        "SIGMA SD1",
     ] {
         assert!(is_merrill(Some(model)));
     }

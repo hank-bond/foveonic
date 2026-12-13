@@ -18,6 +18,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 
 <!-- Generated from document frontmatter. Do not edit by hand. Run `cargo run -p docs-index`. -->
 
+- **[app-event-stream](./app-event-stream.md)** Recorded direction, not started: one ordered stream of what the app does, with undoable actions and short-lived observations, so undo history and test observation share one primitive.
 - **[archived/](./archived/AGENTS.md)** Archived plans record landed or set-aside work, its checks and findings, and what was left undone.
 - **[behavioral-testing](./behavioral-testing.md)** Extend real-app interaction checks and diagnostic feedback across camera families without binding behavior to the current render architecture.
 - **[classic-coverage](./classic-coverage.md)** Complete ordinary color rendering and editable DNG export across all pre-Merrill Sigma Classic cameras.

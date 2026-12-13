@@ -7,6 +7,10 @@ kind: reference
 
 ## Unreleased
 
+### New functionality
+
+- Merrill: Open photographs from the original SIGMA SD1. They use the same processing as the SD1 Merrill. The SD1 has no FCBlue color mode.
+
 ### Behavior changes
 
 - **Breaking:** Settings are saved in `settings.v2.json`. Presets and family defaults hold the values of the controls they were saved from, so one preset can hold Merrill and Quattro values and saving under an existing name adds to it. Settings from 0.11.1 and earlier are brought over on request, as before. 0.11.1 does not read the new file.
