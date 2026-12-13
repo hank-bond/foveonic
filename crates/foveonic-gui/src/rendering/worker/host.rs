@@ -353,6 +353,11 @@ impl WorkerHost {
         {
             return;
         }
+        // Ends before the replies, so traces time the trim apart from delivery.
+        let span = foveonic::diagnostics::scope(
+            foveonic::diagnostics::Category::Memory,
+            "memory.worker_trim",
+        );
         let plan = self.slot.0.lock().unwrap().plan.clone();
         self.protect(scheduler, &plan);
         let inventory = memory_inventory(
@@ -400,6 +405,7 @@ impl WorkerHost {
         if freed {
             scheduler.memory_changed();
         }
+        drop(span);
         self.send_replies(trim.resources);
         // A trim that another thread asked for began after the request, so
         // it saw everything published before the request.
@@ -1113,11 +1119,7 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
         if let Work::Render(render) = &job.work {
             #[cfg(test)]
             if render.task.speculative {
-                let hold = self.observations.speculative_hold.lock().unwrap().take();
-                if let Some((reached, release)) = hold {
-                    let _ = reached.send(());
-                    let _ = release.recv();
-                }
+                super::hold_thread(&self.observations.speculative_hold);
             }
             crate::progress::Reporter::new(self.progress.clone(), render.task.request.id.0)
                 .rendered(progress);
@@ -1146,6 +1148,8 @@ impl foveonic::render::Host<WorkJob> for WorkerHost {
 
     fn finish(&mut self, engine: &mut Engine, job: WorkJob, outcome: Outcome) {
         self.finished_since_trim = true;
+        #[cfg(test)]
+        super::hold_thread(&self.observations.finish_hold);
         let WorkJob {
             target,
             purpose,

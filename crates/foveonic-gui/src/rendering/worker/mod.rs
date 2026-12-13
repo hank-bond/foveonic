@@ -34,13 +34,26 @@ use std::sync::Arc;
 /// How long an idle worker waits before rechecking for work without a notification.
 const IDLE_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Holds the render thread: signals the first channel, then waits on the second.
+#[cfg(test)]
+type ThreadHold = (crate::channels::Sender<()>, crate::channels::Receiver<()>);
+#[cfg(test)]
+fn hold_thread(hold: &Mutex<Option<ThreadHold>>) {
+    let hold = hold.lock().unwrap().take();
+    if let Some((reached, release)) = hold {
+        let _ = reached.send(());
+        let _ = release.recv();
+    }
+}
 #[cfg(test)]
 #[derive(Default)]
 struct Checks {
     source_loads: std::sync::atomic::AtomicU64,
     deferred: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     recipes: Mutex<Vec<(u64, u64)>>,
-    speculative_hold: Mutex<Option<(crate::channels::Sender<()>, crate::channels::Receiver<()>)>>,
+    speculative_hold: Mutex<Option<ThreadHold>>,
+    /// Holds the next job's finish, inside its tick.
+    finish_hold: Mutex<Option<ThreadHold>>,
     yielded: (Mutex<Vec<super::coordinator::Stamp>>, Condvar),
     /// The most jobs admitted together.
     widest: std::sync::atomic::AtomicU64,
@@ -1313,12 +1326,19 @@ pub(crate) mod tests {
         region.id = RequestId(1);
         region.detail = true;
         region.settings.parameters.preview_region = Some([100, 100, 512, 512]);
+        // The tick that finishes the region outlasts the rest: it is held.
+        let (reached, waiting) = crate::channels::bounded(1);
+        let (release, resume) = crate::channels::bounded(1);
+        *worker.checks.finish_hold.lock().unwrap() = Some((reached, resume));
         worker.plan_images(vec![(region, false), (whole, true)]);
+        waiting.recv().unwrap();
+        foveonic::platform::thread::sleep(foveonic::priority::VIEWPORT_WORK_REST * 2);
+        release.send(()).unwrap();
         assert_eq!(receive(&worker).request.id, RequestId(1));
         let delivered = web_time::Instant::now();
         assert_eq!(receive(&worker).request.id, RequestId(2));
-        // The rest runs from the end of the viewport tick, which ends before
-        // its trim and delivery. The margin covers handing the reply over.
+        // The rest runs from the end of the viewport tick, however long its
+        // steps took. The margin covers handing the reply to this thread.
         const HANDOFF: std::time::Duration = std::time::Duration::from_millis(50);
         let waited = delivered.elapsed();
         assert!(

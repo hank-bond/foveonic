@@ -755,8 +755,8 @@ mod tests {
             let worker = TestWorker::new(engine, egui::Context::default());
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.reconstruction = Some(Default::default());
-            // Holding the first delivery queues both edits before the worker
-            // can start the exposure alone.
+            // Holding the first delivery queues both edits, so the worker
+            // sees only revision 3.
             let hold = worker.hold_delivery(path.clone(), 1);
             worker.submit(request(
                 &path,
