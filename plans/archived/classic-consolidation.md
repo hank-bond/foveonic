@@ -15,7 +15,7 @@ Implement the agreed organization cleanup following [Classic monochrome](./class
 
 Route selectors validate metadata when their stage is reached. Early sensor inspection must not require later color or reconstruction parameters. Numerical operations remain camera unaware. The disabled-FIR native route intentionally retains its direct coefficients and requires no subsequent gain restoration.
 
-Keep engine-owned white-balance preparation and caching unchanged during this cleanup. Genuine DP1x/DP2s coverage and manual DNG-reader review remain open in the [coverage plan](../classic-coverage.md).
+Keep engine-owned white-balance preparation and caching unchanged during this cleanup. Genuine DP1x/DP2s coverage and manual DNG-reader review remain open in the [coverage plan](./classic-coverage.md).
 
 ## Validation and review
 

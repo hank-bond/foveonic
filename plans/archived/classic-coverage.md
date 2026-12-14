@@ -1,10 +1,13 @@
 ---
 summary: "Complete ordinary color rendering and editable DNG export across all pre-Merrill Sigma Classic cameras."
+status: archived
 ---
 
 # Complete Classic camera coverage
 
-Extend [Classic rendering](../docs/specs/classic-rendering.md) beyond the initial three-camera slice. The owner authorized autonomous implementation, sample acquisition and reasonable deterministic alternatives where the reference implementation has unstable behavior. Keep camera differences in recipe preparation and functional operations.
+The remaining gap is validation across the full model and ISO matrix. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Extend [Classic rendering](../../docs/specs/classic-rendering.md) beyond the initial three-camera slice. The owner authorized autonomous implementation, sample acquisition and reasonable deterministic alternatives where the reference implementation has unstable behavior. Keep camera differences in recipe preparation and functional operations.
 
 ## Required models
 

@@ -1,10 +1,13 @@
 ---
 summary: "Make the browser build a supported build and test target with one platform owner, cooperative scheduling and a scripted check against native exports."
+status: archived
 ---
 
 # Web build
 
-Implements [the web build specification](../docs/specs/web-build.md). It follows [the web build spike](./archived/web-build-spike.md), whose findings it keeps. The owner approved the design on 2026-12-05.
+The browser build shipped. The second owner trial remains open. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Implements [the web build specification](../../docs/specs/web-build.md). It follows [the web build spike](./web-build-spike.md), whose findings it keeps. The owner approved the design on 2026-12-05.
 
 ## Steps
 

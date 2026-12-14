@@ -4,7 +4,7 @@ summary: "Graph operations define supported node parameters, typed ports, cache 
 
 # Graph definitions
 
-The [graph structure](../graph.rs) validates connections and traverses dependencies. Keep the supported operation enum and its port metadata together. Recipes author connections, while execution stays in [the renderer](../render/AGENTS.md).
+The [graph builder](../graph.rs) supplies operation declarations to the [engine](../../../foveonic-engine/src/AGENTS.md) for connection checks, output sizing and regional demand. Keep sampling transforms and footprint calculations here with their operations. Keep the supported operation enum and its port metadata together. Recipes author connections, while execution stays in [the renderer](../render/AGENTS.md).
 
 Use a stable recipe scope when repeating an operation with the same public output name. This keeps cache versions independent without adding camera identities to numerical operations.
 
@@ -20,6 +20,6 @@ Preserve named output identities and exact parameter keys during organizational 
 
 - **[operation.rs](./operation.rs)** Defines supported operations, parameter keys, typed ports, and named side outputs.
 - **[reach.rs](./reach.rs)** Declares, per operation, how far each output reads each input and which inputs may be rectangles.
-- **[regions.rs](./regions.rs)** Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
+- **[regions.rs](./regions.rs)** Maps footprints to input regions and selects storage that every consumer can use.
 
 <!-- INDEX:END -->

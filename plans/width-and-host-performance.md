@@ -4,6 +4,10 @@ summary: "Speed up edits and renders by widening narrow GPU passes and removing 
 
 # Width and host performance
 
+**Next** — Check the [Quattro results](#quattro-working-memory-and-sparse-repair-2026-12-12) against the [allocation failures](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12). The lower highlight peak came after sensor upload and phase extraction.
+
+**Review goal** — Retain only demonstrated costs with an affected workflow and a way to measure it. Defer the rest before choosing another optimisation.
+
 Two read-only audits in November 2026 found that much of the remaining time goes to two causes. Some GPU passes launch far fewer threads than the GPU has lanes, so each thread runs a long serial chain. Some host preparation is rebuilt on every edit although its inputs have not changed. This plan works through the findings one slice at a time on `perf/small-steps`, profiling each before and after.
 
 ## Tolerance
@@ -94,7 +98,7 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
 
 ## In progress
 
-- [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm speed and rounding-level output on DX12 once the Windows harness builds exact revisions.
+- [ ] **Adaptive Tone scoring: Windows check.** Done on the Mac (below). Confirm rounding-level output on DX12 with matched revisions.
 
 ## Round two (2026-11-29)
 
@@ -123,7 +127,7 @@ The fix alone took the release's Merrill quarter render from 152 to 83 ms and it
   | Native zoom, 2 photos | 1290 ms, 1842 MiB | 1219 ms, 2005 | 1187 ms, 2181 | 1209 ms, 2755 |
   | 8-up mixed cameras, warm edit | 115 ms | 117 ms | 119 ms | 127 ms |
 
-  Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting. Measure DX12 on a discrete GPU first. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed.
+  Only 8-up same-camera editing gained clearly, and only at 1 GiB. Mixed cameras gained nothing, because sizes rarely repeat. The owner deferred it: the memory cache budget is usually used up quickly unless set very high, so there is rarely room for spare. If revisited, let spare use only the free part of the existing memory budget and release it first, rather than adding a setting. Use a Linux discrete GPU for timing. The reviewed design: one recycler owned by `Gpu` and shared by its executors, buffers returned when their last guard drops (after their commands are submitted), cleared by the first encoder that uses them, spare counted in the engine's memory accounting and released before anything else under memory pressure, and eviction by sizes the last job did not request rather than oldest-first. `Scratch` would be removed.
 
 ## Round three (2026-11-29)
 
@@ -364,7 +368,7 @@ Ordered by expected value. Classes are the tolerance tiers above.
 9. [x] **Dehaze colour estimate (GPU, exact).** Quality tail done; the Speed heap partition is unchanged. 256 single-lane workgroups in Quality, 16 in Speed. Integer atomics in 256-lane workgroups.
 10. [ ] **Smaller GPU items.** Merrill cluster matching to 256 lanes; Quattro dark-offset stage with 63 of 64 lanes idle; Quattro two-scale recursive mean with channels and directions in separate lanes; Merrill highlight blue table divisions in parallel; Classic recursive chroma pooled sums; Classic highlight stream bands; Quattro dynamic-range fit as wavefronts.
 11. [ ] **GUI host work.** Done: scope images are built lazily. Remaining: rendered-preview readback runs about 8 million `powf` calls on one thread without cancellation, then `linear_image` decodes the encoded samples straight back to linear (another `powf` per sample). It runs on the background preview worker behind the priority gate, so it costs CPU, not interactive latency; low value.
-12. [ ] **Photo open.** Done: Quattro keeps 16-bit codes and plane row sums run in parallel (see Done). Quattro plane prefix sums run serially per plane. Embedded-preview preparation is serial.
+12. [ ] **Photo open.** Done: Quattro keeps 16-bit codes and plane row sums run in parallel (see Done). Quattro plane prefix sums run serially per plane. The [embedded display preview](./archived/one-original-reader.md#removing-the-embedded-display-preview) was removed.
 13. [ ] **Export.** Host RGB16 repacking, DNG profile fit, and the JPEG XL encoder's own thread pool outside the priority tiers.
 
 Already wide, where only Speed approximations would help: Merrill noise bilateral, column bilateral, Quattro RGB prefilters and reconstruction.

@@ -31,7 +31,7 @@ The branch is based on `ea4a44c` and all feature changes remain uncommitted. Loc
 
 Exploratory production paths remain in `Approach`, `WorkArea`, donation/agreement/boundary controls, CLI flags, GPU uniform options, and the comparison example. The intended production algorithm is the full-sensor 8-pixel grid, full donation, original agreement constants, fixed original solver limits/tolerances, and Global or exactly 64-sweep Local brightness solving.
 
-The [strict cached Output failure](../gpu-output-mismatch.md) remains a blocker. Its current equivalent setting is Local selectivity 0.25. No failing intermediate pair was captured previously. The first diagnostic campaign will capture the actual compared stages in a bounded sequence. Requesting intermediate artifacts extends buffer lifetimes, so any changed observation must be reported rather than treated as proof of a fix.
+The [strict cached Output failure](./gpu-output-mismatch.md) remains a blocker. Its current equivalent setting is Local selectivity 0.25. No failing intermediate pair was captured previously. The first diagnostic campaign will capture the actual compared stages in a bounded sequence. Requesting intermediate artifacts extends buffer lifetimes, so any changed observation must be reported rather than treated as proof of a fix.
 
 ## Diagnostic outcome
 

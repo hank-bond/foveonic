@@ -39,7 +39,7 @@ Test a primitive with a use it was not built for. A small headless host, a new c
 
 ## Align each slice with the three goals
 
-Review maintainability, latency and future execution flexibility together, using the [agreed goals](../specs/render-orchestration.md#agreed-goals). Explain which responsibility becomes clearer, which coordination or waiting cost is removed or made measurable, and how application contracts remain independent of how many photographs the [Scheduler](../specs/render-scheduling.md) runs together. A simpler boundary can be worthwhile before it produces a measured speedup. Measure the benefit of running wider rather than assuming it.
+Review maintainability, latency and future execution flexibility together, using the [agreed goals](../specs/render-orchestration.md#agreed-goals). Explain which responsibility becomes clearer, which coordination or waiting cost is removed or made measurable, and how application contracts remain independent of how many photographs the [Scheduler](../specs/render-scheduling.md) runs together. Follow the [refactor priorities](./design.md#choosing-a-refactor-design) when weighing the results. Measure the benefit of running wider rather than assuming it.
 
 ## Optimize the interaction
 
@@ -59,9 +59,17 @@ Known consumers can use typed messages and explicit handler calls. Use library c
 
 Source identity, processing reuse and permission to display a result answer different questions. Disk readiness does not mean processing is prepared. Cancelling obsolete work differs from yielding still-useful work. Keep these distinctions where consumers need them, with names the owner understands.
 
+## Judge a boundary by what has to change
+
+Organise crates around responsibilities. Name the decision a crate owns and which dependencies the compiler should rule out. File layout helps navigation. A successful extraction lets a contributor change the decision in one place.
+
+Separate the amount of work from the difficulty of isolation. Updating dozens of callers to use the same declaration can be routine. Moving a single field can expose a hidden assumption if the move forces a change to scheduling, caching or how a photo looks.
+
+When that happens, pause the move. Identify the assumption and the smallest case that exposes it. Test both explanations. The current owner may be taking on another responsibility, or the proposed boundary may separate decisions that belong together. Try a different division of work before adding an adapter, a second owner or a special case. Bring any change of scope to the owner.
+
 ## Build one understandable change
 
-Start each unit with a conceptual pass: define meanings and owners, identify existing synonyms or overloaded terms, and review the proposed names. Use the agreed vocabulary consistently in contracts, code, tests and documentation. Implement the smallest complete production slice, explain the result, obtain owner review and revise the next step. Keep one supported implementation after a migration. An isolated experiment may compare alternatives without making both production policies.
+Start each unit with a conceptual pass: define meanings and owners, identify existing synonyms or overloaded terms, and review the proposed names. Use the agreed vocabulary consistently in contracts, code, tests and documentation. Implement the smallest complete production slice, explain the result, obtain owner review and revise the next step. Use [tick and tock](../../AGENTS.md#tick-and-tock) to explore alternatives and leave one supported implementation.
 
 ## Let implementation correct the plan
 

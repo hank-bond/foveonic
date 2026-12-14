@@ -1,8 +1,11 @@
 ---
 summary: "Fail a test launch whose workspace is not ready within its host's limit, so a startup that waits forever for frames reports what it saw instead of hanging."
+status: archived
 ---
 
 # Startup watch
+
+Startup measurements are recorded here. Host display availability remains an operational constraint. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
 
 The coordinator's `smoke-workspace` job on media-box (RTX 3050, KDE Plasma 6 Wayland) sometimes timed out at 600 s with an empty app log. The app had shown its first window. Startup prepares the engine only after the window's first frame is presented, and picks up the result on a later frame. Neither wait had a limit, and nothing was logged while waiting. A compositor that stops asking for frames, as seen with the displays powered off on 2026-12-02, would hold startup this way. The hang was not reproduced in 18 launches on 2026-12-05 covering a fresh rebuild, an empty NVIDIA shader cache, redoing the display setup and a foreground window, so the watch is there to make the next occurrence fail fast with evidence.
 
@@ -26,7 +29,7 @@ Milliseconds from `launch.started` to the app's `startup.first_present` and `sta
 | MacBook Pro, M1 Pro, Metal | 23 | 132–175 | 160–228 |
 | gaming-box-win, RTX 3090, DX12 | 23 | 307–331 | 1494–1548; DXC compiles every launch |
 
-The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./archived/shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch. That estimate was wrong for a cold first launch: on 2026-12-10 windows-box had prepared only 155 of 310 graphics programs at 10 s, which is why only test launches are watched.
+The first launch after a rebuild was the slowest on each host, but not by much. The slowest known host, windows-box (UHD 630), builds its pipelines in about 4 s ([shader caches](./shader-caches.md#measurements)). 10 s leaves about six times the slowest measured launch. That estimate was wrong for a cold first launch: on 2026-12-10 windows-box had prepared only 155 of 310 graphics programs at 10 s, which is why only test launches are watched.
 
 ## Findings
 

@@ -4,6 +4,10 @@ summary: "Make Foveonic a general raw editor with Fujifilm RAF as the stress tes
 
 # General raw editor
 
+**Next** — Review the handover and catalogue X3F assumptions for the command-line RAF probe. Implementation waits for the [cleanup review](./coherence-cleanup.md).
+
+**Review goal** — One agreed RAF reaches shared finishing. Record which source and recipe boundaries it tested and which mosaic questions remain.
+
 ## Direction (owner, 2026-11-26)
 
 Simplification continues under the first [design principle](../docs/architecture/principles.md#keep-one-owner-and-one-path). Branches on the camera are scattered through the app. Each concept gets one home, with one place to edit and test it.
@@ -22,8 +26,8 @@ Each item below needs a design discussion and owner approval before implementati
 
 Order follows dependency. The probe starts early so that it shapes items 2 to 5. Done so far: the [camera family](./archived/camera-family.md) (item 1's first part), the [capture record's first three steps](./archived/capture-record-slices.md) (item 5) and the [sensor-to-RGB boundary](./archived/sensor-to-rgb-boundary.md).
 
-- [ ] **1. One camera description per photo.** Its [camera family](./archived/camera-family.md) slices are done. It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. Carries [one source for the camera family](./coherence-cleanup.md) and [one source of a photograph's defaults](./coherence-cleanup.md).
-- [ ] **2. A recipe organised by step.** Its first two slices are done: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe remains. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, absent means default, and the recipe is organised by step.
+- [ ] **1. One camera description per photo.** Its [camera family](./archived/camera-family.md) slices are done. It owns the family, supported controls, defaults, preview scales, exposure range and the stage list. Other code reads it. The [cleanup tracks](./coherence-cleanup.md#tracks) check how callers choose the family and the photograph's defaults.
+- [ ] **2. A recipe organised by step.** Its first two slices are done: the `RenderParameters` type and `RenderParameters::for_export`. The step-organised recipe remains. Reshaped on 2026-11-27 and 28, see Decided: request parameters leave the recipe, omitted steps use the default after [recipe migration](../docs/specs/camera-pipelines.md#decisions), and the recipe is organised by step.
   - [x] The nine request fields are one `RenderParameters` type, still carried by the recipe as a never-saved field. Output size and TIFF color space stop being saved. TIFF renders are byte-identical; DNGs differ only in the embedded recipe text, with identical image data in all eight pairs.
   - [x] `RenderParameters::for_export` states what an export changes. The GUI's comparison helpers stay: they count output size and tone tuning as part of the edits and ignore only scale, quality, region and the estimate request, so they are not simply "everything but the parameters".
   - Not lifting `RenderParameters` out of the recipe type now (owner, 2026-11-28). The engine derives modified recipe and parameter pairs together in about forty places, so a split means either several thousand mechanical lines for an owned request or hand-kept paired clones. It adds a compile-time guarantee and nothing the next camera needs. The step-organised recipe rebuilds the type anyway, so the saved recipe separates from the engine's request then.
@@ -38,7 +42,7 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
   - Moved from the handover (owner, 2026-11-30): shared edits re-enter the family through the family rather than a lookup from X3F metadata (Adaptive Tone's whole photo, the Color Editor's neutral color guide with its Foveon-only fields, the DNG bake's reference), and DNG methods move to an X3F-only trait. Done when the probe needs them, after items 5 and 6 settle how a photograph names its family.
 - [ ] **9. Demosaic node.** Port the edge-aware filter bank without its cleanup and smoothing steps.
 - [ ] **10. Uncorrected TIFF export.** Sensor RGB needs linear encoding and no destination color space. Decide which later stages are disabled and whether white balance applies.
-- [ ] **11. Ratings in the photo's sidecar (owner, 2026-12-01).** Brought in from the [coherence cleanup](./coherence-cleanup.md#carried-from-090): [Persisted stores](./archived/view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. One per-photo record holds edits and the rating, and anything else written per photograph goes through it. `ratings.json`, `foveonic::review` and the metadata loader's rating writer go, with the readers' wait for rating writes. Breaking change: existing ratings are not carried over, and the changelog says so. Its place in the order is not yet set. Item 4 of that plan's release-gate list, splitting view state out of `Settings` before the sidecar record is defined, comes first.
+- [ ] **11. Ratings in the photo's sidecar (owner, 2026-12-01).** Brought in from the [coherence cleanup](./archived/coherence-cleanup.md#carried-from-090): [Persisted stores](./archived/view-planning.md#persisted-stores-owner-direction-replaces-step-2-pieces-24) slice 3. One per-photo record holds edits and the rating, and anything else written per photograph goes through it. `ratings.json`, `foveonic::review` and the metadata loader's rating writer go, with the readers' wait for rating writes. Breaking change: existing ratings are not carried over, and the changelog says so. Its place in the order is not yet set. Item 4 of that plan's release-gate list, splitting view state out of `Settings` before the sidecar record is defined, comes first.
 
 ## Open decisions
 

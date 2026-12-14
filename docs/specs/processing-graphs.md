@@ -29,13 +29,15 @@ The engine constructs and runs both output recipes using shared operations. It r
 
 ## Regional demand
 
+Working resolution and requested coverage **must** be distinct inputs to planning. Map the requested rectangle from oriented native pixels onto the whole result’s sampling grid at the selected resolution. A supported patch **must** preserve those sample positions and follow the [processing policy](./processing-quality.md) for agreement with the whole image. Each image output **must** describe its own grid. Two components can have different sample spacing and storage dimensions at one requested scale. Preserve each camera pipeline’s early sensor reduction and the corrections that need native coordinates. A later resize to delivery dimensions serves a separate purpose.
+
 Each converted operation **must** declare the input region needed for its requested output region. Coordinate conversion, filter support, alignment and global measurements belong to the operation. The graph **must** propagate requirements backward and combine all consumers' requirements before execution. The initial representation is Unused, one bounding rectangle, or the whole output domain. Combining rectangles **may** include samples between them.
 
 Demand describes required samples independently of storage. A whole table does not imply a whole photographic image. Operations without a regional contract **must** conservatively request their complete input domain. Shared global analysis **must** retain its established photographic domain independently of viewport position.
 
 The resolver **must** select concrete execution geometry before normal numerical cache planning. A valid retained Whole buffer **may** satisfy regional demand. A compact buffer **must** retain its physical origin and stride at its consumers, and its numerical identity **must** distinguish incompatible coverage. Resolving requirements **must not** load sensor samples, allocate GPU resources or run image processing.
 
-Native sectional results **should** match samples from the same region of a Whole render exactly when arithmetic and sample order are preserved. Any numerical tolerance **must** be justified and measured separately from performance. The [sectional rendering plan](../../plans/sectional-rendering.md) tracks the initial Banding and reconstruction prototype and remaining unconverted operations.
+Native sectional results **should** match samples from the same region of a Whole render exactly when arithmetic and sample order are preserved. Any numerical tolerance **must** be justified and measured separately from performance. The [sectional rendering plan](../../plans/archived/sectional-rendering.md) tracks the initial Banding and reconstruction prototype and remaining unconverted operations.
 
 ## Implementation latitude
 

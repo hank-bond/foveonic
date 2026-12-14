@@ -19,7 +19,7 @@ The application settings must offer Monitor, sRGB, Adobe RGB and ProPhoto RGB (R
 
 ## Other hosts
 
-This section records the owner-approved design for Windows, Linux and the browser ([issue #5](https://github.com/hank-bond/foveonic/issues/5)). The evidence behind it lives in the [plan](../../plans/display-color-management.md#host-adapters-and-issue-5).
+This section records the owner-approved design for Windows, Linux and the browser ([issue #5](https://github.com/hank-bond/foveonic/issues/5)). The evidence behind it lives in the [plan](../../plans/archived/display-color-management.md#host-adapters-and-issue-5).
 
 Each platform host adapter answers two questions for the window's current monitor. First, what the window can be tagged as, and whether the system then converts it to the monitor profile. Second, when the system does not convert, which destination profile the app converts to. Together the answers form one presentation value: surface format, tag and optional destination profile. The app re-evaluates it on events only, never by polling: at start, when the window moves to another monitor, when the display configuration changes (the monitor's size or the window's scale), when the window regains focus, and when the Display profile setting changes. Each evaluation is a one-shot background task, and the LUT is rebuilt only when the profile changed. A profile changed while the app keeps focus is picked up at the next of these events.
 

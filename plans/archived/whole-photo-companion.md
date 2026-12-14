@@ -1,14 +1,17 @@
 ---
 summary: "Let a node declare that it needs the whole photo at a fraction of its input size, and have the engine supply it once per render, starting with Adaptive Tone on Merrill."
+status: archived
 ---
 
 # Whole-photo companion
 
-Owner approved the design and the first step on 2026-11-27. Based on `release/0.10.0`. On 2026-11-28 the owner moved the engine-served companion to the [coherence cleanup](./coherence-cleanup.md), after its prerequisites. What this plan built and what that work must keep is in [handoff to 0.10.0](#handoff-to-0100).
+The engine work moved to the camera and finishing track of the cleanup plan. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Owner approved the design and the first step on 2026-11-27. Based on `release/0.10.0`. On 2026-11-28 the owner moved the engine-served companion to the [coherence cleanup](../coherence-cleanup.md), after its prerequisites. What this plan built and what that work must keep is in [handoff to 0.10.0](#handoff-to-0100).
 
 ## Problem
 
-[Adaptive Tone](../docs/specs/adaptive-tone.md) needs a small version of the whole photo, as it looks at its own input, for its scene fit and brightness guide. Tonal Ranges, Dehaze and the Color Editor guide need the same kind of image. Today each consumer copies the settings, edits a few fields and builds the camera recipe at the size it wants in the [shared linear-edit recipe](../crates/foveonic/src/render/recipes/linear_edits.rs). The graph merges identical steps, so consumers that want the same size share one build. A different size is a separate build, and the graph never pools an image it already holds.
+[Adaptive Tone](../../docs/specs/adaptive-tone.md) needs a small version of the whole photo, as it looks at its own input, for its scene fit and brightness guide. Tonal Ranges, Dehaze and the Color Editor guide need the same kind of image. Today each consumer copies the settings, edits a few fields and builds the camera recipe at the size it wants in the [shared linear-edit recipe](../../crates/foveonic/src/render/recipes/linear_edits.rs). The graph merges identical steps, so consumers that want the same size share one build. A different size is a separate build, and the graph never pools an image it already holds.
 
 ## Measurements
 
@@ -39,16 +42,16 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 
 ## Design
 
-- **The declaration.** An operation input states a whole-photo demand on the same upstream output as its main input, with a target fraction and a minimum. The graph already distinguishes a regional demand from a whole one in [graph regions](../crates/foveonic/src/graph/regions.rs). It lacks the size.
-- **Pooling.** The existing [pooling node](../crates/foveonic/src/nodes/sensor/pool.rs) provides the RGB area mean.
-- **The fit as its own result.** The scene fit is a separate operation from the application in the [Adaptive Tone node](../crates/foveonic/src/nodes/finish/adaptive_tone.rs). The fit reads only whole-photo samples, so panning a patch reuses it. An earlier diagnostic measured pans at 114 → 99 ms in Speed and 119 → 65 ms in Quality with identical output, recorded in the [graph-node performance plan](./archived/graph-node-performance.md).
+- **The declaration.** An operation input states a whole-photo demand on the same upstream output as its main input, with a target fraction and a minimum. The graph already distinguishes a regional demand from a whole one in [graph regions](../../crates/foveonic/src/graph/regions.rs). It lacks the size.
+- **Pooling.** The existing [pooling node](../../crates/foveonic/src/nodes/sensor/pool.rs) provides the RGB area mean.
+- **The fit as its own result.** The scene fit is a separate operation from the application in the [Adaptive Tone node](../../crates/foveonic/src/nodes/finish/adaptive_tone.rs). The fit reads only whole-photo samples, so panning a patch reuses it. An earlier diagnostic measured pans at 114 → 99 ms in Speed and 119 → 65 ms in Quality with identical output, recorded in the [graph-node performance plan](./graph-node-performance.md).
 - **Later consumers.** The companion passes through each node as the patch does, so a consumer after Adaptive Tone sees the whole photo with Adaptive Tone applied.
 
 ## Open questions
 
 - Target fraction and minimum for the Adaptive Tone fit and guide in Speed. Earlier owner review found that a guide from a half-size image was the smallest without visible problems.
 - Whether Quality's fit reads the full-size companion directly, as it reads the working grid today, or a pooled copy. A pooled copy would change Quality exports slightly.
-- Whether camera steps upstream of the node's input read finishing settings such as the base response. If they do, the companion's cache identity differs from the main render's and the [shared linear edits cleanup](./coherence-cleanup.md) must come first.
+- Whether camera steps upstream of the node's input read finishing settings such as the base response. If they do, the companion's cache identity differs from the main render's and the [shared linear edits cleanup](../coherence-cleanup.md) must come first.
 - Whether Quattro and Classic need anything beyond what Merrill needs.
 - How this relates to [cross-scale reuse](./cross-scale-reuse.md), which is held. This plan pools a node's own input and does not search the cache for finer buffers.
 
@@ -59,7 +62,7 @@ Building the half-size image with the Noise, Detail and Sharpening sections off 
 - [x] Pool the main image for Adaptive Tone's fit and guide and for the Tonal Ranges guide on whole-photo renders, in every family.
 - [x] Build one whole-photo image per patch render for Adaptive Tone and pool its fit image from it.
 - [x] Use one analysis reader in both policies and stop the guide filter's residual pass reading beyond its reach.
-- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales. Moved to the [coherence cleanup](./coherence-cleanup.md) on 2026-11-28. A shared recipe helper was considered and dropped, because its main input, the settings each branch resets, disappears once the companion passes through the same nodes as the patch.
+- [ ] Express these as a sized whole-photo demand the engine serves, in place of recipe code. Adaptive Tone, Tonal Ranges and Dehaze each repeat the choice between pooling the main image and building from the camera, and each works out its pooling divisor from two scales. Moved to the [coherence cleanup](../coherence-cleanup.md) on 2026-11-28. A shared recipe helper was considered and dropped, because its main input, the settings each branch resets, disappears once the companion passes through the same nodes as the patch.
 - [x] Pool the main image for Dehaze's analysis on whole-photo renders, and build the Tonal Ranges guide through the same whole-photo path. The Color Editor guide is a second render of the same patch, not a whole-photo image, so it stays as it is.
 - [x] Profile the Color Editor guide.
 - [ ] Independent review, maintained GPU checks, and timing on the Intel and Windows machines.
@@ -106,7 +109,7 @@ Each Speed working grid now pools its own analysis image, so a Speed fit can shi
 
 A pooled grid keeps only cells wholly inside the photo as its valid bounds, while the pooled image's display view rounds outward. The fit and the guide's edge clamp use the inward bounds so they never read a cell mixed with the sensor border.
 
-Quattro with an explicit output size pools from that output grid, not from the native grid, so its pooled images can be smaller than the grids the specification names. This follows from the open [sample density item](./coherence-cleanup.md).
+Quattro with an explicit output size pools from that output grid, not from the native grid, so its pooled images can be smaller than the grids the specification names. This follows from the open [sample density item](../coherence-cleanup.md).
 
 ### One analysis reader and the guide filter's reach
 
@@ -134,7 +137,7 @@ A Monochrome patch with the Color Editor failed with a guide framing error. The 
 
 Owner, 2026-11-28: the engine does the resizing. A patch render has one low-resolution companion of the whole photo that renders beside it, and every node that needs the whole photo uses that single image. This restates the owner decisions above. This plan did not reach it.
 
-What exists now, in the [shared linear-edit recipe](../crates/foveonic/src/render/recipes/linear_edits.rs):
+What exists now, in the [shared linear-edit recipe](../../crates/foveonic/src/render/recipes/linear_edits.rs):
 
 - **Whole-photo renders** pool the main image through `WholePhoto` for Adaptive Tone's fit and guide, the Tonal Ranges guide and Dehaze's analysis. They build no extra camera image.
 - **Patch renders** still build one whole photo per consumer from the camera, each with its own settings changes and size:

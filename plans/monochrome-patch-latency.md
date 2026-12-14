@@ -4,6 +4,10 @@ summary: "Limiting the Merrill monochrome histogram to a zoomed patch makes the 
 
 # Monochrome patch latency
 
+**Next** — Review the [loupe measurements](#headed-pans-and-the-loupe-2026-12-12) with the owner. The merged histogram speeds up first zoom. The full-size image serves subsequent zoomed moves, while the loupe keeps rendering patches.
+
+**Review goal** — Record whether the measured cost of repeated loupe moves warrants further work. Treat the earlier headless pan results separately from the application scenarios.
+
 Owner report, 2026-12-03: selecting one to eight Merrill HI photos is slower to first render in monochrome than in colour. Measured the same day on `work/interactive` (b447ade), with no code changed. The owner kept it out of the 0.10.0 release. Requirements live in [monochrome rendering](../docs/specs/monochrome-rendering.md) and [view planning](../docs/specs/view-planning.md).
 
 ## Findings

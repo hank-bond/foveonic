@@ -7,7 +7,7 @@ implementation: incomplete
 
 # Render scheduling
 
-The owner agreed this design on 2026-11-17 and 2026-11-18 after reviewing the 0.9.0 wide-rendering candidate. It replaces the separate serial and wide execution paths with one way to run every render. Names follow the [shared vocabulary](../architecture/concepts.md#scheduling-vocabulary). The [completion plan](../../plans/render-scheduler.md) tracks implementation. Application request ownership and result handling remain in [render orchestration](./render-orchestration.md).
+The owner agreed this design on 2026-11-17 and 2026-11-18 after reviewing the 0.9.0 wide-rendering candidate. It replaces the separate serial and wide execution paths with one way to run every render. Names follow the [shared vocabulary](../architecture/concepts.md#scheduling-vocabulary). The [scheduler plan](../../plans/archived/render-scheduler.md) records the migration. Application request ownership and result handling remain in [render orchestration](./render-orchestration.md).
 
 ## Goals
 

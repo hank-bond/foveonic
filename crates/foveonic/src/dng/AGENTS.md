@@ -4,7 +4,7 @@ summary: "DNG export owns camera-coordinate storage, ordered presentation compos
 
 # DNG export source
 
-Follow [the DNG plan](../../../../plans/dng-export.md) and [output requirements](../../../../docs/specs/output-strategies.md). Keep photographic sample arithmetic on GPU. Host calculations evaluate metadata curves/color tables, not image pixels. `gpu.rs` is compiled as a child of the renderer so its export methods retain private guarded storage and engine ownership checks.
+Follow [the DNG plan](../../../../plans/archived/dng-export.md) and [output requirements](../../../../docs/specs/output-strategies.md). Keep photographic sample arithmetic on GPU. Host calculations evaluate metadata curves/color tables, not image pixels. `gpu.rs` is compiled as a child of the renderer so its export methods retain private guarded storage and engine ownership checks.
 
 Each file embeds one selected appearance. Combine adjacent matrices in the order they are applied. Moving a matrix across channel tone changes the result. SDK validation and exact sample decoding do not establish that an editor renders the intended look.
 

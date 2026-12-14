@@ -44,4 +44,4 @@ Validation passes 557 processor tests and 523 GUI tests. All ten Full photograph
 
 The existing display-preview signature is advanced so persisted overviews cannot preserve the old framing. This regenerates cached embedded and rendered display previews across families while preserving decoded sensor entries. The owner accepted the corrected registration.
 
-The subsequent [loupe-motion investigation](../loupe-motion-diagnostics.md) tracks stuttering separately from the accepted presentation and registration work.
+The subsequent [loupe-motion investigation](./loupe-motion-diagnostics.md) tracks stuttering separately from the accepted presentation and registration work.

@@ -20,7 +20,7 @@ Requirements: [output strategies](../../docs/specs/output-strategies.md), [nativ
 - [x] Run ordinary workspace tests, full serial core/GUI GPU suites, and strict Clippy. Core exact-cache failure is recorded below.
 - [x] Complete documentation/index checks and owner review for commit.
 - [x] Owner approved committing the implemented features, interface refinements, and refreshed README screenshot.
-- [ ] Broader exact-output signoff remains blocked by the [unresolved GPU mismatch](../gpu-output-mismatch.md).
+- [ ] Broader exact-output signoff remains blocked by the [unresolved GPU mismatch](./gpu-output-mismatch.md).
 
 ## Findings
 

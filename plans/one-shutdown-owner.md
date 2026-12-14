@@ -4,6 +4,10 @@ summary: "Give the app one owner of shutdown: one signal every long-lived thread
 
 # One shutdown owner
 
+**Next** — List the constructors that need the agreed scope and check the graphics startup lifetime against the existing joins.
+
+**Review goal** — Worker checks, 100 Linux NVIDIA launches and exits, and native GUI suites show the owners finish before GPU teardown.
+
 ## Why
 
 On Linux with the NVIDIA driver, the app crashed at exit when a thread that still held GPU objects ran after `main` returned. NVIDIA's EGL exit handlers called `dlclose` on the driver from the main thread's `exit()`, while the other thread was still dropping wgpu objects through it.

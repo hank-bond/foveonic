@@ -1,0 +1,34 @@
+---
+summary: "Deferred work has a reason to resume and a link to the evidence that should inform that decision."
+---
+
+# Backlog
+
+Start with the [roadmap](./roadmap.md). When a condition below is met, check current behaviour and agree the scope. Move the work into its owning plan when it starts. Historical checklists describe what was known at the time.
+
+## Correctness and coverage
+
+| Revisit when | Work and evidence |
+| --- | --- |
+| Any exact comparison fails | Preserve the failing revision, inputs and both executions. Locate the first divergence. Keep strict equality and report the failure even if a later run passes. The [intermittent GPU discrepancy](./archived/gpu-output-mismatch.md) remains unresolved, separately from the deterministic Color Field fix. |
+| Extending original-file coverage | Test [SD1 Merrill LOW and damaged samples](./archived/damaged-originals.md), including named errors, logs and continuing a batch after decode failure. Evaluate embedded JPEG rescue separately. Complete the [Classic model and ISO matrix](./archived/classic-coverage.md) for orientation, crop, TIFF and DNG. |
+| Reviewing photographic fidelity | Check the historical [processing inventory](./archived/complete-reference-algorithms.md) against current stages before assuming an algorithm is missing. Check [DNG appearance and latitude](./archived/dng-export.md) in downstream editors before assessing compression. |
+| Revisiting node storage or input | Review [flags and masks](../docs/architecture/flags-and-masks.md) against the [defect inventory](./archived/defect-sets.md). Check CAMF reads, thumbnail reuse and read versus render progress against the [original reader decisions](./archived/one-original-reader.md#decisions). |
+| A suitable display or driver is available | Check [profile changes, compositor fallbacks and redundant passes](./archived/display-color-management.md). Recheck the [Metal failure report](./archived/upstream-wgpu-issues.md) against the pinned backend before the owner files it or changes vendor guidance. |
+
+## Work that needs a measurement
+
+| Revisit when | Work and evidence |
+| --- | --- |
+| Interaction stalls recur | Separate acquisition, presentation and rendering with [loupe traces](./archived/loupe-motion-diagnostics.md). Recheck [regional rendering](./archived/sectional-rendering.md) by camera and scale. The [interactive inventory](./archived/interactive-rendering-follow-ups.md) covers patch builds, staging, cancellation, preparation keys, workgroups and frame gaps. |
+| Rebuilding intermediates dominates | Check [reuse across scales](./archived/cross-scale-reuse.md) per output against a fresh render. Consider [disk checkpoints](./archived/disk-warm-cache.md) only after measuring evictions, rebuilds and I/O. |
+| A remaining GPU limit or cost is reproduced | Revisit [adapter choice](./archived/gpu-memory-limits.md), or the [earlier measurements](./archived/coherence-cleanup.md#found-later) on steps in flight, warm edits, noise margins and preparation. Keep admission and accounting in the [ledger](./one-memory-ledger.md). |
+| Extending the test harness | Check [baseline provenance](./archived/behavioral-testing.md), [one through eight editing targets across families and recipes](./archived/multi-edit.md#memory-work-after-interaction-review) and [manual capture, settling and memory gaps](./archived/performance-diagnostics.md) against the [current inventory](../docs/testing-coverage.md). Preserve cold acquisition when measuring it. |
+| Launch overhead matters again | Revisit [shared test sessions](./archived/slider-session-reuse.md) with [startup measurements](./archived/startup-watch.md). Separate cold-start checks and confirm the display stays available throughout a run. |
+
+## Owner decisions
+
+- When the owner schedules undo, revisit the [recorded direction for a shared stream of edits and observations](./app-event-stream.md). Keep history out of the current controls review.
+- After the conversion path settles, check which parts of [Finder preview and conversion](./archived/coherence-cleanup.md#features-for-0100) still need work, including the Quick Action.
+- At the next [browser trial](./archived/web-build.md#follow-ups), check long tasks during open and compare browsers.
+- For [Linux distribution](./archived/linux-packaging.md#slices), the owner decides when to enable Cachix, request the AppImage catalog retest and submit to Flathub.

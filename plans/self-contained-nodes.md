@@ -1,8 +1,12 @@
 ---
-summary: "Move each render node into one self-contained module that implements the render node contract, after surveying how today's 115 operations differ from it."
+summary: "Pilot the render node contract on three operations before moving each node’s decisions into its own module."
 ---
 
 # Self-contained nodes
+
+**Next** — Compare the allocator and 6 GB evidence in the ledger with the prerequisites below. List what remains before piloting Tone.
+
+**Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
@@ -44,17 +48,17 @@ All 115 operation variants and every engine site that singles out a variant were
 ## Defects found
 
 - **Quattro blue memory was planned at a quarter of its size.** Fixed. PhaseExtraction's `sensor.blue` and `extraction.blue`, the blue side outputs of HlpCalibration and SparseRepair, and about ten blue-chain nodes after them were planned at the main output's extent, so the scheduler could admit concurrent Quattro jobs on that underestimate. `Operation::output_extent` now declares each side output's extent, and region resolution, memory planning and execution read it. On the synthetic 5888×3672 Quattro, `sensor.blue`, `extraction.blue` and `phase-gain.blue` were each planned at 21,620,736 bytes and rendered at 86,482,944 (`blue_plane_outputs_are_planned_at_their_rendered_size`).
-- **Declared extents disagreed with real ones.** Regional demand was safe only because each sits behind a whole-image node or is requested whole. The same declaration fixed PhaseExtraction, HlpCalibration (`hlp.blue` and `hlp.scratch`), SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio, Pattern and Texture side outputs. ByteMaskDouble, whose output reported its input's extent but held twice its width and height, is gone: residual detail doubles the mask where it reads it ([defect sets](./defect-sets.md)). The inherited extent is still computed three ways (region resolution, memory planning and execution), and only execution's is checked. Side output names and types (`Operation::side_outputs`) and their extents (`Operation::output_extent`) are two matches that must agree on output order until each output is declared once with its name, type and size.
+- **Declared extents disagreed with real ones.** Regional demand was safe only because each sits behind a whole-image node or is requested whole. The same declaration fixed PhaseExtraction, HlpCalibration (`hlp.blue` and `hlp.scratch`), SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio, Pattern and Texture side outputs. ByteMaskDouble, whose output reported its input's extent but held twice its width and height, is gone: residual detail doubles the mask where it reads it ([defect sets](./archived/defect-sets.md)). The inherited extent is still computed three ways (region resolution, memory planning and execution), and only execution's is checked. Side output names and types (`Operation::side_outputs`) and their extents (`Operation::output_extent`) are two matches that must agree on output order until each output is declared once with its name, type and size.
 - **Cache keys.** Several keys leave out the colour space. TransferLinearGain's key is empty. Some parameter keys hold a build-time extent that execution overwrites.
 - **Retained accounting.** 64 variants report nothing to `Operation::account`. Most of their prepared data is counted through the preparation store, so the undercount is small. The completeness flag has been discarded since `96c326b`.
 
 Each defect gets a behavioural test before it is fixed.
 
-## Documents to update on acceptance
+## Documents to check against the accepted contract
 
 - [Render scheduling](../docs/specs/render-scheduling.md): a job without an estimate running alone, traversal running the next uncached node, supersession seen only at the next node, and the per-tick wait being the only wait, for several-tick nodes and the ledger.
 - [Processing graphs](../docs/specs/processing-graphs.md#resumable-execution): a node's own state between its ticks.
-- [GPU memory limits](./gpu-memory-limits.md): its GPU limit step and "better per-operation estimates" move to the memory ledger.
+- [GPU memory limits](./archived/gpu-memory-limits.md): its GPU limit step and "better per-operation estimates" move to the memory ledger.
 - The neutral-value wording in [pipeline handover](../docs/specs/pipeline-handover.md), [detail and noise](../docs/specs/detail-and-noise.md), [color editor](../docs/specs/color-editor.md) and [tonal ranges](../docs/specs/tonal-ranges.md).
 
 ## Open questions
@@ -70,9 +74,11 @@ Each is settled with the owner before the step that needs it.
 
 ## Steps
 
-- [ ] Owner accepts the specification and the open questions are settled.
+- [x] Owner accepted the specification on 2026-12-04.
+- [ ] Resolve the open questions that affect each slice before implementing it.
 - [x] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
-- [ ] Route every GPU resource creation through one allocator path that attributes bytes to node and output. Measure learned against estimated memory on the failing render-worker tests on a 6 GB card. Attribution has landed (see [one memory ledger](./one-memory-ledger.md#progress)): each executed node gets a context bound to its owner, node modules see only that context, and outputs are retagged to their declared names when they return. The node contract itself has not started. The measurement on a 6 GB card remains.
+- [x] Attribute each node's allocations to its owner and retag outputs on return. The [learned estimates](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) include cache, rapid supersession and cached-switch measurements on a 6 GB card.
+- [ ] Verify allocation coverage and check whether those runs exercise the original failing render-worker workload. Compare learned and actual peaks for that workload if the evidence is missing.
 - [ ] Pilot the contract on Tone, a halo filter and a node with scratch buffers. Review it before migrating more.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.

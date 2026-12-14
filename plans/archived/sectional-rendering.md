@@ -1,12 +1,15 @@
 ---
 summary: "Reduce native sectional rendering work through explicit input support and measured Whole comparisons."
+status: archived
 ---
 
 # Sectional rendering
 
+The regional work left camera and scale coverage to verify before extending it. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
 The owner approved an optimization loop after a loss-free manual eight-photo capture showed two zoomed exposure edits rebuilding native sessions under the 2 GB memory budget. Improve native sectional rendering first. Keep the mechanism suitable for other working scales, preserve Whole rendering, and compare sectional output against the same region of an independently rendered Whole photograph. SSD checkpoint spilling remains an unselected alternative.
 
-Follow the [viewport requirements](../docs/specs/viewport-workflows.md) and [measurement contract](../docs/specs/performance-diagnostics.md). The [regional bounds inventory](./archived/regional-bounds.md) and [regional completion findings](./archived/regional-preview-completion.md) record earlier findings. Keep recipe construction, numerical processing, scheduling and cache ownership separate. Do not combine this work with wide execution or a scheduler rewrite.
+Follow the [viewport requirements](../../docs/specs/viewport-workflows.md) and [measurement contract](../../docs/specs/performance-diagnostics.md). The [regional bounds inventory](./regional-bounds.md) and [regional completion findings](./regional-preview-completion.md) record earlier findings. Keep recipe construction, numerical processing, scheduling and cache ownership separate. Do not combine this work with wide execution or a scheduler rewrite.
 
 ## Baseline findings
 
@@ -57,7 +60,7 @@ Prefer exact sectional samples where arithmetic and sample order are unchanged. 
 
 The prototype passes 547 ordinary library tests, eight focused GPU tests, the forty-case frozen rendering matrix, strict release workspace/all-target Clippy, formatting and generated-index checks. The native release app is packaged for owner testing. No scheduling, disk-cache policy or processing outside the converted chain changed.
 
-Owner review found slow first native loupe requests across Quattro inputs. The initial demand prototype converts a Merrill chain, so Quattro remains the next profiling target. Review also exposed a separate [Pointer context-lock deadlock](./archived/selection-context-lock.md), now repaired with a failing-before/passing-after regression. Continue sectional performance measurements after the owner can review the responsive build.
+Owner review found slow first native loupe requests across Quattro inputs. The initial demand prototype converts a Merrill chain, so Quattro remains the next profiling target. Review also exposed a separate [Pointer context-lock deadlock](./selection-context-lock.md), now repaired with a failing-before/passing-after regression. Continue sectional performance measurements after the owner can review the responsive build.
 
 ## Node rollout
 

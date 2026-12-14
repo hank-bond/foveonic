@@ -4,6 +4,10 @@ summary: "Generate a render run from any revision and compare two runs for pixel
 
 # Comparable runs
 
+**Next** — Compare the historical checklist with the [current release checks](../docs/releases.md#compare-performance-before-publication) and test inventory.
+
+**Review goal** — Identify the reproducible comparison for each required workflow and record missing coverage. Keep Windows on correctness and smoke checks.
+
 Agreed with the owner on 2026-11-23. It replaces the stored approved render samples and the hand-picked latency jobs. It follows the first [design principle](../docs/architecture/principles.md#keep-one-owner-and-one-path): one way to produce a run, one way to compare two.
 
 ## Why
@@ -71,7 +75,7 @@ The 0.9.0 tables were produced by hand-run scripts on the test hosts. Make each 
 - [ ] **Tables from the report.** Generate the release tables from that report: milliseconds, percentage change, and a camera family's row only where the families differ by more than ten percentage points (owner, 2026-11-24).
 - [ ] **A full-size row.** Every 0.9.0 row renders at fitted size, so node savings at full size, such as the skipped Merrill pattern step (68 ms of 471 ms), do not appear.
 - [ ] **Keep a trial that differs.** The runner stops a job and discards the trial when its workload differs from earlier trials. Record it and continue, so the difference can be read and one launch does not cost the rest.
-- [ ] **Windows hosts.** Script the packaged check for the RTX 3090 and the Intel UHD 630 hosts; it was driven through hand-made scheduled tasks. The integrated host has no Python, so the check there ran the app directly. Measure latency and memory on Windows once the runner no longer needs POSIX process monitoring.
+- [ ] **Windows hosts.** Check packaged startup, photographic rendering and native smoke coverage on a signed-in desktop with discrete and integrated graphics. The first runs used scheduled tasks and launched the app directly on the integrated host.
 - [ ] **Stage names from the render tool.** The app reports the last GPU stages when a device is lost; the headless tool does not.
 - [ ] **Render report with the release.** Record the previous tag and the candidate with the current cases and upload the comparison, as [designed](#render-runs). 0.9.0 shipped without it.
 - [x] **Exact peak memory (after 0.11.0, owner 2026-12-08).** Report the kernel's lifetime-maximum physical footprint (`proc_pid_rusage` V4 `ri_lifetime_max_phys_footprint`) instead of the largest 100 ms sample. On workflows under 1.5 s the sampler takes 3–10 readings and missed the true peak by a median of 51–106 MiB, so the 0.11.0 release flags of +66..96 MiB were noise. The exact peak, over 72 interleaved trials per build, showed 0.11.0 about 6 MiB below 0.10.0. Every scenario trial now records the kernel's peak at app exit as `process_peak`, named by what it measures: the lifetime-maximum footprint on macOS, peak commit and working set on Windows, and `VmHWM` through `wait4` on Linux. The build comparison and render runs compare it, and render runs that measured different peaks do not compare. The Windows reader has not run on a Windows host yet.

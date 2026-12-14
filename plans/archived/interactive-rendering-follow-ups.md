@@ -1,10 +1,13 @@
 ---
 summary: "Leftovers from the interactive rendering foundation and smooth editing: Quattro and Classic regions, reduced-scale patches, decoding into staging, budget costs, measurements owed and the process-footprint check."
+status: archived
 ---
 
 # Interactive rendering follow-ups
 
-Leftovers from the [interactive rendering foundation](./archived/interactive-rendering-foundation.md), [smooth editing integration](./archived/smooth-editing-integration.md) and [no pre-decode](./archived/no-predecode.md). Each needs owner approval before implementation.
+This inventory predates later scheduling and memory changes. Check the cost and current behaviour before adopting any item. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Leftovers from the [interactive rendering foundation](./interactive-rendering-foundation.md), [smooth editing integration](./smooth-editing-integration.md) and [no pre-decode](./no-predecode.md). Each needs owner approval before implementation.
 
 ## Foundation
 

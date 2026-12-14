@@ -1,10 +1,13 @@
 ---
 summary: "Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache."
+status: archived
 ---
 
 # One reader of an original
 
-Owner direction, 2026-12-03. The pieces below ship together. Each is specified and approved before implementation. This plan does not authorize implementation. Requirements it changes live in the [disk cache](../docs/specs/disk-cache.md), [browser previews](../docs/specs/browser-previews.md), [X3F input](../docs/specs/x3f-input.md) and [interactive rendering](../docs/specs/interactive-rendering.md) specifications.
+Read-ahead and the embedded display preview were removed. CAMF use still needs a survey. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Owner direction, 2026-12-03. The pieces below ship together. Each is specified and approved before implementation. This plan does not authorize implementation. Requirements it changes live in the [disk cache](../../docs/specs/disk-cache.md), [browser previews](../../docs/specs/browser-previews.md), [X3F input](../../docs/specs/x3f-input.md) and [interactive rendering](../../docs/specs/interactive-rendering.md) specifications.
 
 ## Goal
 
@@ -91,7 +94,7 @@ Agreed behaviour (owner, 2026-12-11):
 
 Progress on `work/remove-read-ahead`:
 
-- [x] Specification: [disk cache](../docs/specs/disk-cache.md), [browser previews](../docs/specs/browser-previews.md) and the scheduling and architecture mentions.
+- [x] Specification: [disk cache](../../docs/specs/disk-cache.md), [browser previews](../../docs/specs/browser-previews.md) and the scheduling and architecture mentions.
 - [x] Behavioural tests for trust at use, outside recipe edits and LRU eviction.
 - [x] Remove read-ahead, its settings, status and browser ordering.
 - [x] Tock and independent review.
@@ -115,7 +118,7 @@ Agreed behaviour (owner, 2026-12-11):
 
 Progress on `work/no-embedded-preview`:
 
-- [x] Specification: [browser previews](../docs/specs/browser-previews.md), [disk cache](../docs/specs/disk-cache.md) and the Quick Look framing reference.
+- [x] Specification: [browser previews](../../docs/specs/browser-previews.md), [disk cache](../../docs/specs/disk-cache.md) and the Quick Look framing reference.
 - [x] Remove the preparation, storage and completeness check.
 - [x] Tock and independent review.
 - [x] Checks and comparison with main (2026-12-12): fmt, native and browser Clippy, docs index. media-box: Python suites, `gui_correctness-standard`, 31 native smoke jobs, the warm-disk scenario and the lifecycle journey, and the disk-cache and GUI preview ignored tests. windows-box: workspace tests. broken-screen-macbook-pro: `gui_correctness-standard-macos`. On windows-box `gui_correctness-standard` failed only `continuous_drag_makes_progress_then_settles_with_matching_scopes`, a known Intel UHD 630 failure. Against main on broken-screen-macbook-pro with memory: `latency-warm-disk-8` peak memory fell from 2169 to 1638 MiB (−24.5%); its time and `latency-initial-1`, `latency-initial-8` and `latency-cached-switch-8` were within noise.

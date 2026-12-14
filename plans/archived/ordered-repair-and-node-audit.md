@@ -7,7 +7,7 @@ summary: "Ordered camera repair fixes the leaf defect; the node audit led to the
 
 ## Closure
 
-The owner accepted the implemented photographic and interface results and authorized closing review-only plans. This repair/audit slice is complete. The audit records the implementation at that checkpoint, not today's remaining stage inventory. Subsequent camera coverage, reconstruction, and recipe integration are recorded in the active [algorithm completion plan](../complete-reference-algorithms.md).
+The owner accepted the implemented photographic and interface results and authorized closing review-only plans. This repair/audit slice is complete. The audit records the implementation at that checkpoint, not today's remaining stage inventory. Subsequent camera coverage, reconstruction, and recipe integration are recorded in the active [algorithm completion plan](./complete-reference-algorithms.md).
 
 The owner approved fixing the remaining leaf defect and auditing implemented-node logic. Requirements: [processing graphs](../../docs/specs/processing-graphs.md), [detail and noise](../../docs/specs/detail-and-noise.md), and [despeckle](../../docs/specs/despeckle.md).
 

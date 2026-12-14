@@ -7,7 +7,7 @@ summary: "Camera-record repair uses source-derived cutoffs with a manual overrid
 
 ## Closure
 
-The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. Pending-review statements and proposed follow-ups below describe earlier checkpoints. Subsequent camera repair integration is recorded in the [algorithm completion plan](../complete-reference-algorithms.md).
+The owner accepted the implemented photographic results and authorized closing review-only plans. This implementation slice is complete. Pending-review statements and proposed follow-ups below describe earlier checkpoints. Subsequent camera repair integration is recorded in the [algorithm completion plan](./complete-reference-algorithms.md).
 
 The owner approved camera-derived minimum badness with a manual override. Requirements: [processing graphs](../../docs/specs/processing-graphs.md). UI changes and residual-defect diagnosis are tracked in the [editor review plan](./editor-review-focus.md).
 

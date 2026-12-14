@@ -4,6 +4,10 @@ summary: "Rebuild control help as one source per control: a sentence on hover, f
 
 # Help system
 
+**Next** — Check the help work against the current control descriptions and separate reviewed text from drafts.
+
+**Review goal** — Each control in scope has one source, checked facts and links, and an explicit owner review outcome.
+
 Implements [structure and authorship](../docs/specs/photographic-help.md#structure-and-authorship-owner-2026-12-06). The owner approved the direction on 2026-12-06 after the help-writing research. Short text comes first; the website guide follows.
 
 ## Slices

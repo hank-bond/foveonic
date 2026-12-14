@@ -1,10 +1,13 @@
 ---
 summary: "Replace the dense per-pixel defect-flag maps with sparse structures chosen from an inventory of their producers and readers, then record when future nodes should use each pattern."
+status: archived
 ---
 
 # Defect sets
 
-Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make this a plan: inventory every producer and reader, apply the best-matching structures, then write guidance so future nodes know which pattern to use. The work builds on the split blue repair and phase-correction nodes from the [one memory ledger](./one-memory-ledger.md) work.
+The sparse representations landed. The flags and masks guidance still needs review. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make this a plan: inventory every producer and reader, apply the best-matching structures, then write guidance so future nodes know which pattern to use. The work builds on the split blue repair and phase-correction nodes from the [one memory ledger](../one-memory-ledger.md) work.
 
 ## Background
 
@@ -58,7 +61,7 @@ Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make 
   - **Checks.** Unit tests, focused GPU tests (defect set, calibrated defects and calibration profiles, ordered blue repair, `Fppd`, image regions, highlight restoration, execution, finishing regions; `QUATTRO_X3F` the dp2), native and browser Clippy, fmt and the docs index pass.
   - **Compare** `37542b39` against `4386c6c6`, broken-screen-macbook-pro, `--memory`: overall improvement, the branch's earlier slices included. Initial selection 1161 → 1083 ms (initial-8), 1130 → 1072 ms (warm-edit-8) and 1133 → 1085 ms (cached-switch-8); warm edit 33.2 → 29.8 ms (within its floor); cached switches and the cache workflow within noise; peak memory within noise (−38, −9, −44 and +21 MiB).
   - Review: an independent review found no behaviour change; applied its findings on stale catalogue wording, recording the widest state once instead of scanning per expansion, and this plan's rename damage. Not applied: computing the image description once in `planned_output` (one cheap call, keeps one sizing path) and a test that rebuilt Merrill graphs reuse the prepared set (covered by the measurement above).
-- [ ] **Guidance.** Drafted as [flags and masks](../docs/architecture/flags-and-masks.md) (2026-12-11): when a node uses a sorted set, a packed map, a grid-indexed buffer, a value computed where read or a dense map, how it expands on the GPU and how it declares its size. Awaiting owner review.
+- [ ] **Guidance.** Drafted as [flags and masks](../../docs/architecture/flags-and-masks.md) (2026-12-11): when a node uses a sorted set, a packed map, a grid-indexed buffer, a value computed where read or a dense map, how it expands on the GPU and how it declares its size. Awaiting owner review.
 
 ## Inventory (2026-12-10)
 

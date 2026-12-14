@@ -18,7 +18,7 @@ Owner decision, 2026-12-03: decoding ahead of use has run its course. Decoding a
 - [x] Structural test: browsing and selection changes decode only the shown photos (`rendering::worker::tests::browsing_and_selection_changes_decode_only_displayed_photos`), using the per-path `foveonic::source::decodes` count.
 - [x] Cache every camera family; remove the per-family switches (owner decision, 2026-12-03).
 - [x] Remove the readiness dots, the readiness scan and its publishing (owner decision, 2026-12-03). Entries keep the identity they were verified against; reading ahead re-verifies neighbours on each pass.
-- Decoding straight into the GPU upload buffer moved to [interactive rendering follow-ups](../interactive-rendering-follow-ups.md).
+- Decoding straight into the GPU upload buffer moved to [interactive rendering follow-ups](./interactive-rendering-follow-ups.md).
 
 ## Kept
 

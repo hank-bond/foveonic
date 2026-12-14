@@ -1,10 +1,13 @@
 ---
 summary: "A wgpu defect for the owner to file upstream: Metal command-buffer aborts counted as completed."
+status: archived
 ---
 
 # Upstream wgpu issues
 
-The owner files this on gfx-rs/wgpu. It is not filed yet. The app works around it: the [render scheduling](../docs/specs/render-scheduling.md) specification states the failed-work rule, and the vendored wgpu-hal patch (`vendor/wgpu-hal/FOVEONIC.md`) reports failed command buffers. When an upstream fix lands, drop the workaround. The issue still applies to wgpu-hal 31.0.1.
+The Metal report is a draft for the owner. Check the current backend before filing. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+The owner files this on gfx-rs/wgpu. It is not filed yet. The app works around it: the [render scheduling](../../docs/specs/render-scheduling.md) specification states the failed-work rule, and the vendored wgpu-hal patch (`vendor/wgpu-hal/FOVEONIC.md`) reports failed command buffers. When an upstream fix lands, drop the workaround. The issue still applies to wgpu-hal 31.0.1.
 
 wgpu 30 also dropped work-done callbacks when a surface configuration raced a submission. wgpu 31 fixed it ([#10675](https://github.com/gfx-rs/wgpu/pull/10675), [#10686](https://github.com/gfx-rs/wgpu/pull/10686)): the race test passed 15 of 15 runs on wgpu 31 without the app's configure drain and failed on wgpu 30, so the drain is gone and the test guards against a regression.
 

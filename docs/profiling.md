@@ -13,7 +13,7 @@ The [shared diagnostic requirements](./specs/performance-diagnostics.md) define 
 | `wall` | Host scopes, task flows, cache/I/O observations, delivery and resource counters | No profiling-only GPU waits |
 | `gpu` | Wall observations plus supported device timestamp observations | Queries resolve after normal completion |
 
-The GUI defaults to Off. Start a bounded capture from Settings → Diagnostics, or set `FOVEONIC_PROFILE=wall` or `gpu` for startup capture. Saving produces `trace.pftrace`, `manifest.json` and `summary.json` through the same SDK-backed Perfetto recorder for manual and scripted runs. Console output remains ordinary text. The active implementation and pending acceptance checks are tracked in the [diagnostics plan](../plans/performance-diagnostics.md).
+The GUI defaults to Off. Start a bounded capture from Settings → Diagnostics, or set `FOVEONIC_PROFILE=wall` or `gpu` for startup capture. Saving produces `trace.pftrace`, `manifest.json` and `summary.json` through the same SDK-backed Perfetto recorder for manual and scripted runs. Console output remains ordinary text. The implementation and limits of the original checks are recorded in the [diagnostics plan](../plans/archived/performance-diagnostics.md).
 
 Existing headless examples retain their declared aggregate JSON reports and CLI `--profile` or `--mode` options. Some explicitly synchronized GPU diagnostic routes remain useful for isolated pass measurements. They do not describe the synchronization behavior of shared native capture. Their relative host intervals cannot be placed on a common timeline across independent runs.
 
@@ -340,7 +340,7 @@ The coverage gate requires three distinct source contents each for Classic, Merr
 
 The maintained test-input manifest retains all ten camera fixtures and adds Merrill adaptive, HDR, local-color and automatic Dehaze cases for dense-processing evaluation. Its source hashes remain unchanged. Paired Quality/Speed outputs report differing sample counts, maximum and mean absolute differences, RMS, image geometry and both hashes outside timed renders. These comparisons remain marked `visual_acceptance: unreviewed`. Any NaN or infinity fails the pair and matrix, with difference metrics withheld. Inspect representative crops before approving dense results. Their differences never become an automatic pass for photographic quality. GPU/backend changes can affect bit equality.
 
-The [implementation plan](../plans/performance-diagnostics.md) records the native scenario, smoke, numerical and overhead checks. Physical manual-control verification remains pending desktop availability. Portable tests alone do not establish native behavior or latency.
+The [implementation plan](../plans/archived/performance-diagnostics.md) records the native scenario, smoke, numerical and overhead checks. Physical manual-control verification remains pending desktop availability. Portable tests alone do not establish native behavior or latency.
 
 ## Compare controlled Off baselines
 

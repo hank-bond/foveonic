@@ -11,8 +11,9 @@ read_when: "Read first when entering the repository."
 - Implement agreed decisions. Ask when requirements are unclear or work encounters a blocker.
 - Do not assume access to the owner's files outside this repository, other checkouts, or private projects. Ask for required external inputs.
 - Keep changes within approved scope. Do not commit, publish, install, or make generated output the default without explicit approval. Work is reviewed before commit.
-- At the end of each implementation slice, kick off an independent review subagent to review code design, cleanliness and idiomatic Rust. Address its findings before closing the slice. Make each functional change available for owner testing before proceeding to the next slice.
-- Give independent review and stress-test agents the agreed behavior, code and evidence without steering them toward a preferred design. Agreed behavior means what the application does under its specifications; the implementation's design, including existing code the change builds on, stays open to criticism. Favor simplicity and coherent ownership. Reproduce suspected problems with behavioral tests before adding defensive production logic.
+- Before closing every slice, get an independent review from a subagent that did not design or implement it. Start reviewers and stress testers in a clean conversation without inherited implementation discussion (use `fork_turns="none"` where available).
+- Give them the agreed goal in observable terms, applicable specifications and guidance, the changes and the evidence, including failures and gaps. Leave out your preferred solution, rationale and expected verdict. Ask reviewers to challenge assumptions in both the change and the existing code, and assess correctness, ownership, simplicity, cleanliness and idiomatic Rust.
+- Address review findings before closing the slice. Reproduce suspected problems with behavioural tests before adding defensive production logic. Make each functional change available for owner testing before proceeding to the next slice.
 - Keep responses concise. Use plain language and include contrasts only when needed to prevent significant confusion.
 - Reserve "Reference" and "reference implementation" for each camera architecture's original processing approach in repository prose, source summaries, and filenames. Label other approaches by their function.
 
@@ -25,7 +26,6 @@ read_when: "Read first when entering the repository."
 - Comment only to explain a non-obvious choice: the why, not the what.
 - Name things precisely for what the code actually does.
 - Name configuration values and magic numbers as visible constants or settings instead of inlining them.
-- Work in two passes, tick then tock. Tick: drive the problem or request to a working resolution by whatever means it takes. Tock: with that working result as the functional reference, rework it until it is the best way to reach the same state: simplest, smallest and clearest, without code golf. Start each tock by rereading [the design principles](./docs/architecture/principles.md), the other [architecture guidance](./docs/architecture/AGENTS.md) and the guidelines for the code the change touches, such as crate and directory instructions, and hold the change to them. Give independent reviewers the same reading. Judge simplicity against the whole application and its planned work, not only within the change: ask whether the change adds a second owner of an existing concept, or whether the code it builds on is what should change, and raise that with the owner rather than working around it. Check the tock against the tick's behaviour and evidence. Tock passes often find tangible improvements in speed, memory or reliability, so a slice is not finished until its tock is done.
 - Build the smallest useful end-to-end slice first, then add processing stages incrementally.
 - Keep scope grounded in Merrill X3F requirements.
 - Defer advanced logging and production hardening to a dedicated later phase.
@@ -43,15 +43,24 @@ read_when: "Read first when entering the repository."
 - Preserve attribution when importing code.
 - When replacing a choice, migrate existing callers and documents to the selected approach. Add compatibility paths only when requested.
 
+## Tick and tock
+
+Use both passes for new work and refactors. Define the observable goal, representative cases and comparison criteria before trying designs.
+
+- **Tick.** Build two to four rough prototypes that differ in how they solve the problem. Keep them isolated and exercise the same real use case in each. Compare behaviour, ownership and dependencies. Measure relevant costs under matched conditions. Record what each trial taught us, which unrelated changes it forced and what remains uncertain. When [isolation exposes hidden assumptions](./docs/architecture/principles.md#judge-a-boundary-by-what-has-to-change), pause and widen the search.
+- **Tock.** Reread the [design principles](./docs/architecture/principles.md), [architecture guidance](./docs/architecture/AGENTS.md) and applicable crate and directory instructions. Give reviewers the same reading. Design one clean implementation from the combined evidence. No prototype has to win or survive. Judge simplicity across the whole application and planned work. Raise changes to the agreed scope with the owner. Remove experimental paths and repeat the behavioural checks and measurements on the integrated result.
+
 ## Find and maintain documentation
 
-Read the applicable specifications and selected plan before implementation. Follow directory indexes to relevant files and avoid rereading documents already in context.
+Read the applicable specifications and selected plan before implementation. When resuming after a context reset, read the current instructions and the active plan’s handoff before choosing the next step. Follow directory indexes to relevant files and avoid rereading documents already in context.
 
 Follow [`docs/contributing.md`](./docs/contributing.md) when writing comments, documentation, or source summaries. Keep `AGENTS.md` focused on operating instructions and `README.md` concise as the human entry point.
 
 Host-specific notes, such as the owner's test machines and how to reach and use them, live in the main checkout's git-ignored `.local/environment/`. Read them before using another machine and record what you learn there, not in the repository.
 
-Record agreed requirements in `docs/specs/`. Use small plans to track implementation progress, discoveries, and corrected assumptions ([where planning lives](./docs/contributing.md#where-planning-lives)). Capture project-specific knowledge from owner discussions and implementation experience.
+Record agreed process refinements as soon as they are made. Update these instructions for how to work, the [design principles](./docs/architecture/principles.md) for how to judge a design and the active plan for the current decision, evidence, open questions and next action. Replace superseded guidance so a fresh session can resume from the repository alone.
+
+Record agreed requirements in `docs/specs/`. Start with the [roadmap](./plans/roadmap.md) and follow the [plan lifecycle](./plans/AGENTS.md) at tock. Use small plans to track implementation progress, discoveries, and corrected assumptions ([where planning lives](./docs/contributing.md#where-planning-lives)). Capture project-specific knowledge from owner discussions and implementation experience.
 
 After changing indexed documents or source summaries, regenerate indexes and run the checks in [`docs/contributing.md`](./docs/contributing.md#run-checks). Keep handwritten guidance outside generated markers.
 

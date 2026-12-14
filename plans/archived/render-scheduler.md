@@ -1,12 +1,15 @@
 ---
 summary: "Replace the separate serial and Merrill-only wide paths with one core Scheduler, working set and priority order before releasing 0.9.0."
+status: archived
 ---
 
 # Render scheduler
 
+The scheduler and scheduled export landed. The cleanup plan carries the remaining work. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
 The owner held 0.9.0 after review found that wide rendering runs only warm Merrill work beside a separate serial path, with admission decided in the GUI. 0.9.0 will ship its current features, including linked multi-photo viewing, on this architecture. Implement one slice at a time with owner review between slices.
 
-Requirements: [render scheduling](../docs/specs/render-scheduling.md), [render orchestration](../docs/specs/render-orchestration.md), [processing graphs](../docs/specs/processing-graphs.md) and [interactive rendering](../docs/specs/interactive-rendering.md). Vocabulary: [scheduling names](../docs/architecture/concepts.md#scheduling-vocabulary).
+Requirements: [render scheduling](../../docs/specs/render-scheduling.md), [render orchestration](../../docs/specs/render-orchestration.md), [processing graphs](../../docs/specs/processing-graphs.md) and [interactive rendering](../../docs/specs/interactive-rendering.md). Vocabulary: [scheduling names](../../docs/architecture/concepts.md#scheduling-vocabulary).
 
 ## Starting point
 
@@ -48,7 +51,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
   - Replace execution claims with guards. Remove `active`, parking and `SessionUse`. Use one trimming order.
   - Move path and source-identity tracking and the cold-preparation sequence from GUI `Photos` into the working set.
   - Make kept results working-set entries with GUI guards and weak handles. This covers Before images, Smart detail, previews and speculative full images. Remove GUI memory reporting (`MemoryBudget.frontend`, `PendingImage`, `memory_inventory`).
-  - Update [render resources](../docs/render-resources.md) to match.
+  - Update [render resources](../../docs/render-resources.md) to match.
 - [x] **6. Scheduler at width one.** Design:
   - `render::Scheduler<J>` in core owns the working set, the memory limit, the queue and the admitted executions. Jobs carry a target, a priority and an exclusive flag. A newer job for a queued target replaces it and keeps its place within the tier. Waiting for a source is a queue state that the host's readiness check clears.
   - The GUI supplies a `Host` with four hooks: `start` (reuse a shown image, request a source, prepare inputs, or describe the render), `interruption` (continue, cancel or yield), progress, and `finish` (deliver the result). These hold the existing request semantics. The Scheduler holds every ordering, admission and tick decision.
@@ -62,7 +65,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
   - [x] Add the test-only width cap and remove the width command and environment variable.
   - [x] Check exact output at widths one, two, four and eight for every family.
   - [ ] Measure latency and memory for single-photo and multi-photo editing, including Speed and Quality and zoomed regions. These run with the release performance comparison.
-- [ ] **8. Documentation and release.** Update the [implemented map](../docs/interactive-rendering-architecture.md), [profiling guide](../docs/profiling.md), conformance status and remaining plans. The comparison with published 0.8.4 is under [packaged performance of the wide candidate](#packaged-performance-of-the-wide-candidate).
+- [ ] **8. Documentation and release.** Update the [implemented map](../../docs/interactive-rendering-architecture.md), [profiling guide](../../docs/profiling.md), conformance status and remaining plans. The comparison with published 0.8.4 is under [packaged performance of the wide candidate](#packaged-performance-of-the-wide-candidate).
 
 - [ ] **9. Memory target and protection.**
   - Rename the memory limit to a target. It is a best-guess steady state, not a hard cap: admission plans whole jobs against estimates, trimming returns to the target, and peak should stay close to it. No artificial upper bound, so large machines can raise it freely.
@@ -72,7 +75,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
   - Sensor data stays until its working photo is evicted.
   - One recency pass: after cached images, obsolete and optional checkpoints and orphan preparation, drop whichever was used longest ago, an edit's restart inputs or a whole working photo that is not visible.
   - Apply the agreed names in code: `set_shown` → `set_visible`, `KeptResults`/`KeptHandle` → `ImageCache`/`CachedImage`, `required_cuts` → sensor data.
-- [x] **10. Export and CLI on the Scheduler.** Export becomes an ordinary render job at Export priority that writes when it finishes. The CLI runs its renders through a Scheduler with a minimal host. Neither keeps its own execution path. Landed as [one export path](./one-export-path.md) slice 4.
+- [x] **10. Export and CLI on the Scheduler.** Export becomes an ordinary render job at Export priority that writes when it finishes. The CLI runs its renders through a Scheduler with a minimal host. Neither keeps its own execution path. Landed as [one export path](../one-export-path.md) slice 4.
 
 - [ ] **GUI naming follow-up.** Rename the GUI `Purpose` (what a result is) to `Rendition`, its `Preview` value to `Thumbnail`, and the GUI `Rendition` (Current, Camera, Defaults) to `SettingsSource`, since it only chooses edit settings. `Destination` (main viewport, overview tile or thumbnail, decided when a result arrives) and the core `Purpose` stay.
 
@@ -80,7 +83,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
 
 ## Decisions
 
-- Names (2026-11-18): file, sensor data, working scale, checkpoint, restart input; selected, visible and active photos; image (what a job delivers), display texture, visible image and cached image. They are recorded in [concepts](../docs/architecture/concepts.md#scheduling-vocabulary).
+- Names (2026-11-18): file, sensor data, working scale, checkpoint, restart input; selected, visible and active photos; image (what a job delivers), display texture, visible image and cached image. They are recorded in [concepts](../../docs/architecture/concepts.md#scheduling-vocabulary).
 - Trimming (2026-11-18) replaces the slice 5 and 6 rules in Discoveries: one recency pass across restart inputs and whole non-visible working photos. Visible photos and their latest edit's restart inputs are never dropped.
 - Purposes (2026-11-18): every job carries a purpose (Edit, View, Auxiliary, Thumbnail, Export, Speculative) that sets its priority. Every use is recorded with its purpose, and one table in the working set decides what it refreshes. Only edits refresh restart inputs, so Before images and color picks keep their photo without displacing the edit's inputs. Visibility is per working photo.
 - The CLI uses the application's default memory target, never the GUI's user setting, and does not assume the GUI is installed. `Engine::render` stays as a direct render for tools and tests.
@@ -149,7 +152,7 @@ Each slice ends with an independent review, owner testing and the checks listed 
   - Waiting for the GPU after every tick left it idle while the next step was prepared. Across 144 render cases a fresh render took 34% longer than 0.8.4 with identical GPU work.
   - Removing the wait restored the speed but a full-size Quattro render passed 5.9 GB, against 1.8 GB with the wait, because storage is released only when the device is polled.
   - A tick with one job now waits for the previous tick's work, and completion is checked every 0.1 ms (owner). Ticks with several jobs still wait for their own work: keeping a step in flight there measured no faster for warm edits at widths two to eight or in the app's eight-photo jobs. Total time is within 2% of 0.8.4, including the new Merrill sharpening, and peak memory stays below 0.8.4 in every group. Two ticks in flight was 3% faster and gave back most of the memory saving.
-  - Release comparison with 0.8.4 (2026-11-24): the total over 144 cases is level (29.6 s to 30.1 s) and peak memory is lower in 136 cases, but 36 cases are slower beyond their spread, by up to 26%, 30 to 55 ms. Merrill defaults include the added Auto sharpening. The Quattro quarter-size cases have identical pixels: 0.8.4 submitted every step in 40 ms and the GPU finished at 180 ms, while the bounded wait adds 0.4 to 1 ms to each of about 28 steps. Keeping two steps in flight measured level with 0.8.4 in time and memory. A cheaper per-step wait belongs with the [coherence cleanup](./coherence-cleanup.md) wait item.
+  - Release comparison with 0.8.4 (2026-11-24): the total over 144 cases is level (29.6 s to 30.1 s) and peak memory is lower in 136 cases, but 36 cases are slower beyond their spread, by up to 26%, 30 to 55 ms. Merrill defaults include the added Auto sharpening. The Quattro quarter-size cases have identical pixels: 0.8.4 submitted every step in 40 ms and the GPU finished at 180 ms, while the bounded wait adds 0.4 to 1 ms to each of about 28 steps. Keeping two steps in flight measured level with 0.8.4 in time and memory. A cheaper per-step wait belongs with the [coherence cleanup](../coherence-cleanup.md) wait item.
 - **Second review.**
   - The width test sampled admitted jobs after the tick had removed finished ones. Warm edits finish in one step, so width was never seen. The scheduler now records the widest stepped set.
   - Speculative jobs without their original defer instead of spinning.
@@ -195,4 +198,4 @@ Published 0.8.4 and the exact signed draft ran on the same quiet 32 GiB M1 Pro M
 
 Eight-photo warm edits repeatedly took about 29 to 33 ms longer to report group readiness. At 6 GiB their median was 218 to 250 ms. These timings include the embedded progress readiness boundary and do not isolate rendering cost. The warm-disk selection difference changed direction when run order reversed. Single-photo warm edits, cached switching, HDR and ColorField warm edits were broadly flat. In reversed native-detail runs, foreground zoom was about 484 to 483 ms for one photo and 849 to 833 ms for two. Optional whole-image completion was about 283 and 584 ms later, respectively. At 6 GiB, the two-photo foreground stayed near 816 ms while whole-image completion was about 617 ms later.
 
-At a 2 GiB cache budget the median sampled peak fell in all five matched workflows, including about 31 MiB for mixed eight-photo editing and 184 MiB for two-photo native detail. At 6 GiB the median sampled peak grew by about 95 MiB for mixed eight-photo editing and 239 MiB for two-photo native detail. Samples are spaced about 100 ms apart and can miss true peaks. Sustained idle settlement, GPU residency, cold startup, physical presentation, six-photo native detail and Windows performance remain unmeasured. Review the repeated group readiness change, larger-budget memory growth and unavailable pressure comparison before publication. [Packaged observations](../scripts/profiling/baselines/v0.9.0/apple-m1-pro/native-release-observations.json)
+At a 2 GiB cache budget the median sampled peak fell in all five matched workflows, including about 31 MiB for mixed eight-photo editing and 184 MiB for two-photo native detail. At 6 GiB the median sampled peak grew by about 95 MiB for mixed eight-photo editing and 239 MiB for two-photo native detail. Samples are spaced about 100 ms apart and can miss true peaks. Sustained idle settlement, GPU residency, cold startup, physical presentation, six-photo native detail and Windows performance remain unmeasured. Review the repeated group readiness change, larger-budget memory growth and unavailable pressure comparison before publication. [Packaged observations](../../scripts/profiling/baselines/v0.9.0/apple-m1-pro/native-release-observations.json)

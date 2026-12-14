@@ -58,6 +58,7 @@ fn emit(root: &std::path::Path) {
     }
     for path in [
         "crates/foveonic/src",
+        "crates/foveonic-engine/src",
         "crates/foveonic-gui/src",
         "Cargo.lock",
     ] {

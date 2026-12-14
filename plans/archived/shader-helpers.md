@@ -1,14 +1,17 @@
 ---
 summary: "Share the precise-arithmetic shader helpers that 37 shaders copied: one function per exact variant, then variants merged where outputs stayed identical."
+status: archived
 ---
 
 # Shader helpers
 
-Owner direction, 2026-12-11: WGSL has no imports, so shaders carried their own copies of precise-arithmetic helpers in different styles, and an evaluation found the copies were not all the same. Share them through the existing composition in [`kernels.rs`](../crates/foveonic/src/gpu/kernels.rs), without a new dependency (WESL was evaluated and deferred). First a tick pass: one shared file with one precisely named function per variant, outputs byte-identical. Then a tock pass: merge variants one operation at a time where the difference stays within rounding error. Shader changes are acceptable within expected rounding-error differences (owner, 2026-12-10).
+The shared shader helpers and their checks landed. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Owner direction, 2026-12-11: WGSL has no imports, so shaders carried their own copies of precise-arithmetic helpers in different styles, and an evaluation found the copies were not all the same. Share them through the existing composition in [`kernels.rs`](../../crates/foveonic/src/gpu/kernels.rs), without a new dependency (WESL was evaluated and deferred). First a tick pass: one shared file with one precisely named function per variant, outputs byte-identical. Then a tock pass: merge variants one operation at a time where the difference stays within rounding error. Shader changes are acceptable within expected rounding-error differences (owner, 2026-12-10).
 
 ## Steps
 
-- [x] **Tick: one function per variant** (2026-12-11). [`precise.wgsl`](../crates/foveonic/src/gpu/shaders/precise.wgsl) holds one function per variant. `kernel_code` prepends it to any module that calls a `precise_` function, as it already prepends the clipping layout, so a module composed from several files gets one copy and no shader lists it. 109 copies left 37 shaders, `pair_arithmetic.wgsl` went, and `highlight_common.wgsl` keeps only its own helpers. Shader and composition lines: +450 −806.
+- [x] **Tick: one function per variant** (2026-12-11). [`precise.wgsl`](../../crates/foveonic/src/gpu/shaders/precise.wgsl) holds one function per variant. `kernel_code` prepends it to any module that calls a `precise_` function, as it already prepends the clipping layout, so a module composed from several files gets one copy and no shader lists it. 109 copies left 37 shaders, `pair_arithmetic.wgsl` went, and `highlight_common.wgsl` keeps only its own helpers. Shader and composition lines: +450 −806.
 - [x] **Tock: merge variants** (2026-12-11), one operation per commit, each measured against the commit before it.
   - Pair multiply: neighborhood noise statistics left out the low parts' product; it now uses `precise_pair_multiply`. Byte-identical on the seven Quattros in monochrome and Fast monochrome (542 outputs).
   - Pair divide: chromatic ratio took the remainder from one fma; it now uses `precise_pair_divide`. Byte-identical on the same 542 outputs.

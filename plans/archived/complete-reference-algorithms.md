@@ -1,14 +1,17 @@
 ---
 summary: "Track remaining reference-algorithm follow-ups and the completed default photographic output resizer."
+status: archived
 ---
 
 # Complete the remaining reference algorithms
+
+The stage inventory predates later processing work. Recheck any apparent omission against the current pipeline. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
 
 The owner accepted the implemented photographic and interface results and closed review-only checkpoints. The open steps below remain. They do not require another photographic acceptance pass for the existing implementation.
 
 ## Scope
 
-Complete the algorithm gaps identified in the [implemented-node audit](./archived/ordered-repair-and-node-audit.md):
+Complete the algorithm gaps identified in the [implemented-node audit](./ordered-repair-and-node-audit.md):
 
 - Camera repair setup and order: JPEG records, original-signal bad-red detection and override masks, main camera records, and distinct packed `BadClustersF20` repair.
 - Highlight restoration with original saturation provenance and inspectable intermediate artifacts.
@@ -39,13 +42,13 @@ This pass excludes compressed DNG, monitor profiles, lens or monochrome addition
 
 ## Implemented stages
 
-Each stage has synthetic tests against recorded output fixtures, described in the [fixture index](../crates/foveonic/tests/data/README.md), plus behavioral checks of its promises.
+Each stage has synthetic tests against recorded output fixtures, described in the [fixture index](../../crates/foveonic/tests/data/README.md), plus behavioral checks of its promises.
 
 ### Camera repair
 
 Complete camera repair integrates original-signal bad-red detection, main override masks, main, JPEG and detected list order, and packed cluster matching. The graph retains an immutable SensorLayers dependency for detection. Camera mode selects independent BP/BC offsets; manual badness sets the pixel minimum and exact cluster class. Initial cluster masks and stable quality ordering are metadata-only host preparation; patch costs and all repairs execute on GPU.
 
-The JPEG list participates in raw camera repair despite its name. Its records repair a dark multi-pixel defect in `sunlit-red-flower.x3f` near sensor `(868,2016)`, which the overlapping packed cluster then refines. [Camera repair tests](../crates/foveonic/src/nodes/sensor/camera_repair_test.rs) check the block in isolation and on the full photograph.
+The JPEG list participates in raw camera repair despite its name. Its records repair a dark multi-pixel defect in `sunlit-red-flower.x3f` near sensor `(868,2016)`, which the overlapping packed cluster then refines. [Camera repair tests](../../crates/foveonic/src/nodes/sensor/camera_repair_test.rs) check the block in isolation and on the full photograph.
 
 ### Highlight restoration
 
@@ -71,7 +74,7 @@ Reconstruction generates a ratio-aware mono high-pass before residual applicatio
 
 ### Reduced reconstruction
 
-Metadata-selected local 0.625/0.75/0.875 and global 0.375/0.5 filtering are integrated as the [reduced reconstruction specification](../docs/specs/reduced-reconstruction.md) describes. Polyphase coefficients, starts and advances are host preparation; sampling, filtering, means, context extraction and projection run on GPU. Compact reduced input tails are zeroed rather than reading the next tile.
+Metadata-selected local 0.625/0.75/0.875 and global 0.375/0.5 filtering are integrated as the [reduced reconstruction specification](../../docs/specs/reduced-reconstruction.md) describes. Polyphase coefficients, starts and advances are host preparation; sampling, filtering, means, context extraction and projection run on GPU. Compact reduced input tails are zeroed rather than reading the next tile.
 
 ### Photographic output resizing
 

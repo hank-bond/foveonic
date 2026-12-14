@@ -2,6 +2,7 @@
 
 use super::Operation;
 use crate::nodes::sensor::calibration::EncodeParams;
+pub(crate) use foveonic_engine::Window;
 
 /// How the samples of one input reach an output.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,18 +26,6 @@ pub(crate) enum Footprint {
     Global,
 }
 
-/// Whether an operation can run on a rectangle of an input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Window {
-    /// The input must cover its whole domain.
-    Whole,
-    /// The operation reads the rectangle; its output starts its own domain.
-    Reads,
-    /// The output keeps the input's rectangle. Every kept input of one
-    /// operation must share the same rectangle.
-    Keeps,
-}
-
 /// Whether an operation can store only the demanded rectangle of its main
 /// output, for consumers that read rectangles.
 pub(crate) enum Storage<'a> {
@@ -57,21 +46,8 @@ pub(crate) enum Storage<'a> {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Input {
-    pub footprint: Footprint,
-    pub window: Window,
-}
-
-/// One declaration per operation: the main output's footprint and window on
-/// each input slot, each side output's footprint on the slots it reads, in
-/// `Operation::side_outputs` order, and whether the main output can be stored
-/// as a rectangle. Lengths are checked when a node is added.
-pub(crate) struct Reach<'a> {
-    pub inputs: Vec<Input>,
-    pub sides: Vec<Vec<(usize, Footprint)>>,
-    pub storage: Storage<'a>,
-}
+pub(crate) type Input = foveonic_engine::Input<Footprint>;
+pub(crate) type Reach<'a> = foveonic_engine::Reach<Footprint, Storage<'a>>;
 
 fn whole(footprint: Footprint) -> Input {
     Input {

@@ -1,10 +1,13 @@
 ---
 summary: "Native correctness tests reuse app sessions unless a job needs a clean start, retaining declared case isolation and independent photographic comparisons."
+status: archived
 ---
 
 # Slider session reuse
 
-Implement the agreed [test session requirements](../docs/specs/slider-test-sessions.md). The existing release candidate's serial validation continues while the pilot is prepared. Keep the owner's primary Mac available for separate rendering work and use the dedicated remote Mac for native checks.
+Slider sessions share launches. The owner deferred sharing across smoke and scenario jobs. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+Implement the agreed [test session requirements](../../docs/specs/slider-test-sessions.md). The existing release candidate's serial validation continues while the pilot is prepared. Keep the owner's primary Mac available for separate rendering work and use the dedicated remote Mac for native checks.
 
 - [x] Review a finite native case queue and per-case reset design with Sol.
 - [x] Add an opt-in grouped runner and native session support without changing normal application behavior.
@@ -21,11 +24,11 @@ The updated pilot passed seven standalone and seven reused cases for Merrill HIG
 
 The first standalone command took 39.4 seconds and the reused command took 23.3 seconds. These are descriptive whole-command durations, including staging and independent fresh renders, from one ordered pair. Cache and run-order effects were uncontrolled. They do not establish application latency or a general speedup. Select opt-in reuse for the broader release correctness matrix. Keep process-boundary checks and latency workloads in their existing modes.
 
-Final acceptance combines the passing 1,440-case matrix in 20 reused groups at source `ea35235` with all 46 non-matrix jobs on the signed `232e232` package from [release CI](https://github.com/hank-bond/foveonic/actions/runs/43879368810). Reviewed processing-source equivalence connects the matrix to the final package. Each proof retains its original source and binary identity. This is coverage of the 47 declared catalog jobs across those proofs. Publication was subject to the native access-violation risk recorded in the [release regression plan](./archived/gui-release-regressions.md).
+Final acceptance combines the passing 1,440-case matrix in 20 reused groups at source `ea35235` with all 46 non-matrix jobs on the signed `232e232` package from [release CI](https://github.com/hank-bond/foveonic/actions/runs/43879368810). Reviewed processing-source equivalence connects the matrix to the final package. Each proof retains its original source and binary identity. This is coverage of the 47 declared catalog jobs across those proofs. Publication was subject to the native access-violation risk recorded in the [release regression plan](./gui-release-regressions.md).
 
 ## Reuse by default
 
-The owner decided that native correctness tests reuse an app session by default. A job needs a clean start only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. Reused sessions still start each case from explicitly applied, known state and compare it with a fresh render. The rule is recorded in the [session requirements](../docs/specs/slider-test-sessions.md) and [acceptance coverage](../docs/testing-coverage.md).
+The owner decided that native correctness tests reuse an app session by default. A job needs a clean start only when it depends on how the app starts or stops: startup and first-render timing, first-run or upgrade behavior, shutdown, or a clean memory baseline. Reused sessions still start each case from explicitly applied, known state and compare it with a fresh render. The rule is recorded in the [session requirements](../../docs/specs/slider-test-sessions.md) and [acceptance coverage](../../docs/testing-coverage.md).
 
 - [x] Declare `clean_start` with a reason in the acceptance catalog. It marks the ten latency jobs, `scenario-initial` (cold first render), `scenario-warm-disk` (creates its disk cache), `capture-save-exit` and `shutdown-pending` (save on exit). A test pins this set.
 - [x] Make the slider matrix reuse sessions by default. `behavioral.py --clean-start` replaces `--reuse-session` and `acceptance.py --reuse-slider-sessions`, and acceptance passes it only to a slider job marked `clean_start`.

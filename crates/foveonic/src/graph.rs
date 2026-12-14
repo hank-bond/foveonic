@@ -155,11 +155,7 @@ impl From<crate::image::Space> for DataType {
     }
 }
 
-pub struct Node {
-    pub operation: Operation,
-    pub inputs: Vec<usize>,
-    pub outputs: Vec<usize>,
-}
+pub type Node = foveonic_engine::Node<Operation>;
 
 pub struct Output {
     pub producer: usize,
@@ -253,7 +249,7 @@ impl Graph {
 
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
     pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
-        let validation = (|| -> Result<DataType> {
+        let validation = (|| -> Result<_> {
             if matches!(operation, Operation::LinearCodeRgb { white: 0, .. }) {
                 return Err("linear RGB requires a nonzero nominal white".into());
             }
@@ -262,33 +258,15 @@ impl Graph {
                 return Err("linear edit baking requires a linear sample base".into());
             }
             let (expected, output) = operation.types();
-            if inputs.len() != expected.len() {
-                return Err("wrong number of node inputs".into());
-            }
-            let reach = operation.reach();
-            if reach.inputs.len() != expected.len()
-                || reach.sides.len() != operation.side_outputs().len()
-                || reach
-                    .sides
-                    .iter()
-                    .flatten()
-                    .any(|(slot, _)| *slot >= expected.len())
-            {
-                return Err("operation reach does not match its ports".into());
-            }
-            for (&input, expected) in inputs.iter().zip(expected) {
-                let output = self.outputs.get(input).ok_or("node input does not exist")?;
-                if output.data != expected {
-                    return Err(format!(
-                        "incompatible node input: expected {expected:?}, received {:?}",
-                        output.data
-                    )
-                    .into());
-                }
-            }
-            Ok(output)
+            let (sides, reads) = foveonic_engine::validate(
+                inputs,
+                &expected,
+                || (operation.reach(), operation.side_outputs()),
+                |id| self.outputs.get(id).map(|o| o.data),
+            )?;
+            Ok((output, sides, reads))
         })();
-        let output = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
+        let (output, sides, reads) = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
             component: Some("graph".into()), phase: Some("validate-node-inputs".into()),
             settings: Some(serde_json::json!({"operation":operation.kind(),"label":operation.label(),
                 "inputs":inputs,"input_types":inputs.iter().map(|&id|self.outputs.get(id).map(|output|format!("{:?}",output.data))).collect::<Vec<_>>()})),
@@ -305,8 +283,7 @@ impl Graph {
             view: None,
         });
         let mut outputs = vec![id];
-        let reads = operation.reach().sides;
-        for ((name, data), slots) in operation.side_outputs().into_iter().zip(reads) {
+        for ((name, data), slots) in sides.into_iter().zip(reads) {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,

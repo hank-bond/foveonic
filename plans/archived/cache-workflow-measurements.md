@@ -7,7 +7,7 @@ status: archived
 
 Closed on 2026-12-09 with its unchecked items left undone.
 
-The owner requested this investigation after [regional preview completion](./regional-preview-completion.md). Establish practical memory guidance for low-latency workflows, then reassess retention strategy. Every workflow remains supported at lower budgets. A recommendation describes avoiding repeated work, not a minimum feature requirement. Keep disk cache and memory cache separate. Follow the [measurement contract](../../docs/specs/performance-diagnostics.md) and retain the 16 GB target-machine assumption, roughly 2 GB steady-state and 4 GB peak aspiration from the [multi-edit plan](../multi-edit.md).
+The owner requested this investigation after [regional preview completion](./regional-preview-completion.md). Establish practical memory guidance for low-latency workflows, then reassess retention strategy. Every workflow remains supported at lower budgets. A recommendation describes avoiding repeated work, not a minimum feature requirement. Keep disk cache and memory cache separate. Follow the [measurement contract](../../docs/specs/performance-diagnostics.md) and retain the 16 GB target-machine assumption, roughly 2 GB steady-state and 4 GB peak aspiration from the [multi-edit plan](./multi-edit.md).
 
 ## Questions
 

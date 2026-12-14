@@ -1,12 +1,15 @@
 ---
 summary: "Integrate the owner-approved Perfetto recorder and application scenarios, then validate causal coverage, capture completeness and overhead before renderer experiments."
+status: archived
 ---
 
 # Application performance diagnostics
 
-Implements the accepted [diagnostic requirements](../docs/specs/performance-diagnostics.md). The owner approved the shared Perfetto SDK backend, migration of existing diagnostic paths and repeatable real-app scenarios. Implementation is active. The foundation has passed workspace, asynchronous GPU and initial native checks. Automated acceptance and controlled overhead comparisons are complete. Physical manual-control verification remains pending desktop availability. This work does not authorize a renderer, scheduling or cache-policy redesign.
+The recorder and scenarios landed. Manual capture and coverage gaps remain. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
 
-The [profiling guide](../docs/profiling.md) documents manual capture, scripted scenarios, local Trace Processor analysis and existing aggregate benchmark reports. Keep commands there and implementation progress here.
+Implements the accepted [diagnostic requirements](../../docs/specs/performance-diagnostics.md). The owner approved the shared Perfetto SDK backend, migration of existing diagnostic paths and repeatable real-app scenarios. The foundation has passed workspace, asynchronous GPU and initial native checks. Automated acceptance and controlled overhead comparisons are complete. Physical manual-control verification remains pending desktop availability. This work does not authorize a renderer, scheduling or cache-policy redesign.
+
+The [profiling guide](../../docs/profiling.md) documents manual capture, scripted scenarios, local Trace Processor analysis and existing aggregate benchmark reports. Keep commands there and implementation progress here.
 
 ## Focused stabilization review
 
@@ -151,7 +154,7 @@ Reuse the same fixture/recipe manifests and behavioral assertions for current ph
 
 The finishing unit added a complete portable fresh-processing baseline for 144 maintained recipe/grid/policy cases. The remaining release requirement is to connect comparable retained-edit, native-detail, multi-photo and UI-delivery baselines using the existing scenario/checkpoint reports. Preserve source loading, foreground delivery, background completion and UI-update gaps as separate measurements. This linkage was deferred from the completed finishing optimization unit; fresh-engine results alone do not close it.
 
-The owner now requires latency and memory comparisons before every release. The [release guide](../docs/releases.md#compare-performance-before-publication) and root instructions require the separate latency domain because `acceptance.py --full` excludes it. Ordinary run variance is acceptable. Investigate meaningful repeatable regressions, with reversed-order confirmation for suspicious differences rather than arbitrary percentage failures.
+The owner now requires latency and memory comparisons before every release. The [release guide](../../docs/releases.md#compare-performance-before-publication) and root instructions require the separate latency domain because `acceptance.py --full` excludes it. Ordinary run variance is acceptable. Investigate meaningful repeatable regressions, with reversed-order confirmation for suspicious differences rather than arbitrary percentage failures.
 
 0.8.2 shipped before this comparison was run. Its comparison with the exact published 0.8.1 Mac package is a post-release audit, not retrospective pre-release clearance. Use the existing maintained native scenarios on the same M1 Pro host with pinned eight-photo inputs, strict workload matching and separate Off timing and memory-sampling runs. Include explicit ColorField and HDR recipes and native-detail work. Keep large captures off the primary Mac and retain compact reports. The Windows 0.8.1 GUI cannot start, and the current native workload monitor requires POSIX process enumeration. A native Windows comparison remains unavailable rather than being replaced silently with a modified baseline.
 
@@ -161,7 +164,7 @@ The owner now requires latency and memory comparisons before every release. The 
 - [x] Compare separate sampled physical-footprint peaks and retained processing resources.
 - [x] Review suspicious changes against run variance and record compact release observations with measurement limits.
 
-The [versioned observations](../scripts/profiling/baselines/v0.8.2/apple-m1-pro/native-release-observations.json) preserve exact published executable identities, matched workload keys, individual Off samples, median/p95 changes, separate memory observations and source-report hashes. Most runs use three fresh-launch trials per version. Browse, HDR and native ColorField also have reversed-order attempts with five requested trials. No regression budget was assumed. No processing implementation changed during this audit.
+The [versioned observations](../../scripts/profiling/baselines/v0.8.2/apple-m1-pro/native-release-observations.json) preserve exact published executable identities, matched workload keys, individual Off samples, median/p95 changes, separate memory observations and source-report hashes. Most runs use three fresh-launch trials per version. Browse, HDR and native ColorField also have reversed-order attempts with five requested trials. No regression budget was assumed. No processing implementation changed during this audit.
 
 Eight-photo retained edits measured 199.88 ms versus 200.37 ms median. The initial Browse difference of 187.84 versus 202.43 ms did not repeat: reversed-order medians were 199.98 and 200.43 ms. HDR warm-edit medians changed from 51.21 versus 67.06 ms in the first pair to 50.56 versus 52.31 ms reversed. These differences must not be presented as stable percentage regressions. HDR initial selection measured 713.66 versus 717.79 ms first, then 712.00 versus 747.38 ms reversed, motivating separate attribution.
 

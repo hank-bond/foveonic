@@ -1,10 +1,13 @@
 ---
 summary: "Attribute loupe-motion stuttering through sustained input and native presentation timing before changing scheduling."
+status: archived
 ---
 
 # Loupe motion diagnostics
 
-The owner reports stuttering during sustained loupe movement, especially on the hazy coast, after accepting the [layered presentation and registration work](./archived/layered-detail-presentation.md). Follow the [viewport requirements](../docs/specs/viewport-workflows.md) and [measurement contract](../docs/specs/performance-diagnostics.md). The owner approved the diagnostic slice and subsequent worker-local completion experiment below.
+The measurements distinguish motion from acquisition. Reproduce any remaining stall on the current scheduler. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+The owner reports stuttering during sustained loupe movement, especially on the hazy coast, after accepting the [layered presentation and registration work](./layered-detail-presentation.md). Follow the [viewport requirements](../../docs/specs/viewport-workflows.md) and [measurement contract](../../docs/specs/performance-diagnostics.md). The owner approved the diagnostic slice and subsequent worker-local completion experiment below.
 
 ## Findings
 

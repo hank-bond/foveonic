@@ -1,12 +1,15 @@
 ---
 summary: "Implement independent viewport editing selection, Pointer-only selection routing and shared mixed-value controls before finalizing memory policy."
+status: archived
 ---
 
 # Multi-photo editing
 
-Implements the accepted [multi-edit requirements](../docs/specs/multi-edit.md). The owner separated unlimited browser selection from a bounded viewport editing subset. Multiple viewport-selected photographs directly enable multi-edit. An earlier explicit mode and later selection-lock idea were replaced by Pointer V as the only viewport selection tool. Other tools preserve that selection. Browser and editor interaction remain independent of viewport tools.
+Shared selection editing landed. The measurements cover only the interactions and inputs recorded here. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
 
-## Current slice: Pointer and tool scope
+Implements the accepted [multi-edit requirements](../../docs/specs/multi-edit.md). The owner separated unlimited browser selection from a bounded viewport editing subset. Multiple viewport-selected photographs directly enable multi-edit. An earlier explicit mode and later selection-lock idea were replaced by Pointer V as the only viewport selection tool. Other tools preserve that selection. Browser and editor interaction remain independent of viewport tools.
+
+## Pointer and tool scope
 
 - [x] Add default Pointer V alongside Hand H, Crop and Rotate.
 - [x] Return finished tools and one-shot pickers to Pointer while preserving temporary Space panning.
@@ -48,7 +51,7 @@ Multi-target photograph-tool gestures are deferred. Pointer selection and tool g
 
 ## Validation and scope
 
-The implementation scope includes the complete agreed multi-edit interaction and coordinated memory-cache work. Pointer routing is complete. Viewport selection, mixed controls, per-photo defaults, batch rendering and shared memory accounting are integrated as drafts and are being validated. The owner approved consolidating render coordination before further delivery fixes. The [scaled-pipeline plan](./archived/full-option-scaled-pipeline.md) records the earlier camera and scale work. Preserve the existing uncommitted optimization work and unrelated help/release edits. Do not commit, publish or install this slice without owner approval.
+The implementation scope includes the complete agreed multi-edit interaction and coordinated memory-cache work. Pointer routing is complete. Viewport selection, mixed controls, per-photo defaults, batch rendering and shared memory accounting are integrated as drafts and are being validated. The owner approved consolidating render coordination before further delivery fixes. The [scaled-pipeline plan](./full-option-scaled-pipeline.md) records the earlier camera and scale work. Preserve the existing uncommitted optimization work and unrelated help/release edits. Do not commit, publish or install this slice without owner approval.
 
 ## Pointer slice verification
 
@@ -96,6 +99,6 @@ Native checks caught two additional selection transitions. A compatible retained
 
 ## Intermittent cached-selection investigation
 
-The [multi-edit latency plan](./archived/multi-edit-latency.md) recorded the earlier priority and proposal; render scheduling continues in the [render scheduler plan](./render-scheduler.md). Focus on work avoidance, preparation reuse, scheduling and scale behavior rather than individual full-resolution kernel arithmetic.
+The [multi-edit latency plan](./multi-edit-latency.md) recorded the earlier priority and proposal; render scheduling continues in the [render scheduler plan](./render-scheduler.md). Focus on work avoidance, preparation reuse, scheduling and scale behavior rather than individual full-resolution kernel arithmetic.
 
 The owner reported eight-photo Import selections taking 2–3.3 seconds despite green disk-cache indicators and Reference processing. Other selections were quick. Inspection found matching local decoded headers and complete companion bundles for both groups. During a slow mixed set, three decoded entries recorded successful local reads. This establishes some disk-cache hits, but does not yet attribute the complete selection delay or exclude all source accesses. The progress label measures the whole request lifecycle, rather than file reading alone. Trace initial selection separately from warmed exposure edits and preserve the distinction between local decoded data and retained processing checkpoints. A failed local read must also invalidate the green indicator immediately, including through later readiness scans.

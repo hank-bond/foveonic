@@ -1,32 +1,8 @@
-//! Resolves output demands backward through declared footprints, then selects regional storage that every consumer can take.
+//! Maps footprints to input regions and selects storage that every consumer can use.
 
 use super::{Footprint, Graph, Operation, Storage, Window};
 use crate::source::Result;
-
-/// Bounds use the coordinate domain of the output they request.
-/// A whole table and a whole photograph have different domains.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Demand {
-    #[default]
-    Unused,
-    Region([u32; 4]),
-    Whole,
-}
-
-impl Demand {
-    pub fn union(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Whole, _) | (_, Self::Whole) => Self::Whole,
-            (Self::Unused, other) | (other, Self::Unused) => other,
-            (Self::Region(a), Self::Region(b)) => Self::Region([
-                a[0].min(b[0]),
-                a[1].min(b[1]),
-                a[2].max(b[2]),
-                a[3].max(b[3]),
-            ]),
-        }
-    }
-}
+pub(crate) use foveonic_engine::Demand;
 
 /// The rectangle of an input that a demand on an output needs, by the
 /// output's footprint on that input. A neighbourhood never reaches past the
@@ -36,7 +12,7 @@ pub(crate) fn input_demand(
     demand: Demand,
     extent: [u32; 2],
 ) -> Result<Demand> {
-    let clamp = |b| Demand::Region(within(b, extent));
+    let clamp = |b| Demand::region(b, extent);
     Ok(match (footprint, demand) {
         (_, Demand::Unused) => Demand::Unused,
         (Footprint::Pointwise, demand) => demand,
@@ -65,11 +41,6 @@ pub(crate) fn input_demand(
     })
 }
 
-/// `bounds` with no edge past `extent`.
-fn within(bounds: [u32; 4], extent: [u32; 2]) -> [u32; 4] {
-    std::array::from_fn(|i| bounds[i].min(extent[i % 2]))
-}
-
 /// The least common multiple, the alignment that keeps two grid phases.
 pub(crate) fn lcm(a: u32, b: u32) -> u32 {
     let (mut x, mut y) = (a, b);
@@ -82,14 +53,12 @@ pub(crate) fn lcm(a: u32, b: u32) -> u32 {
 impl Graph {
     /// Each output's extent, from the graph's source extent forward.
     pub(crate) fn extents(&self, source: [u32; 2]) -> Vec<[u32; 2]> {
-        let mut extents = vec![source; self.outputs.len()];
-        for node in &self.nodes {
-            let inherited = node.inputs.first().map_or(source, |&id| extents[id]);
-            for (output, &id) in node.outputs.iter().enumerate() {
-                extents[id] = node.operation.output_extent(output, inherited);
-            }
-        }
-        extents
+        foveonic_engine::extents(
+            &self.nodes,
+            self.outputs.len(),
+            source,
+            Operation::output_extent,
+        )
     }
 
     pub(crate) fn demands(
@@ -107,40 +76,13 @@ impl Graph {
         roots: &[(usize, Demand)],
         extents: &[[u32; 2]],
     ) -> Result<Vec<Demand>> {
-        let mut demands = vec![Demand::Unused; self.outputs.len()];
-        for &(id, demand) in roots {
-            let target = demands
-                .get_mut(id)
-                .ok_or("requested output does not exist")?;
-            let demand = match demand {
-                Demand::Region(b) => Demand::Region(within(b, extents[id])),
-                demand => demand,
-            };
-            *target = target.union(demand);
-        }
-        for node in self.nodes.iter().rev() {
-            let reach = node.operation.reach();
-            for (index, &id) in node.outputs.iter().enumerate() {
-                if demands[id] == Demand::Unused {
-                    continue;
-                }
-                let reads: Vec<(usize, Footprint)> = match index {
-                    0 => reach
-                        .inputs
-                        .iter()
-                        .enumerate()
-                        .map(|(slot, input)| (slot, input.footprint))
-                        .collect(),
-                    side => reach.sides[side - 1].clone(),
-                };
-                for (slot, footprint) in reads {
-                    let input = node.inputs[slot];
-                    let required = input_demand(footprint, demands[id], extents[input])?;
-                    demands[input] = demands[input].union(required);
-                }
-            }
-        }
-        Ok(demands)
+        foveonic_engine::propagate_demands(
+            &self.nodes,
+            roots,
+            extents,
+            Operation::reach,
+            input_demand,
+        )
     }
 
     /// The rectangle of the patch inputs that a patch showing `view` of

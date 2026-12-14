@@ -1,10 +1,13 @@
 ---
 summary: "Intermittent GPU output differences remain unresolved, with strict regression checks and retained investigation evidence."
+status: archived
 ---
 
 # GPU output mismatch
 
-## Current state
+The intermittent discrepancy remains unresolved. Preserve the first failing comparison if it recurs. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
+
+## State at handoff
 
 The cause and first divergent stage remain unknown. The owner initially deferred investigation after matched guarded/original-storage trials passed and normal use showed no issue. A later exact-output regression failed during monochrome optimization, and the owner approved investigation. Targeted and complete reruns passed, but this does not establish a fix.
 
@@ -41,7 +44,7 @@ No tolerance, cache policy, scratch policy, processing fence, or retry behavior 
 
 ## Recurrence during TIFF color and Auto sharpening checks
 
-The full serial core suite for [TIFF color and Auto sharpening](./archived/tiff-color-and-auto-sharpen.md) passed 71 ignored tests and failed the existing six-original cache-equality regression. Blue sign passed. Leaves failed at Detail step 2 (0.8), with explicit manual sharpening 0.75 and the default camera TIFF destination. The comparison reported 29,432,493 differing float components, maximum absolute difference 0.004963994, first component 12,011,991 with 0.09225379 versus 0.09225992.
+The full serial core suite for [TIFF color and Auto sharpening](./tiff-color-and-auto-sharpen.md) passed 71 ignored tests and failed the existing six-original cache-equality regression. Blue sign passed. Leaves failed at Detail step 2 (0.8), with explicit manual sharpening 0.75 and the default camera TIFF destination. The comparison reported 29,432,493 differing float components, maximum absolute difference 0.004963994, first component 12,011,991 with 0.09225379 versus 0.09225992.
 
 The three new feature-specific GPU checks passed, including exact Auto/manual and cached/fresh comparisons, TIFF conversion/profile/preview boundaries, and zero-strength signed/headroom identity. All eight GUI ignored checks passed independently afterward. The failed core comparison was not retried or weakened. The first divergent intermediate was not captured. No cause or relationship to the new features is established.
 
@@ -66,28 +69,28 @@ A later four-scene color-restraint sweep recorded two fresh/cached Output outlie
 - 0170, Global restraint 1: maximum RGB difference `0.0019752979` at (130, 3059). The corresponding highlight-layer maximum is `0.0107421875` calibrated codes.
 - 0095, Global restraint 0.25: maximum RGB difference `0.0405142903` at (1687, 1794). The corresponding highlight-layer maximum is `0.021484375` calibrated codes.
 
-All eight retained layer/Output pairs remained byte-identical. Repeated/restored-zero samples and the other fresh/cached records showed only small numerical variation. The separate two-method restraint cache test passed, but does not invalidate these broader measurement outliers. No retry, fallback, relaxed assertion or cache-policy change was applied. A discontinuous downstream operation is a hypothesis, not an identified cause. Whether these localized differences share the earlier large-area mismatch is unknown. The [restraint plan](./archived/color-field-restraint.md) keeps this acceptance limitation explicit.
+All eight retained layer/Output pairs remained byte-identical. Repeated/restored-zero samples and the other fresh/cached records showed only small numerical variation. The separate two-method restraint cache test passed, but does not invalidate these broader measurement outliers. No retry, fallback, relaxed assertion or cache-policy change was applied. A discontinuous downstream operation is a hypothesis, not an identified cause. Whether these localized differences share the earlier large-area mismatch is unknown. The [restraint plan](./color-field-restraint.md) keeps this acceptance limitation explicit.
 
 ## Strict failure during unified highlight integration
 
 After the owner selected the consistency cutoff, the unchanged strict fresh/cached Output bound failed on 0095 with Local and cutoff 0.02. The highlight-layer maximum was `0.045898438` calibrated codes. The final Output maximum was `0.0011789203`, above the `0.0002` bound. Global cutoff 0.02/0.01/0.005 and restored A had passed earlier in that same test sequence. The failure occurred before the remaining Local cases completed.
 
-The failing test binary, source archive, input-sidecar bytes, checksums and log were retained. The actual failing intermediate images were not captured, so the location, extent and first divergent downstream stage are unknown. Do not assume this is the same single-pixel mechanism seen during neutral-restraint review. The test was not rerun, skipped into an apparent pass or weakened. Eleven independent processor GPU tests and eight GUI GPU tests passed separately. Fresh-only convergence and photographic runs do not clear this cached comparison. The later positive-strength interface maps selectivity 0.25 to the same cutoff 0.02. That UI remapping does not clear the failure. The [unified-control plan](./archived/unified-highlight-control.md) retains this production-acceptance blocker.
+The failing test binary, source archive, input-sidecar bytes, checksums and log were retained. The actual failing intermediate images were not captured, so the location, extent and first divergent downstream stage are unknown. Do not assume this is the same single-pixel mechanism seen during neutral-restraint review. The test was not rerun, skipped into an apparent pass or weakened. Eleven independent processor GPU tests and eight GUI GPU tests passed separately. Fresh-only convergence and photographic runs do not clear this cached comparison. The later positive-strength interface maps selectivity 0.25 to the same cutoff 0.02. That UI remapping does not clear the failure. The [unified-control plan](./unified-highlight-control.md) retains this production-acceptance blocker.
 
 ## Main-integrated reproduction
 
 The first full main-based color-field validation ran all 87 core GPU tests without exclusions. It passed 83 and failed the color-field Output comparison, two existing exact-cache regressions, and exact recipe replay. The separate GUI GPU suite passed all eight tests.
 
-The Color Field Local/selectivity-0.25 failure was captured in one diagnostic using the original two requested outputs. Exactly one pixel exceeded the Output bound. Replaying the captured recovered layers through the unchanged downstream GPU graph reproduced both actual final outputs byte-for-byte. A `0.00390625`-code blue difference straddles a strict speckle-detection boundary, causing a discrete repair difference and a final maximum of `0.0011783242`. The [production plan](./archived/color-field-production.md) records the actual values and scope. This establishes the first amplification for this case only, not a cause for the separate large-area exact-cache failures.
+The Color Field Local/selectivity-0.25 failure was captured in one diagnostic using the original two requested outputs. Exactly one pixel exceeded the Output bound. Replaying the captured recovered layers through the unchanged downstream GPU graph reproduced both actual final outputs byte-for-byte. A `0.00390625`-code blue difference straddles a strict speckle-detection boundary, causing a discrete repair difference and a final maximum of `0.0011783242`. The [production plan](./color-field-production.md) records the actual values and scope. This establishes the first amplification for this case only, not a cause for the separate large-area exact-cache failures.
 
 Unordered recovery compaction permits different CG reduction orders. Deterministic GPU ordering is a proposed numerical-reproducibility change, not an implemented fix. Neither the detector nor any acceptance assertion was changed. Temporary diagnostic hooks were removed after capture and replay.
 
 ## Deterministic Color Field resolution
 
-The owner approved deterministic recovery ordering. Native and color unknowns now use stable integer GPU compaction instead of unordered atomic row allocation. No recovery equation, tolerance, cap or Classic detector changed. The formerly failing comparison now has zero difference in both recovered layers and Output. A broader regression completed 128 fresh/cached pairs over all sixteen originals, both methods, and four strength/reset steps. All highlight and final-image comparisons were byte-identical. Exact recipe replay also passed unchanged. The [determinism plan](./archived/color-field-determinism.md) records numerical acceptance and measured cost.
+The owner approved deterministic recovery ordering. Native and color unknowns now use stable integer GPU compaction instead of unordered atomic row allocation. No recovery equation, tolerance, cap or Classic detector changed. The formerly failing comparison now has zero difference in both recovered layers and Output. A broader regression completed 128 fresh/cached pairs over all sixteen originals, both methods, and four strength/reset steps. All highlight and final-image comparisons were byte-identical. Exact recipe replay also passed unchanged. The [determinism plan](./color-field-determinism.md) records numerical acceptance and measured cost.
 
 The subsequent full serial core run passed 88 of 89 tests. Its sole failure was the existing Classic recovery-threshold cached/fresh comparison, with 31,019,819 differing components and maximum `0.9444937`. The two other exact-cache comparisons that failed previously passed in this run, which does not clear their history. One pristine-main threshold control passed. The candidate failure remains unresolved and was not repeatedly retried. Its cause has not been connected to Color Field or the source-order change.
 
-## Next diagnostic step
+## Diagnostic proposal at handoff
 
 Keep a frozen copy of failing code and inputs. Review shader access alongside dispatch dimensions, parameters, and order. Capture stage outputs from the actual compared executions, then narrow compound operations to dispatches. Retention can prevent recycling, while diagnostic copies and fences change timing. Record those differences explicitly. No shader race, driver fault, cache-key error, or premature reuse has been established.

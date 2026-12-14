@@ -6,7 +6,7 @@ read_when: "Read before adding or changing a node output or scratch buffer that 
 
 # Flags and masks
 
-Most per-pixel flags are zero almost everywhere. A dense map with one 32-bit word per pixel costs 80–115 MiB at a Quattro's full blue resolution, and the planner charged unknown layouts four times that. The [defect sets plan](../../plans/defect-sets.md) replaced most such maps. This page records how to choose for a new node.
+Most per-pixel flags are zero almost everywhere. A dense map with one 32-bit word per pixel costs 80–115 MiB at a Quattro's full blue resolution, and the planner charged unknown layouts four times that. The [defect sets plan](../../plans/archived/defect-sets.md) replaced most such maps. This page records how to choose for a new node.
 
 ## Choose the structure
 

@@ -7,7 +7,7 @@ status: archived
 
 Closed on 2026-12-09 with its unchecked items left undone.
 
-Requirements: [view planning](../../docs/specs/view-planning.md), [viewport workflows](../../docs/specs/viewport-workflows.md) and [Smart preview](../../docs/specs/smart-preview.md). Implement one step at a time with owner testing between steps. Part of the 0.9.0 work in the [render scheduler plan](../render-scheduler.md).
+Requirements: [view planning](../../docs/specs/view-planning.md), [viewport workflows](../../docs/specs/viewport-workflows.md) and [Smart preview](../../docs/specs/smart-preview.md). Implement one step at a time with owner testing between steps. Part of the 0.9.0 work in the [render scheduler plan](./render-scheduler.md).
 
 ## Starting point
 
