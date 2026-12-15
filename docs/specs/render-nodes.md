@@ -27,6 +27,9 @@ Facts about each node are spread across many matches over several files, one cen
 
 Ports are the node’s typed inputs and outputs. The trait returns their descriptions for the current parameters so the graph can check connections before execution.
 
+- A node **must** use named, typed handles local to its declaration. Recipes choose producers. The engine resolves each connection for the current invocation. A handle **must not** own image storage or identify a particular producer.
+- Input borrows and allocated outputs **must** carry their sample type through the node interface. The engine **must** validate runtime properties such as the configured colour space. Shader bindings and the choice between two values of the same type still need behavioural checks.
+
 - A node **must** declare its inputs as a list, each with a data type. An input **may** be optional. Which inputs are present and their types **may** depend on the node's parameters.
 - Each output **must** have a name, a data type and a geometry rule. Images and packed masks can both inherit an input grid or specify their own extent. Any output **may** be skipped when nothing requires it.
 - The node **must** supply the geometry of each output. The output type **must** give the byte length for that geometry, including row padding for packed masks. Fixed-size outputs can ignore image dimensions. A planning estimate **must not** serve as an exact buffer length.
@@ -52,6 +55,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 - Nodes **must** retain control of their algorithms, including dispatch order, loops and numerical decisions. Declare facts the engine needs before execution. Share recurring work through ordinary Rust helpers, including the common case of a single image dispatch. A node with several passes can use the same helpers without exposing its control flow to the engine.
 - A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), the photo's metadata, GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
+- A node **must** be able to check which outputs the request still needs. The engine **must** distinguish buffers the algorithm writes from the results it publishes. It **must** preserve cached results when a run also writes those outputs. Cache retention remains an engine decision.
 - A node reaches CPU preparation, such as clipping flags, through the preparation store in its context. Preparation **may** stay deferred to execution where retaining it in the graph would cost memory.
 - A node **must not** block the CPU on the GPU. A node that needs GPU results to continue **must** run over several ticks: a tick **may** end by naming small buffers to read back, and the scheduler resumes the node with their values on a later tick. The node owns its state between its ticks. Each tick's work is admitted through the GPU time budget, and supersession, cancellation, progress and display-motion yields apply between its ticks as between nodes. A node finishes in one tick by default.
 - A node's shaders **must** be prepared outside its execution, compiled once per device, with a failure remembered.

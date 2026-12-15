@@ -4,7 +4,7 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — [D2.3](#d23-implementation) is ready for owner testing. Check [allocation coverage and the render-worker workload](#before-piloting-tone) before moving execution into a node.
+**Next** — The [three-node D2.4 pilot](#d24-three-node-pilot) is next. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. Keep the [render-worker workload](#before-piloting-tone) open for integrated validation.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
@@ -31,7 +31,10 @@ Agreed order for D2, with separate comparisons and reviews at each step:
 1. **D2.3** — Share recurring mechanical work. Keep the graph, algorithms, scheduler and execution structure intact. Compare small helpers on the same callers and preserve photographic bytes, ownership, profiling and timing.
 2. **D2.4** — Pilot node-owned execution with Tone, a spatial filter and a scratch user. Compare ways of supplying the context using what remains after D2.3.
 3. **D2.5** — Test declarations for facts needed before execution, starting with the distinction between required outputs and unavoidable writes. Compare the simplest working imperative approach. Keep the learning rule unchanged until reviewed.
-4. **Later** — Test suspension within Color Field. The scheduler already steps between nodes. The solver currently reads back convergence after batches of up to 16 iterations. Let the node keep solver state and let the scheduler use the wait for another job where possible. Preserve cancellation, memory attribution and the existing arithmetic. Publish outputs and retire inputs only on completion. A wait to release reconstruction storage in ResidualRgb is a different problem.
+4. **Stress-test the contract** — Try nodes with different read footprints per output, rectangular storage, buffer reuse and complex control flow. Revisit the contract if migrating a node forces unrelated changes elsewhere.
+5. **Migrate the remaining nodes** — Once typical migrations follow the same pattern without further design decisions, divide independent groups among agents. Keep one owner for shared engine changes.
+
+**Later** — Test suspension within Color Field. The scheduler already steps between nodes. The solver currently reads back convergence after batches of up to 16 iterations. Let the node keep solver state and let the scheduler use the wait for another job where possible. Preserve cancellation, memory attribution and the existing arithmetic. Publish outputs and retire inputs only on completion. A wait to release reconstruction storage in ResidualRgb is a different problem.
 
 ### D2.3 trials
 
@@ -61,11 +64,62 @@ The [executor](../crates/foveonic/src/render/execute.rs) builds values with the 
 
 For owner testing, open a Merrill photo at Fit, drag exposure, switch to a native patch with sharpening and return to Fit. On Quattro inspect the blue plane, switch to RGB and back, then return to normal rendering. Watch for stale content, changed framing or a missing output after switching.
 
+## D2.4 three-node pilot
+
+The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) needs one answer to three questions. Which data does this operation read, how much of it does it need for a rectangle, and how does it get those values when it runs? Keep the following split for the pilot. The Rust names are provisional.
+
+- **The prepared node** describes named local inputs and outputs in ordinary Rust. The graph can collect types and grids, collect read footprints, or obtain just the handles from the same method. Each handle identifies a port within a node. It holds no graph ID, image or producer.
+- **The recipe** passes a prepared node and its connections to the graph. The graph validates the links and returns the outputs of that insertion. Store the prepared value once in `Operation`. Forward to it for declarations and execution.
+- **The execution context** lends inputs, exposes demand and allocates typed outputs from their declared sizes. Attach the output slot at allocation. Distinguish fully overwritten buffers from packed masks that require zeros. Leave arithmetic, shader bindings, pass order and scratch within the node.
+- **The engine** takes the owned results once the input borrows end. It checks for missing requested results before cache storage and learning, attaches view and scale, attributes storage, preserves cached siblings and retires inputs. D2.4 keeps the current primary and side publication rules, including [the extra RGB result](#d25-writes-and-delivery).
+
+| Node | Declaration | Execution |
+| --- | --- | --- |
+| Tone | Linear RGB in the selected space, pointwise reads on a retained rectangle, one mapped image on the inherited grid | Read the image, reuse the prepared curve, upload the exposure uniform and dispatch once. The curve is prepared data. |
+| SharpSignal | Linear RGB with a halo, one signed detail image | Use the same scale-dependent margin in the footprint and shader parameters. An 8 × 8 request needs 12 × 12 input at full scale and 10 × 10 at half scale away from edges. |
+| Highlight Restoration | Corrected RGB, optional clipping information and unfiltered RGB together, restored RGB, coverage and optional flags | Keep the multi-pass algorithm local. Return named buffers. The node knows why clipping data exists. The engine only needs the connections. |
+
+### What changed the proposal
+
+Four isolated designs ran against `5474f849`. Reordering the two optional clipping inputs broke explicit slot constants and prefilled input structs at graph validation. A builder and a macro both followed the new order through a Quattro render and edit. The stored builder grew every node from 448 to 456 bytes on the M1 Pro. The macro introduced special syntax for optional groups. Reuse ordinary Rust declarations on demand. All 2,170 release render records across the comparison and repeat matched on displayed bytes, dimensions, operation sequence and retained cache bytes. Initial render differences changed direction on repeat.
+
+Compile probes caught wrong input kinds and delivery of an image as a mask. Wrapping raw buffers only at return allowed an RGB and mask swap. Typing them at allocation caught it. Both coverage and recovery flags are byte masks, so exchanging them still compiled. The pooled-mask test caught the wrong bytes. Keep behavioural tests for same-type roles. Recipe IDs, configured colour spaces and shader bindings still need checks beyond the Rust type of a local handle.
+
+Independent review found the first combined trial could lose side reads when a side appeared before the last input, panic on incomplete links and look up a side on an unrelated producer. The revision derives shared side reads after all inputs are known, rejects incomplete or duplicate links and resolves outputs through the insertion. It declared the masks before the optional inputs and supplied links out of order. A mask-only demand still reached all three sources. The revision also removed repeated reconstruction of Tone and SharpSignal in the central matches.
+
+### Combined trial checks
+
+The revised prototype passed 820 non-ignored release library tests and 44 focused checks on Metal. Against `5474f849`, all 350 render records per build across the [seven workflows](./refactor.md#output-geometry-and-memory-estimates) matched on displayed pixel hashes, dimensions, operation sequence and retained cache bytes. All 38 output probes, 43 publication combinations and both [request orders](#d25-writes-and-delivery) agreed. A separate audit at two Tone sizes and on Quattro matched six renders, ten memory plans, ten allocation records and the requested, cached and published output flags. This leaves process peaks and full profiling coverage for the integrated build.
+
+On the M1 Pro, four timed blocks per build reversed order within each pair. Each step had 16 measured trials per build. The largest increase in median edit time was 0.013 ms. The largest initial increase was 2.11 ms on dp1 Fit. The initial Merrill patch took 155.7 vs 153.0 ms and Quattro Strong took 191.4 vs 192.9 ms. Recheck initial renders and the eight-photo edit in the integrated app.
+
+### Pilot limits
+
+The pilot covers whole storage with inherited grids and side outputs that share all primary reads. Test different per-output footprints and rectangular storage before expanding it. RootDetail is a useful check because only its detail output needs a halo. Keep the existing typed graph validator and diagnostics. In the production pilot, reuse the one prepared restoration value when constructing preview clipping data, retain GPU diagnostic labels, and check the shared trace and waits on these three nodes. The scratch builds use declared output names for three GPU storage labels. Kernel registration, identity, cache keys and the broader migration remain separate work.
+
+## D2.5 writes and delivery
+
+A shader may write storage that a request will never consume. Distinguish the outputs needed after cache lookup, the storage the selected passes must write and the results the engine publishes. Cache retention is a separate decision.
+
+In 43 combinations of highlight mode, requested targets and cached siblings, the current executor also published RGB in 11 requests that only needed side outputs. A separate trial filtered that RGB out. The cached siblings still shared their original storage. These are synthetic combinations, not frequencies from a real editing session.
+
+| 96 × 64 Highlight Restoration on Metal, bytes | Current | Publish only missing targets |
+| --- | ---: | ---: |
+| Live graph storage after mask-only execution and input retirement | 79,872 | 6,144 |
+| Cache storage at that point | 79,872 | 79,872 |
+| Next uncached full request, learned estimate | 1,297,056 | 338,592 |
+| Full request followed by mask only, first mask estimate | 178,848 | 178,848 |
+| Measured node peak for that mask request | 258,720 | 258,720 |
+
+The current learner divides 79,872 returned bytes by 6,144 requested bytes. It applies that factor of 13 to future output sizes. Filtering RGB shifts its cost into scratch. Reversing the request order still leaves 79,872 bytes of RGB and flags missing from the first mask estimate. The kernel writes both. Publication alone cannot fix this.
+
+Compare a node declaration of unavoidable writes with the existing imperative calculation. Use both request orders, partial hits, scales and recycled buffers. Include NoiseBase, which already skips some work. Record requested, written and published outputs alongside actual allocation and time. The green mask is complete in the preparation pass. Measure how often it is needed alone before considering an early exit. Preserve the current learning rule and dispatch sequence until separately reviewed.
+
 ## Before piloting Tone
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
 
-[Tone](../crates/foveonic/src/render/execute.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. Check a fresh curve and a reused curve against the run’s attributed bytes at two scales. Record which storage the node owns and what stays live across runs. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
+[Tone](../crates/foveonic/src/render/execute.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. At 409 × 613 and 818 × 1226 the measured temporary peak above returned storage was 262,144 bytes on a fresh upload and 32 on the edit. The node returns its image, and the shared upload cache can reuse the curve while its CPU owner lives. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
 
 ## Survey (2026-12-04, code read, nothing run)
 
@@ -137,7 +191,9 @@ Each is settled with the owner before the step that needs it.
 - [x] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
 - [x] Attribute each node's allocations to its owner and retag outputs on return. The [learned estimates](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) include cache, rapid supersession and cached-switch measurements on a 6 GB card.
 - [ ] Verify allocation coverage and check whether those runs exercise the original failing render-worker workload. Compare learned and actual peaks for that workload if the evidence is missing.
-- [ ] Pilot the contract on Tone, a halo filter and a node with scratch buffers. Review it before migrating more.
+- [x] Compare port designs and independently review a combined scratch build with Tone, SharpSignal and Highlight Restoration.
+- [ ] After owner review, pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.
+- [ ] Compare declarations for [unavoidable writes](#d25-writes-and-delivery) with the current imperative calculation.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.
