@@ -63,6 +63,9 @@ impl<N: PreparedNode> super::RenderNode for N {
 }
 
 pub(crate) trait Kind {
+    /// The storage element visible to a shader, including any sample packing.
+    type Element;
+
     fn data(self) -> DataType;
 }
 
@@ -79,36 +82,48 @@ pub(crate) struct Mask;
 pub(crate) struct Clipping;
 
 impl Kind for Linear {
+    type Element = f32;
+
     fn data(self) -> DataType {
         DataType::LinearRgb(self.0)
     }
 }
 
 impl Kind for Mapped {
+    type Element = f32;
+
     fn data(self) -> DataType {
         DataType::ToneMappedRgb(self.0)
     }
 }
 
 impl Kind for Detail {
+    type Element = f32;
+
     fn data(self) -> DataType {
         DataType::SignedDetail
     }
 }
 
 impl Kind for Sensor {
+    type Element = f32;
+
     fn data(self) -> DataType {
         DataType::CorrectedSensorRgb
     }
 }
 
 impl Kind for Mask {
+    type Element = u32;
+
     fn data(self) -> DataType {
         DataType::HighlightMask
     }
 }
 
 impl Kind for Clipping {
+    type Element = [f32; 4];
+
     fn data(self) -> DataType {
         DataType::HighlightEvidence
     }
@@ -306,6 +321,15 @@ pub(crate) struct ScalarParams {
     pub(crate) value: [f32; 4],
 }
 
+pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
+pub(crate) struct Uniform<T>(ReadGuard, PhantomData<T>);
+
+pub(crate) mod calls {
+    use super::*;
+
+    include!(concat!(env!("OUT_DIR"), "/dispatch.rs"));
+}
+
 pub(crate) struct Invocation<'a> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
@@ -331,6 +355,41 @@ impl<'a> Invocation<'a> {
         };
         node.execute(&mut ctx, node.handles())
     }
+}
+
+/// Runs a node with all outputs requested on the same grid.
+#[cfg(test)]
+pub(crate) fn run_for_test<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    prepared: &N,
+    extent: [u32; 2],
+    inputs: &[&ReadGuard],
+    profile: &mut Profile,
+) -> Result<N::Output> {
+    use super::RenderNode;
+
+    let schema = prepared.ports();
+    let declared: Vec<_> = std::iter::once(schema.primary)
+        .chain(schema.sides)
+        .map(|p| crate::gpu::DeclaredOutput {
+            name: p.name,
+            bytes: p.data.byte_len(extent).unwrap().exact(),
+        })
+        .collect();
+    let node = gpu.node_context(
+        kind,
+        &declared,
+        declared.iter().map(|d| d.bytes.unwrap()).sum(),
+        extent,
+    );
+    Invocation {
+        gpu: &node,
+        extent,
+        required: &|_| true,
+        input: &|slot| inputs[slot],
+    }
+    .run(prepared, profile, &mut crate::gpu::GpuTrace::default())
 }
 
 pub(crate) struct Run<'a, 'r, P> {
@@ -368,16 +427,27 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         })
     }
 
-    pub(crate) fn params(&self, value: [f32; 4]) -> Result<ReadGuard> {
-        let [w, h] = self.extent;
-        self.gpu.uniform(&ScalarParams {
-            source: [w, h, 0, 0],
-            value,
-        })
+    pub(crate) fn table<T: bytemuck::Pod + Send + Sync + 'static>(
+        &self,
+        label: &str,
+        values: &crate::recipe::Shared<T>,
+    ) -> Result<Table<T>> {
+        let buffer = self.gpu.upload_shared(label, values)?;
+        Ok(Table(buffer, PhantomData))
     }
 
-    pub(crate) fn dispatch(&mut self, k: Kernel, buffers: &mut [(u32, Binding<'_>)]) {
-        let groups = self.extent.map(|v| v.div_ceil(8));
-        self.gpu.dispatch(k, buffers, groups, self.trace)
+    pub(crate) fn params(&self, value: [f32; 4]) -> Result<Uniform<ScalarParams>> {
+        let [w, h] = self.extent;
+        let buffer = self.gpu.uniform(&ScalarParams {
+            source: [w, h, 0, 0],
+            value,
+        })?;
+        Ok(Uniform(buffer, PhantomData))
+    }
+
+    fn dispatch(&mut self, kernel: Kernel, buffers: &mut [(u32, Binding<'_>)], [x, y]: [u32; 2]) {
+        let [w, h] = self.extent;
+        self.gpu
+            .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)], self.trace)
     }
 }

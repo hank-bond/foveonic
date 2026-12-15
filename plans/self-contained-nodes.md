@@ -4,7 +4,7 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) is ready for owner testing. Next, stress-test different read footprints and rectangular storage. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. Review the [typed dispatch pilot](#typed-dispatch-pilot) on Tone and SharpSignal before widening it. Keep [output roles](#output-roles) and the [RootDetail trials](#rootdetail-trials) open. Test rectangular storage separately. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
@@ -175,6 +175,240 @@ An isolated release test on M1 Pro Metal at `c18a9eed` ran nine PackedLab dispat
 
 Revisit scheduling if a real workflow slows repeatedly after a split. Hold the graph and dispatches fixed and compare tick grouping. Check edit latency, eight-photo completion time and cancellation responsiveness before considering a scheduler change.
 
+## RootDetail trials
+
+D2.6 tested three isolated migrations from `3a94930a`. RootDetail has one source. RGB needs the requested pixels. Detail needs two extra pixels on every edge, clipped to the image. Both outputs keep their existing grids, whole storage and three dispatches.
+
+| Trial | What the node author owns | Finding |
+| --- | --- | --- |
+| Override `regions()` | A separate description of both reads | Repeats the primary rule and contradicts the port declaration that detail inherits it. |
+| List typed input reads per output | Each input handle and its footprint | Can express mixed reads and subsets. An omitted input can drop a live graph dependency. No current side output needs this flexibility. |
+| Give a side output one footprint | Only the rule that differs from the primary | Covers every current side output together with `side_like_primary`. Expands over all inputs once the declaration is complete. |
+
+**Proposal for review.** Keep the third option’s shared read rule. The [output roles investigation](#output-roles) leaves the naming and representation open. RootDetail declares the halo beside `detail.signal`. The engine already accepts the expanded reads. Revisit explicit input lists when an actual side output needs different rules across inputs that it cannot inherit. Independent review checked this against the current graph, including optional inputs in RawColorBlend and mixed primary reads in DirectionalBanding. Preserve declaration order independence. Leave out the trial’s extra extent rejection unless a failing case demonstrates the need. Keep test imports local.
+
+**Checks.** All four builds passed 21 graph tests and seven focused Metal tests each. Supplying just the planned source pixels reproduced full-frame crops byte for byte in 16 cases across both outputs, filter orders, corners, interior and single-pixel requests. Deliberately inheriting the RGB rule for detail failed both the bounds assertion and pixel comparison. Twelve whole-buffer cache observations matched, including storage identity with either output cached first. Peak, returned and scratch bytes matched across 26 executions. The memory comparison distinguishes node owners from retained outputs and excludes four cache-only hits.
+
+Four interleaved blocks on M1 Pro Metal matched DP1 pixel hashes, dimensions, operation sequences and cache bytes in all 480 renders including warmups. Classic intentionally renders the whole photo for regional requests. At roughly six megapixels, the expected savings did not justify a separate patch path. Only the synthetic test exercised the patch boundary. This trial establishes neither rectangular storage nor reduced work on partial cache hits.
+
+| Median milliseconds, 16 samples per step | Current | Override | Input list | One footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Quarter scale, strong response, initial / edit | 69.56 / 7.07 | 66.76 / 7.13 | 70.45 / 6.64 | 70.39 / 6.69 |
+| Quarter scale, default response, initial / edit | 52.98 / 1.55 | 54.48 / 1.55 | 55.37 / 1.55 | 54.19 / 1.55 |
+| Native fallback, initial / edit | 75.82 / 10.90 | 75.61 / 8.81 | 76.27 / 11.90 | 74.19 / 10.92 |
+
+RootDetail ran on the initial renders. The exposure edits reused earlier work. The proposed variant showed no consistent render slowdown across blocks. Planning a two-node graph with both outputs requested took 167, 169, 198 and 235 ns respectively. Check planning cost again on the integrated implementation. Run the usual comparison against main before landing.
+
+## Output roles
+
+The graph uses the first output as a default connection, as the source of input footprints and as the target of rectangular storage. These roles can differ. For example, the Merrill monochrome recipe continues with `column.layers`, a side output, while the primary output carries tiles. Of the four operations that can choose a new storage rectangle, only Merrill Banding also declares another output.
+
+**Why the existing guard matters.** Banding corrects image layers and computes a table of row biases and counts. A cropped run allocates a full-height table but skips fitting patches outside the requested rows. That table cannot satisfy a whole-table request. Today requesting both disables the image crop. Keep this behaviour during the refactor.
+
+**Isolated Metal checks at `3a94930a`.** The original synthetic pattern produced an all-zero table. Independent seeded channel noise exercised real corrections. Nine crops at native, half and eighth scale reproduced the full image’s pixels and all table entries used for correction. For the native centre crop, 385 of 640 table entries elsewhere differed. In a separate kernel test, preparing the full analysis and then restricting the image write reproduced both the complete table and each crop byte for byte. This used the existing shaders and bypassed graph planning, allocation estimates and caching. It establishes feasibility only. The graph still needs to keep partial and complete results distinct for reuse.
+
+**Reversing the ports.** A scratch build moved the storage target, input reads, wiring and publication with the named Banding outputs. Both declaration orders matched on image alone, table alone and both request orders. Region planning preserved simulated compact and whole reuse and the input retained for a later pan. With whole buffers, either cached result survived a request for both. The experiment covered a synthetic graph, leaving real recipe wiring and a compact-to-whole cache transition untested.
+
+Independent review identified an ordering dependency. With a pre-transformed input, moving the image to slot one lost `view_baked` from its description. Applying image metadata per output preserved it in both positions on a whole image. Nondefault linear white, baked crops and differing output views remain untested. The final experiment passed 37 graph tests and three Metal tests. The control with the old metadata path failed as expected.
+
+**Next comparison.** Try peer typed outputs with shared input rules, a per-output override and an explicit handle for the output a node can crop. Compare with keeping the current primary shortcut. Keep one owner for each rule. Preserve named cache identities and existing recipe connections. Check the executor’s image metadata, Texture’s checkpoint and allocation decisions, patch alignment and restart inputs. Banding’s table uses 16 bytes per source row even when the image is cropped. Its current size estimate uses image area. Account for that before migrating its allocation.
+
+### Diagnostic needs
+
+**Consumer audit at `3a94930a`.** The 27 side declarations use 25 distinct names. Grouping each name by the first applicable use across recipes gives the following inventory. A name can serve both processing and Inspect. Counts describe the source, not how often a path runs.
+
+| Use | Count | Names |
+| --- | ---: | --- |
+| Feeds another operation in at least one recipe | 13 | `color.corrected-layers`, `column.layers`, `detail.signal`, `extraction.blue`, `highlight-restoration.mask`, `highlight-restoration.recovery-flags`, `hlp-repair.blue`, `hlp.blue`, `luma-repair.defects`, `noise.global-edges`, `noise.pattern-seed-tiles`, `noise.source-after`, `reconstruction.residual` |
+| Selectable image without a downstream processing consumer found | 8 | `detail.ratio`, `detail.raw-ratio`, `hlp.scratch`, `noise.edges`, `noise.layers`, `pattern.mask`, `sensor.blue`, `texture.change` |
+| Independently requested engine table | 2 | `banding.rows`, `black.histogram` |
+| Unlisted intermediate without a production consumer found | 2 | `raw-color.neutralized`, `raw-color.response` |
+
+[Inspect](../docs/specs/pipeline-inspection.md) selects images, including the sampled calibration image called `hlp.scratch`. The CLI’s inspect command reports source metadata. The profiling examples that capture named images require image results. The [row diagnostics requirement](../docs/specs/row-banding.md) and [histogram behaviour](../docs/render-resources.md) support asking the engine for a complete table without running later stages. An observer attached to a running node cannot by itself satisfy those requests.
+
+**Real-file probes.** On Metal with Merrill row correction enabled, asking for rows alone ran 11 Banding dispatches and skipped correction of the image. Asking for both ran 12. Histogram alone ran one Black dispatch and skipped the mean. Both Black results took two. Each table matched its combined request byte for byte. Neither diagnostic table was published on the final-only path.
+
+The Quattro recipe returned `hlp.scratch` alone. It rejected both raw colour intermediates individually and together with `final`. Independent review identified a second path. Including `finish.base` makes [camera construction](../crates/foveonic/src/render/recipes/mod.rs) request only `final`, then [artifact selection](../crates/foveonic/src/render/artifacts.rs) searches all ports. Both hidden images were returned that way. Each matched across mixed requests. This proves inconsistent availability. Decide which names callers should be able to request before changing validation or removing ports. Publication checks do not measure allocation savings.
+
+**What needs access inside a node.** Eight focused Metal tests passed across RawColorBlend, Banding and Color Field. Tests need the neutralized samples before colour response, patch acceptance decisions and reliability masks. Some tests deliberately supply artificial inputs to one pass. A shared private function can expose that step to tests. Calibration training already shares Shield Noise’s measurement function. Color Field’s solver reads its own state to decide whether to continue. Neither requires a general diagnostic facility.
+
+**Owner direction.** An intermediate belongs in the graph when another node consumes it or a host needs it as a result. Test access alone does not justify a graph port. Revisit the standalone row and histogram requests and the two unlisted raw colour outputs under this rule. Preserve existing callers until we resolve the [inspection contract](../docs/specs/render-nodes.md#ports-and-outputs) and the table requirements above.
+
+**Proposal for review.** Compare a private processing function with a named observation at the point where RawColorBlend finishes neutralization. In the latter trial, the test selects an observation for a run. The node briefly lends its existing buffer to the observer. A test that needs the value later owns a separate snapshot. Verify that subsequent writes and recycling remain possible and that disabled capture adds no copies, waits or retained guards. Identify repeated observations by invocation and iteration, and report the region actually computed. A cache hit or skipped step has no observation. A test needing the value runs the node on purpose.
+
+### Dispatch observation
+
+**Owner direction for a trial.** Within one node execution, select a kernel dispatch by its optional name or by its occurrence among calls to that kernel. Named calls still count. Both selectors should identify the same dispatch for logging and capture. Try a repeated kernel across batch boundaries. Decide how to handle repeated names before committing to a lookup API.
+
+**Owner direction on types.** Start with separate abstractions for node ports and shader bindings. Share design principles including typed names, explicit access and one source for each declaration. Consider sharing implementation only after both abstractions demonstrate a common need.
+
+**Compile-time check.** An isolated Naga probe read the actual `fit` entry point in Banding and generated a Rust struct with five named fields using placeholder typed buffer wrappers. The correct call compiled. Rust rejected a missing patch buffer, a float buffer in place of patches, a shared borrow for coefficients and conflicting borrows of one wrapper. Swapping pixels and lookup tables compiled because both are `array<f32>`. Distinguishing their meaning would require additional type information at construction and binding. The probe did not validate binary layout, dynamic sizes, aliases through separate guards or actual GPU dispatch. The current upload and uniform helpers erase type information into `ReadGuard` before dispatch.
+
+**Binding question.** [Banding](../crates/foveonic/src/nodes/sensor/banding.wgsl) already names its bindings and accepts an array of structured patches. [Color Field](../crates/foveonic/src/gpu/field.rs) already derives per-entry-point access from shader declarations. Compare selecting an existing binding by shader name with generating typed Rust handles from the same source. A storage array of floats alone says nothing about its channel layout or valid region. Preserve exclusive writes and avoid another hand-maintained list of slots. Test ordinary dispatches and a value overwritten within a batch. Verify logging can identify the dispatch without enabling capture or changing normal batching.
+
+## Node and kernel survey
+
+At `3a94930a`, all 116 operation variants have a port declaration, a region rule and a path through the 108 execution arms. The following checks update the [earlier survey](#survey-2026-12-04-code-read-nothing-run). Keep the two interfaces separate. Node ports describe the meaning and geometry of a result. Kernel bindings describe the resources one shader entry point can read or change.
+
+### Shader declarations
+
+A disposable test assembled the registered WGSL with its shared helpers, format substitutions and both Color Field modules. Naga validated 335 production registrations across 122 distinct assembled sources, excluding two test kernels. All 1,458 active bindings have names in group zero. They comprise 1,100 storage buffers, 356 uniforms and two storage textures. Generated Rust field declarations compiled for every registration using placeholder buffer and structure types.
+
+| Finding | Consequence for a trial |
+| --- | --- |
+| 204 kernels have gaps in their binding numbers and 22 declare active bindings out of numeric order. | Keep the shader's actual slot for each named field. Reflect only the resources used by that entry point. |
+| 168 uses of writable storage are read-only in the selected entry point. 60 kernels write several resources. | Derive exclusive access from entry-point use. Identify observations by binding. A writable slot can be an unused placeholder. |
+| 169 kernels have at least two fields with the same proposed Rust type. | Names help authors bind the intended values. Keep behavioural checks for swaps and validate layouts, lengths and strides separately. |
+| 335 registrations have 293 distinct entry names. Both Adaptive Tone gain variants use the same module and entry with different compilation options. | Identify the registered kernel, including its specialization. Keep human labels for display. |
+
+### Migration risks
+
+- **Types across dispatches.** [RawColorBlend](../crates/foveonic/src/nodes/color/raw_color_blend.rs) shares one uniform between two shader modules. Its inactive unsigned mask can reuse the float source. RGB prefilter has a similar fallback. Highlight Restoration writes atomic mask words that subsequent kernels read as ordinary unsigned words. Prove that generated bindings can describe these uses without extra allocations, copies or unchecked conversions in node code.
+- **Conditional inputs and batches.** Monochrome, Dehaze, Multiscale and Row Guard assemble different binding lists according to the selected kernel. Color Field borrows a set of resources once for many dispatches. Keep the ability to choose a kernel and reuse resources locally. [BluePattern](../crates/foveonic/src/nodes/sensor/blue_pattern.rs) starts a new trace for each step with the same kernel. Count occurrences within the node invocation independently of trace positions, allocation generations and submissions.
+- **Sizing and reuse.** Thirteen [data types](../crates/foveonic/src/graph.rs) still have estimates only, so the exact output allocator cannot serve them yet. Resolve their layouts as each migrates. GeneralBlueRepair may reuse its defect-map input for temporary work while returning a separate blue plane. Texture can pass conditioned tiles through under the filtered tile type. Check ownership, layout and aliasing together.
+- **Publication.** The legacy executor arms for ChannelNoise, TwoScaleNoise, RawColorBlend and NoiseContext can return the primary buffer when only a sibling is needed. Confirm reachable requests before changing them. Compare publication, cache identity and memory charges separately from shader writes.
+
+### Evidence and next trial
+
+The static comparison matched binding slots and access for 271 call sites covering 253 distinct kernels. Instrumented Metal runs encountered 326 registrations, including all 82 outside that comparison. The nine without a Metal sighting were BoxContrastApply, BoxContrastHorizontal, DngConvert, DngQuantize, LinearBasis, NoiseEdgeGuide, NoiseRecursiveMean, PurpleFringe and WbMean. Ordinary dispatches checked submitted guard kinds and slots against reflection before encoding. Color Field batches reused reflected masks and the view path used a fixed layout, so those sightings give weaker evidence. Neither check proves Rust memory layout or shader semantics.
+
+All 39 focused graph and shader checks, 343 GPU fixtures, ten maintained original-file tests and the separate Merrill and Quattro diagnostic survey passed in the scratch build. The survey encountered the two known standalone raw colour rejections. The negative binding test tripped the experimental check first. Independent review identified the shared uniform, inactive bindings, scratch reuse and publication risks above. No integrated generated dispatch, performance comparison or release matrix was run.
+
+See the [typed dispatch trials](#typed-dispatch-trials) for the comparison on real calls.
+
+### Simplify nodes before generalizing
+
+**Owner direction.** Apply the [shared principle](../docs/architecture/principles.md#test-an-abstraction-by-simplifying-its-callers) between nodes and inside them. Redesign internals as needed. Preserve useful reuse, performance and photographic outputs within the existing rounding tolerances. Verify consumers before removing unused results. Internal dispatch sequences can change. Keep any larger redesign of highlight recovery separate. In particular, allow Color Field to keep its solver control flow local while testing the common path elsewhere.
+
+**What looked dynamic.** Of the 25 dispatch sites the static comparison could not resolve, nine belong to Color Field's batch machinery. UV conversion and photographic tone each accept a kernel with a fixed argument list. The other 14 choose among known calls. For example, [global tiles](../crates/foveonic/src/nodes/color/reconstruction.rs) checks the component count twice to select the output slot and the kernel. One branch could choose the complete call. [Adaptive Tone](../crates/foveonic/src/nodes/finish/adaptive_tone.rs) tests whether sharing six arguments still pays when one variant omits the regions buffer. These counts describe sites in the survey, not executed work.
+
+**Isolated Metal trials at `3a94930a`.** No change to the graph or production code.
+
+| Node | Local rewrite | Evidence and limits |
+| --- | --- | --- |
+| [BluePattern](../crates/foveonic/src/nodes/sensor/blue_pattern.rs) | Pass the compact field directly to refinement on the vertical path. Only horizontal cleanup changes samples. | Final blue bytes matched on four sizes × three strengths. Dispatches fell from 26 to 25. At 640 × 480 the node requested three fewer allocations and 307,204 fewer storage bytes. The other steps still use placeholder bindings. |
+| [RawColorBlend](../crates/foveonic/src/nodes/color/raw_color_blend.rs) | Give plain and masked neutralization separate entry points sharing the arithmetic. Only the masked call binds a mask. | Eight synthetic comparisons matched neutralized, response and RGB bytes with four dispatches and 11 allocations each. The probe toggled the mask flag on masked controls. All five DP2 Quattro digests matched the earlier survey. Keep the conditional graph input. |
+| [Ordered blue repair](../crates/foveonic/src/nodes/sensor/ordered_blue_repair.rs) | Let dark offsets bind the sorted marks. Let directional and general repair bind the packed map. | On one synthetic sequence all three stages matched blue and map bytes at the same dispatch counts. Each avoided one 4 or 8 byte allocation. The trial supplied owned maps directly. General repair needs the directional updates and must still protect a retained map. |
+| [Color Field](../crates/foveonic/src/nodes/sensor/color_field.rs) | Move the solution guard into the solver and return it. | Removes the 16-byte stand-in per solve. All 16 focused Metal tests passed, including numerical checks and cancellation. Keep convergence reads and ordered batches. |
+
+**Original files.** A separate build ran both versions on the same inputs during final renders. All three RawColorBlend buffers matched byte for byte on DP2 Quattro and sd Quattro (plain) and sd Quattro H (masked). BluePattern ran on the H. Its output differed from the input and matched across versions at 6656 × 4480. The comparisons covered node results. The probes added readbacks and measured neither latency nor peak memory.
+
+**What stays local and what survives.**
+
+- Try ordinary fixed calls before supporting arbitrary lists or inactive arguments. Check RGB prefilter, Texture and Highlight Restoration for unused inputs. Keep atomic writes and subsequent reads of packed masks safe. Independent review flagged [startup compilation](../crates/foveonic/src/gpu/kernels.rs). Measure that cost before multiplying entry points, particularly for BluePattern's 17 stages.
+- Try moving BlueDespeckle's Reject check to tests. Production uses Preserve. Separate the status readback from the shader's status write. Check whether ChannelNoise can route its unchanged input directly to reconstruction while preserving the selectable name, cache behaviour and region planning. TwoScaleNoise really changes that source.
+- Preserve real differences in footprint, coverage, storage reuse and publication. See [RootDetail](#rootdetail-trials) and [Banding](#output-roles). Independent review also identified [BlueGuidedReconstruct](../crates/foveonic/src/nodes/color/blue_guided_reconstruct.rs), which reuses the vertical guide as the RGB output after its last read. Allocating every output up front could cost a whole plane.
+- Keep optional observation names for meaningful steps in the trial. A removed copy changes subsequent occurrence numbers. Ordinals describe one execution. BluePattern rebinds on each call, while a Color Field batch can reuse bindings.
+
+### Simplifying both sides of a dispatch
+
+**Trial at `3a94930a`.** The [tile copy](../crates/foveonic/src/nodes/color/noise_base.wgsl) repeats the same coordinate calculation for RGB and scalar data. The caller already supplies the component count. Both can write to slot two and use the existing unary image helper. [Adaptive Tone](../crates/foveonic/src/nodes/finish/adaptive_tone.wgsl) already scores coarse and refined candidates, with or without regional terms, in the refinement shader. Region summaries exist before the first search. One fixed call can bind the real buffer even when the global search skips those terms.
+
+| Approach | What the caller still has to know |
+| --- | --- |
+| Current dynamic lists | Pair each choice of kernel with its own binding list. |
+| Complete fixed calls in each branch | Repeat the arguments, including six common ones in three score calls. |
+| Share a fixed array | Choose the output slot for tiles and the valid prefix length for each score call. A binding change can silently invalidate the count. |
+| Share shader arithmetic and bindings | Select the work and its dimensions. The tile shader branches on component count. The initial global fit binds one additional existing buffer. |
+
+**Checks.** All four approaches matched bytes for RGB and scalar tiles across three geometries, and for the fitted responses and rendered RGB across Natural and Strong at three exposures. The Metal screen rotated the four variants in one build. Medians below cover 64 warm samples per variant over four runs. Each sample waits for the GPU. The fit timings exclude application of the result.
+
+| Milliseconds | Current | Complete calls | Shared array | Shared shader |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar tiles | 0.982 | 0.983 | 0.983 | 0.981 |
+| RGB tiles | 0.990 | 0.990 | 0.989 | 0.991 |
+| Natural fit | 3.418 | 3.487 | 3.448 | 3.493 |
+| Strong fit | 4.968 | 4.951 | 4.938 | 5.136 |
+
+Dispatch counts matched. Submission counts varied with buffer reuse and clearing. Check the small fit timing differences again on integrated workflows.
+
+**A failed simplification.** Giving each shared shader a single stage name lost the regional candidate fit in the GPU profile. The [session test](../crates/foveonic/src/nodes/finish/adaptive_tone_test.rs) caught this on an edit to limits. Fifteen other tests passed. Independent review found that the [submission ledger](../crates/foveonic/src/gpu/ledger.rs) also uses the stage label and the size class of the workgroup count to learn costs. Combining labels can mix unlike work and change viewport admission.
+
+**Revised trial.** Keep all five named kernel registrations. The two tile stages share one WGSL entry point and the three scoring stages share another. The existing registry can already express this. It preserves the profiling and cost labels and needs no new dispatch API. All 16 unchanged focused tests passed, including the session failure above. All pipelines built and 17 additional kernel and ledger checks passed. The build still creates five pipelines. The byte and timing comparisons above preceded this revision. Startup, scheduling under pressure and end-to-end performance against main remain open.
+
+### Typed dispatch trials
+
+Four isolated release builds at `3a94930a` exercised global tiles, Adaptive Tone scoring and selection, RawColorBlend neutralization and response, BluePattern and ordered blue repair. They used the same shaders, stage registrations and guard rules. The baseline includes the [local rewrites](#simplify-nodes-before-generalizing), including separate masked and plain calls and separate repair resources. The bindings for other dispatches stayed imperative.
+
+| Build | What the node author writes | Finding |
+| --- | --- | --- |
+| Simplified imperative | Existing helpers or numbered bindings | The unary helper already expresses global tiles concisely. Extra fields are most useful when it is easy to confuse resources. |
+| Generated from WGSL | Named fields with types derived from the active bindings for each entry point | Nine argument structures cover twelve registrations. Stage selection remains explicit when multiple stages share a shader. |
+| Declared in Rust | The same calls and 40 hand-written fields with names, types, access and slots checked against reflection | A changed slot trips validation. Generation follows the slot automatically. Both catch the same six call-site mistakes. |
+| Generated with a second local rewrite | The same generated interface, with simpler BluePattern and ordered repair callers | Steps return their actual result. The selected defect resource determines both group count and dispatch. No extra engine feature. |
+
+**What Rust checked.** Both typed builds rejected a missing recovery mask, float data supplied as a mask, a read used as a destination, a conflicting borrow of one buffer, a scalar matrix element instead of a pair and a different uniform type of the same size. A source and a table of floats remain interchangeable to Rust. The guards still enforce exclusive writes across retained handles.
+
+**Where types start.** Uploads can infer the type from the Rust value. A legacy buffer still needs a type supplied by the caller. Size divisibility cannot distinguish float and unsigned words. One adaptation of an existing guard took the caller's word entirely. Uniform size and array stride assertions also miss field layout errors. In a simulated reflection change, swapping equal-sized fields in a shared RawColorBlend uniform passed both approaches. Validate the layout across both modules before relying on that share.
+
+**What simplified.** The first typed translation of [BluePattern](../crates/foveonic/src/nodes/sensor/blue_pattern.rs) asked the caller for two allocation sizes and then also asked which output to keep. Splitting the local calls into `samples` and `mask` let each caller specify one length and receive one typed result. The shader still requires a small unused output. All 25 dispatches remained. After formatting, excluding comments and blank lines, the node went from 333 lines to 380 in the direct translation and 255 in the local rewrite. Most of that improvement is available independently of generation. The other four node files changed by two lines in total in the last build. The trials also needed 56 shared wrapper lines and 285 generated lines across the five cases.
+
+Independent review identified two remaining risks in BluePattern. Separate Rust enums can reuse a shader stage number and a required input could still use the fallback. The last trial also creates its uniform after storage, which changes allocation order. Preserve the original order when isolating a binding change. In [ordered repair](../crates/foveonic/src/nodes/sensor/ordered_blue_repair.rs) the trial kept the directional map intact when another reader held it. The extra device copy was exactly the 1,536-byte map in the synthetic case.
+
+**Checks on Metal.** Each build passed 17 shader and ledger checks, four comparison probes and 21 focused GPU and original-file checks. All 23 comparison records matched, including final pixels and stage sequences on DP2 Quattro, sd Quattro H and Merrill. All 12 tile and fit activity records matched. Stage comparisons are against the simplified baseline. The raw colour and blue repair prototypes used temporary labels. Keep the established profiling and learning identities when integrating.
+
+Median milliseconds over four interleaved blocks of 16 warm samples per case and build, including the wait for GPU completion. Fit timings exclude applying the response.
+
+| Operation | Imperative | Generated | Rust declarations | Local rewrite |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar tiles | 0.973 | 0.975 | 0.973 | 0.974 |
+| RGB tiles | 0.974 | 0.973 | 0.975 | 0.972 |
+| Natural fit | 3.251 | 3.252 | 3.245 | 3.233 |
+| Strong fit | 4.370 | 4.357 | 4.338 | 4.329 |
+
+
+A second screen rotated the same builds over four runs of all three original files. Median seconds for the whole process were 5.68, 5.72, 5.63 and 5.67 in table order. This includes loading, profiling, readback and hashing. It can expose a large regression. It cannot resolve a small change to one dispatch. Check startup, interactive latency, batch throughput and peak memory against main on the integrated build.
+
+**Follow-up.** These trials generated offline from an already compiled baseline, with explicit kernel groups and Rust type mappings. The [graph to shader trials](#graph-to-shader-trials) cover generation from a clean build, typed graph inputs and shared uniform layout. Keep local rewrites useful independently of generation. Named observation and solver batches remain separate decisions.
+
+### Graph to shader trials
+
+**Question.** What can we prevent without describing the same dispatch twice? Three disposable builds at `3a94930a` carried [Tone](../crates/foveonic/src/nodes/finish/tone.rs) and [SharpSignal](../crates/foveonic/src/nodes/finish/sharpen.rs) from typed graph ports to actual shader bindings. A fourth build kept the existing dispatches as a baseline.
+
+**Build.** An empty target directory and a source archive were enough to build the explicit roles version offline with the locked dependencies. The build script and renderer shared the kernel registry, WGSL assembly and clipping constants. Naga reflected each selected entry point. SharpSignal used slots 0, 2 and 3 because the other entry point uses slot 1. The generated Rust used kernel variants, preserving the stage identities even when the test registry changes indices. Moving the shared assembly out of the GPU runtime was the main integration cost. Only these two calls were generated.
+
+**Deliberate mistakes.** A graph read supplies the element type. A table upload takes it from the slice. Only the binding code unwraps the typed views on these paths. The existing guards still own access. The trials left legacy dispatch available elsewhere.
+
+| What the call requires | What it catches | What it costs or misses |
+| --- | --- | --- |
+| Element type and access | Rust rejected an unsigned mask in place of float pixels. | Swapping the float curve and image compiled. Detail and mapped RGB both reduce to floats. |
+| Explicit resource roles | Rust also rejected the curve swap and a detail destination for mapped RGB. | The generator repeated the expected graph kind or upload role for each storage binding. WGSL cannot infer those meanings from identical arrays. |
+| A table declared in WGSL | Wrapping the curve array in a single-field `Table` struct made Rust reject both sides of the swap. The shader still uses the array length. | No list of storage roles. The generator recognizes the table declaration. Images with the same element type and access remain interchangeable at dispatch. |
+
+**Uniform layout.** Swapping `neutral` and `gains`, both four floats, kept the [RawColorBlend](../crates/foveonic/src/nodes/color/raw_color_blend.rs) uniform size unchanged. A test comparing shader layouts caught the change in one module and missed it in both together. Checking each module against the Rust struct rejected the double change at compile time. Compare field offsets, element types, vector widths and total size. The trial covered vectors of 32-bit words and scalar storage arrays with four-byte stride. Nested arrays and matrices need their own evidence. Tone's `exposure` field maps explicitly to `ScalarParams.value`.
+
+**Where a lint helps.** The existing [unary helper](../crates/foveonic/src/gpu/context.rs) already hides the three positional slots. Checking the active bindings and workgroup size passed for 12 kernels used by its callers. Moving the LinearBasis output or changing its workgroup failed the predicate. SharpSignal has three active bindings but a gap, so it cannot use the helper unchanged. The survey used a manual list. A maintained check should get coverage from the helper's callers or registration. It cannot see a swap of two Rust read guards. Avoid a second kernel inventory.
+
+**Metal checks.** All four builds passed the same 41 focused unit and nine GPU and original-file checks. The element build added the shared layout test and the table build added both that and the unary check. For each build, 21 renders of `blue-parking-sign.x3f` at quarter scale with a 613 × 409 output matched the baseline bytes and GPU cache totals. The three profiled renders matched executed nodes and stage sequences. The first ran SharpSignal and Tone. Alternating exposure ran only Tone.
+
+Six rotated blocks per build measured 16 warm edits each, through GPU completion and before readback. Median block times were 1.304 ms for baseline, 1.289 ms for elements and 1.303 ms for explicit roles. A separate paired run gave 1.298 ms for baseline and 1.286 ms for the WGSL table. No warm regression stood out. This screen says little about SharpSignal timing, startup, peak memory or other backends. Compare the integrated build against main before landing.
+
+**Agreed for inputs.** When two inputs have the same type and access, we can rely on a [GPU test](../docs/specs/render-nodes.md#ports-and-outputs) that would catch a swap. A separate Rust type for each input needs another justification. The PhaseExtraction trials below exercised outputs.
+
+**Two float outputs.** [PhaseExtraction](../crates/foveonic/src/nodes/sensor/phase_extraction.rs) writes RGB and blue in one dispatch. Reversing the pair of guards it returns compiled. The three parameter tests still passed. All five [Metal tests](../crates/foveonic/src/nodes/sensor/phase_extraction_test.rs) passed on the control and failed on the reversal. These tests exercise the node return value directly, before graph publication. The shader bindings were unchanged. In [typed nodes](../crates/foveonic/src/graph/contract.rs) each image already carries its output slot, which the [executor](../crates/foveonic/src/render/execute.rs) uses when collecting results. Keep that association when migrating this node.
+
+A separate Metal probe swapped write slots 2 and 3 in a direct call to the [shader](../crates/foveonic/src/nodes/sensor/phase_extraction.wgsl). Both buffers held 16 bytes, enough for either output of one cell. The first RGB and blue values changed from 7 and 13 to 13 and 7 for triplets, and from 7 and 2 to 2 and 7 for packed cells. Element type, access and sufficient capacity cannot distinguish these destinations. The real node requests 12 bytes for RGB and 4 or 16 for blue. The probe bypassed graph sizing and generated calls. It does not establish a defect in the current node.
+
+**Recommendation after independent review.** Pilot the WGSL table and Rust layout checks. The review identified duplicate kernel names and layout code, and an overly permissive address-space check. The revised prototype derives each kernel name once, shares the layout check and requires storage for the unary input and output. The generated calls stayed identical after the review changes. All 43 unit and nine focused checks passed again, and the 21 renders still matched. During migration, check whether named bindings and existing output slots suffice before adding more roles. Keep the unary helper where it fits. The [pilot](#typed-dispatch-pilot) covers only these calls and uniform checks.
+
+### Typed dispatch pilot
+
+**Scope.** [Tone](../crates/foveonic/src/nodes/finish/tone.rs) and [SharpSignal](../crates/foveonic/src/nodes/finish/sharpen.rs) supply named arguments. The [build script](../crates/foveonic/bindings.rs) generates calls from the entry points the [renderer](../crates/foveonic/src/gpu/pipelines.rs) compiles. The registry and clipping layout are shared between the build host and the renderer. Both shader modules use the Rust uniform's field names. The extra host compilation of Naga is the main build cost. The shipping renderer does no additional reflection.
+
+**Which checks belong where.** The [port kind](../crates/foveonic/src/graph/contract.rs) supplies the shader element type. Calls borrow the graph read or a mutable image directly, retaining its kind through dispatch. Uploads supply the type of a table or uniform. Tone distinguishes its curve with a WGSL table. The generator supports scalar storage arrays and uniform vectors of 32-bit floats or unsigned integers. Each of the two RawColorBlend modules is checked against the same private Rust struct. Their calls remain handwritten. A test build checks the unary helper's slots and grid at actual calls using the existing shader write audit. Unexercised calls get no such check.
+
+**Negative checks.** An isolated copy of the integrated code failed to compile for each deliberate error. We exchanged Tone's image and table, omitted the table, passed a mask to SharpSignal and borrowed its destination immutably. Swapping `neutral` and `gains` in both RawColorBlend modules failed the Rust offset checks for both fields in each module. These were disposable probes.
+
+**Independent review.** Two high-pass tests still supplied their own slot numbers, parameter packing and dispatch sizes. They now run the prepared node through the same test helper as Highlight Restoration. Both sharpening fixtures and all eight restoration checks passed. A clean release build with the comparison probe matched the 21 baseline renders in the [trials](#graph-to-shader-trials) exactly, including cache bytes and profiled execution order.
+
+**Integrated checks.** The macOS change gate passed 61 of 62 jobs on its first run, including 343 core GPU tests, 46 GUI checks on original files, browser checks and native app scenarios. Five tests in the Python job copied the build script into a dependency-free project without the shader sources. Moving the shader imports into the generator let [that fixture](../scripts/test_build_identity.py) supply an empty generator while exercising the real identity code. The complete Python job passed on rerun. The generated calls and layout checks in a normal processor build stayed byte-identical. On the revised build all 41 focused unit and 28 GPU and original-file checks passed, along with workspace and WebAssembly Clippy, formatting and documentation checks.
+
+**App comparison.** On M1 Pro, six trials per build against main at `5d1f44bf`, with separate peak memory runs, put all five workflows within the harness's noise thresholds. Initial selection took 156.9 vs 155.9 ms and the Quality edit took 16.6 ms on both builds. Eight-photo warm edits took 33.1 vs 33.2 ms and 58.2 vs 58.3 ms under pressure. These figures cover the branch as a whole.
+
+A fresh repeat of the Quality and two-photo cache workflows reversed the two larger differences. Quality peak memory went from a 31.7 MiB increase to a 1.2 MiB decrease. Foreground zoom went from 7.1 ms slower to 6.4 ms faster. First foreground exposure measured 1.8 and 2.4 ms slower in those runs. Keep that action in the end-of-refactor comparison. Neither run established a regression. Linux and Windows were outside this pilot's checks.
+
+**For owner testing.** Open a Merrill photograph with sharpening enabled. Change exposure in Fit, then inspect a native patch. Toggle sharpening between Auto and zero and check fine detail and borders against a fresh render.
+
 ## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
@@ -254,7 +488,19 @@ Each is settled with the owner before the step that needs it.
 - [x] Pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.
 - [x] Compare declarations for [unavoidable writes](#d25-trials) with the imperative calculation.
 - [x] Verify [selective publication](#d25-publication) on the integrated build and make it available for owner testing.
-- [ ] After owner review, stress-test the port contract with RootDetail. Compare pointwise RGB demand with the extra neighbours that detail needs, including either output cached. Check rectangular storage separately before wider migration.
+- [x] Compare [RootDetail read declarations](#rootdetail-trials), including either output cached.
+- [x] Investigate [output roles](#output-roles) with a multi-output operation that supports cropped storage.
+- [x] Audit [diagnostic consumers](#diagnostic-needs) and check standalone and combined requests.
+- [x] Survey [all nodes and shader declarations](#node-and-kernel-survey) for migration risks.
+- [x] Compare changes inside nodes with [simplifying the shader and its callers together](#simplifying-both-sides-of-a-dispatch).
+- [x] Compare [typed bindings](#typed-dispatch-trials) on real dispatches and independently review the trials.
+- [x] Test [generation from a clean build](#graph-to-shader-trials), typed graph inputs, uniform layout and stage identity.
+- [x] Check how the existing PhaseExtraction tests handle a reversed pair of float outputs and try a separate binding swap.
+- [x] Implement the [typed dispatch pilot](#typed-dispatch-pilot) and check both shared RawColorBlend layouts.
+- [ ] Review the pilot with the owner. Test same-type binding mistakes separately from publication when migrating a multi-output caller.
+- [ ] Confirm host needs for the row table, histogram and two RawColorBlend intermediates before changing standalone or mixed requests.
+- [ ] Agree how to declare reads per output. Verify the chosen implementation against the trials and check the integrated build before wider migration.
+- [ ] Stress-test rectangular storage separately.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.

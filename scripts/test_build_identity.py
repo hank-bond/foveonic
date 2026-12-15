@@ -43,6 +43,8 @@ class BuildIdentityTests(unittest.TestCase):
                                      'version = 4\n\n[[package]]\nname = "build-identity-fixture"\nversion = "0.0.0"\n')
         (source.parent/'Cargo.toml').write_text('[package]\nname="build-identity-fixture"\nversion="0.0.0"\nedition="2021"\n')
         (source.parent/'build.rs').write_bytes(BUILD_SCRIPT.read_bytes())
+        # Keep the real identity logic while the fixture has no shaders or GPU dependencies.
+        (source.parent/'bindings.rs').write_text('pub fn generate() {}\n')
         (source/'platform').mkdir()
         (source/'platform/targets.rs').write_bytes(TARGET_NAMES.read_bytes())
         (source/'lib.rs').write_text('pub const REVISION: &str = env!("FOVEONIC_BUILD_REVISION");\n')

@@ -1,7 +1,4 @@
-//! Registers compute kernels and builds pipelines from the owning node shaders.
-
-use super::Gpu;
-use crate::source::Result;
+//! Assembles the same kernel sources for build-time binding checks and runtime compilation.
 
 const ROW_GUARD_SHADER: &str = concat!(
     include_str!("../nodes/sensor/calibration_common.wgsl"),
@@ -702,209 +699,13 @@ impl Kernel {
     }
 }
 
-impl Gpu {
-    /// Pipelines are built on first use. `from_device_progress` builds them all now.
-    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
-        let sources = kernel_sources();
-        #[cfg(test)]
-        let shader_writes = sources
-            .iter()
-            .enumerate()
-            .map(|(index, source)| shader_writes(&kernel_code(index, &source.module), source.entry))
-            .collect();
-        let gate = std::sync::Arc::new(crate::priority::Gate::default());
-        let ledger = std::sync::Arc::new(super::ledger::Ledger::new(
-            device.clone(),
-            queue.clone(),
-            gate.clone(),
-        ));
-        let attribution = std::sync::Arc::new(super::attribution::Attribution::new(
-            ledger.clone(),
-            device.clone(),
-        ));
-        let pool = super::device_memory::pool(&device);
-        Self {
-            recycler: std::sync::Arc::new(super::storage::Recycler::new(pool)),
-            pool,
-            device,
-            queue,
-            pipelines: (0..sources.len()).map(|_| Default::default()).collect(),
-            sources: sources.into(),
-            field: Default::default(),
-            #[cfg(test)]
-            shader_writes,
-            adapter_name,
-            activity: Default::default(),
-            ledger,
-            last: Default::default(),
-            tier: std::sync::Arc::new(crate::platform::sync::Mutex::new(
-                crate::priority::Priority::Viewport,
-            )),
-            diagnostics: Default::default(),
-            uploads: Default::default(),
-            attribution,
-            gate,
-            #[cfg(test)]
-            observed: Default::default(),
-            #[cfg(test)]
-            failing_allocations: Default::default(),
-            #[cfg(test)]
-            reported_memory: Default::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            capacity: Default::default(),
-            #[cfg(test)]
-            stalling_submission: Default::default(),
-        }
-    }
-
-    /// Build every pipeline now, as the app does behind its startup screen,
-    /// so no later render waits for one.
-    pub(crate) fn from_device_progress(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        adapter_name: String,
-        profile: &mut crate::profile::Profile,
-        progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<Self> {
-        let gpu = Self::from_device(device, queue, adapter_name);
-        let began = profile.mode.enabled().then(web_time::Instant::now);
-        let _scope =
-            crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.pipelines.create");
-        let count = gpu.pipelines.len();
-        progress(0, count);
-        gpu.build_all_kernels(&mut |built| progress(built, count))?;
-        if let Some(began) = began {
-            profile.record("gpu pipelines and validation", began);
-        }
-        Ok(gpu)
-    }
-
-    pub(super) fn kernel_pipeline(&self, index: usize) -> &wgpu::ComputePipeline {
-        self.pipelines[index].get_or_init(|| {
-            self.build_kernel(index).unwrap_or_else(|error| {
-                panic!(
-                    "kernel {} failed to build: {error}",
-                    self.sources[index].entry
-                )
-            })
-        })
-    }
-
-    /// Builds every pipeline across the CPU's threads, reporting each one built.
-    /// The caller builds too and reports between its own builds, so progress
-    /// advances where spawned work runs inline, as in a browser.
-    fn build_all_kernels(&self, progress: &mut dyn FnMut(usize)) -> Result<()> {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let build_next = || {
-            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let pipeline = self.pipelines.get(index)?;
-            Some(self.build_kernel(index).map(|built| {
-                let _ = pipeline.set(built);
-            }))
-        };
-        let helpers = crate::platform::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(self.pipelines.len())
-            .saturating_sub(1);
-        let (built, finished) = crate::platform::sync::mpsc::channel();
-        crate::platform::thread::scope(|scope| {
-            for _ in 0..helpers {
-                let built = built.clone();
-                let build_next = &build_next;
-                scope.spawn(move || {
-                    while let Some(result) = build_next() {
-                        let _ = built.send(result);
-                    }
-                });
-            }
-            let mut count = 0;
-            let mut report = |result: Result<()>| -> Result<()> {
-                result?;
-                count += 1;
-                progress(count);
-                Ok(())
-            };
-            while let Some(result) = build_next() {
-                let _ = built.send(result);
-                finished.try_iter().try_for_each(&mut report)?;
-            }
-            drop(built);
-            finished.iter().try_for_each(report)
-        })
-    }
-
-    fn build_kernel(&self, index: usize) -> Result<wgpu::ComputePipeline> {
-        let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let KernelSource { module, entry } = &self.sources[index];
-        let _scope = crate::diagnostics::scope_with(
-            crate::diagnostics::Category::Gpu,
-            "gpu.shader.compile",
-            |fields| {
-                fields.str("entry", entry).u64("kernel", index as u64);
-            },
-        );
-        let shader = shader_module(&self.device, entry, &kernel_code(index, module));
-        let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
-        let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
-            wgpu::PipelineCompilationOptions {
-                constants: &same_grid_constants,
-                ..Default::default()
-            }
-        } else {
-            Default::default()
-        };
-        let pipeline = self
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options,
-                cache: None,
-            });
-        match crate::platform::block_on(errors.pop()) {
-            None => Ok(pipeline),
-            Some(error) => Err(super::failure(
-                "compile-pipelines",
-                error.into(),
-                serde_json::json!({"adapter":self.adapter_name,"kernel":index,"entry":entry}),
-            )),
-        }
-    }
-}
-
-/// Compiles WGSL without the countdown wgpu adds to every loop so that none can
-/// run forever. The countdown cost 2–13% of render time. Bounds checks stay on.
-pub(super) fn shader_module(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
-    let checks = wgpu::ShaderRuntimeChecks {
-        bounds_checks: true,
-        force_loop_bounding: false,
-        ..wgpu::ShaderRuntimeChecks::checked()
-    };
-    // SAFETY: wgpu requires that no loop in the module can run forever. Every
-    // `loop` and `while` moves a counter toward a fixed limit or follows a chain
-    // the shader keeps decreasing, and every `for` bound is a constant, a clamped
-    // setting or an image dimension the decoder limits. New shader loops must
-    // keep that property for any buffer contents.
-    unsafe {
-        device.create_shader_module_trusted(
-            wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(code.into()),
-            },
-            checks,
-        )
-    }
-}
-
 /// A kernel's shader module and entry point. Kernels share modules.
 pub(super) struct KernelSource {
-    module: std::sync::Arc<str>,
-    entry: &'static str,
+    pub(super) module: std::sync::Arc<str>,
+    pub(super) entry: &'static str,
 }
 
-fn kernel_sources() -> Vec<KernelSource> {
+pub(super) fn kernel_sources() -> Vec<KernelSource> {
     let black = include_str!("../nodes/sensor/black.wgsl");
     let noise = include_str!("../nodes/color/noise_base.wgsl");
     let luminance = include_str!("../nodes/color/noise_luminance.wgsl");
@@ -1866,7 +1667,7 @@ fn kernel_sources() -> Vec<KernelSource> {
 }
 
 /// The module's code with the shared helpers this kernel's group needs.
-fn kernel_code(index: usize, code: &str) -> String {
+pub(super) fn kernel_code(index: usize, code: &str) -> String {
     with_detected_helpers(grouped_code(index, code))
 }
 
@@ -1874,7 +1675,7 @@ fn kernel_code(index: usize, code: &str) -> String {
 /// map, and with precise arithmetic if it calls a `precise_` function.
 pub(super) fn with_detected_helpers(mut code: String) -> String {
     if code.contains("clipping_flags(") {
-        code = format!("{}{code}", crate::nodes::sensor::highlight::clipping_wgsl());
+        code = format!("{}{code}", super::clipping_layout::clipping_wgsl());
     }
     if code.contains("precise_") {
         code = format!("{}\n{code}", include_str!("shaders/precise.wgsl"));
@@ -1934,52 +1735,6 @@ fn grouped_code(index: usize, code: &str) -> String {
     } else {
         code.to_owned()
     }
-}
-
-/// Invocations per workgroup, as the kernel's shader declares.
-#[cfg(test)]
-pub(super) fn group_size(source: &KernelSource, index: usize) -> u64 {
-    let module = wgpu::naga::front::wgsl::parse_str(&kernel_code(index, &source.module))
-        .expect("valid kernel");
-    module
-        .entry_points
-        .iter()
-        .find(|entry| entry.name == source.entry)
-        .expect("kernel entry point")
-        .workgroup_size
-        .iter()
-        .map(|&side| u64::from(side))
-        .product()
-}
-
-/// A second handwritten write list could repeat the same mistake.
-/// Tests check shader writes, including writes in called functions.
-#[cfg(test)]
-fn shader_writes(code: &str, entry: &str) -> u32 {
-    use wgpu::naga::{
-        front::wgsl,
-        valid::{Capabilities, GlobalUse, ValidationFlags, Validator},
-    };
-    let module = wgsl::parse_str(code).expect("valid shader for guard audit");
-    let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-        .validate(&module)
-        .expect("validated guard audit");
-    let ep = module
-        .entry_points
-        .iter()
-        .position(|p| p.name == entry)
-        .unwrap();
-    let function = info.get_entry_point(ep);
-    let mut writes = 0;
-    for (handle, variable) in module.global_variables.iter() {
-        if let Some(binding) = &variable.binding {
-            if function[handle].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC) {
-                assert_eq!(binding.group, 0);
-                writes |= 1 << binding.binding;
-            }
-        }
-    }
-    writes
 }
 
 #[cfg(test)]

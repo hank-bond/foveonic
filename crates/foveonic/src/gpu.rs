@@ -95,10 +95,14 @@ mod context;
 mod device_memory;
 mod diagnostics;
 mod field;
+use crate::nodes::sensor::clipping_layout;
 #[cfg(test)]
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
 mod ledger;
+mod pipelines;
+#[cfg(test)]
+mod reflection;
 #[cfg(feature = "test-support")]
 pub use ledger::live_devices;
 pub use ledger::SubmissionId;
@@ -409,7 +413,7 @@ pub struct Gpu {
         >,
     >,
     #[cfg(test)]
-    shader_writes: Vec<u32>,
+    shader_checks: Vec<pipelines::ShaderChecks>,
     pub adapter_name: String,
     activity: crate::platform::sync::Mutex<crate::profile::GpuActivity>,
     /// Every engine submission on the device, shared by its executors.
@@ -848,7 +852,7 @@ impl Gpu {
             sources: self.sources.clone(),
             field: self.field.clone(),
             #[cfg(test)]
-            shader_writes: self.shader_writes.clone(),
+            shader_checks: self.shader_checks.clone(),
             adapter_name: self.adapter_name.clone(),
             activity: Default::default(),
             ledger: self.ledger.clone(),

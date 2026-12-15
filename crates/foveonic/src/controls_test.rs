@@ -1,7 +1,7 @@
 //! Checks optional GPU repairs, unsharp masking, cropped resizing, and ColorDQ conditioning.
 
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{Gpu, Kernel};
+use crate::gpu::{Gpu, Kernel, ReadGuard};
 use crate::nodes::sensor::calibration::EncodeParams;
 use crate::test_fixtures::{self, fixture};
 
@@ -10,8 +10,25 @@ use crate::test_fixtures::{self, fixture};
 const SIGNAL_TOLERANCE: f32 = 0.004;
 const SHARPEN_TOLERANCE: f32 = 0.005;
 
-fn floats(gpu: &Gpu, buffer: &crate::gpu::ReadGuard) -> Vec<f32> {
+fn floats(gpu: &Gpu, buffer: &ReadGuard) -> Vec<f32> {
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec()
+}
+
+fn sharp_signal(gpu: &Gpu, input: &ReadGuard, extent: [u32; 2], scale: f32) -> Vec<f32> {
+    let node = crate::nodes::finish::sharpen::SharpSignal {
+        space: crate::color_space::ColorSpace::Srgb,
+        scale,
+    };
+    let signal = crate::graph::contract::run_for_test(
+        gpu,
+        "SharpSignal",
+        &node,
+        extent,
+        &[input],
+        &mut Default::default(),
+    )
+    .unwrap();
+    floats(gpu, signal.buffer())
 }
 
 #[test]
@@ -31,27 +48,7 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
         .test_context()
         .upload("Sharpen source", &pixels)
         .unwrap();
-    let uniform = |amount: f32| {
-        let mut bytes = Vec::new();
-        bytes.extend(bytemuck::bytes_of(&[24_u32, 20, 0, 0]));
-        let margin = crate::nodes::finish::sharpen::signal_margin(amount) as f32;
-        bytes.extend(bytemuck::bytes_of(&[amount, margin, 0., 0.]));
-        gpu.test_context()
-            .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
-            .unwrap()
-    };
-    let mut signal = gpu
-        .test_context()
-        .storage("High-pass fixture", 24 * 20 * 4)
-        .unwrap();
-    let p = uniform(1.);
-    gpu.dispatch(
-        Kernel::SharpSignal,
-        &mut [(0, Read(&input)), (2, Read(&p)), (3, Write(signal.write()))],
-        [3, 3],
-        &mut Default::default(),
-    );
-    let signal = floats(&gpu, &signal);
+    let signal = sharp_signal(&gpu, &input, [24, 20], 1.);
     let raw = gpu
         .test_context()
         .upload(
@@ -64,7 +61,14 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
         .unwrap()
         .iter()
         .map(|output| {
-            let p = uniform(output["amount"].as_f64().unwrap() as f32);
+            let amount = output["amount"].as_f64().unwrap() as f32;
+            let p = gpu
+                .test_context()
+                .uniform(&crate::graph::contract::ScalarParams {
+                    source: [24, 20, 0, 0],
+                    value: [amount, 0., 0., 0.],
+                })
+                .unwrap();
             let mut target = gpu
                 .test_context()
                 .storage("Sharpen output", 24 * 20 * 12)
@@ -296,32 +300,7 @@ fn small_high_pass_preserves_native_quadratic_support_and_scaled_borders() {
                 .test_context()
                 .upload("Physical quadratic high-pass", &pixels)
                 .unwrap();
-            let mut output = gpu
-                .test_context()
-                .storage(
-                    "Physical quadratic signal",
-                    u64::from(extent[0] * extent[1]) * 4,
-                )
-                .unwrap();
-            let mut bytes = Vec::new();
-            bytes.extend(bytemuck::bytes_of(&[extent[0], extent[1], 0, 0]));
-            let margin = crate::nodes::finish::sharpen::signal_margin(scale) as f32;
-            bytes.extend(bytemuck::bytes_of(&[scale, margin, 0., 0.]));
-            let uniform = gpu
-                .test_context()
-                .uniform(&<[u8; 32]>::try_from(bytes).unwrap())
-                .unwrap();
-            gpu.dispatch(
-                Kernel::SharpSignal,
-                &mut [
-                    (0, Read(&input)),
-                    (2, Read(&uniform)),
-                    (3, Write(output.write())),
-                ],
-                [3, 3],
-                &mut Default::default(),
-            );
-            let actual = floats(&gpu, &output);
+            let actual = sharp_signal(&gpu, &input, extent, scale);
             let margin = if divisor == 1 { 2 } else { 1 };
             for y in 0..17 {
                 for x in 0..17 {

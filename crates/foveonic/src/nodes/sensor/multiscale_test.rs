@@ -200,7 +200,7 @@ fn reference(
 fn multiscale_shader_validates_without_a_device() {
     let code = format!(
         "{}{}",
-        crate::nodes::sensor::highlight::clipping_wgsl(),
+        crate::nodes::sensor::clipping_layout::clipping_wgsl(),
         concat!(
             include_str!("../boundary.wgsl"),
             "\n",

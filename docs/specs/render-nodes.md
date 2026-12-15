@@ -42,8 +42,8 @@ Before splitting, check whether a named output is enough. A named output lets th
 Ports are the node’s typed inputs and outputs. The trait returns their descriptions for the current parameters so the graph can check connections before execution.
 
 - A node **must** use named, typed handles local to its declaration. Recipes choose producers. The engine resolves each connection for the current invocation. A handle **must not** own image storage or identify a particular producer.
-- Input borrows and allocated outputs **must** carry their sample type through the node interface. The engine **must** validate runtime properties such as the configured colour space. Shader bindings and the choice between two values of the same type still need behavioural checks.
-
+- Input borrows and allocated outputs **must** carry their sample type through the node interface. The engine **must** validate runtime properties such as the configured colour space.
+- Shader bindings and the choice between two values of the same type still need behavioural checks. A GPU test can check for swapped inputs. Choose values whose order affects the result and verify the expected output.
 - A node **must** declare its inputs as a list, each with a data type. An input **may** be optional. Which inputs are present and their types **may** depend on the node's parameters.
 - Each output **must** have a name, a data type and a geometry rule. Images and packed masks can both inherit an input grid or specify their own extent. Any output **may** be skipped when nothing requires it.
 - The node **must** supply the geometry of each output. The output type **must** give the byte length for that geometry, including row padding for packed masks. Fixed-size outputs can ignore image dimensions. A planning estimate **must not** serve as an exact buffer length.

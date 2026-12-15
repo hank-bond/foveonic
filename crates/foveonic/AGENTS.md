@@ -17,6 +17,7 @@ Read [`src/AGENTS.md`](./src/AGENTS.md) before implementation.
 
 ### Source files
 
-- **[build.rs](./build.rs)** Records the source identity needed to interpret support reports from released builds.
+- **[bindings.rs](./bindings.rs)** Derives typed dispatch arguments and host layout checks from active WGSL bindings.
+- **[build.rs](./build.rs)** Generates checked GPU calls and records the source identity for support reports.
 
 <!-- INDEX:END -->

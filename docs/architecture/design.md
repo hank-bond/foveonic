@@ -71,7 +71,7 @@ A connected group can expose a single result. **Proposed.** Use ordinary functio
 
 ## Choosing a refactor design
 
-**Agreed.** The return on this work is faster feature development. Start by completing and isolating the responsibilities in the existing design. Preserve working mechanisms as their ownership becomes clearer. Reconsider a mechanism when [trying to isolate it](./principles.md#judge-a-boundary-by-what-has-to-change) exposes a concrete problem. Review a redesign separately.
+**Agreed.** The return on this work is faster feature development. Start by completing and isolating the responsibilities in the existing design. Preserve the behaviour and performance that matter to callers. [Simplify both sides of a boundary](./principles.md#test-an-abstraction-by-simplifying-its-callers) as part of the same slice. Internal steps, including how a node computes its results, can change. Before dropping a result, check downstream users, inspection, automation and documented requirements. Resolve any change to a supported result with the owner. Keep larger independent redesigns in their own slices.
 
 Judge a design in this order.
 

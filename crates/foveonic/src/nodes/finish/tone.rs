@@ -4,12 +4,10 @@
 
 use crate::{
     color_space::ColorSpace,
-    gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    },
     graph::{
-        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams},
+        contract::{
+            calls, Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams,
+        },
         Footprint, Window,
     },
     nodes::color::color_mode,
@@ -360,19 +358,15 @@ impl PreparedNode for Tone {
         debug_assert!(ctx.needed(&ports.mapped));
         let source = ctx.read(ports.source);
         let mut output = ctx.output(ports.mapped)?;
-        let curve = ctx
-            .gpu
-            .upload_shared("Color-mode tone curve", &self.curve)?;
-        let uniform = ctx.params([self.exposure, 0., 0., 0.])?;
-        ctx.dispatch(
-            Kernel::Tone,
-            &mut [
-                (0, Read(source.buffer())),
-                (1, Read(&curve)),
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-            ],
-        );
+        let curve = ctx.table("Color-mode tone curve", &self.curve)?;
+        let params = ctx.params([self.exposure, 0., 0., 0.])?;
+        calls::Tone {
+            input_pixels: source,
+            curve: &curve,
+            params: &params,
+            output_pixels: &mut output,
+        }
+        .dispatch(ctx);
         Ok(output)
     }
 }

@@ -24,6 +24,7 @@ Keep original samples and clipping provenance immutable. Preserve ordered repair
 - **[camera_repair.rs](./camera_repair.rs)** Prepares ordered camera pixel repairs and dependency-safe batches of cluster searches.
 - **[chroma_clusters.rs](./chroma_clusters.rs)** Repairs ordered RGB clusters by matching nearby valid three-by-three templates.
 - **[chroma_repair.rs](./chroma_repair.rs)** Repairs ordered RGB defect records with directional and masked-neighborhood passes.
+- **[clipping_layout.rs](./clipping_layout.rs)** Defines the packed clipping layout shared by sensor preparation and WGSL.
 - **[color_field.rs](./color_field.rs)** Owns original evidence and working-grid GPU brightness/color recovery.
 - **[column_gain.rs](./column_gain.rs)** Applies per-column affine gains while preserving triplet or six-channel sensor storage.
 - **[defect_set.rs](./defect_set.rs)** Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.

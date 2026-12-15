@@ -12,6 +12,7 @@ pub(crate) mod calibration;
 pub(crate) mod camera_repair;
 pub(crate) mod chroma_clusters;
 pub(crate) mod chroma_repair;
+pub(crate) mod clipping_layout;
 pub(crate) mod color_field;
 pub(crate) mod defect_set;
 pub(crate) mod despeckle;

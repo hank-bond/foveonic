@@ -1,6 +1,5 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
-use crate::graph::RenderNode;
 use crate::nodes::sensor::byte_mask;
 #[test]
 fn singular_source_inverse_is_rejected() {
@@ -585,7 +584,7 @@ fn apply(
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<Output> {
-    use crate::graph::contract::{ordered_inputs, Invocation};
+    use crate::graph::contract::{ordered_inputs, run_for_test};
     let ports = prepared.handles();
     let inputs = if let Some(evidence) = evidence {
         let clipping = ports.clipping.unwrap();
@@ -598,25 +597,12 @@ fn apply(
     } else {
         vec![input]
     };
-    let schema = prepared.ports();
-    let declared: Vec<_> = std::iter::once(schema.primary)
-        .chain(schema.sides)
-        .map(|p| crate::gpu::DeclaredOutput {
-            name: p.name,
-            bytes: p.data.byte_len(prepared.extent()).unwrap().exact(),
-        })
-        .collect();
-    let node = gpu.executor().node_context(
+    run_for_test(
+        gpu.executor(),
         "HighlightRestoration",
-        &declared,
-        declared.iter().map(|d| d.bytes.unwrap()).sum(),
+        prepared,
         prepared.extent(),
-    );
-    Invocation {
-        gpu: &node,
-        extent: prepared.extent(),
-        required: &|_| true,
-        input: &|slot| inputs[slot],
-    }
-    .run(prepared, profile, &mut crate::gpu::GpuTrace::default())
+        &inputs,
+        profile,
+    )
 }

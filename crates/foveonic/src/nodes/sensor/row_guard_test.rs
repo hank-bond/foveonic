@@ -273,7 +273,7 @@ fn oracle(
 fn row_guard_shader_validates_without_a_device() {
     let code = format!(
         "{}{}",
-        crate::nodes::sensor::highlight::clipping_wgsl(),
+        crate::nodes::sensor::clipping_layout::clipping_wgsl(),
         concat!(
             include_str!("calibration_common.wgsl"),
             "\n",

@@ -22,8 +22,10 @@ The device keeps work-done, mapping and device-lost callbacks until a poll runs 
 - **[device_memory.rs](./device_memory.rs)** Reads what the device reports about its memory. wgpu does not expose these numbers, so each backend has a small reader through wgpu's backend access, and nothing outside this module knows which backend it is on. The engine's GPU limit is derived here from what the device reports.
 - **[diagnostics.rs](./diagnostics.rs)** Resolves bounded capture-only GPU timestamps asynchronously on the device's normal polling path.
 - **[field.rs](./field.rs)** Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
-- **[kernels.rs](./kernels.rs)** Registers compute kernels and builds pipelines from the owning node shaders.
+- **[kernels.rs](./kernels.rs)** Assembles the same kernel sources for build-time binding checks and runtime compilation.
 - **[ledger.rs](./ledger.rs)** Tracks every engine submission on one device from admission to retirement, admits each against its tier's allowance and learns what work costs.
+- **[pipelines.rs](./pipelines.rs)** Builds device pipelines from the registered kernel sources and entry points.
+- **[reflection.rs](./reflection.rs)** Reads the resources used by a single compute entry point for build and test checks.
 - **[scheduling.rs](./scheduling.rs)** Groups submitted graph steps into ticks. Each tick waits for the tick before it, so one tick of work stays in flight and the GPU does not idle while the next step is prepared.
 - **[storage.rs](./storage.rs)** Prevents a later GPU write from changing an image that still has readers, and recycles released storage within active renders and across consecutive renders.
 

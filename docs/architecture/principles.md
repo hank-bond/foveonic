@@ -67,9 +67,19 @@ Separate the amount of work from the difficulty of isolation. Updating dozens of
 
 When that happens, pause the move. Identify the assumption and the smallest case that exposes it. Test both explanations. The current owner may be taking on another responsibility, or the proposed boundary may separate decisions that belong together. Try a different division of work before adding an adapter, a second owner or a special case. Bring any change of scope to the owner.
 
+## Test an abstraction by simplifying its callers
+
+Apply this throughout the refactor. Try the proposed boundary on an ordinary caller and one that looks awkward. Simplify the code on both sides together. Trace each unusual behaviour to a consumer, a correctness requirement or a measured benefit. Try removing redundant work and rewriting accidental differences before giving them a shared interface.
+
+Friction is a clue. Compare a simpler caller using the existing interface with a revised interface serving the same callers. Revise or discard the abstraction if callers still have to reproduce the decisions it should own, or if the complexity just moves into shared code. Keep a genuine outlier local when possible. If it needs a separate redesign, record what makes it different and when to revisit it.
+
+For example, zoom and the loupe can both ask for pixels in a region. Try expressing both requests with the same content and geometry. The editor still decides how to position the loupe and which textures to composite. A shared request that makes the engine interpret those display choices would move the complexity across the boundary.
+
 ## Justify each design choice
 
 When moving from tick to tock, point to a real case that gets better with each proposed mechanism. Evidence can be a mistake the compiler now catches, a decision a new caller no longer has to repeat, a failing test that now passes or a measured cost that falls. Compare against the simplest working approach. Include the cost of creating, maintaining and removing any extra state. If the benefit depends on a future use, record what would make it worth revisiting.
+
+Use the least machinery that prevents a recurring class of mistakes. Prefer making the wrong operation impossible through ownership, types or a single source of truth. If that would duplicate knowledge or complicate normal use, try a focused lint or test. Introduce a representative mistake to verify the check catches it. Record which mistakes remain possible and why more enforcement would cost too much.
 
 For example, a [rendering trial](../../plans/refactor.md#output-geometry-and-memory-estimates) timed repeated queries against a precomputed table of output sizes. Admission computes the plan once. Judge the table by the cost of building, using and retaining it for that one query.
 

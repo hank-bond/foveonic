@@ -3,6 +3,7 @@
 //!
 //! Adapted with owner permission from Foveonic source.rs, gains.rs, highlight.rs,
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
+use super::clipping_layout::{CLIPPED_CHANNELS, CLIPPING_BITS, CLIPPING_PIXELS_PER_WORD};
 use crate::gpu::Binding::{Read, Write};
 use crate::{
     gpu::{Context, Kernel},
@@ -127,26 +128,7 @@ fn saturation(metadata: &Metadata) -> Result<Vec<u32>> {
         .collect())
 }
 
-/// Clipping flags hold four bits per pixel, eight pixels per word with the
-/// first pixel in the low bits. Red, green and blue clipping are the values
-/// 4, 2 and 1. A word per pixel made a Merrill map 64 MB, and uploading it
-/// cost 10–18 ms per full-size render.
-const CLIPPING_PIXELS_PER_WORD: usize = 8;
-const CLIPPING_BITS: usize = 4;
-const CLIPPED_CHANNELS: u32 = 7;
 const CLIPPING_FIELD: u32 = 15;
-
-/// The layout as shader code: the word that holds a pixel's flags, and the
-/// flags within it. Each shader that reads a clipping map is compiled with
-/// this, so the layout is stated here alone.
-pub(crate) fn clipping_wgsl() -> String {
-    format!(
-        "fn clipping_word(pixel: u32) -> u32 {{ return pixel / {CLIPPING_PIXELS_PER_WORD}u; }}\n\
-         fn clipping_flags(word: u32, pixel: u32) -> u32 {{\n\
-             return (word >> ((pixel % {CLIPPING_PIXELS_PER_WORD}u) * {CLIPPING_BITS}u)) & {CLIPPED_CHANNELS}u;\n\
-         }}\n"
-    )
-}
 
 /// The words of a packed clipping map over this many pixels.
 pub(crate) fn clipping_words(pixels: usize) -> usize {

@@ -59,14 +59,18 @@ impl Gpu {
         if index >= Kernel::FieldPrepare as usize {
             return self.field_data().group_sizes[index - Kernel::FieldPrepare as usize];
         }
-        super::kernels::group_size(&self.sources[index], index)
+        self.shader_checks[index]
+            .workgroup
+            .into_iter()
+            .map(u64::from)
+            .product()
     }
     #[cfg(test)]
     pub(super) fn write_mask(&self, kernel: Kernel) -> u32 {
         if kernel as usize >= Kernel::FieldPrepare as usize {
             self.field_data().bindings[kernel as usize - Kernel::FieldPrepare as usize].1
         } else {
-            self.shader_writes[kernel as usize]
+            self.shader_checks[kernel as usize].writes
         }
     }
 }
@@ -156,7 +160,7 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                 )
             })?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = super::kernels::shader_module(device, "Color-field optional kernels", code);
+        let shader = super::pipelines::shader_module(device, "Color-field optional kernels", code);
         for &entry in entries {
             let _scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Gpu,

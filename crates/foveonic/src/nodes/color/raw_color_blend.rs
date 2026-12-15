@@ -49,6 +49,8 @@ struct Params {
     knees: [f32; 4],
 }
 
+include!(concat!(env!("OUT_DIR"), "/raw_color_layout.rs"));
+
 pub(crate) struct Prepared {
     params: Params,
     matrix: [[f32; 2]; 9],

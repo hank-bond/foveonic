@@ -2,12 +2,8 @@
 
 use crate::{
     color_space::ColorSpace,
-    gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    },
     graph::{
-        contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
+        contract::{calls, Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
         Footprint, Window,
     },
     source::Result,
@@ -53,15 +49,13 @@ impl PreparedNode for SharpSignal {
         }
         let source = ctx.read(ports.source);
         let mut detail = ctx.output(ports.detail)?;
-        let uniform = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
-        ctx.dispatch(
-            Kernel::SharpSignal,
-            &mut [
-                (0, Read(source.buffer())),
-                (2, Read(&uniform)),
-                (3, Write(detail.write())),
-            ],
-        );
+        let params = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
+        calls::SharpSignal {
+            rgb: source,
+            params: &params,
+            output_pixels: &mut detail,
+        }
+        .dispatch(ctx);
         Ok(detail)
     }
 }

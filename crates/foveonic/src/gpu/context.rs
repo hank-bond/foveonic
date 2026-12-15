@@ -536,6 +536,21 @@ impl Context<'_> {
         profile: &mut Profile,
     ) -> Result<()> {
         const WORKGROUP_SIDE: u32 = 8;
+        #[cfg(test)]
+        {
+            let checks = &self.gpu().shader_checks[kernel as usize];
+            assert!(
+                checks.unary_image,
+                "unexpected bindings for {}",
+                kernel.label()
+            );
+            assert_eq!(
+                checks.workgroup,
+                [WORKGROUP_SIDE, WORKGROUP_SIDE, 1],
+                "{}",
+                kernel.label()
+            );
+        }
         self.dispatch_profiled(
             kernel,
             &mut [
