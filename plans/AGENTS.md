@@ -32,7 +32,7 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[one-shutdown-owner](./one-shutdown-owner.md)** Give the app one owner of shutdown: one signal every long-lived thread listens to, one way to start such a thread, and one place that stops and waits for them before GPU state drops.
 - **[refactor](./refactor.md)** Compare prototypes and migrate one ownership boundary at a time, with photographic and performance checks for each handoff.
 - **[roadmap](./roadmap.md)** Prepare for new camera architectures and features by reducing how many places have to agree when one behaviour changes.
-- **[self-contained-nodes](./self-contained-nodes.md)** Pilot the render node contract on three operations before moving each node’s decisions into its own module.
+- **[self-contained-nodes](./self-contained-nodes.md)** Test typed graph ports, spatial reads, output ownership and shader dispatches on real render nodes.
 - **[width-and-host-performance](./width-and-host-performance.md)** Speed up edits and renders by widening narrow GPU passes and removing repeated host preparation, one measured slice at a time.
 
 <!-- INDEX:END -->

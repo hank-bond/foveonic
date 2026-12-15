@@ -124,7 +124,6 @@ impl Operation {
             | Self::SectorColor(_)
             | Self::MaskImage { .. }
             | Self::PhaseGain(_)
-            | Self::CodeGain(_)
             | Self::LinearSignedResponse(_)
             | Self::LinearCodeResponse { .. }
             | Self::CodeResponse { .. }
@@ -171,13 +170,7 @@ impl Operation {
                     None => vec![filter, whole(Pointwise), whole(Global)],
                 })
             }
-            Self::RootDetail(_) => sided(
-                vec![whole(Pointwise)],
-                vec![vec![(
-                    0,
-                    halo(crate::nodes::finish::root_detail::SIGNAL_SUPPORT),
-                )]],
-            ),
+            Self::RootDetail(n) => n.regions(),
             Self::BlueRefresh(_) => main(vec![whole(Pointwise), whole(Global)]),
             Self::HlpCalibration(_) => sided(
                 vec![whole(Pointwise), whole(Global)],
@@ -205,6 +198,7 @@ impl Operation {
                 crate::nodes::finish::color_sharpen::SUPPORT,
             ))]),
             Self::Tone(n) => n.regions(),
+            Self::CodeGain(p) => p.regions(),
             Self::SharpSignal(n) => n.regions(),
             Self::ResidualDetail(p) => {
                 let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
@@ -444,7 +438,7 @@ impl Operation {
             Self::DirectionalBlueRepair(_) => sided(global(1), vec![global_side(0..1)]),
             Self::DarkOffsetBlueRepair(_) => main(global(1)),
             Self::SparseRepair(_) => sided(global(2), vec![global_side(0..2)]),
-            Self::PhaseExtraction(_) => sided(global(1), vec![global_side(0..1)]),
+            Self::PhaseExtraction(n) => n.regions(),
             Self::Black(_) => sided(global(1), vec![global_side(0..1)]),
             Self::NoiseContext(_) => sided(global(1), vec![global_side(0..1)]),
             Self::Ratio(_) => sided(global(2), vec![global_side(0..2)]),

@@ -336,7 +336,9 @@ fn compose(
                 } else {
                     gain
                 };
-                final_id = graph.add(Operation::CodeGain(gain), &[final_id])?;
+                final_id = graph
+                    .connect(gain, "", |p| Ok([p.source.from(final_id)]))?
+                    .primary();
                 finish!();
             }
         }
@@ -367,8 +369,9 @@ fn compose(
     } else {
         prepare::prepare_root(metadata, params.crop, params.source[2])?
     };
-    final_id = graph.add(Operation::RootDetail(root), &[final_id])?;
-    let detail = graph.named_output(final_id, "detail.signal")?;
+    let connected = graph.connect(root, "", |p| Ok([p.source.from(final_id)]))?;
+    final_id = connected.primary();
+    let detail = connected.id(&connected.ports.detail)?;
     finish!();
     if dng {
         let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;

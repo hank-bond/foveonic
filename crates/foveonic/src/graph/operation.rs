@@ -1055,3 +1055,19 @@ impl From<crate::nodes::sensor::highlight_restoration::Prepared> for Operation {
         Self::HighlightRestoration(std::sync::Arc::new(n))
     }
 }
+impl From<crate::nodes::finish::root_detail::Prepared> for Operation {
+    fn from(p: crate::nodes::finish::root_detail::Prepared) -> Self {
+        Self::RootDetail(p)
+    }
+}
+impl From<crate::nodes::sensor::phase_extraction::Params> for Operation {
+    fn from(p: crate::nodes::sensor::phase_extraction::Params) -> Self {
+        Self::PhaseExtraction(p)
+    }
+}
+
+impl From<crate::nodes::color::code_gain::Prepared> for Operation {
+    fn from(gain: crate::nodes::color::code_gain::Prepared) -> Self {
+        Self::CodeGain(gain)
+    }
+}

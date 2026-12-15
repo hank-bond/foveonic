@@ -17,6 +17,8 @@ use std::marker::PhantomData;
 pub(crate) trait PreparedNode {
     type Ports;
     type Output: Returned;
+    /// Some nodes profile a group of passes separately from the enclosing trace.
+    const LOCAL_TRACE_PASSES: Option<u32> = None;
 
     fn describe_ports(&self, builder: &mut Builder<Self::Ports>) -> Self::Ports;
 
@@ -33,12 +35,14 @@ pub(crate) trait PreparedNode {
     fn regions(&self) -> RegionRequirements<'static> {
         let mut b = Builder::new(Mode::Regions);
         self.describe_ports(&mut b);
-        let sides = (0..b.side_count)
-            .map(|_| {
+        let sides = b
+            .side_reads
+            .into_iter()
+            .map(|footprint| {
                 b.reads
                     .iter()
                     .enumerate()
-                    .map(|(i, r)| (i, r.footprint))
+                    .map(|(i, r)| (i, footprint.unwrap_or(r.footprint)))
                     .collect()
             })
             .collect();
@@ -69,17 +73,30 @@ pub(crate) trait Kind {
     fn data(self) -> DataType;
 }
 
+macro_rules! fixed_kind {
+    ($kind:ident, $data:ident, $element:ty) => {
+        pub(crate) struct $kind;
+
+        impl Kind for $kind {
+            type Element = $element;
+
+            fn data(self) -> DataType {
+                DataType::$data
+            }
+        }
+    };
+}
+
+fixed_kind!(NormalizedCodeRgb, NormalizedCodeRgb, f32);
+fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
+fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
+fixed_kind!(Detail, SignedDetail, f32);
+fixed_kind!(Sensor, CorrectedSensorRgb, f32);
+fixed_kind!(Mask, HighlightMask, u32);
+fixed_kind!(Clipping, HighlightEvidence, [f32; 4]);
+
 pub(crate) struct Linear(pub ColorSpace);
-
 pub(crate) struct Mapped(pub ColorSpace);
-
-pub(crate) struct Detail;
-
-pub(crate) struct Sensor;
-
-pub(crate) struct Mask;
-
-pub(crate) struct Clipping;
 
 impl Kind for Linear {
     type Element = f32;
@@ -94,38 +111,6 @@ impl Kind for Mapped {
 
     fn data(self) -> DataType {
         DataType::ToneMappedRgb(self.0)
-    }
-}
-
-impl Kind for Detail {
-    type Element = f32;
-
-    fn data(self) -> DataType {
-        DataType::SignedDetail
-    }
-}
-
-impl Kind for Sensor {
-    type Element = f32;
-
-    fn data(self) -> DataType {
-        DataType::CorrectedSensorRgb
-    }
-}
-
-impl Kind for Mask {
-    type Element = u32;
-
-    fn data(self) -> DataType {
-        DataType::HighlightMask
-    }
-}
-
-impl Kind for Clipping {
-    type Element = [f32; 4];
-
-    fn data(self) -> DataType {
-        DataType::HighlightEvidence
     }
 }
 
@@ -147,6 +132,7 @@ pub(crate) struct Builder<P> {
     mode: Mode,
     inputs: usize,
     side_count: usize,
+    side_reads: Vec<Option<Footprint>>,
     types: Vec<DataType>,
     primary: Option<OutputPort<DataType>>,
     sides: Vec<OutputPort<DataType>>,
@@ -160,6 +146,7 @@ impl<P> Builder<P> {
             mode,
             inputs: 0,
             side_count: 0,
+            side_reads: vec![],
             types: vec![],
             primary: None,
             sides: vec![],
@@ -200,6 +187,7 @@ impl<P> Builder<P> {
         }
         Out(0, PhantomData)
     }
+
     /// This output depends on all the same inputs and regions as the primary.
     pub(crate) fn side_like_primary<T: Kind>(
         &mut self,
@@ -207,6 +195,30 @@ impl<P> Builder<P> {
         t: T,
         geometry: Geometry,
     ) -> Out<P, T> {
+        self.add_side(name, t, geometry, None)
+    }
+
+    /// This output reads every input with the specified footprint.
+    pub(crate) fn side_with_footprint<T: Kind>(
+        &mut self,
+        name: &'static str,
+        t: T,
+        geometry: Geometry,
+        footprint: Footprint,
+    ) -> Out<P, T> {
+        self.add_side(name, t, geometry, Some(footprint))
+    }
+
+    fn add_side<T: Kind>(
+        &mut self,
+        name: &'static str,
+        t: T,
+        geometry: Geometry,
+        footprint: Option<Footprint>,
+    ) -> Out<P, T> {
+        if matches!(self.mode, Mode::Regions) {
+            self.side_reads.push(footprint);
+        }
         self.side_count += 1;
         if matches!(self.mode, Mode::Schema) {
             self.sides.push(OutputPort {
@@ -274,9 +286,13 @@ impl Graph {
 
 pub(crate) struct Read<'a, T>(&'a ReadGuard, PhantomData<T>);
 
-impl<'a, T> Read<'a, T> {
-    pub(crate) fn buffer(self) -> &'a ReadGuard {
+impl<'a, T: Kind> Read<'a, T> {
+    pub(crate) fn buffer(&self) -> &'a ReadGuard {
         self.0
+    }
+
+    pub(crate) fn binding(self) -> ReadBinding<'a, T::Element> {
+        ReadBinding(self.0, PhantomData)
     }
 }
 
@@ -296,6 +312,25 @@ impl<T> Image<T> {
     }
 }
 
+impl<T: Kind> Image<T> {
+    pub(crate) fn binding(&mut self) -> WriteBinding<'_, T::Element> {
+        WriteBinding(self.write(), PhantomData)
+    }
+}
+
+/// A temporary plane can supply shader arguments but has no output slot.
+pub(crate) struct Scratch<T>(ReadGuard, PhantomData<T>);
+
+impl<T> Scratch<T> {
+    pub(crate) fn write(&mut self) -> WriteBinding<'_, T> {
+        WriteBinding(self.0.write(), PhantomData)
+    }
+
+    pub(crate) fn read(&self) -> ReadBinding<'_, T> {
+        ReadBinding(&self.0, PhantomData)
+    }
+}
+
 pub(crate) struct Product(usize, ReadGuard);
 
 impl Product {
@@ -306,6 +341,13 @@ impl Product {
 
 pub(crate) trait Returned {
     fn visit(self, f: impl FnMut(Product));
+}
+
+impl<A, B> Returned for (Image<A>, Image<B>) {
+    fn visit(self, mut f: impl FnMut(Product)) {
+        self.0.visit(&mut f);
+        self.1.visit(f);
+    }
 }
 
 impl<T> Returned for Image<T> {
@@ -324,10 +366,32 @@ pub(crate) struct ScalarParams {
 pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
 pub(crate) struct Uniform<T>(ReadGuard, PhantomData<T>);
 
-pub(crate) mod calls {
-    use super::*;
+// Only the generated shader call needs to erase the element types.
+pub(crate) struct ReadBinding<'a, T>(&'a ReadGuard, PhantomData<T>);
+pub(crate) struct WriteBinding<'a, T>(WriteGuard<'a>, PhantomData<T>);
 
-    include!(concat!(env!("OUT_DIR"), "/dispatch.rs"));
+impl<'a, T> From<ReadBinding<'a, T>> for Binding<'a> {
+    fn from(arg: ReadBinding<'a, T>) -> Self {
+        Self::Read(arg.0)
+    }
+}
+
+impl<'a, T> From<WriteBinding<'a, T>> for Binding<'a> {
+    fn from(arg: WriteBinding<'a, T>) -> Self {
+        Self::Write(arg.0)
+    }
+}
+
+impl<'a, T> From<&'a Uniform<T>> for Binding<'a> {
+    fn from(arg: &'a Uniform<T>) -> Self {
+        Self::Read(&arg.0)
+    }
+}
+
+impl<'a, T> From<&'a Table<T>> for Binding<'a> {
+    fn from(arg: &'a Table<T>) -> Self {
+        Self::Read(&arg.0)
+    }
 }
 
 pub(crate) struct Invocation<'a> {
@@ -344,20 +408,26 @@ impl<'a> Invocation<'a> {
         profile: &mut Profile,
         trace: &mut GpuTrace,
     ) -> Result<N::Output> {
+        let mut local =
+            N::LOCAL_TRACE_PASSES.map(|passes| self.gpu.trace(profile.mode.gpu(), passes));
         let mut ctx = Run {
             gpu: self.gpu,
             extent: self.extent,
             input: self.input,
             required: self.required,
             profile,
-            trace,
+            trace: local.as_mut().unwrap_or(trace),
             marker: PhantomData,
         };
-        node.execute(&mut ctx, node.handles())
+        let result = node.execute(&mut ctx, node.handles())?;
+        if let Some(trace) = local {
+            self.gpu.finish_trace(&trace, profile)?;
+        }
+        Ok(result)
     }
 }
 
-/// Runs a node with all outputs requested on the same grid.
+/// Runs a node with all outputs requested at their declared grids.
 #[cfg(test)]
 pub(crate) fn run_for_test<N: PreparedNode>(
     gpu: &crate::gpu::Gpu,
@@ -374,7 +444,7 @@ pub(crate) fn run_for_test<N: PreparedNode>(
         .chain(schema.sides)
         .map(|p| crate::gpu::DeclaredOutput {
             name: p.name,
-            bytes: p.data.byte_len(extent).unwrap().exact(),
+            bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap().exact(),
         })
         .collect();
     let node = gpu.node_context(
@@ -403,7 +473,7 @@ pub(crate) struct Run<'a, 'r, P> {
 }
 
 impl<'a, 'r, P> Run<'a, 'r, P> {
-    pub(crate) fn read<T>(&self, p: In<P, T>) -> Read<'a, T> {
+    pub(crate) fn read<T: Kind>(&self, p: In<P, T>) -> Read<'a, T> {
         Read((self.input)(p.0), PhantomData)
     }
 
@@ -436,16 +506,40 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         Ok(Table(buffer, PhantomData))
     }
 
-    pub(crate) fn params(&self, value: [f32; 4]) -> Result<Uniform<ScalarParams>> {
+    pub(crate) fn scratch_plane<T: bytemuck::Pod>(&self, label: &str) -> Result<Scratch<T>> {
         let [w, h] = self.extent;
-        let buffer = self.gpu.uniform(&ScalarParams {
-            source: [w, h, 0, 0],
-            value,
-        })?;
-        Ok(Uniform(buffer, PhantomData))
+        let bytes = (u64::from(w) * u64::from(h))
+            .checked_mul(size_of::<T>() as u64)
+            .ok_or("scratch plane size overflow")?;
+        Ok(Scratch(self.gpu.storage(label, bytes)?, PhantomData))
     }
 
-    fn dispatch(&mut self, kernel: Kernel, buffers: &mut [(u32, Binding<'_>)], [x, y]: [u32; 2]) {
+    pub(crate) fn upload_table<T: bytemuck::Pod>(
+        &self,
+        label: &str,
+        values: &[T],
+    ) -> Result<Table<T>> {
+        Ok(Table(self.gpu.upload(label, values)?, PhantomData))
+    }
+
+    pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> Result<Uniform<T>> {
+        Ok(Uniform(self.gpu.uniform(value)?, PhantomData))
+    }
+
+    pub(crate) fn params(&self, value: [f32; 4]) -> Result<Uniform<ScalarParams>> {
+        let [w, h] = self.extent;
+        self.uniform(&ScalarParams {
+            source: [w, h, 0, 0],
+            value,
+        })
+    }
+
+    pub(crate) fn dispatch(
+        &mut self,
+        kernel: Kernel,
+        buffers: &mut [(u32, Binding<'_>)],
+        [x, y]: [u32; 2],
+    ) {
         let [w, h] = self.extent;
         self.gpu
             .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)], self.trace)

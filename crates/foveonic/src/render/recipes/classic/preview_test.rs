@@ -223,14 +223,12 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                     );
                 }
                 if let Operation::RootDetail(root) = &node.operation {
-                    // The grid holds the photograph's whole cells and its filter halo.
-                    let photograph = source
-                        .metadata
-                        .record
-                        .extent
-                        .shown()
-                        .map(|side| side / scale.divisor());
-                    assert!(root.params.shape[..2]
+                    // The grid includes the filter halo and precedes display rotation.
+                    let [left, top, right, bottom] = full.crop;
+                    let photograph =
+                        [right - left, bottom - top].map(|side| side / scale.divisor());
+                    assert!(root
+                        .extent()
                         .iter()
                         .zip(photograph)
                         .all(|(actual, cells)| *actual >= cells));

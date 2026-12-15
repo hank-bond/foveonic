@@ -364,19 +364,8 @@ impl RenderNode for Operation {
                 LinearCodeRgb,
                 Inherited,
             ),
-            Self::RootDetail(_) => {
-                Ports::new(vec![LinearCodeRgb], "root.rgb", SignedCodeRgb, Inherited).with_side(
-                    "detail.signal",
-                    SignedDetail,
-                    Inherited,
-                )
-            }
-            Self::CodeGain(_) => Ports::new(
-                vec![NormalizedCodeRgb],
-                "color.gained-codes",
-                LinearCodeRgb,
-                Inherited,
-            ),
+            Self::RootDetail(n) => n.ports(),
+            Self::CodeGain(p) => p.ports(),
             Self::LogReconstruct(_) => Ports::new(
                 vec![NormalizedCodeRgb, CalibratedLayers],
                 "reconstruction.codes",

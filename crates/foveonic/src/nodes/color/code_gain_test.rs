@@ -1,6 +1,7 @@
 //! Checks signed gain quantization, clipping, and overflow limits against wide integer arithmetic.
 
 use super::*;
+use crate::graph::contract::run_for_test;
 
 #[test]
 fn rejects_invalid_parameters() {
@@ -14,7 +15,7 @@ fn rejects_invalid_parameters() {
 #[test]
 #[ignore = "gpu"]
 fn signed_ramps_match_wide_integer_gain() {
-    let gpu = Context::test();
+    let gpu = crate::gpu::Context::test();
     // Complete signed input coverage includes fractional negatives, clipping
     // thresholds, and the extrema that overflow a direct i32 Q12 product.
     let extent = [256, 256];
@@ -24,8 +25,16 @@ fn signed_ramps_match_wide_integer_gain() {
     let input = gpu.upload("Signed gain ramp", &samples).unwrap();
     for gain in [1., 1.675, 2.5, 63.999, 64.] {
         let prepared = Prepared::new(extent, gain).unwrap();
-        let output = apply(&gpu, &input, &prepared, &mut Default::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = run_for_test(
+            gpu.executor(),
+            "CodeGain",
+            &prepared,
+            extent,
+            &[&input],
+            &mut Default::default(),
+        )
+        .unwrap();
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let q12 = (gain * 4096.) as i64;
         for (index, (&sample, &actual)) in samples.iter().zip(actual).enumerate() {

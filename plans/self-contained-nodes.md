@@ -1,16 +1,16 @@
 ---
-summary: "Pilot the render node contract on three operations before moving each node’s decisions into its own module."
+summary: "Test typed graph ports, spatial reads, output ownership and shader dispatches on real render nodes."
 ---
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. Review the [typed dispatch pilot](#typed-dispatch-pilot) on Tone and SharpSignal before widening it. Keep [output roles](#output-roles) and the [RootDetail trials](#rootdetail-trials) open. Test rectangular storage separately. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. Review the [three-node implementation](#three-node-implementation) with the owner. Resolve [output roles](#output-roles) before changing which intermediate results callers can request. Test rectangular storage separately. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
-**Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
+**Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
-The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. Pooling and phase extraction supply their own ports. The [operation match](../crates/foveonic/src/graph/ports.rs) now also forwards the three execution pilot declarations.
+The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The [operation match](../crates/foveonic/src/graph/ports.rs) forwards declarations to PoolSignal and the six nodes that own their execution.
 
 ## Shared execution helpers
 
@@ -185,7 +185,7 @@ D2.6 tested three isolated migrations from `3a94930a`. RootDetail has one source
 | List typed input reads per output | Each input handle and its footprint | Can express mixed reads and subsets. An omitted input can drop a live graph dependency. No current side output needs this flexibility. |
 | Give a side output one footprint | Only the rule that differs from the primary | Covers every current side output together with `side_like_primary`. Expands over all inputs once the declaration is complete. |
 
-**Proposal for review.** Keep the third option’s shared read rule. The [output roles investigation](#output-roles) leaves the naming and representation open. RootDetail declares the halo beside `detail.signal`. The engine already accepts the expanded reads. Revisit explicit input lists when an actual side output needs different rules across inputs that it cannot inherit. Independent review checked this against the current graph, including optional inputs in RawColorBlend and mixed primary reads in DirectionalBanding. Preserve declaration order independence. Leave out the trial’s extra extent rejection unless a failing case demonstrates the need. Keep test imports local.
+**Decision.** Keep the third option’s shared read rule. The [output roles investigation](#output-roles) leaves the naming and representation open. RootDetail declares the halo beside `detail.signal`. The engine already accepts the expanded reads. Revisit explicit input lists when an actual side output needs different rules across inputs that it cannot inherit. Independent review checked this against the current graph, including optional inputs in RawColorBlend and mixed primary reads in DirectionalBanding. Preserve declaration order independence. The [later grid probes](#broader-node-trials) reproduced inconsistent dimensions. Cover the mismatch when moving execution. Keep test imports local.
 
 **Checks.** All four builds passed 21 graph tests and seven focused Metal tests each. Supplying just the planned source pixels reproduced full-frame crops byte for byte in 16 cases across both outputs, filter orders, corners, interior and single-pixel requests. Deliberately inheriting the RGB rule for detail failed both the bounds assertion and pixel comparison. Twelve whole-buffer cache observations matched, including storage identity with either output cached first. Peak, returned and scratch bytes matched across 26 executions. The memory comparison distinguishes node owners from retained outputs and excludes four cache-only hits.
 
@@ -409,6 +409,75 @@ A fresh repeat of the Quality and two-photo cache workflows reversed the two lar
 
 **For owner testing.** Open a Merrill photograph with sharpening enabled. Change exposure in Fit, then inspect a native patch. Toggle sharpening between Auto and zero and check fine detail and borders against a fresh render.
 
+### Broader node trials
+
+**Question.** Can a node own its typed graph connections and dispatches without taking on cache policy, buffer accounting or knowledge of its neighbours? Disposable release builds started from `76ecc403`. The first trials changed one group at a time. A follow-up combined three nodes.
+
+**How far the pilot reaches.** A build probe inspected the active bindings of the 309 ordinary entry points assembled by [the registry](../crates/foveonic/src/gpu/kernels.rs). It excluded the separately assembled Color Field solver. 79 met the pilot’s basic shape constraints, including one uniform with vector fields and scalar storage. Another 57 failed only the uniform array check. These counts screen shader shapes. They say nothing about matching Rust field layouts, the size of the work grid, which arguments mean the same thing, or how many calls are worth generating.
+
+| Case | What the trial exposed |
+| --- | --- |
+| CodeGain, MaskImage and ExtractBlue | Compare a port struct per node with a shared input and output pair for pointwise operations. Both move the read rule next to the node. The shared pair saves a short declaration but two nodes with identical kinds would share a port type. ExtractBlue is also called inside ChannelNoise. A borrowed write target lets the same shader write either its named result or a temporary blue plane. |
+| PhaseExtraction and RootDetail | The two phase outputs have different grids. RootDetail has a pointwise RGB output and a detail halo. The [shared read rule](#rootdetail-trials) worked with both. RootDetail’s horizontal pass reads temporary planes from earlier passes. Typed read and write borrows let the same call interface accept those planes and declared results. Only results can be returned to the graph. |
+| RawColorBlend | Both intermediate outputs read pointwise from every active input. RGB needs a halo. The masked and plain entry points share arithmetic and a profiling label. A separate plain signature removes the false mask binding. A typed YUV intermediate still needs a representation independent of sensor RGB. |
+| BluePattern and Adaptive Tone | The 26 pattern steps use local temporaries. Adaptive fitting submits groups of trials and application can write a larger temporary before cropping. The shader workgroup size alone cannot say how many groups to submit. Keeping both full and cropped paths added a branch over target types. The trial put cropping knowledge in the graph. That dependency and a net 393 extra substantive Rust lines across the two cases argue for another simplification pass. |
+
+**Checks on Metal.** The simple variants and unchanged renderer each passed 38 focused unit tests and 19 GPU checks including a 1023 × 679 probe through the graph and direct blue helper. Across six alternating runs with 16 warm samples per run, median ExtractBlue times were 1.58, 1.57 and 1.57 ms for unchanged, explicit and shared ports. CodeGain took 1.96, 1.83 and 1.51 ms. The variants also changed allocation and tracing. These timings screen for regressions and cannot isolate a port abstraction’s cost.
+
+The PhaseExtraction and RootDetail build passed 820 enabled tests and 16 focused Metal checks. All 16 RootDetail crops and 12 cache records matched the [earlier trials](#rootdetail-trials). Raw and calibrated phase outputs each survived a partial hit in either order. Swapping the two same-type scratch reads of the horizontal detail kernel compiled. Both existing pixel tests failed at the first detail sample, −694 instead of 387. This tests binding order independently of returned slots.
+
+**A test defect.** The wider Classic sweep failed on `dp2-dpreview.x3f` in both the unchanged and graph builds. At half scale the stored grid was 1336 × 896 and the photograph occupied 1320 × 880 cells. The [assertion](../crates/foveonic/src/render/recipes/classic/preview_test.rs) compared against the 90° display dimensions. Comparing the unrotated crop dimensions in two disposable builds passed all four scales and cached versus fresh edits on this file. Carry that fixture into a separate test correction.
+
+**Publication changes future work.** All 16 focused RawColorBlend checks passed, including all seven nonempty output sets with and without a mask. On a synthetic 31 × 14 graph, all requested hashes matched across 72 observations per implementation. Returning only requested outputs changed 24 records. With a cold cache, asking for a side alone saved one 5,208-byte live image. Both paths reran the node for RGB. After a previously retained RGB was evicted, the current side-only run refilled its cache entry. Selective publication forced four passes on the next RGB request. Keeping the current publication matched every record. This establishes a graph consequence. The [mixed request path](#diagnostic-needs) does not establish that a host relies on this sequence. Resolve which intermediates are public before changing it.
+
+**Complex cases.** 41 focused unit and 14 Adaptive Tone Metal and original-file checks passed, including regional renders, panning, fit reuse and exposure invalidation. The profile still needs to distinguish individual passes and account for their batches. The generated calls repeated layout checks across entry points and some prototypes exposed private parameter types. Keep uniform checks in the module that can see those fields.
+
+**Independent review.** A mutable dereference in the raw colour trial would let a caller replace the entire storage of an output slot with scratch. The graph trial reduced a read to its element type before any local helper saw it. Keep ownership with the allocated image, retain the kind until binding and let the shader borrow access. Allocate through the running node. Give any crop helper a borrowed destination. Avoid teaching graph ports how to run a particular finishing operation.
+
+**Grid mismatch found in review.** In a deliberately inconsistent graph a 2 × 2 CodeGain preparation received a 3 × 2 source. The old node described six pixels and returned 48 bytes for four. The shared trial allocated 72 bytes but computed only four correct pixels. The allocations were distinct, so this does not prove stale samples were recycled. Keep a single source of dimensions where possible. Where a prepared grid is part of the key, check it against the invocation before allocating or dispatching. No normal camera recipe was shown to produce this mismatch.
+
+**Photographs and timing.** Each of the three larger builds matched the baseline’s three final camera hashes and stage sequences and 21 Merrill edit records, including cache bytes, across four rotations. Warm exposure edits ran Tone and cannot time the new work. Other GPU checks overlapped the first timing run. A separate four-round Metal screen rotated the builds with no concurrent GPU checks. Medians are profiled full render milliseconds through GPU completion, excluding pixel readback.
+
+| Original | Unchanged | PhaseExtraction and RootDetail | RawColorBlend | BluePattern and Adaptive Tone |
+| --- | ---: | ---: | ---: | ---: |
+| DP2 Quattro | 852.3 | 853.1 | 868.7 | 901.6 |
+| sd Quattro H | 1130.0 | 1065.4 | 1107.2 | 1057.7 |
+| Merrill blue parking sign | 935.4 | 879.1 | 949.3 | 902.5 |
+
+DP2 was slower in all four rounds of the last build even though it ran neither of its changed nodes. The sd Quattro H exercised BluePattern and Merrill used Adaptive Tone. Both Quattros exercised PhaseExtraction and RawColorBlend. No file in this screen timed RootDetail. Recheck DP2 and a Classic edit in the integrated comparison. These short runs establish neither a speedup nor the cause of the DP2 difference.
+
+**Combined trial.** Putting CodeGain, PhaseExtraction and RootDetail in one build kept each node’s own port type and converted graph kinds to shader elements at the binding boundary. The CodeGain check rejected both invalid requests before allocation. Both valid calls returned six correct pixels. All 820 enabled library tests, 33 focused GPU checks and the corrected Classic fixture passed. Independent review confirmed the 24 render digests, 28 crop and cache observations and two simple graph records matched. Uniform visibility and central registration still need work. The combined build has no dedicated performance or memory comparison.
+
+A separate negative probe on the graph trial attached 12 × 12 and 26 × 6 RootDetail preparations to a 13 × 12 source. Both ran and changed the RGB and detail hashes while reporting 13 × 12. The second has the same pixel count. A byte-length check alone cannot detect that mismatch.
+
+**Agreed scope.** Take CodeGain, PhaseExtraction and RootDetail through tock together. Use named port sets, borrowed shader reads and writes, private scratch and the shared read rule per output. Keep trace grouping intact. Resolve grid ownership explicitly for CodeGain and RootDetail and assert the malformed cases, including equal pixel counts. Keep checks beside private uniforms. Leave the generic port pair, node-specific graph helpers and interchangeable scratch and output storage behind. Keep RawColorBlend publication, diagnostic access, complex multi-pass simplification and rectangular storage separate. Run a combined performance and memory comparison against main before landing. Linux, Windows and the application gate were outside these disposable trials.
+
+### Three-node implementation
+
+**Scope.** The [broader trials](#broader-node-trials) led to one implementation for CodeGain, PhaseExtraction and RootDetail. The [prepared node](../crates/foveonic/src/graph/contract.rs) declares named ports and runs the algorithm. Recipes connect inputs and select siblings by handle. The executor still owns publication after cache lookup. Neither cache keys nor scheduling rules changed.
+
+- [CodeGain](../crates/foveonic/src/nodes/color/code_gain.rs) keeps its keyed grid and Q12 gain. A mismatched invocation fails before output allocation.
+- [PhaseExtraction](../crates/foveonic/src/nodes/sensor/phase_extraction.rs) declares the source layout and the blue grid alongside the RGB output. Both outputs need all source cells. The test runner now resolves each declared grid.
+- [RootDetail](../crates/foveonic/src/nodes/finish/root_detail.rs) declares pointwise RGB reads. The side output overrides the footprint for all its inputs with a two-sample halo. The builder expands side reads after the declaration, so the rule also covers inputs declared later. Keep different per-input overrides out until a node needs them.
+
+**Shader boundary.** Each node includes its generated calls in a private module so Rust can check the uniform fields there. The [build script](../crates/foveonic/bindings.rs) still selects kernels centrally. A node retains the sample kind up to the binding expression. A shader borrows the storage element type for reading or exclusive writing. A scratch plane offers those same borrows and has no graph slot. RootDetail uses two such planes across three passes. Its signed response table uses the same single-array WGSL layout as Tone’s float table. Keep the existing local profiling groups. Same-element binding order still relies on pixel tests.
+
+**Independent review.** The first implementation skipped CodeGain’s clear on reuse. The signed ramp was below the recycling threshold, so the revised node preserves the clear. PhaseExtraction now takes its exact input length from the same kind it declares. A real graph test sends both undersized and equal-area wrong shapes to all three nodes. It replaced two separate checks and covers the moved phase check. The reviewer confirmed all findings were resolved.
+
+**Correctness.** The revised release build passed 820 enabled processor tests and 44 focused Metal and original-file checks. The [Classic preview test](../crates/foveonic/src/render/recipes/classic/preview_test.rs) compares the stored crop to the root grid before display rotation. Formatting, native workspace Clippy, WebAssembly Clippy and documentation checks passed.
+
+**Comparison with `76ecc403`.** Matching release probes on Metal agreed on all 16 RootDetail patches, 12 cache observations and 24 camera and edit records, including stage sequences. Recorded output, scratch and peak bytes matched across 26 RootDetail and two PhaseExtraction executions. Four alternating blocks produced 200 additional renders per build with identical pixels, dimensions, cache bytes and operation order across Classic DP1, DP2 Quattro and sd Quattro H. Median first renders at quarter scale with Strong response took 72.1 vs 71.2 ms, 193.5 vs 199.3 ms and 180.9 vs 181.5 ms respectively. DP2 moved in opposite directions in different blocks.
+
+**Application comparison with main.** Six fresh trials per build on M1 Pro against `5d1f44bf`, with separate memory trials, put all five workflows within harness noise. Warm edits took 16.6 vs 16.6 ms for one photo, 33.2 vs 33.1 ms for eight and 58.3 vs 58.4 ms under pressure. First foreground exposure in the two-photo cache workflow took 6.6 vs 6.3 ms. Its initial selection took 276.8 vs 289.4 ms. Peak memory differences ranged from −9.5 to +25.3 MiB. Treat single-photo startup as inconclusive. Its median fell from 162.2 to 7.6 ms while the 95th percentile stayed near 175 ms.
+
+**Additional Metal checks.** A second paired run added 30 SD9 renders and 20 Quattro renders per build. Pixels, dimensions, cache bytes and operation order matched. Both builds passed the SD9 low-ISO filter toggle for photographic and DNG brightness. Output, scratch and peak bytes matched over 17 CodeGain, 19 RootDetail and ten PhaseExtraction executions. Four more alternating full-resolution runs per build matched all three camera digests. Median times against `76ecc403` were 671.3 vs 673.7 ms for DP2 Quattro, 852.3 vs 856.6 ms for sd Quattro H and 666.2 vs 655.9 ms for Merrill. The earlier DP2 slowdown in the BluePattern and Adaptive Tone trial did not recur in this migration.
+
+**Change gate.** All 62 macOS jobs passed, including the web build, original photographs and native GUI scenarios. Linux, Windows and packaged release checks were outside this slice.
+
+**For owner testing.** On a low-ISO Classic image such as SD9, toggle reconstruction and compare brightness and edge detail in Fit and at native zoom. Check a rotated Classic preview. On Quattro, switch between Fit and zoom after an exposure change and compare with a fresh render. The automated cache checks also request sibling outputs in both orders.
+
+**Next decision.** Review which RawColorBlend results a host can request and which only serve diagnostics. Keep BluePattern and Adaptive Tone simplification, rectangular storage and ColorField resumption separate.
+
 ## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
@@ -497,9 +566,12 @@ Each is settled with the owner before the step that needs it.
 - [x] Test [generation from a clean build](#graph-to-shader-trials), typed graph inputs, uniform layout and stage identity.
 - [x] Check how the existing PhaseExtraction tests handle a reversed pair of float outputs and try a separate binding swap.
 - [x] Implement the [typed dispatch pilot](#typed-dispatch-pilot) and check both shared RawColorBlend layouts.
-- [ ] Review the pilot with the owner. Test same-type binding mistakes separately from publication when migrating a multi-output caller.
+- [x] Review the pilot with the owner and stress the contract on [more nodes](#broader-node-trials).
+- [x] Test a same-type binding swap separately from output publication on RootDetail.
+- [x] Cover mismatched grids in the combined migration, including equal pixel counts. Correct the rotated Classic assertion in the preview test.
 - [ ] Confirm host needs for the row table, histogram and two RawColorBlend intermediates before changing standalone or mixed requests.
-- [ ] Agree how to declare reads per output. Verify the chosen implementation against the trials and check the integrated build before wider migration.
+- [x] Declare the detail halo at its output and check the integrated build against the trials.
+- [ ] Review the [three-node implementation](#three-node-implementation) with the owner before widening migration.
 - [ ] Stress-test rectangular storage separately.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.

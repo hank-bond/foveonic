@@ -1,31 +1,41 @@
 //! Maps signed linear codes into root space and extracts detail with a signed separable filter.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Detail, Image, In, LinearCodeRgb, Out, PreparedNode, Run, SignedCodeRgb,
+        },
+        Footprint, Window,
     },
-    profile::Profile,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
-/// The detail signal is a separable five-tap filter (root_detail.wgsl).
-pub(crate) const SIGNAL_SUPPORT: u32 = 2;
+mod shader {
+    use super::Params;
+    include!(concat!(env!("OUT_DIR"), "/root_detail.rs"));
+}
+
+/// A separable five-tap filter reads two samples on either side.
+const SIGNAL_SUPPORT: u32 = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     /// Width, height, horizontal-first flag, reserved.
-    pub shape: [u32; 4],
+    shape: [u32; 4],
     /// Visible left/top inclusive and right/bottom exclusive sensor coordinates.
-    pub crop: [u32; 4],
+    crop: [u32; 4],
     /// Q12 center, first-neighbor and second-neighbor taps, then Q14 green weight.
-    pub filter: [i32; 4],
+    weights: [i32; 4],
 }
+
 #[derive(Clone)]
 pub struct Prepared {
-    pub params: Params,
-    pub tables: Vec<i32>,
+    params: Params,
+    tables: Vec<i32>,
 }
+
 impl Prepared {
     /// Buffers retain sensor geometry. Detail borders clamp to the visible crop.
     /// Scale is filter variance in working pixels squared, with native variance one.
@@ -65,7 +75,7 @@ impl Prepared {
             params: Params {
                 shape: [extent[0], extent[1], 0, 0],
                 crop,
-                filter: [4096 - 2 * (q1 + q2), q1, q2, (green_weight * 16384.) as i32],
+                weights: [4096 - 2 * (q1 + q2), q1, q2, (green_weight * 16384.) as i32],
             },
             tables,
         })
@@ -76,66 +86,81 @@ impl Prepared {
         self.params.shape[2] = 1;
         self
     }
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        [self.params.shape[0], self.params.shape[1]]
+    }
+
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }
 }
-pub(crate) struct Output {
-    pub rgb: ReadGuard,
-    pub detail: ReadGuard,
+
+pub(crate) struct Ports {
+    pub source: In<Self, LinearCodeRgb>,
+    rgb: Out<Self, SignedCodeRgb>,
+    pub detail: Out<Self, Detail>,
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h, _, _] = p.params.shape;
-    let pixels = u64::from(w) * u64::from(h);
-    let mut rgb = gpu.storage("Root-space signed RGB", pixels * 12)?;
-    let mut mono = gpu.storage("Root-space weighted mono", pixels * 4)?;
-    let mut vertical = gpu.storage("Signed detail first pass", pixels * 4)?;
-    let mut detail = gpu.storage("Signed detail", pixels * 4)?;
-    let uniform = gpu.uniform(&p.params)?;
-    let tables = gpu.upload("Root and green response tables", &p.tables)?;
-    let groups = [w.div_ceil(8), h.div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    gpu.dispatch(
-        Kernel::CodeRoot,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&tables)),
-            (3, Write(rgb.write())),
-            (4, Write(mono.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::CodeDetailVertical,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&mono)),
-            (5, Write(vertical.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.dispatch(
-        Kernel::CodeDetailHorizontal,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&mono)),
-            (5, Read(&vertical)),
-            (6, Write(detail.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output { rgb, detail })
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = (Image<SignedCodeRgb>, Image<Detail>);
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let source = b.input(LinearCodeRgb, Footprint::Pointwise, Window::Whole);
+        let rgb = b.primary("root.rgb", SignedCodeRgb, Inherited);
+        let detail = b.side_with_footprint(
+            "detail.signal",
+            Detail,
+            Inherited,
+            Footprint::Halo {
+                radius: SIGNAL_SUPPORT,
+                alignment: 1,
+            },
+        );
+        Ports {
+            source,
+            rgb,
+            detail,
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        if self.extent() != ctx.extent {
+            return Err("root detail extent mismatch".into());
+        }
+        let source = ctx.read(ports.source);
+        let mut rgb = ctx.zeroed(ports.rgb, "Root-space signed RGB")?;
+        let mut mono = ctx.scratch_plane("Root-space weighted mono")?;
+        let mut vertical = ctx.scratch_plane("Signed detail first pass")?;
+        let mut detail = ctx.zeroed(ports.detail, "Signed detail")?;
+        let params = &ctx.uniform(&self.params)?;
+        let tables = &ctx.upload_table("Root and green response tables", &self.tables)?;
+        shader::CodeRoot {
+            source: source.binding(),
+            params,
+            tables,
+            rgb: rgb.binding(),
+            mono: mono.write(),
+        }
+        .dispatch(ctx);
+        shader::CodeDetailVertical {
+            params,
+            mono: mono.read(),
+            vertical: vertical.write(),
+        }
+        .dispatch(ctx);
+        shader::CodeDetailHorizontal {
+            params,
+            mono: mono.read(),
+            vertical: vertical.read(),
+            detail: detail.binding(),
+        }
+        .dispatch(ctx);
+        Ok((rgb, detail))
+    }
 }
+
 #[cfg(test)]
 #[path = "root_detail_test.rs"]
 mod tests;

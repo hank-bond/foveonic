@@ -5,9 +5,7 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{
-            calls, Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams,
-        },
+        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams},
         Footprint, Window,
     },
     nodes::color::color_mode,
@@ -15,6 +13,11 @@ use crate::{
     source::{MatrixEncoding, Metadata, Result},
 };
 use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use crate::graph::contract::ScalarParams;
+    include!(concat!(env!("OUT_DIR"), "/tone.rs"));
+}
 
 const RECORD_VALUES: usize = 7;
 const LUT_ENTRIES: usize = 65536;
@@ -360,11 +363,11 @@ impl PreparedNode for Tone {
         let mut output = ctx.output(ports.mapped)?;
         let curve = ctx.table("Color-mode tone curve", &self.curve)?;
         let params = ctx.params([self.exposure, 0., 0., 0.])?;
-        calls::Tone {
-            input_pixels: source,
+        shader::Tone {
+            input_pixels: source.binding(),
             curve: &curve,
             params: &params,
-            output_pixels: &mut output,
+            output_pixels: output.binding(),
         }
         .dispatch(ctx);
         Ok(output)

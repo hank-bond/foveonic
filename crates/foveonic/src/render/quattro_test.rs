@@ -6,7 +6,7 @@ use crate::{
     source::{Metadata, ProcessingFamily, Source, SourceStorage},
 };
 
-fn source() -> Source {
+pub(super) fn source() -> Source {
     Source {
         origin: Default::default(),
         storage: SourceStorage::PackedRgbBluePhases,

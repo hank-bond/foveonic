@@ -3,12 +3,17 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{calls, Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
+        contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
         Footprint, Window,
     },
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use crate::graph::contract::ScalarParams;
+    include!(concat!(env!("OUT_DIR"), "/sharp_signal.rs"));
+}
 
 /// The high-pass is zero within this many samples of the image edge and
 /// otherwise reads its 3x3 neighbourhood, so a sample this far inside every
@@ -50,10 +55,10 @@ impl PreparedNode for SharpSignal {
         let source = ctx.read(ports.source);
         let mut detail = ctx.output(ports.detail)?;
         let params = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
-        calls::SharpSignal {
-            rgb: source,
+        shader::SharpSignal {
+            rgb: source.binding(),
             params: &params,
-            output_pixels: &mut detail,
+            output_pixels: detail.binding(),
         }
         .dispatch(ctx);
         Ok(detail)

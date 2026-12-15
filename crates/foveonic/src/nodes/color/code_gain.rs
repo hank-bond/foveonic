@@ -1,10 +1,19 @@
 //! Applies a bounded Q12 gain to signed linear RGB codes independently of filtering.
 
 use crate::{
-    gpu::{Context, Kernel, ReadGuard},
-    profile::Profile,
+    graph::{
+        contract::{Builder, Image, In, LinearCodeRgb, NormalizedCodeRgb, Out, PreparedNode, Run},
+        Footprint, Window,
+    },
     source::Result,
 };
+
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Prepared as Params;
+    include!(concat!(env!("OUT_DIR"), "/code_gain.rs"));
+}
 
 const Q12_UNIT: f32 = 4096.;
 
@@ -39,27 +48,36 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height, _, _] = prepared.shape;
-    let mut output = gpu.storage(
-        "Gained signed RGB codes",
-        u64::from(width) * u64::from(height) * 12,
-    )?;
-    let uniform = gpu.uniform(prepared)?;
-    gpu.dispatch_unary_image(
-        Kernel::CodeGain,
-        input,
-        &uniform,
-        output.write(),
-        [width, height],
-        profile,
-    )?;
-    Ok(output)
+pub(crate) struct Ports {
+    pub source: In<Self, NormalizedCodeRgb>,
+    gained: Out<Self, LinearCodeRgb>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<LinearCodeRgb>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            source: b.input(NormalizedCodeRgb, Footprint::Pointwise, Window::Whole),
+            gained: b.primary("color.gained-codes", LinearCodeRgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        if self.shape[..2] != ctx.extent {
+            return Err("signed code gain extent mismatch".into());
+        }
+        let mut gained = ctx.zeroed(ports.gained, "Gained signed RGB codes")?;
+        shader::CodeGain {
+            source: ctx.read(ports.source).binding(),
+            params: &ctx.uniform(self)?,
+            destination: gained.binding(),
+        }
+        .dispatch(ctx);
+        Ok(gained)
+    }
 }
 
 #[cfg(test)]

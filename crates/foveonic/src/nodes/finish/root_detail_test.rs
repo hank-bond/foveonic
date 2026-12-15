@@ -1,11 +1,15 @@
 //! Checks direct root conversion and signed detail at crop and high-pass boundaries.
 use super::*;
+use crate::graph::contract::run_for_test;
 use crate::test_fixtures::{self, fixture};
+use crate::{gpu::Context, profile::Profile};
+
 #[test]
 fn rejects_invalid_detail_geometry() {
     assert!(Prepared::new([8, 8], [0, 0, 9, 8], 0.001, 200, 1.).is_err());
     assert!(Prepared::new([8, 8], [0, 0, 8, 8], 0.001, 200, 0.).is_err());
 }
+
 #[test]
 #[ignore = "gpu"]
 fn gpu_root_and_detail_keep_direct_crop_output() {
@@ -24,9 +28,17 @@ fn gpu_root_and_detail_keep_direct_crop_output() {
     let p = Prepared::new(extent, crop, 0.001, 200, f["scale"].as_f64().unwrap()).unwrap();
     let gpu = Context::test();
     let source = gpu.upload("Direct crop fixture", &input).unwrap();
-    let out = apply(&gpu, &source, &p, &mut Profile::default()).unwrap();
-    let outputs =
-        [("rgb", &out.rgb, 3), ("detail", &out.detail, 1)].map(|(name, buffer, channels)| {
+    let out = run_for_test(
+        gpu.executor(),
+        "RootDetail",
+        &p,
+        extent,
+        &[&source],
+        &mut Profile::default(),
+    )
+    .unwrap();
+    let outputs = [("rgb", out.0.buffer(), 3), ("detail", out.1.buffer(), 1)].map(
+        |(name, buffer, channels)| {
             let bytes = gpu.readback(buffer).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
             let mut cropped = Vec::new();
@@ -37,7 +49,8 @@ fn gpu_root_and_detail_keep_direct_crop_output() {
                 }
             }
             (name, cropped)
-        });
+        },
+    );
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&input)
@@ -80,13 +93,24 @@ fn gpu_detail_axis_order_keeps_quarter_turn_output() {
             p
         };
         let source = gpu.upload("Rotated detail fixture", &input).unwrap();
-        let output = apply(&gpu, &source, &p, &mut Profile::default()).unwrap();
+        let output = run_for_test(
+            gpu.executor(),
+            "RootDetail",
+            &p,
+            extent,
+            &[&source],
+            &mut Profile::default(),
+        )
+        .unwrap();
         let [width, height] = if matches!(angle, 90 | 270) {
             [crop[3] - crop[1], crop[2] - crop[0]]
         } else {
             [crop[2] - crop[0], crop[3] - crop[1]]
         };
-        for (name, buffer, channels) in [("rgb", &output.rgb, 3), ("detail", &output.detail, 1)] {
+        for (name, buffer, channels) in [
+            ("rgb", output.0.buffer(), 3),
+            ("detail", output.1.buffer(), 1),
+        ] {
             let bytes = gpu.readback(buffer).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
             let mut rotated = Vec::new();
@@ -126,7 +150,7 @@ fn preview_detail_preserves_filter_variance_in_native_pixels() {
     for divisor in [1, 4, 8] {
         let d = f64::from(divisor);
         let prepared = Prepared::new([32, 24], [0, 0, 32, 24], 0.001, 200, 1. / (d * d)).unwrap();
-        let [center, near, far, _] = prepared.params.filter;
+        let [center, near, far, _] = prepared.params.weights;
         assert_eq!(center + 2 * (near + far), 4096);
         let working_variance = f64::from(2 * (near + 4 * far)) / 4096.;
         assert!((working_variance * d * d - 1.).abs() < 0.04);

@@ -16,20 +16,25 @@ pub fn generate() {
     println!("cargo:rerun-if-changed=bindings.rs");
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let sources = kernel_sources();
-    let mut calls = String::new();
-    macro_rules! generate_call {
-        ($kernel:ident) => {
-            generate_bindings(
-                &sources,
-                Kernel::$kernel,
-                Some(stringify!($kernel)),
-                &mut calls,
-            )
-        };
+    macro_rules! calls {
+        ($file:literal, $($kernel:ident),+ $(,)?) => {{
+            let mut calls = String::from("use crate::graph::contract as node;\n");
+            $(
+                generate_bindings(&sources, Kernel::$kernel, Some(stringify!($kernel)), &mut calls);
+            )+
+            std::fs::write(dir.join($file), calls).unwrap();
+        }};
     }
-    generate_call!(Tone);
-    generate_call!(SharpSignal);
-    std::fs::write(dir.join("dispatch.rs"), calls).unwrap();
+    calls!("tone.rs", Tone);
+    calls!("sharp_signal.rs", SharpSignal);
+    calls!("code_gain.rs", CodeGain);
+    calls!("phase_extraction.rs", PhaseExtraction);
+    calls!(
+        "root_detail.rs",
+        CodeRoot,
+        CodeDetailVertical,
+        CodeDetailHorizontal
+    );
 
     // Both shaders read the same Rust value, even though their modules are separate.
     let mut checks = String::new();
@@ -52,8 +57,7 @@ fn generate_bindings(
     let module = &shader.module;
     let mut fields = String::new();
     let mut bindings = String::new();
-    let mut types = String::new();
-    let mut bounds = String::new();
+
     let mut uniforms = 0;
     for binding in shader.bindings {
         let var = &module.global_variables[binding.variable];
@@ -68,13 +72,10 @@ fn generate_bindings(
         let slot = binding.slot;
         let name = var.name.as_deref().expect("named binding");
         let write = binding.writes;
-        let (argument, value) = match var.space {
+        let argument = match var.space {
             AddressSpace::Uniform => {
                 let params = ty.name.as_deref().expect("named uniform");
-                (
-                    format!("&'a Uniform<{params}>"),
-                    format!("Read(&self.{name}.0)"),
-                )
+                format!("&'a node::Uniform<{params}>")
             }
             AddressSpace::Storage { .. } if ty.name.as_deref() == Some("Table") => {
                 let TypeInner::Struct { members, .. } = &ty.inner else {
@@ -82,31 +83,20 @@ fn generate_bindings(
                 };
                 assert!(!write && members.len() == 1 && members[0].offset == 0);
                 let element = array_element(module, &module.types[members[0].ty]);
-                (
-                    format!("&'a Table<{element}>"),
-                    format!("Read(&self.{name}.0)"),
-                )
+                format!("&'a node::Table<{element}>")
             }
             AddressSpace::Storage { .. } => {
                 let element = array_element(module, ty);
-                write!(types, ", K{slot}").unwrap();
-                write!(bounds, ", K{slot}: Kind<Element = {element}>").unwrap();
                 if write {
-                    (
-                        format!("&'a mut Image<K{slot}>"),
-                        format!("Write(self.{name}.write())"),
-                    )
+                    format!("node::WriteBinding<'a, {element}>")
                 } else {
-                    (
-                        format!("Read<'a, K{slot}>"),
-                        format!("Read(self.{name}.buffer())"),
-                    )
+                    format!("node::ReadBinding<'a, {element}>")
                 }
             }
             _ => panic!("unsupported binding {name}"),
         };
-        writeln!(fields, "pub(crate) {name}: {argument},").unwrap();
-        writeln!(bindings, "({slot}, Binding::{value}),").unwrap();
+        writeln!(fields, "pub(super) {name}: {argument},").unwrap();
+        writeln!(bindings, "({slot}, self.{name}.into()),").unwrap();
     }
     assert_eq!(uniforms, 1, "{} requires one uniform", kernel.label());
     let Some(name) = call else { return };
@@ -115,10 +105,10 @@ fn generate_bindings(
     writeln!(
         out,
         "
-        pub(crate) struct {name}<'a{types}> {{ {fields} }}
-        impl<'a{bounds}> {name}<'a{types}> {{
-            pub(crate) fn dispatch<P>(self, ctx: &mut Run<P>) {{
-                ctx.dispatch(Kernel::{name}, &mut [{bindings}], [{x}, {y}]);
+        pub(super) struct {name}<'a> {{ {fields} }}
+        impl<'a> {name}<'a> {{
+            pub(super) fn dispatch<P>(self, ctx: &mut node::Run<P>) {{
+                ctx.dispatch(crate::gpu::Kernel::{name}, &mut [{bindings}], [{x}, {y}]);
             }}
         }}"
     )
@@ -144,6 +134,7 @@ fn array_element(module: &Module, ty: &Type) -> &'static str {
 fn scalar(element: Scalar) -> &'static str {
     match (element.kind, element.width) {
         (ScalarKind::Float, 4) => "f32",
+        (ScalarKind::Sint, 4) => "i32",
         (ScalarKind::Uint, 4) => "u32",
         _ => panic!("unsupported shader scalar {element:?}"),
     }

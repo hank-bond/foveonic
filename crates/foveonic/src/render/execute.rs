@@ -1001,6 +1001,17 @@ impl Traversal {
                 input: &|slot| &input(slot).buffer,
                 required: &|slot| required[node.outputs[slot]],
             };
+            macro_rules! run_node {
+                ($prepared:expr) => {
+                    collect_outputs(
+                        invocation.run($prepared, profile, trace)?,
+                        &node.outputs,
+                        required,
+                        values,
+                        publish_side,
+                    )?
+                };
+            }
             let output = match &node.operation {
                 Operation::CodeCrop(prepared) => {
                     check_extent(prepared.input_extent(), "code crop input extent mismatch")?;
@@ -1364,10 +1375,7 @@ impl Traversal {
                     publish_side(1, output.source_after, values);
                     Some(output.rgb)
                 }
-                Operation::HighlightRestoration(prepared) => {
-                    let results = invocation.run(prepared.as_ref(), profile, trace)?;
-                    collect_outputs(results, &node.outputs, required, values, publish_side)?
-                }
+                Operation::HighlightRestoration(prepared) => run_node!(prepared.as_ref()),
                 Operation::LumaClusters(prepared) => {
                     check_extent(
                         prepared.extent(),
@@ -1552,20 +1560,7 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::PhaseExtraction(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "phase extraction extent does not match source cells",
-                    )?;
-                    let (rgb, blue) = crate::nodes::sensor::phase_extraction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish_side(1, blue, values);
-                    required[index].then_some(rgb)
-                }
+                Operation::PhaseExtraction(prepared) => run_node!(prepared),
                 Operation::ExtractBlue(extent) => {
                     check_extent(*extent, "blue-channel extraction extent mismatch")?;
                     Some(crate::nodes::color::extract_blue::apply(
@@ -1636,12 +1631,7 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::CodeGain(prepared) => Some(crate::nodes::color::code_gain::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
+                Operation::CodeGain(prepared) => run_node!(prepared),
                 Operation::LogReconstruct(prepared) => {
                     Some(crate::nodes::color::log_reconstruction::apply(
                         gpu,
@@ -1659,16 +1649,7 @@ impl Traversal {
                         profile,
                     )?)
                 }
-                Operation::RootDetail(prepared) => {
-                    let result = crate::nodes::finish::root_detail::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish_side(1, result.detail, values);
-                    required[index].then_some(result.rgb)
-                }
+                Operation::RootDetail(prepared) => run_node!(prepared),
                 Operation::SignedLinearDetail(prepared) => {
                     Some(crate::nodes::finish::signed_response::apply_linear_detail(
                         gpu,
@@ -2316,20 +2297,8 @@ impl Traversal {
                         result
                     })
                 }
-                Operation::Tone(tone) => collect_outputs(
-                    invocation.run(tone, profile, trace)?,
-                    &node.outputs,
-                    required,
-                    values,
-                    publish_side,
-                )?,
-                Operation::SharpSignal(signal) => collect_outputs(
-                    invocation.run(signal, profile, trace)?,
-                    &node.outputs,
-                    required,
-                    values,
-                    publish_side,
-                )?,
+                Operation::Tone(prepared) => run_node!(prepared),
+                Operation::SharpSignal(prepared) => run_node!(prepared),
                 Operation::Sharpen { amount, .. } | Operation::MonoSharpen { amount, .. } => {
                     if input(0).description.unwrap().extent != input(1).description.unwrap().extent
                     {
@@ -3690,32 +3659,59 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
+    fn prepared_nodes_reject_different_grids_even_at_equal_byte_lengths() {
+        use crate::nodes::{color::code_gain, sensor::phase_extraction};
+
+        let engine = Engine::test_executor();
+        let extent = [13, 12];
+        for [w, h] in [[12, 12], [26, 6]] {
+            let gain = code_gain::Prepared::new([w, h], 2.).unwrap();
+            let root = root_detail::Prepared::new([w, h], [0, 0, w, h], 0.001, 200, 1.).unwrap();
+            let phases = phase_extraction::Params::new(w, h).unwrap().with_triplets();
+            for (space, operation, message) in [
+                (
+                    Space::NormalizedCodeRgb,
+                    Operation::CodeGain(gain),
+                    "signed code gain extent mismatch",
+                ),
+                (
+                    Space::LinearCodeRgb,
+                    Operation::RootDetail(root),
+                    "root detail extent mismatch",
+                ),
+                (
+                    Space::SensorLayers,
+                    Operation::PhaseExtraction(phases),
+                    "phase extraction extent does not match source cells",
+                ),
+            ] {
+                let image = rendered(&engine, extent, space, &[100., -40., 260.]);
+                let mut graph = Graph::default();
+                let input = graph
+                    .add(Operation::RenderedInput { data: space.into() }, &[])
+                    .unwrap();
+                let target = graph.add(operation, &[input]).unwrap();
+                let result = engine.run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[target],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                );
+                let Err(error) = result else {
+                    panic!("accepted {w} x {h} for {space:?} on {extent:?}")
+                };
+                assert_eq!(error.to_string(), message);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
     fn partial_cache_hits_preserve_either_output_and_publish_only_the_missing_one() {
         let engine = Engine::new().unwrap();
         let extent = [8, 8];
-        let image = RenderedImage {
-            buffer: engine
-                .gpu
-                .test_context()
-                .upload("linear fixture", &[100_i32; 8 * 8 * 3])
-                .unwrap(),
-            description: Description::new(extent, Space::LinearCodeRgb),
-            view: View {
-                sampling: None,
-                crop: [0, 0, 8, 8],
-                rotation: 0,
-                extent,
-            },
-            metadata: Arc::new(Metadata::synthetic(
-                crate::source::ProcessingFamily::Merrill,
-                [8, 8],
-                Default::default(),
-            )),
-            settings: Settings::new("Sunlight", "Standard"),
-            owner: engine.owner.clone(),
-            regional: None,
-            dehaze_basis: None,
-        };
+        let image = rendered(&engine, extent, Space::LinearCodeRgb, &[100., -40., 260.]);
         let mut graph = Graph::default();
         let input = graph
             .add(
@@ -3726,11 +3722,54 @@ mod observation_tests {
             )
             .unwrap();
         let prepared = root_detail::Prepared::new(extent, [0, 0, 8, 8], 0.5, 100, 1.).unwrap();
-        let main = graph
-            .add(Operation::RootDetail(prepared), &[input])
+        let pair = graph
+            .connect(prepared, "", |p| Ok([p.source.from(input)]))
             .unwrap();
-        let side = graph.named_output(main, "detail.signal").unwrap();
-        let targets = [main, side];
+        let targets = [pair.primary(), pair.id(&pair.ports.detail).unwrap()];
+        check_partial_hits(&engine, Input::Rendered(&image), graph, targets);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn phase_extraction_keeps_either_grid_on_a_partial_hit() {
+        use crate::nodes::sensor::phase_extraction::Params;
+
+        let engine = Engine::test_executor();
+        let source = crate::render::quattro_tests::source();
+        for params in [
+            Params::new(3, 2).unwrap(),
+            Params::calibrated(3, 2, 2048, 0.5, 14300.).unwrap(),
+        ] {
+            let mut graph = Graph::default();
+            let cells = graph
+                .add(Operation::SourcePhaseCells { extent: [3, 2] }, &[])
+                .unwrap();
+            let pair = graph
+                .connect(params, "", |p| Ok([p.source.from(cells)]))
+                .unwrap();
+            let targets = [pair.primary(), pair.id(&pair.ports.blue).unwrap()];
+            check_partial_hits(&engine, Input::Source(&source), graph, targets);
+        }
+    }
+
+    fn check_partial_hits(
+        engine: &Engine,
+        input: Input<'_>,
+        mut graph: Graph,
+        targets: [usize; 2],
+    ) {
+        let operation = graph.nodes[graph.outputs[targets[0]].producer]
+            .operation
+            .kind();
+        let fresh = engine
+            .run_graph(
+                input,
+                &graph,
+                &targets,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
         for &target in &targets {
             graph.retain_for_session(target);
         }
@@ -3743,7 +3782,7 @@ mod observation_tests {
             execution.plan(&graph, &[cached]).unwrap();
             let retained = engine
                 .run_graph(
-                    Input::Rendered(&image),
+                    input,
                     &graph,
                     &[cached],
                     &mut Profile::default(),
@@ -3754,19 +3793,20 @@ mod observation_tests {
             execution.plan(&graph, &targets).unwrap();
             let mut profile = Profile::new(Mode::Wall);
             let results = engine
-                .run_graph(
-                    Input::Rendered(&image),
-                    &graph,
-                    &targets,
-                    &mut profile,
-                    &mut execution,
-                )
+                .run_graph(input, &graph, &targets, &mut profile, &mut execution)
                 .unwrap();
             assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+            for (expected, actual) in fresh.iter().zip(&results) {
+                assert_eq!(expected.description, actual.description);
+                assert_eq!(
+                    engine.gpu.readback(&expected.buffer).unwrap(),
+                    engine.gpu.readback(&actual.buffer).unwrap()
+                );
+            }
             let observation = profile
                 .nodes
                 .iter()
-                .find(|node| node.operation == "RootDetail")
+                .find(|node| node.operation == operation)
                 .unwrap();
             assert!(observation.executed);
             assert_eq!(observation.outputs.len(), 2);

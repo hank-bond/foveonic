@@ -661,6 +661,52 @@ fn a_consumer_without_a_window_keeps_its_producers_whole() {
 }
 
 #[test]
+fn only_the_detail_output_expands_the_root_read() {
+    use crate::nodes::finish::root_detail;
+    let extent = [91, 73];
+    let mut graph = Graph::default();
+    let input = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::LinearCodeRgb,
+            },
+            &[],
+        )
+        .unwrap();
+    graph.mark_patch_input(input);
+    let root = root_detail::Prepared::new(extent, [0, 0, 91, 73], 0.001, 200, 1.).unwrap();
+    let pair = graph
+        .connect(root, "", |p| Ok([p.source.from(input)]))
+        .unwrap();
+    let rgb = pair.primary();
+    let detail = pair.id(&pair.ports.detail).unwrap();
+    for (rect, halo) in [
+        ([8, 9, 25, 30], [6, 7, 27, 32]),
+        ([0, 0, 15, 12], [0, 0, 17, 14]),
+        ([90, 72, 91, 73], [88, 70, 91, 73]),
+    ] {
+        for (output, expected) in [(rgb, rect), (detail, halo)] {
+            let demand = graph
+                .demands(&[(output, Demand::Region(rect))], extent)
+                .unwrap();
+            assert_eq!(demand[input], Demand::Region(expected));
+            assert_eq!(
+                graph.patch_storage(output, rect, extent).unwrap(),
+                Some(expected)
+            );
+        }
+    }
+    let both = [
+        (rgb, Demand::Region([3, 3, 10, 11])),
+        (detail, Demand::Region([23, 17, 44, 36])),
+    ];
+    assert_eq!(
+        graph.demands(&both, extent).unwrap()[input],
+        Demand::Region([3, 3, 46, 38])
+    );
+}
+
+#[test]
 fn side_outputs_keep_their_declared_extents() {
     // Quattro's blue plane has twice the colour grid's width and height, and
     // what reads it keeps that extent.

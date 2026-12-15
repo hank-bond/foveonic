@@ -329,14 +329,17 @@ fn compose(
         graph.retain_for_session(input);
     }
     let raw_params = phase_extraction::Params::new(width, height)?;
-    let raw = graph.add(
-        Operation::PhaseExtraction(if low {
+    let pair = graph.connect(
+        if low {
             raw_params.with_triplets()
         } else {
             raw_params
-        }),
-        &[input],
+        },
+        "",
+        |p| Ok([p.source.from(input)]),
     )?;
+    let raw = pair.primary();
+    let raw_blue = pair.id(&pair.ports.blue)?;
     let sensor_view = |extent: [u32; 2]| crate::image::View {
         sampling: None,
         crop: [0, 0, extent[0], extent[1]],
@@ -350,7 +353,6 @@ fn compose(
     let color_view = sensor_view([width, height]);
     let blue_view = sensor_view(metadata.record.extent.stored);
     graph.set_view(raw, color_view);
-    let raw_blue = graph.named_output(raw, "sensor.blue")?;
     graph.set_view(raw_blue, blue_view);
     let factor = if low { 1 } else { 2 };
     let mut params = EncodeParams {
@@ -394,12 +396,12 @@ fn compose(
     } else {
         input
     };
-    let extracted = graph.add(
-        Operation::PhaseExtraction(calibration::extraction(metadata)?),
-        &[calibrated_input],
-    )?;
+    let pair = graph.connect(calibration::extraction(metadata)?, "", |p| {
+        Ok([p.source.from(calibrated_input)])
+    })?;
+    let extracted = pair.primary();
+    let extracted_blue = pair.id(&pair.ports.blue)?;
     graph.set_view(extracted, color_view);
-    let extracted_blue = graph.named_output(extracted, "extraction.blue")?;
     graph.set_view(extracted_blue, blue_view);
     finish!(extracted);
 
@@ -419,9 +421,9 @@ fn compose(
             &[extracted],
         )?;
         finish!(rgb);
-        (rgb, graph.named_output(extracted, "extraction.blue")?)
+        (rgb, extracted_blue)
     } else {
-        let blue = graph.named_output(extracted, "extraction.blue")?;
+        let blue = extracted_blue;
         let (refreshed, corrected_blue) = if low {
             (extracted, blue)
         } else {

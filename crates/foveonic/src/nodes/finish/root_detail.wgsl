@@ -1,16 +1,17 @@
 // Signed linear→root conversion and five-tap Q12 detail extraction.
+struct Table {values:array<i32>}
 struct Params {shape:vec4<u32>,crop:vec4<u32>,weights:vec4<i32>}
 @group(0) @binding(0) var<storage,read> source:array<f32>;
 @group(0) @binding(1) var<uniform> params:Params;
-@group(0) @binding(2) var<storage,read> tables:array<i32>;
+@group(0) @binding(2) var<storage,read> tables:Table;
 @group(0) @binding(3) var<storage,read_write> rgb:array<f32>;
 @group(0) @binding(4) var<storage,read_write> mono:array<f32>;
 @group(0) @binding(5) var<storage,read_write> vertical:array<f32>;
 @group(0) @binding(6) var<storage,read_write> detail:array<f32>;
 fn narrow(value:i32)->i32 {return (value<<16u)>>16u;}
 // First 65536 entries are a signed-16 root LUT. The tail stores Float32 ramp bits.
-fn root(value:i32)->i32 {return tables[u32(value)&65535u];}
-fn factor(value:i32)->f32 {if value<0 {return 0.0;} return bitcast<f32>(tables[65536u+u32(min(value,999))]);}
+fn root(value:i32)->i32 {return tables.values[u32(value)&65535u];}
+fn factor(value:i32)->f32 {if value<0 {return 0.0;} return bitcast<f32>(tables.values[65536u+u32(min(value,999))]);}
 fn index(x:i32,y:i32)->u32 {return u32(clamp(y,i32(params.crop.y),i32(params.crop.w)-1))*params.shape.x+u32(clamp(x,i32(params.crop.x),i32(params.crop.z)-1));}
 fn visible(id:vec2<u32>)->bool {return all(id>=params.crop.xy) && all(id<params.crop.zw);}
 @compute @workgroup_size(8,8)
