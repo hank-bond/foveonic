@@ -498,6 +498,43 @@ impl Context<'_> {
         self.gpu().copy_ranges(source, target, ranges);
     }
 
+    /// A single dispatch owns its trace. Passes timed together share a trace via `dispatch`.
+    pub(crate) fn dispatch_profiled(
+        &self,
+        kernel: Kernel,
+        bindings: &mut [(u32, Binding<'_>)],
+        groups: [u32; 2],
+        profile: &mut Profile,
+    ) -> Result<()> {
+        let mut trace = self.trace(profile.mode.gpu(), 1);
+        self.dispatch(kernel, bindings, groups, &mut trace);
+        self.finish_trace(&trace, profile)
+    }
+
+    /// For kernels with one input, one uniform and one output in slots 0–2.
+    /// The logical dispatch grid can be smaller than the padded output.
+    pub(crate) fn dispatch_unary_image(
+        &self,
+        kernel: Kernel,
+        input: &ReadGuard,
+        uniform: &ReadGuard,
+        output: WriteGuard<'_>,
+        extent: [u32; 2],
+        profile: &mut Profile,
+    ) -> Result<()> {
+        const WORKGROUP_SIDE: u32 = 8;
+        self.dispatch_profiled(
+            kernel,
+            &mut [
+                (0, Binding::Read(input)),
+                (1, Binding::Read(uniform)),
+                (2, Binding::Write(output)),
+            ],
+            extent.map(|length| length.div_ceil(WORKGROUP_SIDE)),
+            profile,
+        )
+    }
+
     pub(crate) fn dispatch(
         &self,
         kernel: Kernel,

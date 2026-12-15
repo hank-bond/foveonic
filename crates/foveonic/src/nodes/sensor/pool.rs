@@ -1,10 +1,7 @@
 //! Pools corrected numerical signals with complete edge cells and categorical provenance.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
+    gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -229,23 +226,18 @@ pub(crate) fn apply(
         "Pooled working signal",
         prepared.buffer_bytes([out_width, out_height]),
     )?;
-    let [logical_width, logical_height] = prepared.logical_extent();
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         if prepared.signal().is_byte_mask() {
             Kernel::PoolMask
         } else {
             Kernel::PoolSignal
         },
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        output.write(),
+        prepared.logical_extent(),
+        profile,
+    )?;
     Ok(output)
 }
 

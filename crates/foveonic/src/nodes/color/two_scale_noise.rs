@@ -218,8 +218,7 @@ fn guided_mean(
     let uniform = gpu.uniform(&params)?;
     let model = gpu.upload("Edge-guide variance model", model)?;
     let mut guide = gpu.storage("Edge-guide weights", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::NoiseEdgeGuide,
         &mut [
             (0, Read(original)),
@@ -228,9 +227,8 @@ fn guided_mean(
             (3, Write(guide.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     let (horizontal, transposed_guide) = recursive_mean(gpu, input, &guide, extent, profile)?;
     let (result, _) = recursive_mean(
         gpu,
@@ -257,8 +255,7 @@ fn recursive_mean(
     let mut output = gpu.storage("Transposed recursive RGB mean", bytes * 3)?;
     let mut transposed = gpu.storage("Transposed edge guide", bytes)?;
     let mut scratch = gpu.storage("Recursive forward RGB and weight", bytes * 4)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::NoiseRecursiveMean,
         &mut [
             (0, Read(input)),
@@ -269,9 +266,8 @@ fn recursive_mean(
             (5, Write(scratch.write())),
         ],
         [extent[1].div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok((output, transposed))
 }
 
@@ -290,8 +286,7 @@ fn residual_blend(
     })?;
     let lookup = gpu.upload("Residual brightness and damping", lookup)?;
     let mut output = gpu.storage("Residual-damped RGB scales", current.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::NoiseResidualBlend,
         &mut [
             (0, Read(current)),
@@ -301,9 +296,8 @@ fn residual_blend(
             (4, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

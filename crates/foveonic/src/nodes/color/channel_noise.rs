@@ -81,8 +81,7 @@ pub(crate) fn apply(
     let blue = super::extract_blue::apply(gpu, input, [w, h], profile)?;
     let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
     let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ChannelNoiseReplace,
         &mut [
             (0, Read(input)),
@@ -91,9 +90,8 @@ pub(crate) fn apply(
             (3, Write(replaced.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     let corrected = chromatic_ratio::apply(gpu, &replaced, &p.ratio, profile)?;
     let corrected = neighborhood_decorrelate::apply(gpu, &corrected, &p.decorrelate, profile)?;
     let rgb = rgb_prefilter::apply_range(gpu, &corrected, &p.filter, profile)?;

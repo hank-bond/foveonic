@@ -1,10 +1,7 @@
 //! Copies the blue component of immutable RGB codes into a same-size scalar plane.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
+    gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
     source::Result,
 };
@@ -22,17 +19,13 @@ pub(crate) fn apply(
     }
     let uniform = gpu.uniform(&[w, h, 0, 0])?;
     let mut blue = gpu.storage("Extracted blue channel", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::ExtractBlue,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(blue.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        blue.write(),
+        extent,
+        profile,
+    )?;
     Ok(blue)
 }

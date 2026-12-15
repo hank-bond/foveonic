@@ -4,13 +4,62 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — Check [allocation coverage and the render-worker workload](#before-piloting-tone) before moving Tone execution.
+**Next** — [D2.3](#d23-implementation) is ready for owner testing. Check [allocation coverage and the render-worker workload](#before-piloting-tone) before moving execution into a node.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
 The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The execution pilot above remains separate. Pooling and phase extraction now supply their own ports. Other declarations share one [operation match](../crates/foveonic/src/graph/ports.rs).
+
+## Shared execution helpers
+
+At `8d5a869d` the executor handles 116 variants in 108 match arms. A static survey followed calls into processing modules, including composite operations. The groups describe the most involved path identified for each variant. They count neither frequency nor elapsed time.
+
+| Host control flow | Variants | Examples |
+| --- | ---: | --- |
+| Source transfer, imported image, alias or copy | 7 | Source can widen samples during upload. ImageRegion copies rows. |
+| At most one processing dispatch | 53 | PhaseExtraction writes two buffers. Monochrome chooses a kernel by stage. |
+| Several passes in an explicit sequence | 31 | PurpleFringe calls one helper three times. ChannelNoise composes filters. |
+| Passes repeated across levels, batches or refinements | 24 | Local Contrast iterates over bands and axes. Adaptive Tone refines the response. |
+| Solver iterations depend on GPU feedback | 1 | Color Field reads convergence between batches. |
+
+The following patterns overlap. In the executor, 33 arms compare an inherited extent to a prepared extent, 28 forward the GPU context, first input buffer, prepared parameters and profile, 20 assemble side output values, and seven call the rewrite or last-reader helpers. Together they touch 55 arms. The four-argument call alone spans 15 single-pass and 16 multi-pass variants.
+
+Agreed order for D2, with separate comparisons and reviews at each step:
+
+1. **D2.3** — Share recurring mechanical work. Keep the graph, algorithms, scheduler and execution structure intact. Compare small helpers on the same callers and preserve photographic bytes, ownership, profiling and timing.
+2. **D2.4** — Pilot node-owned execution with Tone, a spatial filter and a scratch user. Compare ways of supplying the context using what remains after D2.3.
+3. **D2.5** — Test declarations for facts needed before execution, starting with the distinction between required outputs and unavoidable writes. Compare the simplest working imperative approach. Keep the learning rule unchanged until reviewed.
+4. **Later** — Test suspension within Color Field. The scheduler already steps between nodes. The solver currently reads back convergence after batches of up to 16 iterations. Let the node keep solver state and let the scheduler use the wait for another job where possible. Preserve cancellation, memory attribution and the existing arithmetic. Publish outputs and retire inputs only on completion. A wait to release reconstruction storage in ResidualRgb is a different problem.
+
+### D2.3 trials
+
+We used three isolated builds alongside `8d5a869d`. Each ran the same 33 focused release checks on Metal. The [seven workflows](./refactor.md#output-geometry-and-memory-estimates) ran in four blocks per build, reversing the order and rotating the starting build. Each block included one warmup and four measured photo and edit pairs per workflow.
+
+| Trial | What worked | Limit |
+| --- | --- | --- |
+| Fixed bindings and one result constructor | CodeGain and ExtractBlue shared bindings despite returning different sample types. MaskImage exercised row padding. All 24 side value constructions used the same metadata. | The binding order only fits a subset. A constructor alone leaves each caller deciding when to publish. |
+| One profiled dispatch with caller-supplied bindings and a side output helper | The same call worked with a single plane, two planes in PhaseExtraction and three in HlpCalibration. A common publication check handled kernels that always write sibling buffers. | A projected inspection output can cost another dispatch. Its demand check must precede that work. |
+| Local extent and rewrite helpers with declared output allocation | A single comparison covered 29 checks. Color and SharpSignal already had exact lengths. | An initial mechanical edit also picked up the check of both RGB and gain extents and failed to compile. Keep compound comparisons local. The rewrite wrapper needed an indirect call to pass four different closures to an existing helper. |
+
+All builds passed the checks. Across 1,120 renders, displayed pixel hashes, dimensions, operation order hashes and retained cache bytes agreed. Each build also matched the same 35 pooling, side output and partial hit records. In the first two blocks the initial Merrill patch was 25.2 ms slower with fixed bindings. The four-block median reversed that difference. The first Quattro Strong render stayed slower across all three trials, 179.5 ms on the baseline against 202.3, 201.2 and 192.0 ms. The largest increase on the edits was 0.69 ms. Recheck the initial render on the integrated build.
+
+### D2.3 implementation
+
+The [GPU context](../crates/foveonic/src/gpu/context.rs) opens and finishes a trace for one dispatch. Ten callers share the 8 × 8 input, uniform and output convention. They pass the logical extent explicitly because sensor pooling may write padded storage. Another 49 callers supply their own bindings and workgroup counts. Algorithms retain their loops, grouped traces and choices about clearing recycled storage. No shader, scheduler or cache policy changed.
+
+The [executor](../crates/foveonic/src/render/execute.rs) builds values with the same scale and view and preserves primary image metadata. It publishes eagerly produced side buffers only when requested after cache cuts. Expensive projections remain conditional. Existing last-reader and rewrite helpers keep ownership and copy reporting. The GPU storage labels for Color and SharpSignal now come from the ports. Their profiling stage names stay the same.
+
+**Independent review.** The reviewer found that Color still recomputed the region dimensions after validation and that the raw tile kernel could share the image helper. Both now use those shared paths. The partial cache test retains each RootDetail output in turn, requests both and verifies that the retained allocation survives and only the missing one is published. The reviewer checked the fixes and found no outstanding code issues.
+
+**Direct comparison with `8d5a869d`.** The integrated build passed 33 focused release checks. All 1,680 renders in twelve pairs of blocks agreed on displayed bytes, dimensions, operation order and retained GPU cache bytes. All 35 additional pooling, side output and partial hit records matched. The initial Quattro Strong gap did not repeat. Pooled medians were 190.23 vs 189.83 ms, with seven pairs slower and a median paired difference of +1.66%. Initial native Merrill patches took 146.35 vs 145.70 ms. The largest increase in the pooled edit medians was 0.003 ms.
+
+**App comparison with main.** On the M1 Pro, the harness classified all five workflows within noise in six fresh trials per build, with memory sampled separately. The quality edit took 16.6 vs 16.7 ms and foreground zoom took 322.2 vs 323.3 ms. The eight-photo edit took 30.4 vs 32.8 ms for the group and 58.3 vs 63.0 ms under pressure. Process peak changed by +26.3 and −15.8 MiB respectively. Keep watching the [eight-photo trend](./refactor.md#node-ports-and-grid-inheritance) through the migration. Initial selection of eight photos took 1049.5 vs 1082.5 ms. In twelve fresh trials per build against the preceding commit `8d5a869d`, the selection took 1058.0 vs 1055.6 ms and the edit took 33.0 vs 32.5 ms. Neither slowdown appeared in that comparison.
+
+**Handoff.** All 62 local macOS change-gate jobs passed, including 341 core GPU tests, browser checks, original files and native GUI scenarios. The tested crate sources agree with the app comparison. Workspace Clippy, formatting and documentation checks passed. The full release matrix was outside this slice.
+
+For owner testing, open a Merrill photo at Fit, drag exposure, switch to a native patch with sharpening and return to Fit. On Quattro inspect the blue plane, switch to RGB and back, then return to normal rendering. Watch for stale content, changed framing or a missing output after switching.
 
 ## Before piloting Tone
 

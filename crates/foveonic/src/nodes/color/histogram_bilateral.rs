@@ -158,8 +158,7 @@ pub(crate) fn apply(
     let weights = gpu.upload("Quantized bilateral weights", &prepared.weights)?;
     let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;
     let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::HistogramBilateral,
         &mut [
             (0, Read(input)),
@@ -170,9 +169,8 @@ pub(crate) fn apply(
             (5, Write(output.write())),
         ],
         [w.div_ceil(16), h.div_ceil(16)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

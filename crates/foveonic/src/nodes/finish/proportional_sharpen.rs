@@ -100,8 +100,7 @@ pub(crate) fn apply(
     let mut output = gpu.storage("Proportional sharpening", rgb.size())?;
     let params = gpu.uniform(&prepared.params)?;
     let table = gpu.upload("Adaptive sharpening amounts", &prepared.table)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ProportionalSharpen,
         &mut [
             (0, Read(rgb)),
@@ -111,9 +110,8 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 #[cfg(test)]

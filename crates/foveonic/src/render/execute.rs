@@ -823,6 +823,12 @@ impl Traversal {
                 })
             };
             let inherited = node.input_extent(extents, context.extent());
+            let check_extent = |expected: [u32; 2], message: &'static str| -> Result<()> {
+                if inherited != expected {
+                    return Err(message.into());
+                }
+                Ok(())
+            };
             let inherited_scale = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
@@ -937,6 +943,24 @@ impl Traversal {
                 }
                 d
             });
+            let output_value = |id: usize, buffer| Value {
+                working_scale,
+                view_baked,
+                view,
+                buffer,
+                description: if id == index {
+                    desc
+                } else {
+                    output_description(id)
+                },
+            };
+            // Some kernels always write all planes, even when a cached plane already exists.
+            let publish_side = |slot: usize, buffer, values: &mut [Option<Value>]| {
+                let id = node.outputs[slot];
+                if required[id] {
+                    values[id] = Some(output_value(id, buffer));
+                }
+            };
             let groups = [inherited[0].div_ceil(8), inherited[1].div_ceil(8)];
             let dimensions = [inherited[0], inherited[1], 0, 0];
             let bytes = u64::from(inherited[0]) * u64::from(inherited[1]) * 12;
@@ -962,9 +986,7 @@ impl Traversal {
             };
             let output = match &node.operation {
                 Operation::CodeCrop(prepared) => {
-                    if inherited != prepared.input_extent() {
-                        return Err("code crop input extent mismatch".into());
-                    }
+                    check_extent(prepared.input_extent(), "code crop input extent mismatch")?;
                     Some(crate::nodes::finish::code_crop::apply(
                         gpu,
                         &input(0).buffer,
@@ -1023,32 +1045,24 @@ impl Traversal {
                     )?)
                 }
                 Operation::DirectionalBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "ordered blue repair extent does not match its input",
+                    )?;
                     let output = crate::nodes::sensor::ordered_blue_repair::directional(
                         gpu,
                         &input(0).buffer,
                         prepared,
                         profile,
                     )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.map,
-                                description: output_description(side),
-                            });
-                        }
-                    }
+                    publish_side(1, output.map, values);
                     required[index].then_some(output.blue)
                 }
                 Operation::DarkOffsetBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "ordered blue repair extent does not match its input",
+                    )?;
                     Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
                         gpu,
                         &input(0).buffer,
@@ -1057,9 +1071,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::GeneralBlueRepair(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("ordered blue repair extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "ordered blue repair extent does not match its input",
+                    )?;
                     let map = last_read_or_share(values, consumers, node.inputs[1]);
                     let blue = &values[node.inputs[0]]
                         .as_ref()
@@ -1070,9 +1085,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::BlueDespeckle(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue despeckle extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "blue despeckle extent does not match its input",
+                    )?;
                     Some(crate::nodes::sensor::blue_despeckle::apply(
                         gpu,
                         &input(0).buffer,
@@ -1120,9 +1136,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::BlueMismatch(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue mismatch extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "blue mismatch extent does not match its input",
+                    )?;
                     Some(crate::nodes::sensor::blue_mismatch::apply(
                         gpu,
                         &input(0).buffer,
@@ -1131,9 +1148,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::CellGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase-cell gain extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "phase-cell gain extent mismatch")?;
                     Some(crate::nodes::color::cell_gain::apply(
                         gpu,
                         &input(0).buffer,
@@ -1142,9 +1157,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::SpatialColorGain { prepared, .. } => {
-                    if inherited != prepared.extent() {
-                        return Err("spatial color-gain extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "spatial color-gain extent mismatch")?;
                     Some(crate::nodes::color::spatial_color_gain::apply(
                         gpu,
                         &input(0).buffer,
@@ -1153,9 +1166,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::BoxContrast(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("box contrast extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "box contrast extent mismatch")?;
                     Some(crate::nodes::finish::box_contrast::apply(
                         gpu,
                         &input(0).buffer,
@@ -1164,9 +1175,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::ColumnGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("column-gain extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "column-gain extent mismatch")?;
                     Some(crate::nodes::sensor::column_gain::apply(
                         gpu,
                         &input(0).buffer,
@@ -1175,9 +1184,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::BluePattern(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue-pattern extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "blue-pattern extent mismatch")?;
                     Some(crate::nodes::sensor::blue_pattern::apply(
                         gpu,
                         &input(0).buffer,
@@ -1186,9 +1193,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::CalibratedDefects(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("calibrated defect extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "calibrated defect extent mismatch")?;
                     Some(crate::nodes::sensor::calibrated_defects::apply(
                         gpu,
                         &input(0).buffer,
@@ -1196,9 +1201,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::Multiscale(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("multiscale sensor filter extent mismatch".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "multiscale sensor filter extent mismatch",
+                    )?;
                     use crate::nodes::sensor::multiscale::Evidence;
                     let flags = prepared
                         .grid()
@@ -1280,9 +1286,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase-detection extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "phase-detection extent mismatch")?;
                     Some(crate::nodes::sensor::fppd::apply(
                         gpu,
                         &input(0).buffer,
@@ -1291,9 +1295,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::PurpleFringe(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("purple-fringe extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "purple-fringe extent mismatch")?;
                     Some(crate::nodes::color::purple_fringe::apply(
                         gpu,
                         &input(0).buffer,
@@ -1302,9 +1304,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::SectorColor(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("chroma-sector extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "chroma-sector extent mismatch")?;
                     Some(crate::nodes::color::sector_color::apply(
                         gpu,
                         &input(0).buffer,
@@ -1313,9 +1313,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::RawColorBlend(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("raw-color extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "raw-color extent mismatch")?;
                     let output = crate::nodes::color::raw_color_blend::apply(
                         gpu,
                         &input(0).buffer,
@@ -1323,71 +1321,37 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    for (slot, buffer) in [(1, output.neutralized), (2, output.raw_color)] {
-                        if let Some(&side) = node.outputs.get(slot) {
-                            if required[side] {
-                                values[side] = Some(Value {
-                                    working_scale,
-                                    view_baked,
-                                    view,
-                                    buffer,
-                                    description: output_description(side),
-                                });
-                            }
-                        }
-                    }
+                    publish_side(1, output.neutralized, values);
+                    publish_side(2, output.raw_color, values);
                     Some(output.rgb)
                 }
                 Operation::ChannelNoise(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("channel noise filter extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "channel noise filter extent mismatch")?;
                     let output = crate::nodes::color::channel_noise::apply(
                         gpu,
                         &input(0).buffer,
                         prepared,
                         profile,
                     )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.source_after,
-                                description: output_description(side),
-                            });
-                        }
-                    }
+                    publish_side(1, output.source_after, values);
                     Some(output.rgb)
                 }
                 Operation::TwoScaleNoise(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("two-scale RGB filter extent mismatch".into());
-                    }
+                    check_extent(prepared.extent(), "two-scale RGB filter extent mismatch")?;
                     let output = crate::nodes::color::two_scale_noise::apply(
                         gpu,
                         &input(0).buffer,
                         prepared,
                         profile,
                     )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.source_after,
-                                description: output_description(side),
-                            });
-                        }
-                    }
+                    publish_side(1, output.source_after, values);
                     Some(output.rgb)
                 }
                 Operation::HighlightRestoration(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("highlight restoration extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "highlight restoration extent does not match its input",
+                    )?;
                     let output = crate::nodes::sensor::highlight_restoration::apply(
                         gpu,
                         &input(0).buffer,
@@ -1400,36 +1364,24 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    if let Some(&side) = node.outputs.get(1) {
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output.mask,
-                                description: output_description(side),
-                            });
-                        }
-                    }
+                    publish_side(1, output.mask, values);
                     if let Some(&side) = node.outputs.get(2) {
                         if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer: output
+                            values[side] = Some(output_value(
+                                side,
+                                output
                                     .recovery_mask
                                     .ok_or("missing highlight recovery mask")?,
-                                description: output_description(side),
-                            });
+                            ));
                         }
                     }
                     Some(output.rgb)
                 }
                 Operation::LumaClusters(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("blue cluster extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "blue cluster extent does not match its input",
+                    )?;
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1446,9 +1398,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::MaskImage { params, .. } => {
-                    if inherited != params.extent() {
-                        return Err("mask inspection extent mismatch".into());
-                    }
+                    check_extent(params.extent(), "mask inspection extent mismatch")?;
                     Some(crate::nodes::finish::mask_image::apply(
                         gpu,
                         &input(0).buffer,
@@ -1473,15 +1423,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    if required[node.outputs[1]] {
-                        values[node.outputs[1]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: output.residual,
-                            description: output_description(node.outputs[1]),
-                        });
-                    }
+                    publish_side(1, output.residual, values);
                     required[index].then_some(output.rgb)
                 }
                 Operation::ResidualRgb {
@@ -1514,9 +1456,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::RgbDespeckle(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("RGB despeckle extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "RGB despeckle extent does not match its input",
+                    )?;
                     Some(crate::nodes::sensor::rgb_despeckle::apply(
                         gpu,
                         &input(0).buffer,
@@ -1525,9 +1468,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::ChromaClusters(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("RGB cluster extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "RGB cluster extent does not match its input",
+                    )?;
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1544,9 +1488,10 @@ impl Traversal {
                     )?)
                 }
                 Operation::ChromaRepair { prepared, stage } => {
-                    if inherited != prepared.extent() {
-                        return Err("chroma repair extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "chroma repair extent does not match its input",
+                    )?;
                     Some(rewrite_input(
                         values,
                         consumers,
@@ -1580,13 +1525,7 @@ impl Traversal {
                         profile,
                     )?;
                     if let Some(blue) = output.blue {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: blue,
-                            description: output_description(side),
-                        });
+                        publish_side(1, blue, values);
                     }
                     required[index].then_some(output.rgb)
                 }
@@ -1606,24 +1545,15 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    for (slot, buffer) in [(1, output.blue), (2, output.scratch)] {
-                        let side = node.outputs[slot];
-                        if required[side] {
-                            values[side] = Some(Value {
-                                working_scale,
-                                view_baked,
-                                view,
-                                buffer,
-                                description: output_description(side),
-                            });
-                        }
-                    }
+                    publish_side(1, output.blue, values);
+                    publish_side(2, output.scratch, values);
                     required[index].then_some(output.rgb)
                 }
                 Operation::PhaseGain(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase gain extent does not match its input".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "phase gain extent does not match its input",
+                    )?;
                     Some(crate::nodes::sensor::phase_gain::apply(
                         gpu,
                         &input(0).buffer,
@@ -1632,31 +1562,21 @@ impl Traversal {
                     )?)
                 }
                 Operation::PhaseExtraction(prepared) => {
-                    if inherited != prepared.extent() {
-                        return Err("phase extraction extent does not match source cells".into());
-                    }
+                    check_extent(
+                        prepared.extent(),
+                        "phase extraction extent does not match source cells",
+                    )?;
                     let (rgb, blue) = crate::nodes::sensor::phase_extraction::apply(
                         gpu,
                         &input(0).buffer,
                         prepared,
                         profile,
                     )?;
-                    let side = node.outputs[1];
-                    if required[side] {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: blue,
-                            description: output_description(side),
-                        });
-                    }
+                    publish_side(1, blue, values);
                     required[index].then_some(rgb)
                 }
                 Operation::ExtractBlue(extent) => {
-                    if inherited != *extent {
-                        return Err("blue-channel extraction extent mismatch".into());
-                    }
+                    check_extent(*extent, "blue-channel extraction extent mismatch")?;
                     Some(crate::nodes::color::extract_blue::apply(
                         gpu,
                         &input(0).buffer,
@@ -1699,16 +1619,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    let layer_id = node.outputs[1];
-                    if required[layer_id] {
-                        values[layer_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: layers,
-                            description: output_description(layer_id),
-                        });
-                    }
+                    publish_side(1, layers, values);
                     required[index].then_some(rgb)
                 }
                 Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) => Some(
@@ -1764,16 +1675,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    let detail_id = node.outputs[1];
-                    if required[detail_id] {
-                        values[detail_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: result.detail,
-                            description: output_description(detail_id),
-                        });
-                    }
+                    publish_side(1, result.detail, values);
                     required[index].then_some(result.rgb)
                 }
                 Operation::SignedLinearDetail(prepared) => {
@@ -1845,23 +1747,15 @@ impl Traversal {
                     } else {
                         None
                     };
-                    let side = node.outputs[1];
-                    if required[side] {
-                        values[side] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: histogram,
-                            description: output_description(side),
-                        });
-                    }
+                    publish_side(1, histogram, values);
                     black
                 }
                 Operation::Calibrate(calibration) => {
                     let metadata = context.metadata();
-                    if inherited != metadata.record.extent.stored {
-                        return Err("calibration requires original sensor coordinates".into());
-                    }
+                    check_extent(
+                        metadata.record.extent.stored,
+                        "calibration requires original sensor coordinates",
+                    )?;
                     let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
                     let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
                     let uniform = gpu.uniform(&calibration.params)?;
@@ -1889,16 +1783,7 @@ impl Traversal {
                 Operation::NoiseContext(params) => {
                     let context =
                         reconstruction::global_context(gpu, &input(0).buffer, *params, profile)?;
-                    let edge_id = node.outputs[1];
-                    if required[edge_id] {
-                        values[edge_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: context.edges,
-                            description: output_description(edge_id),
-                        });
-                    }
+                    publish_side(1, context.edges, values);
                     Some(context.layers)
                 }
                 Operation::NoiseBase(params) => {
@@ -1927,43 +1812,32 @@ impl Traversal {
                         )?
                     };
                     if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
+                        values[projected] = Some(output_value(
+                            projected,
+                            reconstruction::project(
                                 gpu,
                                 base.tiles.as_ref().unwrap(),
                                 *params,
                                 3,
                                 profile,
                             )?,
-                            description: output_description(projected),
-                        });
+                        ));
                     }
                     if required[edge_id] {
-                        values[edge_id] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
+                        values[edge_id] = Some(output_value(
+                            edge_id,
+                            reconstruction::project(
                                 gpu,
                                 base.edges.as_ref().unwrap(),
                                 *params,
                                 1,
                                 profile,
                             )?,
-                            description: output_description(edge_id),
-                        });
+                        ));
                     }
                     if required[node.outputs[3]] {
-                        values[node.outputs[3]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: base.seed.unwrap(),
-                            description: output_description(node.outputs[3]),
-                        });
+                        values[node.outputs[3]] =
+                            Some(output_value(node.outputs[3], base.seed.unwrap()));
                     }
                     if required[index] {
                         base.tiles
@@ -1983,13 +1857,10 @@ impl Traversal {
                         profile,
                     )?;
                     if let Some(&projected) = node.outputs.get(1).filter(|id| required[**id]) {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, params, 3, profile)?,
-                            description: output_description(projected),
-                        });
+                        values[projected] = Some(output_value(
+                            projected,
+                            reconstruction::project(gpu, &tiles, params, 3, profile)?,
+                        ));
                     }
                     required[index].then_some(tiles)
                 }
@@ -2001,13 +1872,10 @@ impl Traversal {
                     };
                     let projected = node.outputs[1];
                     if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: output_description(projected),
-                        });
+                        values[projected] = Some(output_value(
+                            projected,
+                            reconstruction::project(gpu, &tiles, *params, 3, profile)?,
+                        ));
                     }
                     required[index].then_some(tiles)
                 }
@@ -2021,13 +1889,10 @@ impl Traversal {
                     )?;
                     let projected = node.outputs[1];
                     if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                            description: output_description(projected),
-                        });
+                        values[projected] = Some(output_value(
+                            projected,
+                            reconstruction::project(gpu, &ratio, *params, 1, profile)?,
+                        ));
                     }
                     required[index].then_some(ratio)
                 }
@@ -2044,34 +1909,28 @@ impl Traversal {
                         profile,
                     )?;
                     if required[projected] {
-                        values[projected] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
+                        values[projected] = Some(output_value(
+                            projected,
+                            reconstruction::project(
                                 gpu,
                                 result.ratio.as_ref().unwrap(),
                                 *params,
                                 1,
                                 profile,
                             )?,
-                            description: output_description(projected),
-                        });
+                        ));
                     }
                     if required[mask] {
-                        values[mask] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: reconstruction::project(
+                        values[mask] = Some(output_value(
+                            mask,
+                            reconstruction::project(
                                 gpu,
                                 result.mask.as_ref().unwrap(),
                                 *params,
                                 1,
                                 profile,
                             )?,
-                            description: output_description(mask),
-                        });
+                        ));
                     }
                     if required[index] {
                         result.ratio
@@ -2104,13 +1963,7 @@ impl Traversal {
                         profile,
                     )?;
                     if let Some(buffer) = result.change {
-                        values[node.outputs[1]] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer,
-                            description: output_description(node.outputs[1]),
-                        });
+                        publish_side(1, buffer, values);
                     }
                     result.layers
                 }
@@ -2119,16 +1972,7 @@ impl Traversal {
                         .measure("materialize row correction", || description.materialize())?;
                     let result =
                         banding::apply(gpu, &input(0).buffer, &prepared, required[index], profile)?;
-                    let rows = node.outputs[1];
-                    if required[rows] {
-                        values[rows] = Some(Value {
-                            working_scale,
-                            view_baked,
-                            view,
-                            buffer: result.rows,
-                            description: output_description(rows),
-                        });
-                    }
+                    publish_side(1, result.rows, values);
                     result.image
                 }
                 Operation::Highlights(prepared) => {
@@ -2207,11 +2051,7 @@ impl Traversal {
                     {
                         return Err("color conversion rectangle lies outside its input".into());
                     }
-                    let extent = [right - left, bottom - top];
-                    let mut output = gpu.output_storage(
-                        IMAGE_LABEL,
-                        u64::from(extent[0]) * u64::from(extent[1]) * 12,
-                    )?;
+                    let mut output = gpu.output(0)?;
                     let uniform =
                         gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
                             source: [extent[0], extent[1], inherited[0], 0],
@@ -2510,10 +2350,7 @@ impl Traversal {
                     if !scale.is_finite() || *scale <= 0. || *scale > 1. {
                         return Err("invalid high-pass working scale".into());
                     }
-                    let mut output = gpu.output_storage(
-                        "Native signed mono high-pass",
-                        u64::from(inherited[0]) * u64::from(inherited[1]) * 4,
-                    )?;
+                    let mut output = gpu.output(0)?;
                     let margin = crate::nodes::finish::sharpen::signal_margin(*scale);
                     let uniform = gpu.uniform(&ScalarParams {
                         source: dimensions,
@@ -2603,13 +2440,7 @@ impl Traversal {
             profile.record(node.operation.label(), start);
             let publication = profile.mode.enabled().then(Instant::now);
             if !cached[index] {
-                values[index] = output.map(|buffer| Value {
-                    working_scale,
-                    view_baked,
-                    view,
-                    buffer,
-                    description: desc,
-                });
+                values[index] = output.map(|buffer| output_value(index, buffer));
             }
             for (slot, &id) in node.outputs.iter().enumerate() {
                 if let (Some(view), Some(value)) = (graph.outputs[id].view, values[id].as_mut()) {
@@ -3756,7 +3587,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn cached_main_and_missing_side_preserve_main_and_report_partial_publication() {
+    fn partial_cache_hits_preserve_either_output_and_publish_only_the_missing_one() {
         let engine = Engine::new().unwrap();
         let extent = [8, 8];
         let image = RenderedImage {
@@ -3796,55 +3627,52 @@ mod observation_tests {
             .add(Operation::RootDetail(prepared), &[input])
             .unwrap();
         let side = graph.named_output(main, "detail.signal").unwrap();
-        graph.retain_for_session(main);
-        let mut cache = Cache::default();
-        let mut execution = Execution {
-            cache: Some(&mut cache),
-            ..Default::default()
-        };
-        execution.plan(&graph, &[main]).unwrap();
-        let retained = engine
-            .run_graph(
-                Input::Rendered(&image),
-                &graph,
-                &[main],
-                &mut Profile::default(),
-                &mut execution,
-            )
-            .unwrap()
-            .remove(0);
-        execution.plan(&graph, &[main, side]).unwrap();
-        let mut profile = Profile::new(Mode::Wall);
-        let results = engine
-            .run_graph(
-                Input::Rendered(&image),
-                &graph,
-                &[main, side],
-                &mut profile,
-                &mut execution,
-            )
-            .unwrap();
-        assert!(retained.buffer.shares_storage(&results[0].buffer));
-        let observation = profile
-            .nodes
-            .iter()
-            .find(|node| node.operation == "RootDetail")
-            .unwrap();
-        assert!(observation.executed);
-        assert_eq!(observation.outputs.len(), 2);
-        let first = &observation.outputs[0];
-        assert!(
-            first.required
-                && first.cached_available
-                && !first.requested_for_execution
-                && !first.published
-        );
-        let second = &observation.outputs[1];
-        assert!(
-            second.required
-                && !second.cached_available
-                && second.requested_for_execution
-                && second.published
-        );
+        let targets = [main, side];
+        for &target in &targets {
+            graph.retain_for_session(target);
+        }
+        for (cached_slot, &cached) in targets.iter().enumerate() {
+            let mut cache = Cache::default();
+            let mut execution = Execution {
+                cache: Some(&mut cache),
+                ..Default::default()
+            };
+            execution.plan(&graph, &[cached]).unwrap();
+            let retained = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[cached],
+                    &mut Profile::default(),
+                    &mut execution,
+                )
+                .unwrap()
+                .remove(0);
+            execution.plan(&graph, &targets).unwrap();
+            let mut profile = Profile::new(Mode::Wall);
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut profile,
+                    &mut execution,
+                )
+                .unwrap();
+            assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+            let observation = profile
+                .nodes
+                .iter()
+                .find(|node| node.operation == "RootDetail")
+                .unwrap();
+            assert!(observation.executed);
+            assert_eq!(observation.outputs.len(), 2);
+            for (slot, output) in observation.outputs.iter().enumerate() {
+                assert!(output.required);
+                assert_eq!(output.cached_available, slot == cached_slot);
+                assert_eq!(output.requested_for_execution, slot != cached_slot);
+                assert_eq!(output.published, slot != cached_slot);
+            }
+        }
     }
 }

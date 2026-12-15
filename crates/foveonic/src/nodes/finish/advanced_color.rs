@@ -228,8 +228,7 @@ pub(crate) fn apply(
     params.shape[..2].copy_from_slice(&extent);
     let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Advanced Color Range", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::AdvancedColor,
         &mut [
             (0, Read(input)),
@@ -238,9 +237,8 @@ pub(crate) fn apply(
             (3, Read(guide)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

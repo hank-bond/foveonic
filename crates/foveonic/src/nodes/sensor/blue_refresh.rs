@@ -57,8 +57,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.storage("RGB with refreshed blue", rgb.size())?;
     let uniform = gpu.uniform(params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::BlueRefresh,
         &mut [
             (0, Read(rgb)),
@@ -67,9 +66,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

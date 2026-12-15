@@ -317,8 +317,7 @@ pub(crate) fn apply(
             prepared.build_coefficients()
         })
     })?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::OutputResize,
         &mut [
             (0, Read(input)),
@@ -328,9 +327,8 @@ pub(crate) fn apply(
             (4, Read(&mapping)),
         ],
         groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok((
         output,
         EncodeParams {

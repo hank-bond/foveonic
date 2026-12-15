@@ -1,10 +1,7 @@
 //! Converts a byte mask into a binary floating image for inspection.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
+    gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -51,18 +48,14 @@ pub(crate) fn apply(
         "Binary mask image",
         u64::from(width) * u64::from(height) * size_of::<f32>() as u64,
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::MaskImage,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        output.write(),
+        [width, height],
+        profile,
+    )?;
     Ok(output)
 }
 

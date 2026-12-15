@@ -121,8 +121,7 @@ pub(crate) fn apply(
     let mut params = prepared.params;
     params.shape[3] = u32::try_from(input.size() / 4)?;
     let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::BlueDespeckle,
         &mut [
             (0, Read(input)),
@@ -131,9 +130,8 @@ pub(crate) fn apply(
             (3, Write(status.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     if matches!(prepared.params.shape[2], 0)
         && prepared.params.controls[2] == MissingContext::Reject as u32 as f32
     {

@@ -124,8 +124,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&prepared.params)?;
     let map = gpu.upload("Phase gain map", &prepared.map)?;
     let axes = gpu.upload("Phase gain resize axes", &prepared.axes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::PhaseGain,
         &mut [
             (0, Read(input)),
@@ -135,9 +134,8 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

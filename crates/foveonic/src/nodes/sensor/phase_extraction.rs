@@ -170,8 +170,7 @@ pub(crate) fn apply(
         u64::from(blue_extent[0]) * u64::from(blue_extent[1]) * 4,
     )?;
     let uniform = gpu.uniform(params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::PhaseExtraction,
         &mut [
             (0, Read(input)),
@@ -180,9 +179,8 @@ pub(crate) fn apply(
             (3, Write(blue.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok((rgb, blue))
 }
 

@@ -96,8 +96,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&prepared.params)?;
     let noise = gpu.upload("RGB despeckle noise", &prepared.noise)?;
     let matrix = gpu.upload("RGB despeckle projection", &prepared.projection)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::RgbDespeckle,
         &mut [
             (0, Read(input)),
@@ -107,9 +106,8 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 #[cfg(test)]

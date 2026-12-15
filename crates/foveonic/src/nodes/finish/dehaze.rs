@@ -517,8 +517,7 @@ pub(crate) fn apply(
     }
     let uniform = gpu.uniform(&p)?;
     let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::DehazeApply,
         &mut [
             (0, Read(input)),
@@ -527,9 +526,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

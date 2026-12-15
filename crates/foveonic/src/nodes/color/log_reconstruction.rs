@@ -248,8 +248,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.))?;
     let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
     let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::LogPrepare,
         &mut [
             (0, Read(original)),
@@ -260,9 +259,8 @@ pub(crate) fn apply(
             (5, Write(residual.write())),
         ],
         groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     let guide0 = edge(gpu, &power, p, p.controls[5], profile)?;
     // Recursive pairs run sequentially on the ordered queue. Each forward pass
     // overwrites every scratch element consumed by its backward pass.
@@ -287,8 +285,7 @@ pub(crate) fn apply(
     )?;
     let guide1 = edge(gpu, &smooth, p, p.controls[6], profile)?;
     let mut guide = image(gpu, "Combined edge guidance", p.extent, 1)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::LogCombine,
         &mut [
             (0, Read(&guide0)),
@@ -297,9 +294,8 @@ pub(crate) fn apply(
             (4, Write(guide.write())),
         ],
         groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     let temp = recursive(
         gpu,
         &residual,
@@ -337,8 +333,7 @@ pub(crate) fn apply(
         profile,
     )?;
     let mut output = image(gpu, "Log-residual reconstructed signed RGB", p.extent, 3)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::LogFinalize,
         &mut [
             (0, Read(original)),
@@ -350,9 +345,8 @@ pub(crate) fn apply(
             (6, Read(&residual)),
         ],
         groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 #[cfg(test)]

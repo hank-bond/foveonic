@@ -126,14 +126,12 @@ fn dispatch_pass(
     if let Some(aux) = aux {
         bindings.push((3, Read(aux)));
     }
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         kernel,
         &mut bindings,
         params.extent.map(|length| length.div_ceil(IMAGE_WORKGROUP)),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 pub(crate) fn prepare_guide(

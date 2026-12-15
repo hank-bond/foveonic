@@ -119,8 +119,7 @@ pub(crate) fn apply(
     let rows = gpu.upload("Cell gain vertical interpolation", &prepared.rows)?;
     let segments = gpu.upload("Cell gain horizontal segments", &prepared.segments)?;
     let mut output = gpu.storage("Gain-corrected two-by-two cells", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::CellGain,
         &mut [
             (0, Read(input)),
@@ -134,9 +133,8 @@ pub(crate) fn apply(
             (prepared.shape[2] - 1).div_ceil(8),
             prepared.shape[1].div_ceil(8),
         ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

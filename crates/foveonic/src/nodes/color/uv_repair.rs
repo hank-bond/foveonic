@@ -136,8 +136,7 @@ pub(crate) fn convert_with(
         dark: [0.; 4],
     })?;
     let mut output = gpu.output_storage("RGB/YUV conversion", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         kernel,
         &mut [
             (0, Read(input)),
@@ -149,9 +148,8 @@ pub(crate) fn convert_with(
             extent[0].div_ceil(WORKGROUP_WIDTH),
             extent[1].div_ceil(WORKGROUP_HEIGHT),
         ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 
@@ -177,8 +175,7 @@ pub(crate) fn apply(
         guide: gpu.output_storage("UV signed guide", pixels * 4)?,
         mask: gpu.output_storage("UV classes", pixels * 4)?,
     };
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::UvClassify,
         &mut [
             (0, Read(rgb)),
@@ -194,9 +191,8 @@ pub(crate) fn apply(
             extent[0].div_ceil(WORKGROUP_WIDTH),
             extent[1].div_ceil(WORKGROUP_HEIGHT),
         ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(result)
 }
 

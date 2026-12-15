@@ -80,8 +80,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&[extent[0], extent[1], 0_u32, 0])?;
     let tables = gpu.upload("Prepared chroma-sector matrices", &prepared.tables)?;
     let mut output = gpu.storage("Chroma-sector corrected RGB", source.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::SectorColor,
         &mut [
             (0, Read(source)),
@@ -90,9 +89,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

@@ -2,10 +2,7 @@
 
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
+    gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -146,18 +143,14 @@ pub(crate) fn apply(
     p.shape[..2].copy_from_slice(&extent);
     let mut output = gpu.output_storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
     let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::PerceptualGrade,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        output.write(),
+        extent,
+        profile,
+    )?;
     Ok(output)
 }
 

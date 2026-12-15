@@ -144,8 +144,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&prepared.params)?;
     let lut = gpu.upload("Sparse correction LUT", &prepared.lut)?;
     let gains = gpu.upload("Sparse shading gains", &prepared.gains)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::HlpCalibration,
         &mut [
             (0, Read(rgb)),
@@ -158,9 +157,8 @@ pub(crate) fn apply(
             (7, Write(scratch.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(Output {
         rgb: out_rgb,
         blue: out_blue,

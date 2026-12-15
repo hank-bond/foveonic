@@ -129,18 +129,14 @@ pub(crate) fn project(
     let mut output = gpu.output_storage("Projected processing tiles", size)?;
     params.weights[3] = components as f32;
     let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::NoiseStitch,
-        &mut [
-            (0, Read(tiles)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        params.output_extent().map(|v| v.div_ceil(8)),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        tiles,
+        &uniform,
+        output.write(),
+        params.output_extent(),
+        profile,
+    )?;
     Ok(output)
 }
 
@@ -166,18 +162,14 @@ pub(crate) fn raw_tiles(
     p.validate_input(input.size())?;
     let mut raw = gpu.storage("Noise input tiles", p.atlas_pixels() * 12)?;
     let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::NoiseTile,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(raw.write())),
-        ],
-        groups(p),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        raw.write(),
+        p.atlas_extent(),
+        profile,
+    )?;
     Ok(raw)
 }
 fn global_tiles(
@@ -193,7 +185,6 @@ fn global_tiles(
         p.atlas_pixels() * u64::from(components) * 4,
     )?;
     let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
     let mut bindings = if components == 1 {
         vec![
             (0, Read(input)),
@@ -207,7 +198,7 @@ fn global_tiles(
             (2, Write(out.write())),
         ]
     };
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         if components == 1 {
             Kernel::NoiseGlobalScalarTile
         } else {
@@ -215,10 +206,9 @@ fn global_tiles(
         },
         &mut bindings,
         groups(p),
-        &mut trace,
-    );
+        profile,
+    )?;
     drop(bindings);
-    gpu.finish_trace(&trace, profile)?;
     Ok(out)
 }
 pub(crate) fn pattern_seed(
@@ -229,8 +219,7 @@ pub(crate) fn pattern_seed(
 ) -> Result<crate::gpu::ReadGuard> {
     let mut out = gpu.storage("Native transposed pattern seed", p.atlas_pixels() * 4)?;
     let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::NoisePatternSeed,
         &mut [
             (0, Read(edges)),
@@ -238,9 +227,8 @@ pub(crate) fn pattern_seed(
             (4, Write(out.write())),
         ],
         groups(p),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(out)
 }
 pub(crate) fn base(

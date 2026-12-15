@@ -80,8 +80,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&p.shape)?;
     let coefficients = gpu.upload("Integral channel mixing coefficients", &p.coefficients)?;
     let mut output = gpu.storage("Mapped integral RGB channels", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::CodeChannelMap,
         &mut [
             (0, Read(input)),
@@ -90,9 +89,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

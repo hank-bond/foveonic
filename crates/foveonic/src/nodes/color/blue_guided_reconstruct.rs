@@ -311,8 +311,7 @@ fn apply_same_size(
         blue.clone()
     } else {
         let mut mean = gpu.storage("Averaged calibrated blue", n * 4)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 1);
-        gpu.dispatch(
+        gpu.dispatch_profiled(
             Kernel::ReducedBlue,
             &mut [
                 (0, Read(&uniform)),
@@ -320,9 +319,8 @@ fn apply_same_size(
                 (7, Write(mean.write())),
             ],
             [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
+            profile,
+        )?;
         mean
     };
     let filtered = prepared
@@ -330,8 +328,7 @@ fn apply_same_size(
         .as_ref()
         .map(|f| f.apply(gpu, &mean, profile))
         .transpose()?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ReducedRestore,
         &mut [
             (0, Read(&uniform)),
@@ -342,9 +339,8 @@ fn apply_same_size(
             (9, Write(residual.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(Output { rgb, residual })
 }
 

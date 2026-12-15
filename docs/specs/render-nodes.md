@@ -50,6 +50,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 ### Execution
 
+- Nodes **must** retain control of their algorithms, including dispatch order, loops and numerical decisions. Declare facts the engine needs before execution. Share recurring work through ordinary Rust helpers, including the common case of a single image dispatch. A node with several passes can use the same helpers without exposing its control flow to the engine.
 - A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), the photo's metadata, GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
 - A node reaches CPU preparation, such as clipping flags, through the preparation store in its context. Preparation **may** stay deferred to execution where retaining it in the graph would cost memory.
 - A node **must not** block the CPU on the GPU. A node that needs GPU results to continue **must** run over several ticks: a tick **may** end by naming small buffers to read back, and the scheduler resumes the node with their values on a later tick. The node owns its state between its ticks. Each tick's work is admitted through the GPU time budget, and supersession, cancellation, progress and display-motion yields apply between its ticks as between nodes. A node finishes in one tick by default.

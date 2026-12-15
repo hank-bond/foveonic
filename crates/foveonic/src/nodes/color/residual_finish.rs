@@ -148,8 +148,7 @@ pub(crate) fn detail(
     }
     let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Damped signed residual detail", residual.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ResidualSharp,
         &mut [
             (0, Read(input)),
@@ -159,9 +158,8 @@ pub(crate) fn detail(
             (4, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

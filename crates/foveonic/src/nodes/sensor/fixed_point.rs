@@ -250,8 +250,7 @@ pub(crate) fn apply_transform(
         "Nonlinear corrected camera layers",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::FixedPointColor,
         &mut [
             (0, Read(input)),
@@ -261,9 +260,8 @@ pub(crate) fn apply_transform(
             (4, Write(layers.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok((output, layers))
 }
 

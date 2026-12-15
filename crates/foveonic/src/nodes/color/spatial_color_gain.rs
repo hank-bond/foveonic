@@ -135,8 +135,7 @@ pub(crate) fn apply(
     let tables = gpu.upload("Spatial color gain knots", &prepared.tables)?;
     let axes = gpu.upload("Spatial color gain axes", &prepared.axes)?;
     let mut output = gpu.storage("Spatially corrected camera RGB", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::SpatialColorGain,
         &mut [
             (0, Read(input)),
@@ -149,9 +148,8 @@ pub(crate) fn apply(
             prepared.extent[0].div_ceil(8),
             prepared.extent[1].div_ceil(8),
         ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

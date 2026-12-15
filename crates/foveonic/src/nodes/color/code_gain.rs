@@ -1,10 +1,7 @@
 //! Applies a bounded Q12 gain to signed linear RGB codes independently of filtering.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
-    },
+    gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
     source::Result,
 };
@@ -54,18 +51,14 @@ pub(crate) fn apply(
         u64::from(width) * u64::from(height) * 12,
     )?;
     let uniform = gpu.uniform(prepared)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::CodeGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        output.write(),
+        [width, height],
+        profile,
+    )?;
     Ok(output)
 }
 

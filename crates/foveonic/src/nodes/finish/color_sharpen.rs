@@ -69,8 +69,7 @@ pub(crate) fn apply(
     let table = gpu.upload("Channel sharpening thresholds", &table)?;
     let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Channel sharpening", input.size())?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ColorSharpen,
         &mut [
             (0, Read(input)),
@@ -79,9 +78,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

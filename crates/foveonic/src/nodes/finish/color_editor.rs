@@ -224,14 +224,12 @@ fn pass(
     if let Some(auxiliary) = auxiliary {
         bindings.push((3, Read(auxiliary)));
     }
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         kernel,
         &mut bindings,
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

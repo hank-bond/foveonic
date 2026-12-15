@@ -73,14 +73,12 @@ pub(crate) fn apply(
     }
     let uniform = gpu.uniform(prepared)?;
     let mut output = gpu.own_or_copy(source, "packed Lab conversion")?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::PackedLab,
         &mut [(1, Read(&uniform)), (2, Write(output.write()))],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

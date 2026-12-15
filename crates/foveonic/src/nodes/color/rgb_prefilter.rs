@@ -136,18 +136,14 @@ fn gain(
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
     let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_unary_image(
         Kernel::RgbPrefilterGain,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [params.shape[0].div_ceil(8), params.shape[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        input,
+        &uniform,
+        output.write(),
+        [params.shape[0], params.shape[1]],
+        profile,
+    )?;
     Ok(output)
 }
 
@@ -306,10 +302,9 @@ pub(crate) fn apply_range(
     let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
     let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;
     let mut output = gpu.output_storage("Standalone RGB range filter", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::RgbPrefilterRange,
         &mut [
             (0, Read(input)),
@@ -324,8 +319,7 @@ pub(crate) fn apply_range(
             extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
             extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
         ],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }

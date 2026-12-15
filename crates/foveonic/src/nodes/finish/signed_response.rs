@@ -512,8 +512,7 @@ fn dispatch_response(
     let mut output = gpu.storage("Signed response RGB", pixels * 12)?;
     let uniform = gpu.uniform(&params)?;
     let tables = gpu.upload("Signed response tables", tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::SignedPhotographic,
         &mut [
             (0, Read(&uniform)),
@@ -523,9 +522,8 @@ fn dispatch_response(
             (5, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

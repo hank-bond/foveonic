@@ -80,9 +80,7 @@ pub(crate) fn apply(
         Stage::Histogram(_) => [columns.div_ceil(64), 1],
         _ => [width.div_ceil(8), height.div_ceil(8)],
     };
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(kernel, &mut bindings, groups, &mut trace);
+    gpu.dispatch_profiled(kernel, &mut bindings, groups, profile)?;
     drop(bindings);
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }

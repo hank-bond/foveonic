@@ -62,14 +62,12 @@ fn pass(
     for (i, v) in inputs.iter().enumerate().skip(1) {
         bindings.push((i as u32 + 2, Read(v)));
     }
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         kernel,
         &mut bindings,
         [p.shape[0].div_ceil(8), p.shape[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 pub(crate) fn apply(

@@ -129,8 +129,7 @@ pub(crate) fn apply(
     let range = gpu.upload("Scalar range weights", &prepared.range)?;
     let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;
     let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ScalarBilateral,
         &mut [
             (0, Read(input)),
@@ -141,9 +140,8 @@ pub(crate) fn apply(
             (5, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

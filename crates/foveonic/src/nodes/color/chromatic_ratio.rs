@@ -94,8 +94,7 @@ pub(crate) fn apply(
     let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
     let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
     let mut output = gpu.storage("Chromatic ratio noise suppression", bytes)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ChromaticRatio,
         &mut [
             (0, Read(input)),
@@ -105,9 +104,8 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

@@ -344,8 +344,7 @@ fn correct_axis(
     let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::DirectionalBandingApply,
         &mut [
             (0, Read(input)),
@@ -355,9 +354,8 @@ fn correct_axis(
             (6, Read(&uniform)),
         ],
         p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 // Preserve every native tile's halo and phase when packing a regional atlas.

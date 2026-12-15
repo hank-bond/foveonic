@@ -31,8 +31,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.output_storage("Baked linear brightness edits", bytes)?;
     let params = gpu.uniform(&[extent[0], extent[1], 0, 0])?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::TransferLinearGain,
         &mut [
             (0, Read(source)),
@@ -42,9 +41,8 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 

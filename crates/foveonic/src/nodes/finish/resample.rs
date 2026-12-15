@@ -142,8 +142,7 @@ fn apply_components(
     let params = gpu.uniform(&geometry)?;
     let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
     let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::Resample,
         &mut [
             (0, Read(input)),
@@ -153,8 +152,7 @@ fn apply_components(
             (4, Read(&starts)),
         ],
         [ow.div_ceil(8), (oh * tiles).div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }

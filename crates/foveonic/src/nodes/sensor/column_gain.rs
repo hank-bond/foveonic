@@ -71,8 +71,7 @@ pub(crate) fn apply(
     let mut output = gpu.storage("Column-corrected sensor cells", input.size())?;
     let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Column gain coefficients", &p.gains)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::ColumnGain,
         &mut [
             (0, Read(input)),
@@ -81,9 +80,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 #[cfg(test)]

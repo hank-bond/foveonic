@@ -255,8 +255,7 @@ pub(crate) fn apply(
         "Cropped integral RGB codes",
         u64::from(ow) * u64::from(oh) * 12,
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    gpu.dispatch(
+    gpu.dispatch_profiled(
         Kernel::CodeCrop,
         &mut [
             (0, Read(input)),
@@ -265,9 +264,8 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [ow.div_ceil(8), oh.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+        profile,
+    )?;
     Ok(output)
 }
 #[cfg(test)]
