@@ -14,11 +14,11 @@ fn parameters() -> Parameters {
 
 #[test]
 fn only_audited_output_combinations_have_an_allocation_contract() {
-    let tone = Operation::Tone {
+    let tone = Operation::Tone(crate::nodes::finish::tone::Tone {
         curve: vec![0_f32; 4096].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
-    };
+    });
     assert!(estimate(&tone, &[true], 128 * 96 * 12).is_some());
     for required in [&[][..], &[false], &[true, false]] {
         assert!(estimate(&tone, required, 128 * 96 * 12).is_none());

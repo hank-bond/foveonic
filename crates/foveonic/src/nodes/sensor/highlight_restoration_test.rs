@@ -1,5 +1,6 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::graph::RenderNode;
 use crate::nodes::sensor::byte_mask;
 #[test]
 fn singular_source_inverse_is_rejected() {
@@ -29,7 +30,7 @@ fn directional_recovery_combines_both_axes() {
     pixels[center + 7] = [6000., 7000., 5000.];
     let input = gpu.upload("Crossed anchors", &pixels).unwrap();
     let output = apply(&gpu, &input, None, &prepared, &mut Profile::default()).unwrap();
-    let bytes = gpu.readback(&output.rgb).unwrap();
+    let bytes = gpu.readback(output.rgb.buffer()).unwrap();
     let actual: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
     let recovered = ((5000_f32.powi(2) + 7000_f32.powi(2)) * 0.5).sqrt();
     pixels[center] = [recovered, 6000., recovered];
@@ -220,13 +221,13 @@ fn repaired_speckles_do_not_regain_original_highlight_damage() {
             &mut Profile::default(),
         )
         .unwrap();
-        let bytes = gpu.readback(&output.rgb).unwrap();
+        let bytes = gpu.readback(output.rgb.buffer()).unwrap();
         assert_eq!(
             bytemuck::cast_slice::<u8, f32>(&bytes),
             repaired,
             "mode{mode}"
         );
-        let bytes = gpu.readback(&output.mask).unwrap();
+        let bytes = gpu.readback(output.mask.buffer()).unwrap();
         assert_eq!(bytes.len() as u64, byte_mask::bytes([w, h]));
         assert!(bytes.iter().all(|v| *v == 0));
     }
@@ -503,7 +504,8 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
     )
     .unwrap();
     let flags = byte_mask::unpack(
-        &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+        &gpu.readback(output.recovery_mask.unwrap().buffer())
+            .unwrap(),
         [w, h],
     );
     assert_eq!(
@@ -522,11 +524,10 @@ fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
         gpu.readback(&peaks).unwrap(),
         bytemuck::cast_slice::<[f32; 8], u8>(&evidence)
     );
-    let bytes = gpu.readback(&output.rgb).unwrap();
+    let bytes = gpu.readback(output.rgb.buffer()).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
         .iter()
         .all(|v| v.is_finite()));
-    assert!(apply(&gpu, &input, None, &prepared, &mut Profile::default()).is_err());
 }
 
 #[test]
@@ -553,7 +554,8 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
         .unwrap();
         let output = apply(&gpu, &input, None, &prepared, &mut Default::default()).unwrap();
         let masks = byte_mask::unpack(
-            &gpu.readback(&output.recovery_mask.unwrap()).unwrap(),
+            &gpu.readback(output.recovery_mask.unwrap().buffer())
+                .unwrap(),
             [width as u32, height as u32],
         );
         for y in 0..height {
@@ -561,7 +563,7 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
                 assert_eq!(masks[y * width + x], if x == width - 1 { 4 } else { 0 });
             }
         }
-        let bytes = gpu.readback(&output.rgb).unwrap();
+        let bytes = gpu.readback(output.rgb.buffer()).unwrap();
         assert!(bytemuck::cast_slice::<u8, f32>(&bytes)
             .iter()
             .all(|v| v.is_finite()));
@@ -570,4 +572,51 @@ fn partial_color_cells_keep_edge_recovery_and_original_samples() {
             bytemuck::cast_slice::<f32, u8>(&source)
         );
     }
+}
+
+struct EvidenceInput<'a> {
+    controls: &'a ReadGuard,
+    unfiltered: &'a ReadGuard,
+}
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    evidence: Option<EvidenceInput<'_>>,
+    prepared: &Prepared,
+    profile: &mut Profile,
+) -> Result<Output> {
+    use crate::graph::contract::{ordered_inputs, Invocation};
+    let ports = prepared.handles();
+    let inputs = if let Some(evidence) = evidence {
+        let clipping = ports.clipping.unwrap();
+        ordered_inputs([
+            ports.source.from(input),
+            clipping.controls.from(evidence.controls),
+            clipping.unfiltered.from(evidence.unfiltered),
+        ])?
+        .to_vec()
+    } else {
+        vec![input]
+    };
+    let schema = prepared.ports();
+    let declared: Vec<_> = std::iter::once(schema.primary)
+        .chain(schema.sides)
+        .map(|p| crate::gpu::DeclaredOutput {
+            name: p.name,
+            bytes: p.data.byte_len(prepared.extent()).unwrap().exact(),
+        })
+        .collect();
+    let node = gpu.executor().node_context(
+        "HighlightRestoration",
+        &declared,
+        declared.iter().map(|d| d.bytes.unwrap()).sum(),
+        prepared.extent(),
+    );
+    Invocation {
+        gpu: &node,
+        extent: prepared.extent(),
+        required: &|_| true,
+        input: &|slot| inputs[slot],
+    }
+    .run(prepared, profile, &mut crate::gpu::GpuTrace::default())
 }

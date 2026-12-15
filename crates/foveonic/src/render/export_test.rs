@@ -436,10 +436,10 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
         .unwrap();
     let signal = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[input],
         )
         .unwrap();

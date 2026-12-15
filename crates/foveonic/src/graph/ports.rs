@@ -286,29 +286,7 @@ impl RenderNode for Operation {
                 CorrectedSensorBlue,
                 Inherited,
             ),
-            Self::HighlightRestoration(p) => {
-                let inputs = if p.requires_evidence() {
-                    vec![CorrectedSensorRgb, HighlightEvidence, CorrectedSensorRgb]
-                } else {
-                    vec![CorrectedSensorRgb]
-                };
-                let ports = Ports::new(
-                    inputs,
-                    "highlight-restoration.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
-                )
-                .with_side("highlight-restoration.mask", HighlightMask, Inherited);
-                if p.has_recovery_mask() {
-                    ports.with_side(
-                        "highlight-restoration.recovery-flags",
-                        HighlightMask,
-                        Inherited,
-                    )
-                } else {
-                    ports
-                }
-            }
+            Self::HighlightRestoration(p) => p.ports(),
             Self::TwoScaleNoise(_) => Ports::new(
                 vec![CorrectedSensorRgb],
                 "noise.rgb",
@@ -654,12 +632,7 @@ impl RenderNode for Operation {
                 ToneMappedRgb(*space),
                 Inherited,
             ),
-            Self::SharpSignal { space, .. } => Ports::new(
-                vec![LinearRgb(*space)],
-                "detail.signal",
-                SignedDetail,
-                Inherited,
-            ),
+            Self::SharpSignal(n) => n.ports(),
             Self::Sharpen { space, .. } => Ports::new(
                 vec![LinearRgb(*space), SignedDetail],
                 "sharpen.rgb",
@@ -818,12 +791,7 @@ impl RenderNode for Operation {
                     .output
                     .map_or(Inherited, |[l, t, r, b]| Fixed([r - l, b - t])),
             ),
-            Self::Tone { space, .. } => Ports::new(
-                vec![LinearRgb(*space)],
-                "tone.rgb",
-                ToneMappedRgb(*space),
-                Inherited,
-            ),
+            Self::Tone(n) => n.ports(),
             Self::Encode {
                 params,
                 space,

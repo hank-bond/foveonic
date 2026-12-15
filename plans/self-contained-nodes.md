@@ -4,13 +4,13 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#d24-three-node-pilot) is next. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. Keep the [render-worker workload](#before-piloting-tone) open for integrated validation.
+**Next** — The [three-node D2.4 pilot](#production-pilot) is ready for owner testing. Review [D2.5](#d25-writes-and-delivery) next. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
-The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The execution pilot above remains separate. Pooling and phase extraction now supply their own ports. Other declarations share one [operation match](../crates/foveonic/src/graph/ports.rs).
+The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. Pooling and phase extraction supply their own ports. The [operation match](../crates/foveonic/src/graph/ports.rs) now also forwards the three execution pilot declarations.
 
 ## Shared execution helpers
 
@@ -66,7 +66,7 @@ For owner testing, open a Merrill photo at Fit, drag exposure, switch to a nativ
 
 ## D2.4 three-node pilot
 
-The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) needs one answer to three questions. Which data does this operation read, how much of it does it need for a rectangle, and how does it get those values when it runs? Keep the following split for the pilot. The Rust names are provisional.
+The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) needs one answer to three questions. Which data does this operation read, how much of it does it need for a rectangle, and how does it get those values when it runs? The pilot splits those responsibilities as follows.
 
 - **The prepared node** describes named local inputs and outputs in ordinary Rust. The graph can collect types and grids, collect read footprints, or obtain just the handles from the same method. Each handle identifies a port within a node. It holds no graph ID, image or producer.
 - **The recipe** passes a prepared node and its connections to the graph. The graph validates the links and returns the outputs of that insertion. Store the prepared value once in `Operation`. Forward to it for declarations and execution.
@@ -95,7 +95,29 @@ On the M1 Pro, four timed blocks per build reversed order within each pair. Each
 
 ### Pilot limits
 
-The pilot covers whole storage with inherited grids and side outputs that share all primary reads. Test different per-output footprints and rectangular storage before expanding it. RootDetail is a useful check because only its detail output needs a halo. Keep the existing typed graph validator and diagnostics. In the production pilot, reuse the one prepared restoration value when constructing preview clipping data, retain GPU diagnostic labels, and check the shared trace and waits on these three nodes. The scratch builds use declared output names for three GPU storage labels. Kernel registration, identity, cache keys and the broader migration remain separate work.
+The pilot covers whole storage with inherited grids and side outputs that share all primary reads. Test different per-output footprints and rectangular storage before expanding it. RootDetail is a useful check because only its detail output needs a halo. Keep the existing typed graph validator and diagnostics. The scratch builds used declared output names for three GPU storage labels. Kernel registration, identity, cache keys and the broader migration remain separate work.
+
+### Production pilot
+
+[Tone](../crates/foveonic/src/nodes/finish/tone.rs), [SharpSignal](../crates/foveonic/src/nodes/finish/sharpen.rs) and [Highlight Restoration](../crates/foveonic/src/nodes/sensor/highlight_restoration.rs) implement [PreparedNode](../crates/foveonic/src/graph/contract.rs). A declaration can produce the existing graph ports, region requirements or just the handles without allocating vectors during dispatch. The recipe wires named inputs. The graph checks completeness and types, including the runtime colour space. The algorithm receives the current buffers and returns typed results. The executor handles publication after the borrows end.
+
+The Quattro recipe prepares restoration once. Only early reduction needs a copy for the second grid. The preview uses that copy for both clipping evidence and working-grid restoration. The GPU context sizes cleared buffers from their output declarations and preserves the original allocation labels. SharpSignal still uses the generic estimate. No shader, scheduling, retention or memory learning policy changed.
+
+**Independent review.** A direct GPU test rejected missing evidence in its own helper and repeated the input order. The graph now exercises the failure, the GPU fixture uses the same named wiring as recipes, and the duplicate input check is independent of sample types. Tone now owns the curve and uniform estimate alongside the uploads. The reviewer rechecked both findings. A partial-hit test retains RGB and each mask in turn, checks the original buffers survive and verifies the other mask’s bytes when it is produced again.
+
+**Direct checks against `885e27fc`.** The release library passed 819 non-ignored tests. Four GPU tests could not initialise an adapter in the sandbox and passed on the Mac with Metal access. All 40 focused checks and three additional Merrill original-file tests passed. The additional cases compared exposure and sharpening with fresh renders, and high-resolution patches with whole-image crops across edits and rotations. Swapping the two clipping input declarations in an isolated build preserved both graph tests and both affected GPU tests.
+
+The instrumented comparison on the M1 Pro passed 44 checks per build. All 910 render records per build across seven workflows matched on pixel hashes, dimensions, executed operation sequence and retained cache bytes. All 38 output probes, 43 publication combinations and both request orders agreed, including the 11 extra RGB publications. At two Merrill sizes and on Quattro, six renders, ten memory plans and ten allocation records agreed. The three nodes kept their shared and nested GPU trace ranges, completion waits and output flags. The trace audit checked attribution and wait presence.
+
+Each of twelve paired timing blocks ran a warmup and four measured pairs, alternating which build ran first. The initial dp1 Fit difference reversed on repeat. The native Merrill patch took 122.82 vs 124.65 ms with five of twelve blocks slower. The Tone-only edit took 1.503 vs 1.498 ms. The Strong Merrill Fit edit took 5.81 vs 6.38 ms. Ten of twelve paired block medians were higher, with a median paired difference of +0.28 ms.
+
+The isolated Strong Fit comparison matched all 512 render records per build. Across four paired blocks the first edit took 7.94 vs 7.30 ms and sustained exposure edits took 7.56 vs 7.75 ms. The small differences did not warrant a production change.
+
+**App comparison against main.** On the M1 Pro, `coordinate.py compare` tested the change-gate snapshot against `5d1f44bf` with `--fresh-base --trials 6 --memory`. All five workflows were within the harness’s noise thresholds. The eight-photo edit took 33.1 vs 32.0 ms for the group and 58.3 vs 58.3 ms under pressure. Peak process memory changed by +10.3 and −21.2 MiB respectively. One-photo initial selection took 151.3 vs 158.6 ms. The Quality edit took 16.6 vs 16.7 ms and foreground zoom in the two-photo cache workflow took 311.8 vs 316.4 ms.
+
+**Handoff.** All 62 jobs in the local macOS change gate passed, including 342 core GPU tests, browser checks, original photographs and native GUI scenarios. Workspace Clippy, formatting and documentation checks passed. The release matrix and the unidentified [Linux worker sequence](#allocation-coverage) remain untested.
+
+For owner testing, adjust exposure and sharpening on a Merrill at Fit, zoom to native detail and return to Fit. On Quattro, switch between blue and RGB inspection, then return to the photo. Check the recovery mask where available. Watch for shifted framing, stale detail or a missing mask. Review D2.5 before changing which results are published.
 
 ## D2.5 writes and delivery
 
@@ -115,11 +137,11 @@ The current learner divides 79,872 returned bytes by 6,144 requested bytes. It a
 
 Compare a node declaration of unavoidable writes with the existing imperative calculation. Use both request orders, partial hits, scales and recycled buffers. Include NoiseBase, which already skips some work. Record requested, written and published outputs alongside actual allocation and time. The green mask is complete in the preparation pass. Measure how often it is needed alone before considering an early exit. Preserve the current learning rule and dispatch sequence until separately reviewed.
 
-## Before piloting Tone
+## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
 
-[Tone](../crates/foveonic/src/render/execute.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. At 409 × 613 and 818 × 1226 the measured temporary peak above returned storage was 262,144 bytes on a fresh upload and 32 on the edit. The node returns its image, and the shared upload cache can reuse the curve while its CPU owner lives. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
+[Tone](../crates/foveonic/src/nodes/finish/tone.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. At 409 × 613 and 818 × 1226 the measured temporary peak above returned storage was 262,144 bytes on a fresh upload and 32 on the edit. The node returns its image, and the shared upload cache can reuse the curve while its CPU owner lives. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
 
 ## Survey (2026-12-04, code read, nothing run)
 
@@ -192,7 +214,7 @@ Each is settled with the owner before the step that needs it.
 - [x] Attribute each node's allocations to its owner and retag outputs on return. The [learned estimates](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) include cache, rapid supersession and cached-switch measurements on a 6 GB card.
 - [ ] Verify allocation coverage and check whether those runs exercise the original failing render-worker workload. Compare learned and actual peaks for that workload if the evidence is missing.
 - [x] Compare port designs and independently review a combined scratch build with Tone, SharpSignal and Highlight Restoration.
-- [ ] After owner review, pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.
+- [x] Pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.
 - [ ] Compare declarations for [unavoidable writes](#d25-writes-and-delivery) with the current imperative calculation.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.

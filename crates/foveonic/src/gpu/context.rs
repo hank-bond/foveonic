@@ -133,10 +133,23 @@ impl Context<'_> {
     /// the node returns it. Its contents are undefined: the node writes all
     /// of it before any read.
     pub(crate) fn output(&self, slot: usize) -> Result<ReadGuard> {
+        let (name, bytes) = self.declared_output(slot)?;
+        self.output_storage(name, bytes)
+    }
+
+    /// Packed masks accumulate bits into recycled words and need a clear first.
+    pub(crate) fn zeroed_output(&self, slot: usize, label: &str) -> Result<ReadGuard> {
+        let (_, bytes) = self.declared_output(slot)?;
+        self.storage(label, bytes)
+    }
+
+    fn declared_output(&self, slot: usize) -> Result<(&'static str, u64)> {
         let node = self.node.as_ref().expect("only nodes declare outputs");
         let output = node.outputs[slot];
-        let bytes = output.bytes.ok_or("the output declares no byte length")?;
-        self.allocate_storage(self.owner, output.name, bytes, false)
+        Ok((
+            output.name,
+            output.bytes.ok_or("the output declares no byte length")?,
+        ))
     }
 
     /// The node returned `buffer` as its output in `slot`. Storage this run

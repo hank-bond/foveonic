@@ -340,11 +340,11 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
         .unwrap();
     let tone = graph
         .add(
-            Operation::Tone {
+            Operation::Tone(crate::nodes::finish::tone::Tone {
                 curve: vec![0., 1.].into(),
                 exposure: 1.,
                 space,
-            },
+            }),
             &[alias],
         )
         .unwrap();
@@ -639,7 +639,10 @@ fn a_consumer_without_a_window_keeps_its_producers_whole() {
     let space = ColorSpace::Srgb;
     // Sharpening reads one sample around each output but processes a whole buffer.
     let signal = graph
-        .add(Operation::SharpSignal { space, scale: 1. }, &[alias])
+        .add(
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal { space, scale: 1. }),
+            &[alias],
+        )
         .unwrap();
     let requested = [1800, 1200, 2280, 1680];
     let demands = graph

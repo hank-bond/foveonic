@@ -612,14 +612,14 @@ fn compose(
         chroma
     };
     finish!(chroma);
-    let restored = graph.add(
-        Operation::HighlightRestoration(std::sync::Arc::new(highlights::prepare_restoration(
-            metadata,
-        )?)),
-        &[chroma],
-    )?;
+    let restoration = highlights::prepare_restoration(metadata)?;
+    let preview_restoration = early_reduction.then(|| restoration.clone());
+    let node = graph.connect(restoration, "", |p| Ok([p.source.from(chroma)]))?;
+    let restored = node.primary();
+    let native_highlight_mask = node.id(&node.ports.mask)?;
+    let native_recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
     if is_tiger && names.contains(&"highlight-restoration.recovery-mask") {
-        let flags = graph.named_output(restored, "highlight-restoration.recovery-flags")?;
+        let flags = native_recovery_mask.ok_or("missing recovery flags")?;
         let mask = graph.add(
             Operation::MaskImage {
                 params: crate::nodes::finish::mask_image::Params::new([width, height])?,
@@ -664,18 +664,15 @@ fn compose(
     } else {
         None
     };
-    let native_highlight_mask = graph.named_output(restored, "highlight-restoration.mask")?;
-    let native_recovery_mask = if is_tiger {
-        Some(graph.named_output(restored, "highlight-restoration.recovery-flags")?)
-    } else {
-        None
-    };
-    let (noise_input, mismatch, highlight_mask, recovery_mask) = if early_reduction {
+    let (noise_input, mismatch, highlight_mask, recovery_mask) = if let Some(restoration) =
+        preview_restoration
+    {
         let inputs = preview::build(
             &mut graph,
             metadata,
             grid,
             preview::NativeRepairs {
+                restoration,
                 rgb: general,
                 clusters: cluster_controls,
                 optical: optical_controls,

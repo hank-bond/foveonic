@@ -230,9 +230,7 @@ pub(super) fn estimate(
         (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
             crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
         }
-        (Operation::Tone { curve, .. }, [true]) => {
-            super::execute::tone_allocation(output_bytes, curve.len())
-        }
+        (Operation::Tone(tone), [true]) => tone.allocation(output_bytes),
         // It allocates every output whichever are required.
         (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),
         _ => None,

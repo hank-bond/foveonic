@@ -1,11 +1,11 @@
 //! Reduces factory-repaired Quattro RGB before image-wide speckle and highlight processing.
 
-use super::{defects, highlights, stage2};
+use super::{defects, stage2};
 use crate::{
     graph::{Graph, Operation},
     nodes::{
         color::purple_fringe,
-        sensor::{chroma_clusters, pool},
+        sensor::{chroma_clusters, highlight_restoration, pool},
     },
     render::Scale,
     source::{Metadata, Result},
@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(super) struct NativeRepairs {
     pub rgb: usize,
+    pub restoration: highlight_restoration::Prepared,
     pub clusters: Arc<chroma_clusters::Prepared>,
     pub optical: Option<Arc<purple_fringe::Prepared>>,
 }
@@ -57,10 +58,9 @@ pub(super) fn build(
         &[repaired],
         "sensor-rgb-grid",
     )?;
+    let restoration = native.restoration;
     let evidence = graph.add_scoped(
-        Operation::HighlightEvidence(
-            highlights::prepare_restoration(metadata)?.evidence(pool(pool::Signal::Rgb)?)?,
-        ),
+        Operation::HighlightEvidence(restoration.evidence(pool(pool::Signal::Rgb)?)?),
         &[repaired],
         "sensor-clipping-grid",
     )?;
@@ -77,19 +77,20 @@ pub(super) fn build(
         &[rgb],
         "working-grid",
     )?;
-    let restored = graph.add_scoped(
-        Operation::HighlightRestoration(Arc::new(
-            highlights::prepare_restoration(metadata)?.on_grid(geometry)?,
-        )),
-        &[rgb, evidence, unfiltered],
-        "working-grid",
-    )?;
-    let highlight_mask = graph.named_output(restored, "highlight-restoration.mask")?;
-    let recovery_mask = if super::tiger::supported(metadata) {
-        Some(graph.named_output(restored, "highlight-restoration.recovery-flags")?)
-    } else {
-        None
-    };
+    let node = graph.connect(restoration.on_grid(geometry)?, "working-grid", |p| {
+        let clipping = p
+            .clipping
+            .as_ref()
+            .ok_or("preview requires clipping inputs")?;
+        Ok([
+            p.source.from(rgb),
+            clipping.controls.from(evidence),
+            clipping.unfiltered.from(unfiltered),
+        ])
+    })?;
+    let restored = node.primary();
+    let highlight_mask = node.id(&node.ports.mask)?;
+    let recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
     let rgb = if let Some(prepared) = stage2::prepare_shading(metadata, white_balance)? {
         graph.add_scoped(
             Operation::SpatialColorGain {

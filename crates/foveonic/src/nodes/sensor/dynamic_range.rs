@@ -3,9 +3,9 @@
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Kernel, ReadGuard,
     },
-    profile::Profile,
+    graph::contract::{Image, Mask, Out, Run},
     source::Result,
 };
 
@@ -32,27 +32,25 @@ pub(super) fn temporary_bytes(extent: [u32; 2], extend: bool) -> u64 {
 
 /// Populate the shared directional-restoration work planes without reading image data on the host.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare(
-    gpu: &Context,
+pub(super) fn prepare<P>(
+    ctx: &mut Run<P>,
     input: &ReadGuard,
     evidence: &ReadGuard,
     unfiltered: &ReadGuard,
     params: &ReadGuard,
     matrix: &ReadGuard,
     work: &mut ReadGuard,
-    green_mask: &mut ReadGuard,
-    extent: [u32; 2],
+    green_mask: &mut Image<Mask>,
+    flags: Out<P, Mask>,
     extend: bool,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<Image<Mask>> {
+    let gpu = ctx.gpu;
+    let extent = ctx.extent;
     let [width, height] = extent;
     let mut grid = gpu.storage("Highlight color cells", grid_bytes(extent, extend))?;
     let mut coefficients = gpu.storage("Highlight color regressions", COEFFICIENT_BYTES)?;
-    let mut recovery = gpu.storage(
-        "Highlight recovery channel flags",
-        super::byte_mask::bytes(extent),
-    )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
+    let mut recovery = ctx.zeroed(flags, "Highlight recovery channel flags")?;
+    let mut trace = gpu.trace(ctx.profile.mode.gpu(), 4);
     gpu.dispatch(
         Kernel::DynamicRangePrepare,
         &mut [
@@ -104,6 +102,6 @@ pub(super) fn prepare(
         [width.div_ceil(8), height.div_ceil(8)],
         &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
+    gpu.finish_trace(&trace, ctx.profile)?;
     Ok(recovery)
 }

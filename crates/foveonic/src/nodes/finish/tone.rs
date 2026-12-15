@@ -1,12 +1,22 @@
-//! Prepares a camera-derived color-mode tone table for application in a shader.
+//! Prepares the camera-derived tone table and maps linear RGB through it on the GPU.
 //!
-//! Adapted from Foveonic's color tone generation. This module operates on metadata and curve samples.
+//! Adapted from Foveonic's color tone generation.
 
 use crate::{
+    color_space::ColorSpace,
+    gpu::{
+        Binding::{Read, Write},
+        Kernel,
+    },
+    graph::{
+        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams},
+        Footprint, Window,
+    },
     nodes::color::color_mode,
     recipe::Key,
     source::{MatrixEncoding, Metadata, Result},
 };
+use foveonic_engine::Geometry::Inherited;
 
 const RECORD_VALUES: usize = 7;
 const LUT_ENTRIES: usize = 65536;
@@ -309,6 +319,62 @@ fn generate_selected(
     let tail = table[last - 1];
     table[last..].fill(tail);
     Ok(table)
+}
+
+pub(crate) struct Tone {
+    pub curve: crate::recipe::Shared<f32>,
+    pub exposure: f32,
+    pub space: ColorSpace,
+}
+
+impl Tone {
+    /// Reserve the curve upload even when a previous run may have cached it.
+    pub(crate) fn allocation(
+        &self,
+        output_bytes: u64,
+    ) -> Option<crate::render::allocation::GpuAllocation> {
+        use crate::render::allocation::{uploaded_bytes, GpuAllocation};
+        let curve = uploaded_bytes::<f32>(self.curve.len())?;
+        let uniform = uploaded_bytes::<ScalarParams>(1)?;
+        GpuAllocation::new(output_bytes, curve.checked_add(uniform)?)
+    }
+}
+
+pub(crate) struct TonePorts {
+    pub source: In<Self, Linear>,
+    mapped: Out<Self, Mapped>,
+}
+
+impl PreparedNode for Tone {
+    type Ports = TonePorts;
+    type Output = Image<Mapped>;
+
+    fn describe_ports(&self, builder: &mut Builder<TonePorts>) -> TonePorts {
+        TonePorts {
+            source: builder.input(Linear(self.space), Footprint::Pointwise, Window::Keeps),
+            mapped: builder.primary("tone.rgb", Mapped(self.space), Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<TonePorts>, ports: TonePorts) -> Result<Image<Mapped>> {
+        debug_assert!(ctx.needed(&ports.mapped));
+        let source = ctx.read(ports.source);
+        let mut output = ctx.output(ports.mapped)?;
+        let curve = ctx
+            .gpu
+            .upload_shared("Color-mode tone curve", &self.curve)?;
+        let uniform = ctx.params([self.exposure, 0., 0., 0.])?;
+        ctx.dispatch(
+            Kernel::Tone,
+            &mut [
+                (0, Read(source.buffer())),
+                (1, Read(&curve)),
+                (2, Read(&uniform)),
+                (3, Write(output.write())),
+            ],
+        );
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

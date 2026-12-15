@@ -5,7 +5,6 @@ use super::super::BuiltRecipe;
 use super::technical;
 use crate::{
     color_space::ColorSpace,
-    graph::Operation,
     interactive::Execution,
     nodes::color::color_mode,
     profile::Profile,
@@ -132,14 +131,15 @@ impl Response for ToneResponse<'_> {
             Some(curve) => curve.clone(),
             None => self.curve(profile)?,
         };
-        recipe.final_id = recipe.graph.add(
-            Operation::Tone {
-                curve,
-                exposure: self.settings.exposure.exp2(),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
+        let tone = crate::nodes::finish::tone::Tone {
+            curve,
+            exposure: self.settings.exposure.exp2(),
+            space,
+        };
+        recipe.final_id = recipe
+            .graph
+            .connect(tone, "", |p| Ok([p.source.from(recipe.final_id)]))?
+            .primary();
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Builds typed dependency-ordered graphs and validates connections between operation ports.
 
 use crate::{color_space::ColorSpace, source::Result};
+pub(crate) mod contract;
 mod operation;
 mod ports;
 pub(crate) use ports::{Ports, RenderNode};

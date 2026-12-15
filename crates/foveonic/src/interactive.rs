@@ -787,7 +787,7 @@ impl Cache {
             .filter(|node| {
                 matches!(
                     node.operation,
-                    crate::graph::Operation::Tone { .. }
+                    crate::graph::Operation::Tone(_)
                         | crate::graph::Operation::TonalRanges { .. }
                         | crate::graph::Operation::SignedPhotographic(_)
                         | crate::graph::Operation::LinearSignedResponse(_)
@@ -1481,11 +1481,11 @@ mod tests {
             .unwrap();
         let finishing = graph
             .add(
-                crate::graph::Operation::Tone {
+                crate::graph::Operation::Tone(crate::nodes::finish::tone::Tone {
                     curve: vec![0., 1.].into(),
                     exposure: 1.,
                     space,
-                },
+                }),
                 &[finishing_input],
             )
             .unwrap();
@@ -1644,10 +1644,10 @@ mod tests {
             .unwrap();
         let signal = graph
             .add(
-                O::SharpSignal {
+                O::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                     space: C::Srgb,
                     scale: 1.,
-                },
+                }),
                 &[rgb],
             )
             .unwrap();
@@ -1662,11 +1662,11 @@ mod tests {
             .unwrap();
         let final_id = graph
             .add(
-                O::Tone {
+                O::Tone(crate::nodes::finish::tone::Tone {
                     curve: vec![0., 1.].into(),
                     exposure: 0.,
                     space: C::Srgb,
-                },
+                }),
                 &[sharpened],
             )
             .unwrap();
@@ -1696,11 +1696,12 @@ mod tests {
             old_signal,
             cache.planned.versions["detail.signal"].generation
         );
-        graph.nodes[graph.outputs[final_id].producer].operation = O::Tone {
-            curve: vec![0., 1.].into(),
-            exposure: 0.5,
-            space: C::Srgb,
-        };
+        graph.nodes[graph.outputs[final_id].producer].operation =
+            O::Tone(crate::nodes::finish::tone::Tone {
+                curve: vec![0., 1.].into(),
+                exposure: 0.5,
+                space: C::Srgb,
+            });
         assert_eq!(cache.plan(&graph, &[final_id]).unwrap(), vec![sharpened]);
     }
     #[test]

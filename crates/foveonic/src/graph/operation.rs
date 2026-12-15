@@ -181,11 +181,7 @@ pub enum Operation {
         params: ColorParams,
         space: ColorSpace,
     },
-    SharpSignal {
-        space: ColorSpace,
-        /// High-pass spatial scale. One preserves the established Full/Fast kernels.
-        scale: f32,
-    },
+    SharpSignal(crate::nodes::finish::sharpen::SharpSignal),
     Sharpen {
         amount: f32,
         space: ColorSpace,
@@ -285,11 +281,7 @@ pub enum Operation {
         pivot: f32,
         space: ColorSpace,
     },
-    Tone {
-        curve: crate::recipe::Shared<f32>,
-        exposure: f32,
-        space: ColorSpace,
-    },
+    Tone(crate::nodes::finish::tone::Tone),
     Encode {
         params: EncodeParams,
         space: ColorSpace,
@@ -369,7 +361,7 @@ impl Operation {
             Self::ColorDq { table, .. } => {
                 retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
             }
-            Self::Tone { curve, .. }
+            Self::Tone(crate::nodes::finish::tone::Tone { curve, .. })
             | Self::AdaptiveToneFit { curve, .. }
             | Self::AdaptiveTone { curve, .. } => {
                 curve.account(retained);
@@ -395,7 +387,7 @@ impl Operation {
             | Self::Texture { .. }
             | Self::StitchLayers { .. }
             | Self::Saturation { .. }
-            | Self::SharpSignal { .. }
+            | Self::SharpSignal(_)
             | Self::Sharpen { .. }
             | Self::ImageAlias { .. }
             | Self::PhotographicTone { .. }
@@ -575,7 +567,7 @@ impl Operation {
             | Self::StitchLayers { .. }
             | Self::ColorDq { .. }
             | Self::Saturation { .. }
-            | Self::SharpSignal { .. }
+            | Self::SharpSignal(_)
             | Self::Sharpen { .. }
             | Self::ImageAlias { .. }
             | Self::PhotographicTone { .. }
@@ -596,7 +588,7 @@ impl Operation {
             | Self::AdaptiveToneFit { .. }
             | Self::AdaptiveTone { .. }
             | Self::ExpandBrightnessGuide { .. }
-            | Self::Tone { .. } => {}
+            | Self::Tone(_) => {}
         }
         Ok(())
     }
@@ -648,7 +640,7 @@ impl Operation {
             Self::SectorColor(prepared) => prepared.key(),
             Self::Source | Self::RenderedInput { .. } => Key::default(),
             Self::SourcePhaseCells { extent } => Key::pod(extent),
-            Self::SharpSignal { scale, .. } => Key::pod(scale),
+            Self::SharpSignal(signal) => Key::pod(&signal.scale),
             Self::MaskImage { params, .. } => params.key(),
             Self::BlueGuidedReconstruct(p) => p.key(),
             Self::ResidualRgb { params, .. } => params.rgb_key(),
@@ -766,9 +758,7 @@ impl Operation {
                     key
                 })
             }
-            Self::Tone {
-                curve, exposure, ..
-            } => Key::pod(exposure).join(curve.key()),
+            Self::Tone(tone) => Key::pod(&tone.exposure).join(tone.curve.key()),
             Self::Encode {
                 params,
                 destination,
@@ -887,7 +877,7 @@ impl Operation {
             Self::StitchLayers { .. } => "StitchLayers",
             Self::ColorDq { .. } => "ColorDq",
             Self::Saturation { .. } => "Saturation",
-            Self::SharpSignal { .. } => "SharpSignal",
+            Self::SharpSignal(_) => "SharpSignal",
             Self::Sharpen { .. } => "Sharpen",
             Self::ImageAlias { .. } => "ImageAlias",
             Self::PhotographicTone { .. } => "PhotographicTone",
@@ -910,7 +900,7 @@ impl Operation {
             Self::ToneMask { .. } => "ToneMask",
             Self::ExpandBrightnessGuide { .. } => "ExpandBrightnessGuide",
             Self::TonalRanges { .. } => "TonalRanges",
-            Self::Tone { .. } => "Tone",
+            Self::Tone(_) => "Tone",
             Self::Encode { .. } => "Encode",
         }
     }
@@ -1021,7 +1011,7 @@ impl Operation {
             Self::StitchLayers { .. } => "submit layer tile stitch",
             Self::ColorDq { .. } => "submit ColorDQ",
             Self::Saturation { .. } => "submit saturation",
-            Self::SharpSignal { .. } => "submit native high-pass",
+            Self::SharpSignal(_) => "submit native high-pass",
             Self::Sharpen { .. } => "submit sharpen",
             Self::LinearColorEditor { .. } => "submit linear Color Editor",
             Self::ShadowNeutralize { .. } => "neutralize green and magenta shadows",
@@ -1044,8 +1034,24 @@ impl Operation {
             Self::ToneMask { .. } => "submit tonal brightness mask",
             Self::ExpandBrightnessGuide { .. } => "expand brightness guide for inspection",
             Self::TonalRanges { .. } => "submit tonal range exposure",
-            Self::Tone { .. } => "submit tone",
+            Self::Tone(_) => "submit tone",
             Self::Encode { .. } => "submit encode",
         }
+    }
+}
+
+impl From<crate::nodes::finish::tone::Tone> for Operation {
+    fn from(n: crate::nodes::finish::tone::Tone) -> Self {
+        Self::Tone(n)
+    }
+}
+impl From<crate::nodes::finish::sharpen::SharpSignal> for Operation {
+    fn from(n: crate::nodes::finish::sharpen::SharpSignal) -> Self {
+        Self::SharpSignal(n)
+    }
+}
+impl From<crate::nodes::sensor::highlight_restoration::Prepared> for Operation {
+    fn from(n: crate::nodes::sensor::highlight_restoration::Prepared) -> Self {
+        Self::HighlightRestoration(std::sync::Arc::new(n))
     }
 }

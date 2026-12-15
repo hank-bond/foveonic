@@ -69,11 +69,11 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
         assert_eq!(operation.account(&mut retained), Some(()));
     }
     assert_eq!(
-        Operation::Tone {
+        Operation::Tone(crate::nodes::finish::tone::Tone {
             curve,
             exposure: 0.,
             space: ColorSpace::Srgb
-        }
+        })
         .account(&mut retained),
         Some(())
     );
@@ -294,10 +294,10 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
         .unwrap();
     let signal = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[restored],
         )
         .unwrap();
@@ -317,11 +317,11 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let required = graph.required(&[edges]).unwrap();
     assert!(required[raw]);
     assert!(!required[base] && !required[detail] && !required[layers]);
-    let tone = Operation::Tone {
+    let tone = Operation::Tone(crate::nodes::finish::tone::Tone {
         curve: vec![0., 1.].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
-    };
+    });
     assert!(graph.add(tone, &[layers]).is_err()); // stitched layers are not yet RGB
 }
 
@@ -393,21 +393,21 @@ fn rejects_wrong_space_and_forward_dependencies() {
     assert!(graph.add(color_dq(ColorSpace::Srgb), &[linear]).is_ok());
     let toned = graph
         .add(
-            Operation::Tone {
+            Operation::Tone(crate::nodes::finish::tone::Tone {
                 curve: vec![0., 1.].into(),
                 exposure: 1.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[linear],
         )
         .unwrap();
     assert!(graph.add(color_dq(ColorSpace::Srgb), &[toned]).is_err());
     let sharp = graph
         .add(
-            Operation::SharpSignal {
+            Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
                 space: ColorSpace::Srgb,
                 scale: 1.,
-            },
+            }),
             &[linear],
         )
         .unwrap();
@@ -654,14 +654,14 @@ fn companion_branches_share_inputs_but_keep_distinct_edit_identities() {
 
 #[test]
 fn high_pass_working_scale_invalidates_its_stage_identity() {
-    let full = Operation::SharpSignal {
+    let full = Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
         space: ColorSpace::Srgb,
         scale: 1.,
-    };
-    let thumb = Operation::SharpSignal {
+    });
+    let thumb = Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
         space: ColorSpace::Srgb,
         scale: 0.125,
-    };
+    });
     assert_ne!(full.key("detail.signal"), thumb.key("detail.signal"));
 }
 #[test]
@@ -778,4 +778,121 @@ fn phase_cell_identity_includes_the_declared_grid() {
     let mut graph = branch([3, 2]);
     assert_eq!(graph.append(branch([3, 2]), "same"), [0]);
     assert_ne!(graph.append(branch([2, 3]), "transposed"), [0]);
+}
+
+mod typed_ports {
+    use super::*;
+    use crate::nodes::sensor::highlight_restoration::Prepared;
+    use crate::render::{Scale, WorkingGrid};
+
+    fn restored() -> Prepared {
+        let p = Prepared::new(
+            [16, 16],
+            [1, 1, 15, 15],
+            1.,
+            [1.; 3],
+            [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+        )
+        .unwrap();
+        p.with_channel_limits([14000.; 3], 13000., true)
+            .unwrap()
+            .on_grid(WorkingGrid::new([16, 16], Scale::new(2).unwrap(), 1).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn optional_input_group_is_checked_before_insertion() {
+        let mut g = Graph::default();
+        let rgb = g
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        let ctrl = g
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::HighlightEvidence,
+                },
+                &[],
+            )
+            .unwrap();
+        let raw = g
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        assert!(g
+            .connect(restored(), "", |p| Ok([p.source.from(rgb)]))
+            .is_err());
+        assert!(g
+            .connect(restored(), "", |p| Ok([
+                p.source.from(rgb),
+                p.clipping.as_ref().unwrap().unfiltered.from(raw)
+            ]))
+            .is_err());
+        use crate::graph::contract::{ordered_inputs, PreparedNode};
+        let source = restored().handles().source;
+        assert!(ordered_inputs([source.from(rgb), source.from(raw)]).is_err());
+        assert_eq!(g.nodes.len(), 3);
+        let node = g
+            .connect(restored(), "test", |p| {
+                let c = p.clipping.as_ref().unwrap();
+                Ok([
+                    c.unfiltered.from(raw),
+                    p.source.from(rgb),
+                    c.controls.from(ctrl),
+                ])
+            })
+            .unwrap();
+        let main = node.primary();
+        let mask = node.id(&node.ports.mask).unwrap();
+        let flags = node.id(node.ports.flags.as_ref().unwrap()).unwrap();
+        for id in [main, mask, flags] {
+            let mut dependencies = g.outputs[id].dependencies.clone();
+            dependencies.sort_unstable();
+            assert_eq!(dependencies, [rgb, ctrl, raw]);
+            let d = g.demands(&[(id, Demand::Whole)], [8, 8]).unwrap();
+            assert_eq!([d[rgb], d[ctrl], d[raw]], [Demand::Whole; 3]);
+            if id != main {
+                assert_eq!(d[main], Demand::Unused);
+            }
+        }
+    }
+
+    #[test]
+    fn signal_margin_applies_only_to_the_input() {
+        use crate::nodes::finish::sharpen::SharpSignal;
+        let mut g = Graph::default();
+        let rgb = g
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::LinearRgb(ColorSpace::Srgb),
+                },
+                &[],
+            )
+            .unwrap();
+        for (scale, expected) in [(1., [38, 38, 50, 50]), (0.5, [39, 39, 49, 49])] {
+            let signal = g
+                .connect(
+                    SharpSignal {
+                        space: ColorSpace::Srgb,
+                        scale,
+                    },
+                    "",
+                    |p| Ok([p.source.from(rgb)]),
+                )
+                .unwrap()
+                .primary();
+            let request = Demand::Region([40, 40, 48, 48]);
+            let d = g.demands(&[(signal, request)], [128, 128]).unwrap();
+            assert_eq!(d[rgb], Demand::Region(expected));
+            assert_eq!(d[signal], request);
+        }
+    }
 }

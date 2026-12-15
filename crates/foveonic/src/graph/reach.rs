@@ -1,6 +1,7 @@
 //! Declares, per operation, how far each output reads each input and which inputs may be rectangles.
 
 use super::Operation;
+use crate::graph::contract::PreparedNode as _;
 use crate::nodes::sensor::calibration::EncodeParams;
 pub(crate) use foveonic_engine::Window;
 
@@ -134,7 +135,6 @@ impl Operation {
             } => main(vec![whole(Pointwise)]),
             // Pointwise and run on whatever rectangle they are given.
             Self::ImageAlias { .. }
-            | Self::Tone { .. }
             | Self::Saturation { .. }
             | Self::PhotographicTone { .. }
             | Self::LinearBrightness { .. }
@@ -204,9 +204,8 @@ impl Operation {
             Self::ColorSharpen(_) => main(vec![whole(halo(
                 crate::nodes::finish::color_sharpen::SUPPORT,
             ))]),
-            Self::SharpSignal { scale, .. } => main(vec![whole(halo(
-                crate::nodes::finish::sharpen::signal_margin(*scale),
-            ))]),
+            Self::Tone(n) => n.regions(),
+            Self::SharpSignal(n) => n.regions(),
             Self::ResidualDetail(p) => {
                 let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
                 let mask = whole(if p.half_size_mask() {
@@ -440,18 +439,7 @@ impl Operation {
             Self::TwoScaleNoise(_) => sided(global(1), vec![vec![(0, Pointwise)]]),
             Self::ChannelNoise(_) => sided(global(1), vec![vec![(0, Pointwise)]]),
             Self::BlueGuidedReconstruct(_) => sided(global(4), vec![global_side(0..4)]),
-            Self::HighlightRestoration(p) => {
-                let slots = if p.requires_evidence() { 3 } else { 1 };
-                let side = global_side(0..slots);
-                sided(
-                    global(slots),
-                    if p.has_recovery_mask() {
-                        vec![side.clone(), side]
-                    } else {
-                        vec![side]
-                    },
-                )
-            }
+            Self::HighlightRestoration(p) => p.regions(),
             Self::GeneralBlueRepair(_) => main(global(2)),
             Self::DirectionalBlueRepair(_) => sided(global(1), vec![global_side(0..1)]),
             Self::DarkOffsetBlueRepair(_) => main(global(1)),

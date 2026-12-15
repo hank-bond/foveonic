@@ -403,7 +403,10 @@ pub(super) fn build(
     // denoising and texture restoration. Inspection can request it without sharpening.
     let signal = if settings.sharpen_selected() || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
-        let signal = graph.add(Operation::SharpSignal { space, scale }, &[linear])?;
+        let sharp = crate::nodes::finish::sharpen::SharpSignal { space, scale };
+        let signal = graph
+            .connect(sharp, "", |p| Ok([p.source.from(linear)]))?
+            .primary();
         finish!();
         Some(signal)
     } else {
