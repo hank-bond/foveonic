@@ -2,6 +2,8 @@
 
 use crate::{color_space::ColorSpace, source::Result};
 mod operation;
+mod ports;
+pub(crate) use ports::{Ports, RenderNode};
 mod reach;
 mod regions;
 pub use operation::Operation;
@@ -113,18 +115,49 @@ impl DataType {
         Some(Description::new(extent, space))
     }
 
-    /// Bytes the planner reserves for an output of this type at `extent`.
-    pub(crate) fn planned_bytes(self, extent: [u32; 2]) -> Option<u64> {
-        use crate::nodes::sensor::{byte_mask, defect_set};
-        if let Some(description) = self.image_description(extent) {
-            return Some(description.byte_len());
-        }
+    /// Logical storage at this extent. Only planning may use an estimate.
+    /// Returns None on overflow.
+    pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<OutputBytes> {
+        use crate::nodes::{
+            finish::adaptive_tone,
+            sensor::{byte_mask, defect_set},
+        };
+        let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+        let bytes = match self {
+            Self::DefectMap => defect_set::map_bytes(extent),
+            Self::HighlightMask => byte_mask::bytes(extent),
+            Self::AdaptiveToneFit => adaptive_tone::FIT_BYTES,
+            Self::PhaseCells => pixels.checked_mul(size_of::<[f32; 6]>() as u64)?,
+            _ => match self.image_description(extent) {
+                Some(image) => image.checked_byte_len()?,
+                None => {
+                    return Some(OutputBytes::Estimated(
+                        pixels.checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)?,
+                    ))
+                }
+            },
+        };
+        Some(OutputBytes::Exact(bytes))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputBytes {
+    Exact(u64),
+    Estimated(u64),
+}
+
+impl OutputBytes {
+    pub(crate) fn planned(self) -> u64 {
         match self {
-            Self::DefectMap => Some(defect_set::map_bytes(extent)),
-            Self::HighlightMask => Some(byte_mask::bytes(extent)),
-            _ => u64::from(extent[0])
-                .checked_mul(u64::from(extent[1]))?
-                .checked_mul(UNDESCRIBED_BYTES_PER_PIXEL),
+            Self::Exact(bytes) | Self::Estimated(bytes) => bytes,
+        }
+    }
+
+    pub(crate) fn exact(self) -> Option<u64> {
+        match self {
+            Self::Exact(bytes) => Some(bytes),
+            Self::Estimated(_) => None,
         }
     }
 }
@@ -257,14 +290,12 @@ impl Graph {
             {
                 return Err("linear edit baking requires a linear sample base".into());
             }
-            let (expected, output) = operation.types();
-            let (sides, reads) = foveonic_engine::validate(
-                inputs,
-                &expected,
-                || (operation.reach(), operation.side_outputs()),
-                |id| self.outputs.get(id).map(|o| o.data),
-            )?;
-            Ok((output, sides, reads))
+            let ports = operation.ports();
+            let reads =
+                foveonic_engine::validate(inputs, &ports, operation.region_requirements(), |id| {
+                    self.outputs.get(id).map(|o| o.data)
+                })?;
+            Ok((ports.primary, ports.sides, reads))
         })();
         let (output, sides, reads) = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
             component: Some("graph".into()), phase: Some("validate-node-inputs".into()),
@@ -276,19 +307,19 @@ impl Graph {
         let producer = self.nodes.len();
         self.outputs.push(Output {
             producer,
-            data: output,
-            name: operation.output_name(),
+            data: output.data,
+            name: output.name,
             cache_scope: String::new(),
             dependencies: inputs.to_vec(),
             view: None,
         });
         let mut outputs = vec![id];
-        for ((name, data), slots) in sides.into_iter().zip(reads) {
+        for (side, slots) in sides.into_iter().zip(reads) {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
-                data,
-                name,
+                data: side.data,
+                name: side.name,
                 cache_scope: String::new(),
                 dependencies: slots.iter().map(|(slot, _)| inputs[*slot]).collect(),
                 view: None,

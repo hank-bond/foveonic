@@ -19,7 +19,7 @@ pub(crate) fn apply(
 ) -> Result<ReadGuard> {
     let mut p = prepared.params;
     let [width, height, _, strips] = p.source;
-    let [columns, rows] = stage.extent([width, height]);
+    let [columns, rows] = stage.geometry().resolve([width, height]);
     if let Stage::Histogram(bounds) = stage {
         p.area = bounds.unwrap_or([0, 0, width, height]);
     }

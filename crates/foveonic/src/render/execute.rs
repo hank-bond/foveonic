@@ -13,7 +13,7 @@ use crate::{
     source::Metadata,
 };
 use crate::{
-    graph::{DataType, Graph, Operation},
+    graph::{Graph, Operation},
     image::{Description, RenderedImage},
     interactive::Execution,
     profile::Profile,
@@ -143,45 +143,30 @@ struct ScalarParams {
 
 /// Tone may get recycled storage, but admission reserves a fresh RGB output.
 pub(super) fn tone_allocation(
-    extent: [u32; 2],
+    output_bytes: u64,
     curve_len: usize,
 ) -> Option<super::allocation::GpuAllocation> {
-    use super::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
+    use super::allocation::{uploaded_bytes, GpuAllocation};
     GpuAllocation::new(
-        image_bytes(extent, 3)?,
+        output_bytes,
         uploaded_bytes::<f32>(curve_len)?.checked_add(uploaded_bytes::<ScalarParams>(1)?)?,
     )
 }
 
-/// A node's input extent: its first read input with an image extent, or
-/// the graph's root input. The plan and the run both size a node by it, so
-/// what a run teaches scales the plan's estimate.
-fn input_extent(
-    reads: &[usize],
-    extent: impl Fn(usize) -> Option<[u32; 2]>,
-    context: Input<'_>,
-) -> [u32; 2] {
-    reads
-        .iter()
-        .find_map(|id| extent(*id))
-        .unwrap_or_else(|| context.extent())
+struct PlannedOutput {
+    bytes: u64,
+    declaration: crate::gpu::DeclaredOutput,
 }
 
-/// The byte length the plan gives a node's output in `slot`, as its data type
-/// sizes it, and the extent it passes on. Like a run's values, only a
-/// described output passes one on.
-fn planned_output(
-    graph: &Graph,
-    node: &crate::graph::Node,
-    slot: usize,
-    input_extent: [u32; 2],
-) -> Option<(Option<[u32; 2]>, u64)> {
-    let extent = node.operation.output_extent(slot, input_extent);
-    let data = graph.outputs[node.outputs[slot]].data;
-    let described = data
-        .image_description(extent)
-        .map(|description| description.extent);
-    Some((described, data.planned_bytes(extent)?))
+fn planned_output(output: &crate::graph::Output, extent: [u32; 2]) -> Option<PlannedOutput> {
+    let size = output.data.byte_len(extent)?;
+    Some(PlannedOutput {
+        bytes: size.planned(),
+        declaration: crate::gpu::DeclaredOutput {
+            name: output.name,
+            bytes: size.exact(),
+        },
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +346,7 @@ pub(super) fn report_graph_failure(
 /// Walks one graph's uncached nodes and owns live storage between steps. Each step
 /// borrows the same graph, input, execution cache and profile. An error is terminal.
 pub(super) struct Traversal {
+    extents: Vec<[u32; 2]>,
     next_node: usize,
     graph_id: Option<u64>,
     trace: crate::gpu::GpuTrace,
@@ -503,7 +489,7 @@ impl Engine {
                     && !cached[id]
                     && matches!(
                         graph.nodes[output.producer].operation,
-                        Operation::Source | Operation::SourcePhaseCells
+                        Operation::Source | Operation::SourcePhaseCells { .. }
                     )
             })
         {
@@ -551,6 +537,7 @@ impl Engine {
                 });
             }
         }
+        let extents = graph.extents(context.extent());
         if let Some(start) = preparation {
             profile.record("prepare graph execution", start);
         }
@@ -560,6 +547,7 @@ impl Engine {
             (gpu.memory_window(), targets)
         });
         Ok(Traversal {
+            extents,
             next_node: 0,
             graph_id,
             trace,
@@ -614,15 +602,6 @@ impl Traversal {
         graph: &Graph,
         context: Input<'_>,
     ) -> Option<Vec<super::allocation::NodeCost>> {
-        let mut extents: Vec<_> = self
-            .values
-            .iter()
-            .map(|value| {
-                value
-                    .as_ref()
-                    .and_then(|value| value.description.map(|description| description.extent))
-            })
-            .collect();
         let mut sizes: Vec<u64> = self
             .values
             .iter()
@@ -635,14 +614,13 @@ impl Traversal {
             if !outputs.iter().any(|required| *required) {
                 continue;
             }
-            let input_extent = input_extent(&self.reads[index], |id| extents[id], context);
+            let input_extent = node.input_extent(&self.extents, context.extent());
             let mut output_bytes = 0_u64;
-            for (slot, (&id, required)) in node.outputs.iter().zip(&outputs).enumerate() {
+            for (&id, required) in node.outputs.iter().zip(&outputs) {
                 if *required {
-                    let (extent, bytes) = planned_output(graph, node, slot, input_extent)?;
-                    extents[id] = extent;
-                    sizes[id] = bytes;
-                    output_bytes = output_bytes.checked_add(bytes)?;
+                    let output = planned_output(&graph.outputs[id], self.extents[id])?;
+                    sizes[id] = output.bytes;
+                    output_bytes = output_bytes.checked_add(output.bytes)?;
                 }
             }
             let (allocation, basis) = super::allocation::node_allocation(
@@ -670,6 +648,7 @@ impl Traversal {
     }
 
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        retained.add_bytes(self.extents.capacity() * size_of::<[u32; 2]>());
         retained.add_bytes(self.values.capacity() * size_of::<Option<Value>>());
         retained.add_bytes(self.cached.capacity() * size_of::<bool>());
         retained.add_bytes(self.required.capacity() * size_of::<bool>());
@@ -713,6 +692,7 @@ impl Traversal {
     ) -> Result<bool> {
         let gpu = &engine.gpu;
         let Self {
+            extents,
             next_node,
             graph_id,
             trace,
@@ -842,16 +822,7 @@ impl Traversal {
                     )
                 })
             };
-            let inherited = input_extent(
-                &reads[node_index],
-                |id| {
-                    values[id]
-                        .as_ref()
-                        .and_then(|value| value.description)
-                        .map(|d| d.extent)
-                },
-                context,
-            );
+            let inherited = node.input_extent(extents, context.extent());
             let inherited_scale = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
@@ -868,25 +839,19 @@ impl Traversal {
                 Operation::HighlightEvidence(prepared) => {
                     prepared.grid().working_scale().map_or_else(coarser, Ok)?
                 }
-                Operation::Source | Operation::SourcePhaseCells => super::Scale::NATIVE,
+                Operation::Source | Operation::SourcePhaseCells { .. } => super::Scale::NATIVE,
                 Operation::RenderedInput { .. } => match &context {
                     Input::Rendered(image) => image.settings.parameters.working_scale,
                     _ => super::Scale::NATIVE,
                 },
-                Operation::ReduceLayers { prepared, .. } => {
-                    prepared.working_scale().map_or_else(coarser, Ok)?
-                }
-                Operation::PoolSignal(prepared) => {
+                Operation::PoolSignal(prepared) | Operation::ReduceLayers { prepared, .. } => {
                     prepared.working_scale().map_or_else(coarser, Ok)?
                 }
                 _ => inherited_scale,
             };
-            let extent = node.operation.extent(inherited);
-            let side_description = |output: usize| {
-                graph.outputs[node.outputs[output]]
-                    .data
-                    .image_description(node.operation.output_extent(output, inherited))
-            };
+            let extent = extents[index];
+            let output_description =
+                |id: usize| graph.outputs[id].data.image_description(extents[id]);
             let inherited_view = reads[node_index]
                 .iter()
                 .find_map(|id| values[*id].as_ref().and_then(|value| value.view));
@@ -954,48 +919,36 @@ impl Traversal {
                 .iter()
                 .any(|id| values[*id].as_ref().is_some_and(|v| v.view_baked))
                 || matches!((&node.operation, &context), (Operation::RenderedInput { .. }, Input::Rendered(image)) if image.description.view_baked);
-            let desc = graph.outputs[index]
-                .data
-                .image_description(extent)
-                .map(|mut d| {
-                    d.view_baked = view_baked;
-                    if matches!(d.space, crate::image::Space::LinearRgb(_)) {
-                        d.linear_white = match node.operation {
-                            Operation::LinearCodeRgb { white, .. } => white,
-                            Operation::RenderedInput { .. } => match &context {
-                                Input::Rendered(image) => image.description.linear_white,
-                                _ => 4095,
-                            },
-                            _ => reads[node_index]
-                                .first()
-                                .and_then(|id| values[*id].as_ref())
-                                .and_then(|v| v.description)
-                                .map_or(4095, |d| d.linear_white),
-                        };
-                    }
-                    d
-                });
+            let desc = output_description(index).map(|mut d| {
+                d.view_baked = view_baked;
+                if matches!(d.space, crate::image::Space::LinearRgb(_)) {
+                    d.linear_white = match node.operation {
+                        Operation::LinearCodeRgb { white, .. } => white,
+                        Operation::RenderedInput { .. } => match &context {
+                            Input::Rendered(image) => image.description.linear_white,
+                            _ => 4095,
+                        },
+                        _ => reads[node_index]
+                            .first()
+                            .and_then(|id| values[*id].as_ref())
+                            .and_then(|v| v.description)
+                            .map_or(4095, |d| d.linear_white),
+                    };
+                }
+                d
+            });
             let groups = [inherited[0].div_ceil(8), inherited[1].div_ceil(8)];
             let dimensions = [inherited[0], inherited[1], 0, 0];
             let bytes = u64::from(inherited[0]) * u64::from(inherited[1]) * 12;
-            let declared: Vec<crate::gpu::DeclaredOutput> = (0..node.outputs.len())
-                .map(|slot| crate::gpu::DeclaredOutput {
-                    name: graph.outputs[node.outputs[slot]].name,
-                    bytes: if slot == 0 {
-                        desc
-                    } else {
-                        side_description(slot)
-                    }
-                    .map(|description| description.byte_len()),
-                })
-                .collect();
-            // Sized as the plan sizes them, so what the run teaches scales
-            // the plan's own figures.
+            let mut declared = Vec::with_capacity(node.outputs.len());
             let mut planned_bytes = 0_u64;
-            for (slot, id) in node.outputs.iter().enumerate() {
-                if required[*id] {
-                    planned_bytes = planned_output(graph, node, slot, inherited)
-                        .and_then(|(_, bytes)| planned_bytes.checked_add(bytes))
+            for &id in &node.outputs {
+                let output = planned_output(&graph.outputs[id], extents[id])
+                    .ok_or("output size overflow")?;
+                declared.push(output.declaration);
+                if required[id] {
+                    planned_bytes = planned_bytes
+                        .checked_add(output.bytes)
                         .ok_or("output size overflow")?;
                 }
             }
@@ -1025,28 +978,30 @@ impl Traversal {
                 Operation::HighlightEvidence(prepared) => {
                     Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                 }
-                Operation::PoolSignal(prepared) => Some(crate::nodes::sensor::pool::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
-                Operation::ReduceLayers { prepared, .. } => Some(
-                    crate::nodes::sensor::pool::apply(gpu, &input(0).buffer, prepared, profile)?,
-                ),
+                Operation::PoolSignal(prepared) | Operation::ReduceLayers { prepared, .. } => {
+                    if prepared.extent() != inherited {
+                        return Err("pool input extent mismatch".into());
+                    }
+                    Some(crate::nodes::sensor::pool::apply(
+                        gpu,
+                        &input(0).buffer,
+                        prepared,
+                        profile,
+                    )?)
+                }
                 Operation::ImageRegion { prepared, .. } => Some(
                     crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
                 ),
-                Operation::Source | Operation::SourcePhaseCells => {
+                Operation::Source | Operation::SourcePhaseCells { .. } => {
                     let Input::Source(source) = &context else {
                         return Err("sensor input context required".into());
                     };
-                    let expected = if matches!(node.operation, Operation::SourcePhaseCells) {
+                    let expected = if matches!(node.operation, Operation::SourcePhaseCells { .. }) {
                         crate::source::SourceStorage::PackedRgbBluePhases
                     } else {
                         crate::source::SourceStorage::InterleavedRgb
                     };
-                    if source.storage() != expected {
+                    if source.storage() != expected || extent != context.extent() {
                         return Err("source storage does not match graph input".into());
                     }
                     Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
@@ -1084,7 +1039,7 @@ impl Traversal {
                                 view_baked,
                                 view,
                                 buffer: output.map,
-                                description: None,
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1376,10 +1331,7 @@ impl Traversal {
                                     view_baked,
                                     view,
                                     buffer,
-                                    description: Some(Description::new(
-                                        inherited,
-                                        crate::image::Space::CorrectedSensorRgb,
-                                    )),
+                                    description: output_description(side),
                                 });
                             }
                         }
@@ -1403,10 +1355,7 @@ impl Traversal {
                                 view_baked,
                                 view,
                                 buffer: output.source_after,
-                                description: Some(Description::new(
-                                    inherited,
-                                    crate::image::Space::CorrectedSensorRgb,
-                                )),
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1429,10 +1378,7 @@ impl Traversal {
                                 view_baked,
                                 view,
                                 buffer: output.source_after,
-                                description: Some(Description::new(
-                                    inherited,
-                                    crate::image::Space::CorrectedSensorRgb,
-                                )),
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1461,7 +1407,7 @@ impl Traversal {
                                 view_baked,
                                 view,
                                 buffer: output.mask,
-                                description: None,
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1474,7 +1420,7 @@ impl Traversal {
                                 buffer: output
                                     .recovery_mask
                                     .ok_or("missing highlight recovery mask")?,
-                                description: None,
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1527,17 +1473,13 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    let extent = prepared.output_extent();
                     if required[node.outputs[1]] {
                         values[node.outputs[1]] = Some(Value {
                             working_scale,
                             view_baked,
                             view,
                             buffer: output.residual,
-                            description: Some(Description::new(
-                                extent,
-                                crate::image::Space::LuminanceRatio,
-                            )),
+                            description: output_description(node.outputs[1]),
                         });
                     }
                     required[index].then_some(output.rgb)
@@ -1643,7 +1585,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: blue,
-                            description: side_description(1),
+                            description: output_description(side),
                         });
                     }
                     required[index].then_some(output.rgb)
@@ -1672,7 +1614,7 @@ impl Traversal {
                                 view_baked,
                                 view,
                                 buffer,
-                                description: side_description(slot),
+                                description: output_description(side),
                             });
                         }
                     }
@@ -1706,7 +1648,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: blue,
-                            description: side_description(1),
+                            description: output_description(side),
                         });
                     }
                     required[index].then_some(rgb)
@@ -1764,7 +1706,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: layers,
-                            description: DataType::CalibratedLayers.image_description(inherited),
+                            description: output_description(layer_id),
                         });
                     }
                     required[index].then_some(rgb)
@@ -1829,7 +1771,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: result.detail,
-                            description: DataType::SignedDetail.image_description(inherited),
+                            description: output_description(detail_id),
                         });
                     }
                     required[index].then_some(result.rgb)
@@ -1910,7 +1852,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: histogram,
-                            description: None,
+                            description: output_description(side),
                         });
                     }
                     black
@@ -1954,7 +1896,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: context.edges,
-                            description: DataType::ScalarField.image_description(extent),
+                            description: output_description(edge_id),
                         });
                     }
                     Some(context.layers)
@@ -1996,7 +1938,7 @@ impl Traversal {
                                 3,
                                 profile,
                             )?,
-                            description: side_description(1),
+                            description: output_description(projected),
                         });
                     }
                     if required[edge_id] {
@@ -2011,7 +1953,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: side_description(2),
+                            description: output_description(edge_id),
                         });
                     }
                     if required[node.outputs[3]] {
@@ -2020,7 +1962,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: base.seed.unwrap(),
-                            description: None,
+                            description: output_description(node.outputs[3]),
                         });
                     }
                     if required[index] {
@@ -2046,7 +1988,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &tiles, params, 3, profile)?,
-                            description: side_description(1),
+                            description: output_description(projected),
                         });
                     }
                     required[index].then_some(tiles)
@@ -2064,7 +2006,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            description: side_description(1),
+                            description: output_description(projected),
                         });
                     }
                     required[index].then_some(tiles)
@@ -2084,7 +2026,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                            description: side_description(1),
+                            description: output_description(projected),
                         });
                     }
                     required[index].then_some(ratio)
@@ -2113,7 +2055,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: side_description(1),
+                            description: output_description(projected),
                         });
                     }
                     if required[mask] {
@@ -2128,7 +2070,7 @@ impl Traversal {
                                 1,
                                 profile,
                             )?,
-                            description: side_description(2),
+                            description: output_description(mask),
                         });
                     }
                     if required[index] {
@@ -2167,7 +2109,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer,
-                            description: side_description(1),
+                            description: output_description(node.outputs[1]),
                         });
                     }
                     result.layers
@@ -2184,7 +2126,7 @@ impl Traversal {
                             view_baked,
                             view,
                             buffer: result.rows,
-                            description: None,
+                            description: output_description(rows),
                         });
                     }
                     result.image
@@ -2865,6 +2807,7 @@ mod support_failure_tests {
 mod observation_tests {
     use super::*;
     use crate::{
+        graph::DataType,
         image::{Description, Space, View},
         interactive::Cache,
         nodes::finish::root_detail,
@@ -3004,27 +2947,298 @@ mod observation_tests {
     }
 
     #[test]
-    #[ignore = "gpu"]
-    fn highlight_restorations_first_estimate_is_what_it_takes() {
-        use crate::nodes::sensor::highlight_restoration::Prepared;
-        let extent = [96, 64];
-        // Directional only, channel limits without extension, and extension.
-        let prepared = |mode: Option<bool>| {
-            let prepared = Prepared::new(
-                extent,
-                [1, 1, extent[0] - 1, extent[1] - 1],
-                1.,
-                [1.; 3],
-                [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    fn only_exact_output_lengths_reach_the_gpu() {
+        for (data, declared, planned) in [
+            (DataType::HighlightMask, Some(24), 24),
+            (DataType::AdaptiveToneFit, Some(60), 60),
+            (DataType::Histogram, None, 5 * 3 * 16),
+        ] {
+            let mut graph = Graph::default();
+            let id = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
+            let output = planned_output(&graph.outputs[id], [5, 3]).unwrap();
+            assert_eq!(output.declaration.bytes, declared);
+            assert_eq!(output.bytes, planned);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn adaptive_fit_keeps_its_size_across_scales_and_releases_it_only_once() {
+        use crate::render::{allocation::Basis, recipes, BaseResponse, PhotographicMethod, Scale};
+
+        let engine = Engine::new().unwrap();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = Settings::new(
+            family.default_white_balance(&source.metadata).unwrap(),
+            family.default_color_mode(&source.metadata),
+        );
+        settings.photographic.tone_method = PhotographicMethod::Universal;
+        settings.photographic.base_response = BaseResponse::Natural;
+        let build = |divisor| {
+            let mut settings = settings.clone();
+            settings.parameters.working_scale = Scale::new(divisor).unwrap();
+            let built = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                &["final"],
+                &mut Profile::default(),
+                &mut Execution::default(),
             )
             .unwrap();
-            match mode {
-                Some(extend) => prepared
-                    .with_channel_limits([14000.; 3], 13000., extend)
-                    .unwrap(),
-                None => prepared,
-            }
+            let fit = built
+                .graph
+                .outputs
+                .iter()
+                .position(|o| o.data == DataType::AdaptiveToneFit)
+                .unwrap();
+            (built.graph, fit)
         };
+        let (large, fit) = build(4);
+        let values = engine
+            .run_graph(
+                input.context(),
+                &large,
+                &[fit],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let bytes = values[0].buffer.size();
+        assert_eq!(bytes, 60);
+
+        let (mut small, fit) = build(16);
+        let consumer = small
+            .nodes
+            .iter()
+            .position(|node| node.inputs.contains(&fit))
+            .unwrap();
+        let traversal = engine
+            .start_graph(
+                input.context(),
+                &small,
+                &small.nodes[consumer].outputs,
+                &mut Profile::default(),
+                &mut Execution::default(),
+                None,
+            )
+            .unwrap();
+        let plan = |graph: &Graph| {
+            traversal
+                .allocation_plan(&engine.gpu, graph, input.context())
+                .unwrap()
+        };
+        let retained = plan(&small);
+        let cost = retained[small.outputs[fit].producer];
+        assert_eq!(cost.basis, Basis::Learned);
+        assert_eq!(cost.allocation.output_bytes, values[0].buffer.capacity());
+        small.session_outputs.retain(|id| *id != fit);
+        let released = plan(&small);
+        assert_eq!(
+            released[consumer].released_bytes,
+            retained[consumer].released_bytes + bytes
+        );
+    }
+
+    fn highlight_graph(extent: [u32; 2], mode: Option<bool>) -> (Graph, usize) {
+        use crate::nodes::sensor::highlight_restoration::Prepared;
+        // Directional only, channel limits without extension, and extension.
+        let prepared = Prepared::new(
+            extent,
+            [1, 1, extent[0] - 1, extent[1] - 1],
+            1.,
+            [1.; 3],
+            [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+        )
+        .unwrap();
+        let prepared = match mode {
+            Some(extend) => prepared
+                .with_channel_limits([14000.; 3], 13000., extend)
+                .unwrap(),
+            None => prepared,
+        };
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        let restored = graph
+            .add(
+                Operation::HighlightRestoration(Arc::new(prepared)),
+                &[input],
+            )
+            .unwrap();
+        (graph, restored)
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn pooling_cannot_treat_mask_padding_as_an_extra_column() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            [10, 6],
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let (mut graph, restored) = highlight_graph([10, 6], None);
+        let mask = graph
+            .named_output(restored, "highlight-restoration.mask")
+            .unwrap();
+        // Both widths occupy twelve bytes per row.
+        let pool = Prepared::new([11, 6], 2, Signal::Mask).unwrap();
+        let half = graph.add(Operation::PoolSignal(pool), &[mask]).unwrap();
+        let result = engine.run_graph(
+            Input::Rendered(&image),
+            &graph,
+            &[half],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        );
+        let error = result.err().expect("accepted mask padding as samples");
+        assert!(
+            error.to_string().contains("pool input extent mismatch"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn inspection_inherits_the_pooled_mask_grid_even_on_a_cache_hit() {
+        use crate::nodes::{
+            finish::mask_image,
+            sensor::pool::{Prepared, Signal},
+        };
+
+        let extent = [10, 6];
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let context = Input::Rendered(&image);
+        let (mut graph, restored) = highlight_graph(extent, None);
+        let mask = graph
+            .named_output(restored, "highlight-restoration.mask")
+            .unwrap();
+        let pool = Prepared::new(extent, 2, Signal::Mask).unwrap();
+        let half = graph.add(Operation::PoolSignal(pool), &[mask]).unwrap();
+        let inspect = graph
+            .add(
+                Operation::MaskImage {
+                    params: mask_image::Params::new([5, 3]).unwrap(),
+                    output: "inspection",
+                },
+                &[half],
+            )
+            .unwrap();
+        graph.retain_for_session(half);
+        assert_eq!(graph.extents(extent)[inspect], [5, 3]);
+
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        for cached in [false, true] {
+            execution.plan(&graph, &[inspect]).unwrap();
+            let traversal = engine
+                .start_graph(
+                    context,
+                    &graph,
+                    &[inspect],
+                    &mut Profile::default(),
+                    &mut execution,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(traversal.cached[half], cached);
+            let cost = traversal
+                .allocation_plan(&engine.gpu, &graph, context)
+                .unwrap()[graph.outputs[inspect].producer];
+            assert_eq!(cost.input_extent, Some([5, 3]));
+            assert_eq!(cost.allocation.output_bytes, 60);
+            drop(traversal);
+            let values = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[inspect],
+                    &mut Profile::default(),
+                    &mut execution,
+                )
+                .unwrap();
+            assert_eq!(values[0].description.unwrap().extent, [5, 3]);
+            let expected: [f32; 15] = [0., 0., 0., 0., 0., 0., 1., 1., 1., 0., 0., 1., 1., 1., 0.];
+            assert_eq!(
+                engine.gpu.readback(&values[0].buffer).unwrap(),
+                bytemuck::cast_slice::<f32, u8>(&expected)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn half_scale_graph_pools_packed_highlight_masks_and_recovery_flags() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+
+        // Five bytes of data and three bytes of padding per reduced row.
+        let extent = [10, 6];
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        // Only the interior has green coverage. Green recovery sets bit one everywhere.
+        let covered = [0, 255, 255, 255, 0, 0, 0, 0];
+        let flags = [2, 2, 2, 2, 2, 0, 0, 0];
+        for (mode, name, signal, rows) in [
+            (
+                None,
+                "highlight-restoration.mask",
+                Signal::Mask,
+                [[0; 8], covered, covered],
+            ),
+            (
+                Some(true),
+                "highlight-restoration.recovery-flags",
+                Signal::Flags,
+                [flags; 3],
+            ),
+        ] {
+            let (mut graph, restored) = highlight_graph(extent, mode);
+            let input = graph.named_output(restored, name).unwrap();
+            let pool = Prepared::new(extent, 2, signal).unwrap();
+            let pooled = graph.add(Operation::PoolSignal(pool), &[input]).unwrap();
+            let result = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[pooled],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let bytes = engine.gpu.readback(&result[0].buffer).unwrap();
+            assert_eq!(bytes, rows.concat(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn highlight_restorations_first_estimate_is_what_it_takes() {
+        let extent = [96, 64];
         for mode in [None, Some(false), Some(true)] {
             let recovery = mode.is_some();
             // A fresh device, so nothing has been learned.
@@ -3035,21 +3249,7 @@ mod observation_tests {
                 Space::CorrectedSensorRgb,
                 &[1000., 15000., 3000.],
             );
-            let mut graph = Graph::default();
-            let input = graph
-                .add(
-                    Operation::RenderedInput {
-                        data: DataType::CorrectedSensorRgb,
-                    },
-                    &[],
-                )
-                .unwrap();
-            let restored = graph
-                .add(
-                    Operation::HighlightRestoration(Arc::new(prepared(mode))),
-                    &[input],
-                )
-                .unwrap();
+            let (graph, restored) = highlight_graph(extent, mode);
             let mut targets = vec![
                 restored,
                 graph

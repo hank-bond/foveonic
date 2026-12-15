@@ -40,6 +40,25 @@ pub struct Prepared {
     // First input sample read, then whether a window limits the input.
     start: [u32; 4],
 }
+
+impl crate::graph::RenderNode for Prepared {
+    fn ports(&self) -> crate::graph::Ports {
+        use crate::graph::{DataType::*, Ports};
+        use foveonic_engine::Geometry;
+        let data = match self.signal() {
+            Signal::Rgb => CorrectedSensorRgb,
+            Signal::Blue => CorrectedSensorBlue,
+            Signal::Mask | Signal::Flags => HighlightMask,
+        };
+        Ports::new(
+            vec![data],
+            "preview.corrected",
+            data,
+            Geometry::Fixed(self.output_extent()),
+        )
+    }
+}
+
 impl Prepared {
     /// Means use only samples covered by the final partial cell. Mask coverage
     /// uses maximum and categorical flags use bitwise union.

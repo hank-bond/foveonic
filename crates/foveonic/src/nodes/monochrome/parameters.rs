@@ -177,10 +177,13 @@ impl Prepared {
     }
 }
 impl Stage {
-    pub(crate) fn extent(self, source: [u32; 2]) -> [u32; 2] {
+    pub(crate) fn geometry(self) -> foveonic_engine::Geometry {
+        use foveonic_engine::Geometry;
         match self {
-            Self::Histogram(Some([left, top, right, bottom])) => [right - left, bottom - top],
-            _ => source,
+            Self::Histogram(Some([left, top, right, bottom])) => {
+                Geometry::Fixed([right - left, bottom - top])
+            }
+            _ => Geometry::Inherited,
         }
     }
 

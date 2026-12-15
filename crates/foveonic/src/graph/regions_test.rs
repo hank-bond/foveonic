@@ -19,7 +19,7 @@ impl Stored for Operation {
             Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
                 window.output.or(window.input)
             }
-            _ => match self.reach().storage {
+            _ => match self.region_requirements().storage {
                 super::super::Storage::Rectangle { stored, .. } => stored,
                 super::super::Storage::Whole => None,
             },
@@ -378,6 +378,7 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     assert_eq!(demands[0], Demand::Region([812, 212, 3268, 2668]));
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
     assert_eq!(operation(adaptive).stored(), Some(adaptive_bounds));
+    assert_eq!(graph.extents([4096, 3072])[adaptive], [2448, 2448]);
     let Operation::ToneMask { guide, .. } = operation(mask) else {
         panic!("guide")
     };
@@ -431,11 +432,13 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
             &[(tone, Demand::Region(requested))],
             [4096, 3072],
             |graph, id| {
-                id == adaptive
-                    && graph.nodes[graph.outputs[id].producer]
-                        .operation
-                        .stored()
-                        .is_none()
+                if id != adaptive {
+                    return false;
+                }
+                let stored = graph.nodes[graph.outputs[id].producer].operation.stored();
+                let extent = stored.map_or([4096, 3072], |[l, t, r, b]| [r - l, b - t]);
+                assert_eq!(graph.extents([4096, 3072])[id], extent);
+                stored.is_none()
             },
         )
         .unwrap();
@@ -659,7 +662,9 @@ fn side_outputs_keep_their_declared_extents() {
     // Quattro's blue plane has twice the colour grid's width and height, and
     // what reads it keeps that extent.
     let mut quattro = Graph::default();
-    let cells = quattro.add(Operation::SourcePhaseCells, &[]).unwrap();
+    let cells = quattro
+        .add(Operation::SourcePhaseCells { extent: [6, 4] }, &[])
+        .unwrap();
     let params = phase_extraction::Params::new(6, 4).unwrap();
     let rgb = quattro
         .add(Operation::PhaseExtraction(params), &[cells])

@@ -180,7 +180,7 @@ pub(super) fn node_allocation(
         )?;
         return Some((allocation, Basis::Learned));
     }
-    match estimate(operation, required_outputs, Some(input_extent)) {
+    match estimate(operation, required_outputs, output_bytes) {
         Some(audited) => Some((audited, Basis::Audited)),
         None => Some((generic(output_bytes)?, Basis::Generic)),
     }
@@ -196,11 +196,11 @@ pub(super) fn generic(output_bytes: u64) -> Option<GpuAllocation> {
 
 /// Audited contracts for specific operations. `required_outputs` follows this
 /// node's output order, after cache cuts and region resolution. The caller
-/// supplies the first input's resolved extent. None means no audited contract.
+/// supplies the bytes of the required outputs at their resolved extents.
 pub(super) fn estimate(
     operation: &Operation,
     required_outputs: &[bool],
-    input_extent: Option<[u32; 2]>,
+    output_bytes: u64,
 ) -> Option<GpuAllocation> {
     match (operation, required_outputs) {
         (
@@ -217,11 +217,11 @@ pub(super) fn estimate(
             },
         ),
         (Operation::Color { .. }, [true]) => GpuAllocation::new(
-            image_bytes(operation.extent(input_extent?), 3)?,
+            output_bytes,
             uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
         ),
         (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
-            image_bytes(input_extent?, 3)?,
+            output_bytes,
             uploaded_bytes::<[u32; 4]>(1)?
                 .checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
         ),
@@ -231,7 +231,7 @@ pub(super) fn estimate(
             crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
         }
         (Operation::Tone { curve, .. }, [true]) => {
-            super::execute::tone_allocation(input_extent?, curve.len())
+            super::execute::tone_allocation(output_bytes, curve.len())
         }
         // It allocates every output whichever are required.
         (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),

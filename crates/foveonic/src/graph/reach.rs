@@ -47,7 +47,8 @@ pub(crate) enum Storage<'a> {
 }
 
 pub(crate) type Input = foveonic_engine::Input<Footprint>;
-pub(crate) type Reach<'a> = foveonic_engine::Reach<Footprint, Storage<'a>>;
+pub(crate) type RegionRequirements<'a> =
+    foveonic_engine::RegionRequirements<Footprint, Storage<'a>>;
 
 fn whole(footprint: Footprint) -> Input {
     Input {
@@ -77,12 +78,12 @@ fn aligned(radius: u32, alignment: u32) -> Footprint {
     Footprint::Halo { radius, alignment }
 }
 /// A main output only, stored whole.
-fn main(inputs: Vec<Input>) -> Reach<'static> {
+fn main(inputs: Vec<Input>) -> RegionRequirements<'static> {
     sided(inputs, Vec::new())
 }
 /// A main output stored whole, and side outputs.
-fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> Reach<'static> {
-    Reach {
+fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> RegionRequirements<'static> {
+    RegionRequirements {
         inputs,
         sides,
         storage: Storage::Whole,
@@ -105,7 +106,7 @@ impl Operation {
     /// pointwise and local operations depend on absolute position (phase
     /// grids, sensor tables, repair sites); their windows will need a shader
     /// origin as well as a rectangle.
-    pub(crate) fn reach(&self) -> Reach<'_> {
+    pub(crate) fn region_requirements(&self) -> RegionRequirements<'_> {
         use crate::nodes::finish::{
             adaptive_tone, image_region::Window, photographic, tone_equalizer,
         };
@@ -270,7 +271,7 @@ impl Operation {
                     // every row of its strip before it. A moved patch filters
                     // again from both whole inputs.
                     Stage::Histogram(stored) => {
-                        return Reach {
+                        return RegionRequirements {
                             storage: Storage::Rectangle {
                                 stored: *stored,
                                 restart: &[0, 1],
@@ -316,7 +317,7 @@ impl Operation {
                 params,
                 curve,
                 space,
-            } => Reach {
+            } => RegionRequirements {
                 storage: Storage::Rectangle {
                     stored: window.output,
                     restart: &[],
@@ -357,7 +358,7 @@ impl Operation {
                 space,
             } => {
                 let cell = tone_equalizer::GUIDE_SCALE;
-                Reach {
+                RegionRequirements {
                     storage: Storage::Rectangle {
                         stored: window.output,
                         restart: &[],
@@ -382,7 +383,7 @@ impl Operation {
                 }
             }
             // A row correction stored as a rectangle restarts from its input.
-            Self::Banding(p) => Reach {
+            Self::Banding(p) => RegionRequirements {
                 storage: Storage::Rectangle {
                     stored: p.compact_bounds(),
                     restart: &[0],
@@ -492,7 +493,7 @@ impl Operation {
 
             // Sources have no inputs.
             Self::Source
-            | Self::SourcePhaseCells
+            | Self::SourcePhaseCells { .. }
             | Self::HighlightDensity(_)
             | Self::RenderedInput { .. } => main(Vec::new()),
         }

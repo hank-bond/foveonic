@@ -186,7 +186,7 @@ pub(crate) fn fit_allocation(curve: usize) -> Option<crate::render::allocation::
 /// One fitted response holds three amounts, its score and the neutral score.
 const RESPONSE_BYTES: u64 = 5 * 4;
 /// The scene fit: selected, shadow-reference and initial global responses.
-const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
+pub(crate) const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
 /// The fit samples the whole photo at this many midpoints per axis.
 const ANALYSIS_LATTICE: u32 = 256;
 /// Sample counts and summed structure for each of 4096 joint bins.

@@ -26,6 +26,32 @@ const AFFINE_CALIBRATION: u32 = 1;
 const CHANNEL_GAIN_CALIBRATION: u32 = 2;
 const CHANNEL_CODE_CEILING: f32 = u16::MAX as f32;
 
+impl crate::graph::RenderNode for Params {
+    fn ports(&self) -> crate::graph::Ports {
+        use crate::graph::{DataType::*, Ports};
+        use foveonic_engine::Geometry::{Fixed, Inherited};
+        let input = if self.is_triplets() {
+            SensorLayers
+        } else {
+            PhaseCells
+        };
+        let blue = Fixed(self.blue_extent());
+        if self.is_calibrated() {
+            Ports::new(vec![input], "extraction.rgb", CorrectedSensorRgb, Inherited).with_side(
+                "extraction.blue",
+                CorrectedSensorBlue,
+                blue,
+            )
+        } else {
+            Ports::new(vec![input], "sensor.rgb", SensorRgb, Inherited).with_side(
+                "sensor.blue",
+                SensorBlue,
+                blue,
+            )
+        }
+    }
+}
+
 impl Params {
     /// Each cell contains R, G, B00, B01, B10, B11 in row-major order.
     /// The blue output has twice the cell width and height. No calibration,

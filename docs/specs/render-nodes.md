@@ -18,15 +18,18 @@ Facts about each node are spread across many matches over several files, one cen
 ### One node, one place
 
 - Nodes **must** be organised by domain. Each node **must** live in one module beside its shaders, holding its parameters, its declarations and its execution.
-- Each node **must** implement one node contract. Nodes are registered in one enum that forwards to each node. A trait object **may** replace it if nodes are ever added outside the crate.
+- Each prepared node **must** implement a common Rust trait. Nodes are registered in one enum that forwards to each node. A trait object **may** replace it if nodes are ever added outside the crate.
 - A node **must** declare its own shaders. Shared shader code **must** be included by name.
 - Adding a node **should** need only its module and one line registering it.
 - Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
 
 ### Ports and outputs
 
+Ports are the node’s typed inputs and outputs. The trait returns their descriptions for the current parameters so the graph can check connections before execution.
+
 - A node **must** declare its inputs as a list, each with a data type. An input **may** be optional. Which inputs are present and their types **may** depend on the node's parameters.
-- A node **must** declare its outputs as a list, each with a name, a data type and a size. An image output's size is its extent. A table or other non-image output's size is its byte length. Every output is equal: any output **may** be skipped when nothing requires it.
+- Each output **must** have a name, a data type and a geometry rule. Images and packed masks can both inherit an input grid or specify their own extent. Any output **may** be skipped when nothing requires it.
+- The node **must** supply the geometry of each output. The output type **must** give the byte length for that geometry, including row padding for packed masks. Fixed-size outputs can ignore image dimensions. A planning estimate **must not** serve as an exact buffer length.
 - An output's declared size **must** be the one source that regional demand, memory planning and execution use. The inherited extent **must** be computed in one place.
 - Every inspectable buffer **must** be a declared output. Scratch buffers stay undeclared and are never inspectable.
 - The cache decides which outputs to keep. Inspection renders a named output on demand.

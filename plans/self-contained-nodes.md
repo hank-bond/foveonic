@@ -4,17 +4,25 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — Compare the allocator and 6 GB evidence in the ledger with the prerequisites below. List what remains before piloting Tone.
+**Next** — Check [allocation coverage and the render-worker workload](#before-piloting-tone) before moving Tone execution.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
+The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The execution pilot above remains separate. Pooling and phase extraction now supply their own ports. Other declarations share one [operation match](../crates/foveonic/src/graph/ports.rs).
+
+## Before piloting Tone
+
+The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
+
+[Tone](../crates/foveonic/src/render/execute.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. Check a fresh curve and a reused curve against the run’s attributed bytes at two scales. Record which storage the node owns and what stays live across runs. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
+
 ## Survey (2026-12-04, code read, nothing run)
 
 All 115 operation variants and every engine site that singles out a variant were read.
 
-- **Where nodes live today.** Facts are spread across about a dozen methods in `graph/operation.rs`, `graph/reach.rs`, `render/allocation.rs` and the execution match in `render/execute.rs` (about 1,670 lines of arms in a 3,181-line file, 109 arms for 115 variants). Kernels are registered in one ordered list of about 338 entries in `gpu/kernels.rs`, with shared shader code attached by position. ColorField compiles its own in `gpu/field.rs`.
+- **At the time of the survey.** Facts were spread across about a dozen methods in `graph/operation.rs`, `graph/reach.rs`, `render/allocation.rs` and the execution match in `render/execute.rs` (about 1,670 lines of arms in a 3,181-line file, 109 arms for 115 variants). Kernels are registered in one ordered list of about 338 entries in `gpu/kernels.rs`, with shared shader code attached by position. ColorField compiles its own in `gpu/field.rs`.
 - **Fit.** About 18 variants fit the contract as they are and about 15 more need small changes. The rest differ in the ways below.
 - **Modes.** 33 variants switch behaviour on a parameter. 19 split:
   - 9 into chained stages: Monochrome's 7, DirectionalBanding's Tiles, Window, Measure and Correct, OrderedBlueRepair, ChromaRepair, BlueDespeckle's DarkPairs and General, PackedLab, Fppd, calibrated PhaseExtraction, and Encode's resize and encode (open, see the specification). OrderedBlueRepair and Fppd have since split into one operation per stage or plane, so that memory is learned per signature ([one memory ledger](./one-memory-ledger.md#one-signature-per-node-kind-2026-12-10)).
@@ -47,8 +55,8 @@ All 115 operation variants and every engine site that singles out a variant were
 
 ## Defects found
 
-- **Quattro blue memory was planned at a quarter of its size.** Fixed. PhaseExtraction's `sensor.blue` and `extraction.blue`, the blue side outputs of HlpCalibration and SparseRepair, and about ten blue-chain nodes after them were planned at the main output's extent, so the scheduler could admit concurrent Quattro jobs on that underestimate. `Operation::output_extent` now declares each side output's extent, and region resolution, memory planning and execution read it. On the synthetic 5888×3672 Quattro, `sensor.blue`, `extraction.blue` and `phase-gain.blue` were each planned at 21,620,736 bytes and rendered at 86,482,944 (`blue_plane_outputs_are_planned_at_their_rendered_size`).
-- **Declared extents disagreed with real ones.** Regional demand was safe only because each sits behind a whole-image node or is requested whole. The same declaration fixed PhaseExtraction, HlpCalibration (`hlp.blue` and `hlp.scratch`), SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio, Pattern and Texture side outputs. ByteMaskDouble, whose output reported its input's extent but held twice its width and height, is gone: residual detail doubles the mask where it reads it ([defect sets](./archived/defect-sets.md)). The inherited extent is still computed three ways (region resolution, memory planning and execution), and only execution's is checked. Side output names and types (`Operation::side_outputs`) and their extents (`Operation::output_extent`) are two matches that must agree on output order until each output is declared once with its name, type and size.
+- **Quattro blue memory was planned at a quarter of its size.** Fixed. PhaseExtraction's `sensor.blue` and `extraction.blue`, the blue side outputs of HlpCalibration and SparseRepair, and about ten blue-chain nodes after them were planned at the main output's extent, so the scheduler could admit concurrent Quattro jobs on that underestimate. Each [output port](../crates/foveonic/src/graph/ports.rs) now declares its geometry. Region resolution, memory planning and execution share the same grid calculation. On the synthetic 5888×3672 Quattro, `sensor.blue`, `extraction.blue` and `phase-gain.blue` were each planned at 21,620,736 bytes and rendered at 86,482,944 (`blue_plane_outputs_are_planned_at_their_rendered_size`).
+- **Declared extents disagreed with real ones.** Regional demand was safe only because each sits behind a whole-image node or is requested whole. The same declaration fixed PhaseExtraction, HlpCalibration (`hlp.blue` and `hlp.scratch`), SparseRepair, DirectionalBanding and the NoiseBase, Column, Ratio, Pattern and Texture side outputs. ByteMaskDouble, whose output reported its input's extent but held twice its width and height, is gone: residual detail doubles the mask where it reads it ([defect sets](./archived/defect-sets.md)). The [engine](../crates/foveonic-engine/src/lib.rs) now inherits the first connected input’s grid, even for a skipped input or a packed mask. Every port groups its name, type and geometry together.
 - **Cache keys.** Several keys leave out the colour space. TransferLinearGain's key is empty. Some parameter keys hold a build-time extent that execution overwrites.
 - **Retained accounting.** 64 variants report nothing to `Operation::account`. Most of their prepared data is counted through the preparation store, so the undercount is small. The completeness flag has been discarded since `96c326b`.
 
@@ -68,6 +76,7 @@ Each is settled with the owner before the step that needs it.
 - [ ] How chained instances of one node get distinct output names. Today a parameter supplies them.
 - [ ] Whether inspection stage lists come from the graph after the identity pass or list every enabled step. The first changes the GUI stage list and the Difference chain at neutral values.
 - [ ] How learning works for memory that depends on image data rather than output size, such as ColorField's solver buffers and the tile atlas, and how one observation splits into a per-byte part and a fixed part.
+- [ ] Do [fixed scratch and discarded writes](./refactor.md#output-geometry-and-memory-estimates) expose a missing node declaration or a limitation of learning by node kind? Revisit when a node forces special handling or estimates affect a workload. Preserve the current rule pending evidence and review.
 - [ ] How a several-tick node sizes its batches from the time budget.
 - [ ] Whether splitting the export's resize and encode is worth its extra intermediate buffer.
 - [ ] Whether recipe build cost matters once pipelines build every enabled step.

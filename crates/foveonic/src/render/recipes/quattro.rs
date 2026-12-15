@@ -318,7 +318,9 @@ fn compose(
         if low {
             Operation::Source
         } else {
-            Operation::SourcePhaseCells
+            Operation::SourcePhaseCells {
+                extent: [width, height],
+            }
         },
         &[],
     )?;

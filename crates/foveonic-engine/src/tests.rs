@@ -4,25 +4,27 @@ use super::*;
 
 #[test]
 fn invalid_read_is_rejected_before_looking_up_connections() {
+    let ports = Ports::new(vec!["samples"], "main", "samples", Geometry::Inherited).with_side(
+        "side",
+        "samples",
+        Geometry::Inherited,
+    );
     let result = validate(
         &[0],
-        &["samples"],
-        || {
-            let reach = Reach {
-                inputs: vec![Input {
-                    footprint: (),
-                    window: Window::Whole,
-                }],
-                sides: vec![vec![(1, ())]],
-                storage: (),
-            };
-            (reach, vec!["side"])
+        &ports,
+        RegionRequirements {
+            inputs: vec![Input {
+                footprint: (),
+                window: Window::Whole,
+            }],
+            sides: vec![vec![(1, ())]],
+            storage: (),
         },
         |_| panic!("invalid declaration reached input lookup"),
     );
     assert_eq!(
         result.unwrap_err().to_string(),
-        "operation reach does not match its ports"
+        "region requirements do not match the node ports"
     );
 }
 
@@ -40,11 +42,15 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
             outputs: vec![1, 2],
         },
     ];
-    let sizes = extents(&nodes, 3, [12, 8], |&split, slot, input| {
-        if split && slot == 0 {
-            input.map(|n| n / 2)
+    let sizes = extents(&nodes, 3, [12, 8], |&split| {
+        if split {
+            Ports::new(vec![()], "half", (), Geometry::Fixed([6, 4])).with_side(
+                "full",
+                (),
+                Geometry::Inherited,
+            )
         } else {
-            input
+            Ports::new(vec![], "source", (), Geometry::Inherited)
         }
     });
     assert_eq!(sizes, [[12, 8], [6, 4], [12, 8]]);
@@ -57,7 +63,7 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
         &sizes,
         |&split| {
             if split {
-                Reach {
+                RegionRequirements {
                     inputs: vec![Input {
                         footprint: 2,
                         window: Window::Reads,
@@ -66,7 +72,7 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
                     storage: (),
                 }
             } else {
-                Reach {
+                RegionRequirements {
                     inputs: vec![],
                     sides: vec![],
                     storage: (),

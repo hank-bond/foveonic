@@ -48,6 +48,7 @@ read_when: "Read first when entering the repository."
 Use both passes for new work and refactors. Define the observable goal, representative cases and comparison criteria before trying designs.
 
 - **Tick.** Build two to four rough prototypes that differ in how they solve the problem. Keep them isolated and exercise the same real use case in each. Compare behaviour, ownership and dependencies. Measure relevant costs under matched conditions. Record what each trial taught us, which unrelated changes it forced and what remains uncertain. When [isolation exposes hidden assumptions](./docs/architecture/principles.md#judge-a-boundary-by-what-has-to-change), pause and widen the search.
+- **Before tock.** [Justify each design choice](./docs/architecture/principles.md#justify-each-design-choice) with a case from tick. Record what improves, what it costs and how the simpler approach performed. Leave unsupported ideas out of the synthesis.
 - **Tock.** Reread the [design principles](./docs/architecture/principles.md), [architecture guidance](./docs/architecture/AGENTS.md) and applicable crate and directory instructions. Give reviewers the same reading. Design one clean implementation from the combined evidence. No prototype has to win or survive. Judge simplicity across the whole application and planned work. Raise changes to the agreed scope with the owner. Remove experimental paths and repeat the behavioural checks and measurements on the integrated result.
 
 ## Find and maintain documentation

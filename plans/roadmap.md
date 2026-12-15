@@ -24,7 +24,7 @@ Read the [architecture direction](../docs/architecture/design.md) before choosin
 
 ## Now
 
-[D2’s graph extraction](./refactor.md#first-engine-change) is ready for owner testing. The [crate trials](./refactor.md#processing-and-engine-crate-trials) tested which parts of the graph can move while preserving early sensor reduction, patch rendering and GPU submission. Review output geometry and memory accounting separately before moving execution. B1 belongs to the independent editing track.
+[D2’s graph extraction](./refactor.md#first-engine-change) is committed as `ae2453dd`. The node owns geometry and the output type owns byte length. The [sizing change](./refactor.md#output-sizing-implementation) and [node port pilot](./refactor.md#node-ports-and-grid-inheritance) are ready for owner testing. Review [allocation coverage](./self-contained-nodes.md#before-piloting-tone) before moving execution. Memory learning remains an open question. B1 belongs to the independent editing track.
 
 The [implemented map](../docs/interactive-rendering-architecture.md#from-a-host-to-a-photograph) follows a relative drag, a CLI assignment and an Auto preset. The GUI and core restore different sets of request parameters. Review the [proposed boundaries](../docs/architecture/boundaries.md) and [migration sequence](./refactor.md) with the owner. For the editing track, first reproduce the difference on exposure and sharpening and establish which values reach the editing store. The [three-family comparison](./refactor.md#comparing-the-three-families) supports sharing coverage calculations. Review the [first spatial change](./refactor.md#proposed-first-spatial-change) before changing execution or retention. The [coherence audit](./coherence-cleanup.md) tracks the wider scope.
 

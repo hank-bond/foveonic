@@ -13,37 +13,36 @@ fn parameters() -> Parameters {
 }
 
 #[test]
-fn unaudited_outputs_and_geometry_have_no_audited_contract() {
+fn only_audited_output_combinations_have_an_allocation_contract() {
     let tone = Operation::Tone {
         curve: vec![0_f32; 4096].into(),
         exposure: 1.,
         space: ColorSpace::Srgb,
     };
-    assert!(estimate(&tone, &[true], Some([128, 96])).is_some());
-    assert!(estimate(&tone, &[true], None).is_none());
+    assert!(estimate(&tone, &[true], 128 * 96 * 12).is_some());
     for required in [&[][..], &[false], &[true, false]] {
-        assert!(estimate(&tone, required, Some([128, 96])).is_none());
+        assert!(estimate(&tone, required, 128 * 96 * 12).is_none());
     }
-    assert!(estimate(&Operation::NoiseBase(parameters()), &[true], None).is_none());
+    assert!(estimate(&Operation::NoiseBase(parameters()), &[true], 0).is_none());
     assert_eq!(
-        estimate(&Operation::LinearCodeBase, &[true], None),
+        estimate(&Operation::LinearCodeBase, &[true], 0),
         Some(GpuAllocation::default()),
     );
 
     let stitch = |params| Operation::StitchLayers { params };
-    assert!(estimate(&stitch(parameters()), &[true], None).is_some());
-    assert!(estimate(&stitch(parameters()), &[false], None).is_none());
+    assert!(estimate(&stitch(parameters()), &[true], 0).is_some());
+    assert!(estimate(&stitch(parameters()), &[false], 0).is_none());
     // A patch keeps only some tiles, which these contracts do not cover.
     let mut patch = parameters();
     patch.window = [0, 0, 1, 1];
-    assert!(estimate(&stitch(patch), &[true], None).is_none());
+    assert!(estimate(&stitch(patch), &[true], 0).is_none());
     // A whole render's image frame keeps every tile and is covered.
     let mut frame = parameters();
     frame.region = [2, 1, 126, 95];
-    assert!(estimate(&stitch(frame), &[true], None).is_some());
+    assert!(estimate(&stitch(frame), &[true], 0).is_some());
     let mut outside = parameters();
     outside.region[2] += 1;
-    assert!(estimate(&stitch(outside), &[true], None).is_none());
+    assert!(estimate(&stitch(outside), &[true], 0).is_none());
 }
 
 #[test]
@@ -84,13 +83,19 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
         rectangle,
         space: ColorSpace::Srgb,
     };
-    let whole = estimate(&color(None), &[true], Some([128, 96])).unwrap();
+    let plan = |op: &Operation| {
+        use crate::graph::RenderNode;
+        let port = op.ports().primary;
+        let extent = port.geometry.resolve([128, 96]);
+        let bytes = port.data.byte_len(extent).unwrap().planned();
+        estimate(op, &[true], bytes).unwrap()
+    };
+    let whole = plan(&color(None));
     assert_eq!(whole.output_bytes, 128 * 96 * 12);
     assert_eq!(whole.temporary_bytes, 80);
     // A rectangle of a larger input reserves only the rectangle.
-    let part = estimate(&color(Some([2, 1, 126, 95])), &[true], Some([128, 96])).unwrap();
+    let part = plan(&color(Some([2, 1, 126, 95])));
     assert_eq!(part.output_bytes, 124 * 94 * 12);
-    assert!(estimate(&color(None), &[true], None).is_none());
 
     let lookup = Operation::ColorDq {
         table: crate::nodes::color::color_dq::Table {
@@ -99,7 +104,7 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
         },
         space: ColorSpace::Srgb,
     };
-    let bound = estimate(&lookup, &[true], Some([128, 96])).unwrap();
+    let bound = plan(&lookup);
     assert_eq!(bound.output_bytes, 128 * 96 * 12);
     assert_eq!(bound.temporary_bytes, 16 + 512 * 3 * 4);
 }

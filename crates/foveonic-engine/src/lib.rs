@@ -27,6 +27,64 @@ pub struct Node<O> {
     pub outputs: Vec<usize>,
 }
 
+impl<O> Node<O> {
+    /// Cache hits and skipped reads do not change a connection's grid.
+    pub fn input_extent(&self, extents: &[[u32; 2]], source: [u32; 2]) -> [u32; 2] {
+        self.inputs.first().map_or(source, |&id| extents[id])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geometry {
+    Inherited,
+    Fixed([u32; 2]),
+}
+
+impl Geometry {
+    pub fn resolve(self, inherited: [u32; 2]) -> [u32; 2] {
+        match self {
+            Self::Inherited => inherited,
+            Self::Fixed(extent) => extent,
+        }
+    }
+}
+
+pub struct OutputPort<D> {
+    pub name: &'static str,
+    pub data: D,
+    pub geometry: Geometry,
+}
+
+/// Every operation has a primary result. Side outputs follow in binding order.
+pub struct Ports<D> {
+    pub inputs: Vec<D>,
+    pub primary: OutputPort<D>,
+    pub sides: Vec<OutputPort<D>>,
+}
+
+impl<D> Ports<D> {
+    pub fn new(inputs: Vec<D>, name: &'static str, data: D, geometry: Geometry) -> Self {
+        Self {
+            inputs,
+            primary: OutputPort {
+                name,
+                data,
+                geometry,
+            },
+            sides: Vec::new(),
+        }
+    }
+
+    pub fn with_side(mut self, name: &'static str, data: D, geometry: Geometry) -> Self {
+        self.sides.push(OutputPort {
+            name,
+            data,
+            geometry,
+        });
+        self
+    }
+}
+
 /// Bounds use the coordinate domain of the output they request.
 /// A whole table and a whole photograph have different domains.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,34 +119,32 @@ impl Demand {
 pub type SideReads<F> = Vec<Vec<(usize, F)>>;
 
 /// The main output reads every input. Each side output can read a subset.
-pub struct Reach<F, S> {
+pub struct RegionRequirements<F, S> {
     pub inputs: Vec<Input<F>>,
     pub sides: SideReads<F>,
     pub storage: S,
 }
 
-/// Check ports before appending a node. Return the checked side outputs and
-/// their reads so graph construction uses the same declaration.
-pub fn validate<D: PartialEq + std::fmt::Debug, F, S, Side>(
+/// Check the connections and return the validated reads for each side output.
+pub fn validate<D: PartialEq + std::fmt::Debug, F, S>(
     inputs: &[usize],
-    expected: &[D],
-    declare: impl FnOnce() -> (Reach<F, S>, Vec<Side>),
+    ports: &Ports<D>,
+    regions: RegionRequirements<F, S>,
     lookup: impl Fn(usize) -> Option<D>,
-) -> Result<(Vec<Side>, SideReads<F>)> {
+) -> Result<SideReads<F>> {
+    let expected = &ports.inputs;
     if inputs.len() != expected.len() {
         return Err("wrong number of node inputs".into());
     }
-
-    let (reach, sides) = declare();
-    if reach.inputs.len() != expected.len()
-        || reach.sides.len() != sides.len()
-        || reach
+    if regions.inputs.len() != expected.len()
+        || regions.sides.len() != ports.sides.len()
+        || regions
             .sides
             .iter()
             .flatten()
             .any(|(slot, _)| *slot >= expected.len())
     {
-        return Err("operation reach does not match its ports".into());
+        return Err("region requirements do not match the node ports".into());
     }
     for (&input, expected) in inputs.iter().zip(expected) {
         let output = lookup(input).ok_or("node input does not exist")?;
@@ -101,21 +157,24 @@ pub fn validate<D: PartialEq + std::fmt::Debug, F, S, Side>(
         }
     }
 
-    Ok((sides, reach.sides))
+    Ok(regions.sides)
 }
 
 /// Visit validated nodes in dependency order. Count every output slot.
-pub fn extents<O>(
+pub fn extents<O, D>(
     nodes: &[Node<O>],
     output_count: usize,
     source: [u32; 2],
-    extent: impl Fn(&O, usize, [u32; 2]) -> [u32; 2],
+    ports: impl Fn(&O) -> Ports<D>,
 ) -> Vec<[u32; 2]> {
     let mut extents = vec![source; output_count];
     for node in nodes {
-        let inherited = node.inputs.first().map_or(source, |&id| extents[id]);
-        for (slot, &id) in node.outputs.iter().enumerate() {
-            extents[id] = extent(&node.operation, slot, inherited);
+        let inherited = node.input_extent(&extents, source);
+        let ports = ports(&node.operation);
+        debug_assert_eq!(node.outputs.len(), 1 + ports.sides.len());
+        let outputs = std::iter::once(ports.primary).chain(ports.sides);
+        for (&id, output) in node.outputs.iter().zip(outputs) {
+            extents[id] = output.geometry.resolve(inherited);
         }
     }
     extents
@@ -126,7 +185,7 @@ pub fn propagate_demands<'a, O, F: Copy, S>(
     nodes: &'a [Node<O>],
     roots: &[(usize, Demand)],
     extents: &[[u32; 2]],
-    reach: impl Fn(&'a O) -> Reach<F, S>,
+    requirements: impl Fn(&'a O) -> RegionRequirements<F, S>,
     input_demand: impl Fn(F, Demand, [u32; 2]) -> Result<Demand>,
 ) -> Result<Vec<Demand>> {
     let mut demands = vec![Demand::Unused; extents.len()];
@@ -142,7 +201,7 @@ pub fn propagate_demands<'a, O, F: Copy, S>(
     }
 
     for node in nodes.iter().rev() {
-        let reach = reach(&node.operation);
+        let regions = requirements(&node.operation);
         for (output, &id) in node.outputs.iter().enumerate() {
             let demand = demands[id];
             if demand == Demand::Unused {
@@ -155,11 +214,11 @@ pub fn propagate_demands<'a, O, F: Copy, S>(
                 Ok(())
             };
             if output == 0 {
-                for (slot, input) in reach.inputs.iter().enumerate() {
+                for (slot, input) in regions.inputs.iter().enumerate() {
                     merge(slot, input.footprint)?;
                 }
             } else {
-                for &(slot, footprint) in &reach.sides[output - 1] {
+                for &(slot, footprint) in &regions.sides[output - 1] {
                     merge(slot, footprint)?;
                 }
             }

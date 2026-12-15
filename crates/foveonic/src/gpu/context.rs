@@ -12,7 +12,7 @@ use crate::{profile::Profile, source::Result};
 
 const UNIFORM_LABEL: &str = "Node parameters";
 
-/// An output a node declares: its name and, for an image, its byte length.
+/// A named output and its exact byte length when the layout is known.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DeclaredOutput {
     pub(crate) name: &'static str,

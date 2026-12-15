@@ -1,6 +1,6 @@
 //! Maps footprints to input regions and selects storage that every consumer can use.
 
-use super::{Footprint, Graph, Operation, Storage, Window};
+use super::{Footprint, Graph, Operation, RenderNode, Storage, Window};
 use crate::source::Result;
 pub(crate) use foveonic_engine::Demand;
 
@@ -53,12 +53,7 @@ pub(crate) fn lcm(a: u32, b: u32) -> u32 {
 impl Graph {
     /// Each output's extent, from the graph's source extent forward.
     pub(crate) fn extents(&self, source: [u32; 2]) -> Vec<[u32; 2]> {
-        foveonic_engine::extents(
-            &self.nodes,
-            self.outputs.len(),
-            source,
-            Operation::output_extent,
-        )
+        foveonic_engine::extents(&self.nodes, self.outputs.len(), source, Operation::ports)
     }
 
     pub(crate) fn demands(
@@ -80,7 +75,7 @@ impl Graph {
             &self.nodes,
             roots,
             extents,
-            Operation::reach,
+            Operation::region_requirements,
             input_demand,
         )
     }
@@ -111,7 +106,7 @@ impl Graph {
                 for &id in &node.outputs {
                     after[id] = true;
                 }
-                for input in node.operation.reach().inputs {
+                for input in node.operation.region_requirements().inputs {
                     if let Footprint::Halo { alignment: a, .. } = input.footprint {
                         alignment = lcm(alignment, a);
                     }
@@ -146,7 +141,7 @@ impl Graph {
         storage: &[Option<[u32; 4]>],
         output: usize,
     ) -> Option<[u32; 4]> {
-        let reach = operation.reach();
+        let reach = operation.region_requirements();
         let own = match reach.storage {
             Storage::Rectangle { stored, .. } if output == 0 => stored,
             _ => None,
@@ -192,7 +187,11 @@ impl Graph {
                 continue;
             }
             let kept = node.outputs.iter().all(|&id| allowed[id]);
-            for (input, declared) in node.inputs.iter().zip(node.operation.reach().inputs) {
+            for (input, declared) in node
+                .inputs
+                .iter()
+                .zip(node.operation.region_requirements().inputs)
+            {
                 allowed[*input] &= match declared.window {
                     Window::Whole => false,
                     Window::Reads => true,
@@ -233,7 +232,10 @@ impl Graph {
             // node whose side outputs are read keeps its main output whole.
             let rectangle_allowed = outputs.iter().all(|&id| compact[id])
                 && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
-            let candidate = match (self.nodes[index].operation.reach().storage, demands[main]) {
+            let candidate = match (
+                self.nodes[index].operation.region_requirements().storage,
+                demands[main],
+            ) {
                 (Storage::Rectangle { on_rectangle, .. }, Demand::Region(bounds))
                     if rectangle_allowed =>
                 {
@@ -257,7 +259,7 @@ impl Graph {
             for (output, &id) in self.nodes[index].outputs.iter().enumerate() {
                 output_storage[id] = Self::stored(operation, &storage, output);
             }
-            let restart = match operation.reach().storage {
+            let restart = match operation.region_requirements().storage {
                 Storage::Rectangle {
                     stored: Some(_),
                     restart,

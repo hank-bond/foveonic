@@ -730,13 +730,52 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
 
 #[test]
 fn each_data_type_plans_its_own_layout() {
+    use super::OutputBytes::{Estimated, Exact};
     let extent = [17, 3];
-    assert_eq!(DataType::SensorRgb.planned_bytes(extent), Some(17 * 3 * 12));
-    assert_eq!(DataType::DefectMap.planned_bytes(extent), Some(2 * 3 * 4));
     assert_eq!(
-        DataType::HighlightMask.planned_bytes(extent),
-        Some(5 * 3 * 4)
+        DataType::SensorRgb.byte_len(extent),
+        Some(Exact(17 * 3 * 12))
     );
-    assert_eq!(DataType::Histogram.planned_bytes(extent), Some(17 * 3 * 16));
-    assert_eq!(DataType::Histogram.planned_bytes([u32::MAX; 2]), None);
+    assert_eq!(DataType::DefectMap.byte_len(extent), Some(Exact(2 * 3 * 4)));
+    assert_eq!(
+        DataType::HighlightMask.byte_len(extent),
+        Some(Exact(5 * 3 * 4))
+    );
+    let histogram = DataType::Histogram.byte_len(extent).unwrap();
+    assert_eq!(histogram, Estimated(17 * 3 * 16));
+    assert_eq!(histogram.exact(), None);
+    for data in [
+        DataType::Histogram,
+        DataType::SensorRgb,
+        DataType::PhaseCells,
+    ] {
+        assert_eq!(data.byte_len([u32::MAX; 2]), None);
+    }
+}
+
+#[test]
+fn fixed_fits_and_phase_cells_use_their_stored_lengths() {
+    use super::OutputBytes::Exact;
+    for extent in [[2944, 1836], [1472, 918]] {
+        assert_eq!(DataType::AdaptiveToneFit.byte_len(extent), Some(Exact(60)));
+        let [width, height] = extent.map(u64::from);
+        assert_eq!(
+            DataType::PhaseCells.byte_len(extent),
+            Some(Exact(width * height * 24))
+        );
+    }
+}
+
+#[test]
+fn phase_cell_identity_includes_the_declared_grid() {
+    let branch = |extent| {
+        let mut graph = Graph::default();
+        graph
+            .add(Operation::SourcePhaseCells { extent }, &[])
+            .unwrap();
+        graph
+    };
+    let mut graph = branch([3, 2]);
+    assert_eq!(graph.append(branch([3, 2]), "same"), [0]);
+    assert_ne!(graph.append(branch([2, 3]), "transposed"), [0]);
 }

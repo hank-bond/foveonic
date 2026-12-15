@@ -194,7 +194,7 @@ fn check_node(
     // Each output's footprint on every slot. A side output that does not
     // read a slot leaves it as it is.
     let reads: Vec<Vec<Footprint>> = {
-        let reach = node.operation.reach();
+        let reach = node.operation.region_requirements();
         let mut reads = vec![reach.inputs.iter().map(|input| input.footprint).collect()];
         for side in &reach.sides {
             let mut footprints = vec![Footprint::Global; node.inputs.len()];
