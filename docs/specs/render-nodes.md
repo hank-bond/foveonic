@@ -15,6 +15,20 @@ Facts about each node are spread across many matches over several files, one cen
 
 ## Requirements
 
+### What is a node?
+
+A render node is one computation the graph can request and run independently once its inputs are available. Its typed ports describe what it reads and what it can produce. The node owns the algorithm, including any conditional passes. A dispatch runs a GPU kernel. One node can issue several dispatches. A tick gives the scheduler a chance to advance each admitted job. A node that suspends and resumes can span several ticks.
+
+A pipeline method can use several nodes. To decide where one ends, ask **what decision could the graph make independently if we split here?**
+
+| Need | Boundary | Example |
+| --- | --- | --- |
+| Only the algorithm needs an intermediate. | Keep it as private scratch. The node decides which passes run. | Highlight Restoration shares a work buffer across preparation, classification and finishing. |
+| Another consumer or an inspector needs a result from the same computation. | Declare a named output. The engine can request and retain outputs individually. | Phase Extraction produces RGB and blue together. Either can be requested alone. |
+| The pipeline needs to compose the work separately, or the graph can reuse, invalidate or request a region of one computation independently of the other. | Give each computation its own node and connect them through a typed output. | Adaptive Tone fits the whole photo once. Moving a patch reruns the local application and reuses the fit. |
+
+Before splitting, check whether a named output is enough. A named output lets the engine keep a result. A separate node lets the graph feed that result back into the next computation as an input, skipping its producer entirely.
+
 ### One node, one place
 
 - Nodes **must** be organised by domain. Each node **must** live in one module beside its shaders, holding its parameters, its declarations and its execution.
@@ -55,7 +69,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 - Nodes **must** retain control of their algorithms, including dispatch order, loops and numerical decisions. Declare facts the engine needs before execution. Share recurring work through ordinary Rust helpers, including the common case of a single image dispatch. A node with several passes can use the same helpers without exposing its control flow to the engine.
 - A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), the photo's metadata, GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
-- A node **must** be able to check which outputs the request still needs. The engine **must** distinguish buffers the algorithm writes from the results it publishes. It **must** preserve cached results when a run also writes those outputs. Cache retention remains an engine decision.
+- A node **must** be able to check which outputs the request still needs. For primary and side outputs alike, the engine **must** publish only the results still required after cache lookup. When an algorithm writes additional outputs, the engine **must** release its claim on those extra buffers and preserve any cached results. Cache retention remains an engine decision.
 - A node reaches CPU preparation, such as clipping flags, through the preparation store in its context. Preparation **may** stay deferred to execution where retaining it in the graph would cost memory.
 - A node **must not** block the CPU on the GPU. A node that needs GPU results to continue **must** run over several ticks: a tick **may** end by naming small buffers to read back, and the scheduler resumes the node with their values on a later tick. The node owns its state between its ticks. Each tick's work is admitted through the GPU time budget, and supersession, cancellation, progress and display-motion yields apply between its ticks as between nodes. A node finishes in one tick by default.
 - A node's shaders **must** be prepared outside its execution, compiled once per device, with a failure remembered.
@@ -83,7 +97,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 ### Splitting and merging
 
-- A node **should** do one algorithm, in line with "a node does one step's job" in [camera pipelines](./camera-pipelines.md). A parameter that switches to a different algorithm or to a different stage of a pipeline **must** become a separate node.
+- A node **should** do one algorithm, in line with "a node does one step's job" in [camera pipelines](./camera-pipelines.md). A parameter that selects a different algorithm or an independently composed pipeline stage **must** become a separate node. A conditional pass within one algorithm **may** stay local. Use the [node boundary test](#what-is-a-node) to distinguish them.
 - A parameter that changes only a port's type label, a layout's size or which optional inputs are present **should** stay a parameter. The estimators key on what actually runs, so such a parameter does not disturb them.
 - Two nodes **should** merge only when their kernels, ports and keys are identical and only their names differ. Otherwise nodes that share work share a helper function.
 - Restructuring that is meant to leave output unchanged **must** be proved byte-identical, as [camera pipelines](./camera-pipelines.md) requires.

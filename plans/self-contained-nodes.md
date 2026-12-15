@@ -4,7 +4,7 @@ summary: "Pilot the render node contract on three operations before moving each 
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) is ready for owner testing. Review [D2.5](#d25-writes-and-delivery) next. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) is ready for owner testing. Next, stress-test different read footprints and rectangular storage. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — The pilot covers Tone, a halo filter and a scratch user. Compare output, identity, reach, inspection and charges before deciding whether to migrate another domain.
 
@@ -71,7 +71,7 @@ The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) need
 - **The prepared node** describes named local inputs and outputs in ordinary Rust. The graph can collect types and grids, collect read footprints, or obtain just the handles from the same method. Each handle identifies a port within a node. It holds no graph ID, image or producer.
 - **The recipe** passes a prepared node and its connections to the graph. The graph validates the links and returns the outputs of that insertion. Store the prepared value once in `Operation`. Forward to it for declarations and execution.
 - **The execution context** lends inputs, exposes demand and allocates typed outputs from their declared sizes. Attach the output slot at allocation. Distinguish fully overwritten buffers from packed masks that require zeros. Leave arithmetic, shader bindings, pass order and scratch within the node.
-- **The engine** takes the owned results once the input borrows end. It checks for missing requested results before cache storage and learning, attaches view and scale, attributes storage, preserves cached siblings and retires inputs. D2.4 keeps the current primary and side publication rules, including [the extra RGB result](#d25-writes-and-delivery).
+- **The engine** takes the owned results once the input borrows end. It checks for missing requested results before cache storage and learning, attaches view and scale, attributes storage, preserves cached siblings and retires inputs. D2.4 preserved the existing primary and side publication rules. [D2.5](#d25-publication) addresses the extra RGB result.
 
 | Node | Declaration | Execution |
 | --- | --- | --- |
@@ -117,15 +117,15 @@ The isolated Strong Fit comparison matched all 512 render records per build. Acr
 
 **Handoff.** All 62 jobs in the local macOS change gate passed, including 342 core GPU tests, browser checks, original photographs and native GUI scenarios. Workspace Clippy, formatting and documentation checks passed. The release matrix and the unidentified [Linux worker sequence](#allocation-coverage) remain untested.
 
-For owner testing, adjust exposure and sharpening on a Merrill at Fit, zoom to native detail and return to Fit. On Quattro, switch between blue and RGB inspection, then return to the photo. Check the recovery mask where available. Watch for shifted framing, stale detail or a missing mask. Review D2.5 before changing which results are published.
+For owner testing, adjust exposure and sharpening on a Merrill at Fit, zoom to native detail and return to Fit. On Quattro, switch between blue and RGB inspection, then return to the photo. Check the recovery mask where available. Watch for shifted framing, stale detail or a missing mask. See [D2.5](#d25-publication) for the change to mask-only requests.
 
 ## D2.5 writes and delivery
 
 A shader may write storage that a request will never consume. Distinguish the outputs needed after cache lookup, the storage the selected passes must write and the results the engine publishes. Cache retention is a separate decision.
 
-In 43 combinations of highlight mode, requested targets and cached siblings, the current executor also published RGB in 11 requests that only needed side outputs. A separate trial filtered that RGB out. The cached siblings still shared their original storage. These are synthetic combinations, not frequencies from a real editing session.
+In 43 combinations of highlight mode, requested targets and cached siblings, the executor at `c18a9eed` also published RGB in 11 requests that only needed side outputs. A separate trial filtered that RGB out. The cached siblings still shared their original storage. These are synthetic combinations, not frequencies from a real editing session.
 
-| 96 × 64 Highlight Restoration on Metal, bytes | Current | Publish only missing targets |
+| 96 × 64 Highlight Restoration on Metal, bytes | D2.4 | D2.5 |
 | --- | ---: | ---: |
 | Live graph storage after mask-only execution and input retirement | 79,872 | 6,144 |
 | Cache storage at that point | 79,872 | 79,872 |
@@ -133,9 +133,47 @@ In 43 combinations of highlight mode, requested targets and cached siblings, the
 | Full request followed by mask only, first mask estimate | 178,848 | 178,848 |
 | Measured node peak for that mask request | 258,720 | 258,720 |
 
-The current learner divides 79,872 returned bytes by 6,144 requested bytes. It applies that factor of 13 to future output sizes. Filtering RGB shifts its cost into scratch. Reversing the request order still leaves 79,872 bytes of RGB and flags missing from the first mask estimate. The kernel writes both. Publication alone cannot fix this.
+In D2.4 the learner divided 79,872 returned bytes by 6,144 requested bytes and applied that factor of 13 to future output sizes. Filtering RGB shifts its cost into scratch. Reversing the request order still leaves 79,872 bytes of RGB and flags missing from the first mask estimate. The node writes both. Publication alone cannot fix this.
 
-Compare a node declaration of unavoidable writes with the existing imperative calculation. Use both request orders, partial hits, scales and recycled buffers. Include NoiseBase, which already skips some work. Record requested, written and published outputs alongside actual allocation and time. The green mask is complete in the preparation pass. Measure how often it is needed alone before considering an early exit. Preserve the current learning rule and dispatch sequence until separately reviewed.
+### D2.5 trials
+
+Isolated release builds on Metal against `c18a9eed` compared the current renderer, filtering publication alone, a node method that expands the missing outputs into the set it writes, and rules expressing which outputs are written together or require another output. One further trial limited the accounting change to restoration. Another corrected the NoiseBase tile lengths. The rules gave the same answers as the method and added an interpreter.
+
+Each of the six variants ran 335 cases covering both request orders, partial cache hits, scales, padded tiles and reuse. Requested bytes, geometry, recorded kernel order and grids, dispatch and submission counts matched across variants. A six-request restoration sequence preserved cached storage and hits. A separate downstream check credited 6,144 bytes on the last read of the mask and 1,536 for the pooled mask. With selective publication the extra RGB disappeared from live graph storage. The peak during restoration stayed the same.
+
+The accounting trials kept the maximum-rate calculation but changed its inputs. They compared the logical lengths and actual capacities of all written outputs before discard. Only the share needed after execution counted as live. This changes [learning](../docs/specs/render-nodes.md#memory). These figures measure attributed GPU storage before headroom.
+
+- **Highlight Restoration.** Counting all writes predicted the measured 258,720 bytes in both orders above. A change of dimensions can still reuse oversized buffers. Going from 1152 × 1024 to 1025 × 1024 cost 49.6 MB against 44.2 MB predicted.
+- **Phase Extraction.** A follow-up compared 24 cases on triplets and an uncalibrated Quattro original, including either output cached. Requested results and dispatch matched. After RGB alone, the next request for both improved from 237.8 MB predicted to the measured 151.3 MB. On the first RGB request the generic fourfold allowance grew from 259.4 to 605.4 MB. With RGB cached, reuse raised the peak to 173.0 MB against 151.3 MB predicted. With blue cached next, those figures reversed. The baseline matched both. Before extending this approach, compare an initial estimate based on the two allocations and parameters. Start with both outputs on a fresh engine and reverse the partial-hit order too.
+- **NoiseBase.** Inspecting layers writes filtered tiles too. Edges alone skip them. Even sizing filtered and seed tiles at 12 and 4 bytes per native atlas pixel, half-scale layers followed by all outputs on a padded 640 × 576 input predicted 25,952,632 bytes against 30,966,368 measured. The extra temporary storage depends on the passes selected. Keep that decision local.
+
+The short screen covered eight photo workflows, initial renders and edits, in two blocks with variant order reversed. All 800 records across the first five variants matched for displayed hashes, dimensions, operation order and retained cache bytes. Timing varied across runs. None of the 20 restoration executions per variant requested only the green mask. Leave the shader alone. These trials do not establish application memory savings or replace the integrated comparison.
+
+### D2.5 publication
+
+The [executor](../crates/foveonic/src/render/execute.rs) applies the same demand after cache lookup to the primary result as to side results from typed nodes. Highlight Restoration still returns all enabled planes. The executor drops an unwanted RGB guard before it records returned storage or offers results to the cache. The earlier trials showed no need for an additional node method to do this. Keep dispatch, cache retention, scheduling, the audited first estimate and the learning rule unchanged.
+
+The regression test failed on `c18a9eed` because a coverage-only request published RGB. A direct Metal run on a 96 × 64 input recorded 6,144 returned bytes and 252,576 temporary bytes for a single mask. Previously it recorded 79,872 and 178,848. The peak stayed at 258,720. This changes what the learner observes. It does not fix the full-then-mask underestimate in the [trial table](#d25-writes-and-delivery). Leave any change to how the engine learns from physical writes for separate review if the estimate affects a workload.
+
+**Verification.** Independent review called for direct accounting checks. The maintained test runs coverage alone, all three outputs and then flags alone on a fresh engine. It checks both masks against the full render, live graph storage, publication flags and learned output and scratch rates. The two cold request orders were checked separately in isolated runs.
+
+All 30 focused Metal checks passed. Across 90 isolated runs covering mask modes, both request orders, different sizes, reuse and partial hits, the requested bytes, geometry, recorded kernels, dispatch counts and submission counts matched D2.4. The 11 unwanted publications disappeared. The six-request cache sequence preserved hit decisions, cached bytes and results. A first comparison of downstream masks counted the kernel trace twice in the new digest. After correcting the probe, all four downstream digests matched. After pooling a mask, the graph held 1,536 bytes instead of 75,264. The final mask image held 6,144 instead of 79,872.
+
+**Integrated checks.** All 62 local macOS change-gate jobs passed, including 343 core GPU tests, original photographs and native app scenarios. Workspace Clippy, formatting and documentation checks passed. The release matrix and the Linux worker sequence remain outside this check.
+
+On M1 Pro, six trials per build against main at `5d1f44bf` with separate memory trials placed all five workflows within the harness’s noise thresholds. The eight-photo edit took 32.8 vs 25.3 ms and 58.2 vs 58.3 ms under pressure. Process peaks changed by −26.5 and +21.8 MiB respectively. Initial selection took 151.7 vs 152.1 ms and the Quality edit 16.7 vs 16.6 ms. In the two-photo cache workflow, first foreground exposure took 6.1 vs 10.5 ms and zoom 311.3 vs 316.0 ms. These comparisons cover the branch as a whole. The isolated mask checks establish the effect of D2.5.
+
+**For owner testing.** Inspect highlight coverage, return to the image, then inspect recovery flags where available. Check that the image and both masks agree with a fresh render after switching views.
+
+### Node boundaries and scheduling
+
+Apply the [node boundary test](../docs/specs/render-nodes.md#what-is-a-node) to each proposed split in the survey. Record the independent decision and the workload that benefits. Check whether a named output would suffice. Review any change to the proposed splits before migration.
+
+Keep scheduling unchanged during D2.5. Today each job advances at most one executing node per tick.
+
+An isolated release test on M1 Pro Metal at `c18a9eed` ran nine PackedLab dispatches on a 640 × 480 input. With one job and no render cache, median completion took 2.50 ms for one processing node in one tick, 2.52 ms for nine in one tick, 2.48 ms for nine in two ticks and 5.23 ms for nine in nine ticks. Output bytes, submissions and copy volume matched. The test varied processing ticks after the common input. It gives no fixed cost per split or evidence about multi-edit throughput.
+
+Revisit scheduling if a real workflow slows repeatedly after a split. Hold the graph and dispatches fixed and compare tick grouping. Check edit latency, eight-photo completion time and cancellation responsiveness before considering a scheduler change.
 
 ## Allocation coverage
 
@@ -201,7 +239,6 @@ Each is settled with the owner before the step that needs it.
 - [ ] How chained instances of one node get distinct output names. Today a parameter supplies them.
 - [ ] Whether inspection stage lists come from the graph after the identity pass or list every enabled step. The first changes the GUI stage list and the Difference chain at neutral values.
 - [ ] How learning works for memory that depends on image data rather than output size, such as ColorField's solver buffers and the tile atlas, and how one observation splits into a per-byte part and a fixed part.
-- [ ] Do [fixed scratch and discarded writes](./refactor.md#output-geometry-and-memory-estimates) expose a missing node declaration or a limitation of learning by node kind? Revisit when a node forces special handling or estimates affect a workload. Preserve the current rule pending evidence and review.
 - [ ] How a several-tick node sizes its batches from the time budget.
 - [ ] Whether splitting the export's resize and encode is worth its extra intermediate buffer.
 - [ ] Whether recipe build cost matters once pipelines build every enabled step.
@@ -215,7 +252,9 @@ Each is settled with the owner before the step that needs it.
 - [ ] Verify allocation coverage and check whether those runs exercise the original failing render-worker workload. Compare learned and actual peaks for that workload if the evidence is missing.
 - [x] Compare port designs and independently review a combined scratch build with Tone, SharpSignal and Highlight Restoration.
 - [x] Pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.
-- [ ] Compare declarations for [unavoidable writes](#d25-writes-and-delivery) with the current imperative calculation.
+- [x] Compare declarations for [unavoidable writes](#d25-trials) with the imperative calculation.
+- [x] Verify [selective publication](#d25-publication) on the integrated build and make it available for owner testing.
+- [ ] After owner review, stress-test the port contract with RootDetail. Compare pointwise RGB demand with the extra neighbours that detail needs, including either output cached. Check rectangular storage separately before wider migration.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.

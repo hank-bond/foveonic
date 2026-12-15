@@ -33,7 +33,7 @@ fn collect_outputs(
     results.visit(|image| {
         let (slot, buffer) = image.parts();
         if slot == 0 {
-            primary = Some(buffer)
+            primary = required[ids[0]].then_some(buffer);
         } else {
             publish_side(slot, buffer, values)
         }
@@ -3025,6 +3025,69 @@ mod observation_tests {
             let bytes = engine.gpu.readback(&result[0].buffer).unwrap();
             assert_eq!(bytes, rows.concat(), "{name}");
         }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn requesting_only_a_highlight_mask_releases_unrequested_planes() {
+        // Isolate learned rates from earlier renders.
+        let engine = Engine::new().unwrap();
+        let extent = [96, 64];
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[1000., 15000., 3000.],
+        );
+        let (graph, rgb) = highlight_graph(extent, Some(true));
+        let coverage = graph
+            .named_output(rgb, "highlight-restoration.mask")
+            .unwrap();
+        let flags = graph
+            .named_output(rgb, "highlight-restoration.recovery-flags")
+            .unwrap();
+        let render = |targets: &[usize], profile: &mut Profile| {
+            engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    targets,
+                    profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+        };
+        let mask_only = |mask| {
+            let mut profile = Profile::new(Mode::Wall);
+            let result = render(&[mask], &mut profile);
+            let node = profile
+                .nodes
+                .iter()
+                .find(|node| node.operation == "HighlightRestoration")
+                .unwrap();
+            for output in &node.outputs {
+                assert_eq!(output.published, output.requested_for_execution);
+            }
+            let buffer = &result[0].buffer;
+            assert_eq!(node.memory_after_retirement.graph_bytes, buffer.capacity());
+            let peak = profile.gpu_memory[0]
+                .report
+                .node(node.operation)
+                .unwrap()
+                .peak_bytes;
+            let learned = engine.gpu.learned(node.operation).unwrap();
+            let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+            assert_eq!(learned.output.at(buffer.size()), Some(buffer.capacity()));
+            assert_eq!(learned.scratch.at(pixels), Some(peak - buffer.capacity()));
+            engine.gpu.readback(buffer).unwrap()
+        };
+        let mask = mask_only(coverage);
+        let full = render(&[rgb, coverage, flags], &mut Profile::default());
+        assert_eq!(mask, engine.gpu.readback(&full[1].buffer).unwrap());
+        assert_eq!(
+            mask_only(flags),
+            engine.gpu.readback(&full[2].buffer).unwrap()
+        );
     }
 
     #[test]
