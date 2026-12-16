@@ -4,13 +4,13 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) is reviewed. Test the [regional contract](#rectangular-storage-trials) on Banding. Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. Check the [Banding implementation](#banding-implementation) with the owner. Then use the [learning trials](#learning-from-comparable-work) and [memory outliers](#memory-outliers-in-regional-renders) for the separate learning change. Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
-The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The [operation match](../crates/foveonic/src/graph/ports.rs) forwards declarations to PoolSignal and the six nodes that own their execution.
+The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The [operation match](../crates/foveonic/src/graph/ports.rs) forwards declarations to PoolSignal and the seven nodes that own their execution.
 
 ## Shared execution helpers
 
@@ -569,6 +569,146 @@ All builds passed 37 maintained graph tests and four focused GPU tests covering 
 
 **Proposal for owner review.** A node can prepare a smaller result and report the bounds it actually stores. The graph knows about sibling demand, cache hits, view rebasing and checkpoint selection. Keep input reads independent of storage selection. Banding needs whole rows for a table, Histogram needs two restart inputs, AdaptiveTone rounds to its grid and TonalRanges can inherit a crop. Try the split on a prepared Banding node using its declared input. The trials still rebuild operations in a central match and refer to restart inputs by index. Both restart lists select every input in declaration order. Try retaining the declared inputs as a group before supporting subsets. Check whether a typed node can remove the central reconstruction before standardising an interface.
 
+### Banding regional trials
+
+**Question at `acd3f59a`.** Can a node describe its input support and prepare a smaller result without knowing about caches? Compare the existing graph with four disposable release builds on Metal. Keep the original shader sequence and numerical work. Check patches, whole renders, table-only requests, checkpoints, byte sizes and time.
+
+**Where memory is estimated.** [Artifact planning](../crates/foveonic/src/render/artifacts.rs) starts at the requested outputs. The graph combines support regions backwards, then selects storage forwards, including reusable results. The [driver](../crates/foveonic/src/render/driver.rs) starts traversal and resolves cache hits before it requests the [allocation plan](../crates/foveonic/src/render/execute.rs). The engine already knows the resolved output extents. A node can still do substantial private work to produce a tiny output.
+
+In every trial the typed input reads across rows with a vertical margin for the image and requires the whole input for the table. Banding can omit the image when only the table is requested. Row correction still needs its offsets when only the image is requested. Give the table a grid of one four-float entry per working sensor row, including on a crop. Its allocation spans the height, but the contents after a crop are incomplete. Keep the existing whole-input rule for an independently requested table.
+
+| Trial | What changed | Planning allocations, patch / patch with table |
+| --- | --- | --- |
+| Existing | Rebuild read declarations and the storage callback on each lookup | 61 / 45 |
+| Attached | Keep that callback with the typed reads and apply output views together | 44 / 34 |
+| Separate | Try a regional trait returning coverage, restart choice and optional candidate. Both restart nodes retained all declared inputs in order | 21 / 21 |
+| Direct | Separate preparing a candidate from reading coverage. Use the corrected image size to seed a cold table request | 21 / 21 |
+| Count patch rows | Share the actual patch bank geometry between preparation and a first-run estimate | 21 / 21 |
+
+**Independent review.** The extra trait and wrapper did not improve on direct methods in this trial. The graph still reconstructs the three other regional operations and the executor still knows when Banding loses its inherited view. The first test helper passed output dimensions where execution supplies input dimensions. Using a 32 × 24 description with a 24 × 32 input reproduced a wrong crop despite equal lengths. The last two trials check the dimensions before dispatch and pass the full input grid through the test helper. A valid tiny image with no fitting patches kept the whole copy, crop and zero offsets.
+
+**Memory gap.** The [original table declaration](../crates/foveonic/src/graph/ports.rs) used the image grid and the fallback of 16 bytes per pixel. On a native Merrill table-only request after a patch, the learned output estimate was 321,838,140 bytes. The exact grid reduced that estimate to 65,309 bytes for a 52,224-byte result. The excess in the old estimate hid an unrelated shortfall.
+
+On a fresh engine, [generic allocation](../crates/foveonic/src/render/allocation.rs) reserves three times the output size for temporary buffers. That produced a 153 KiB scratch estimate for 204.8 MiB of measured work. The direct trial applied the same factor to the resolved image bytes for a table-only request, giving 552.2 MiB. The fourth trial counted patch rows using the same bank traversal as materialization. It counted the largest residual batch, coefficients, tables, row links and other temporary buffers without building the matrices at planning time. It also introduced a second accounting of the dispatch allocations.
+
+| Fresh table request on `blue-parking-sign.x3f` | Generic scratch, bytes | From image, MiB | From patches, MiB | Measured, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Native | 156,672 | 552.2 | 204.8 | 204.8 |
+| Half | 79,872 | 142.6 | 56.3 | 57.0 |
+| Quarter | 40,704 | 36.8 | 17.1 | 18.7 |
+| Eighth | 21,120 | 9.8 | 5.7 | 6.1 |
+
+After the first run, [learning](../crates/foveonic/src/gpu/attribution.rs) replaces either initial estimate. For a native patch followed by the table, the input grid stayed the same. The observed patch scratch of 108.0 MiB predicted only 53% of the next run's scratch. A second effect is that scratch means peak minus returned buffer capacities. Asking for the whole table alone and then with the image gave nearly identical node peaks around 205 MiB, but scratch was 204.8 and 18.8 MiB respectively. A single rate per input pixel cannot distinguish either change.
+
+The node estimate is one part of the reservation. In four additional sessions that enabled correction after an uncorrected render, upstream stages also ran. With delivery included, the initial job reservation covered observed peak growth. No failed admission was demonstrated. The estimates do not prove that another job always fits after earlier nodes retire.
+
+The first probes used synchronous engine calls. They exercised planning and measured allocation, bypassing the scheduler’s admission decision. At eighth scale, once only Banding remains, the generic estimate plus headroom and delivery comes to 3,709,584 bytes against 6,393,088 bytes attributed to this run. Spare reuse can make actual growth smaller. Both alternative initial estimates covered that comparison. Neither changes learning after a patch.
+
+**Scheduler follow-up.** A disposable test used the [scheduler harness](../crates/foveonic/src/render/scheduler_test.rs) with two Edit jobs and separate sessions of the same Merrill original. All three estimates used the corrected table declaration. Prime each at eighth scale without correction, then submit two table jobs. Use the harness’s roomy device limit, cap width at two, and vary the memory target above current holdings. With 2 GB of headroom all three estimates admitted both jobs. The scheduler needed 30.4 MB above holdings with the generic estimate, 45.1 MB with the image-based seed and 35.7 MB with the patch count.
+
+At 40,000,000 bytes above holdings, two rounds in reverse order gave the same result. The image-based seed deferred a job and ran them in sequence. The other two admitted both together. All tables matched their standalone hashes. The counted runs used about 6.8 MB of scratch per node, above the 6.0 MB estimate. The difference in admission is real. The target deliberately falls between the estimates and these few trials do not establish a speed benefit.
+
+After learning from a native whole render on another photo, both revised seeds gave way to a 349,575-byte scratch prediction for each reduced table. After a native patch the figure was 2,007,757 bytes. Both cases admitted the two jobs and delivered the correct tables. The test changed the scheduler’s target with a simulated device limit. It did not exhaust physical memory. No admission failure occurred.
+
+**Checks.** Each trial matched four plans, all 15 Merrill renders and the patch → table → whole joint request → fresh whole table sequence. Visible pixels, dimensions, executed operations, retained cache bytes, table contents, all 196 runs’ output sizes and graph peaks matched. The last trial also matched standalone image and row-table digests for both whole-image request orders after priming either result. The joint probe initially expected the name `final`, which is an alias for the actual output `tone.rgb`. It then checked image type, slot order and byte identity. The existing [joint preview issue](#mixed-output-requests) remains.
+
+All four builds passed 37 maintained graph tests and six focused GPU tests. The last two also passed the tiny-grid check and 821 processor library tests including the planning probe. Both engine tests passed on the fourth build. No production code changed. Main application comparison, the full gate and non-Metal testing remain for integration.
+
+**Timing screen.** Four rotated rounds of the 15-render sequence gave median totals of 2,486 ms for the original, 2,856 ms attached, 2,584 ms separate and 2,697 ms direct. All three trials came in slower. Six further alternating pairs for the original and patch-count variant gave 2,710 and 2,615 ms. Median pan times summed over the three recipes were 55.4 and 52.7 ms. First renders varied by hundreds of milliseconds across rounds. No speedup established. Repeat the comparison on the integrated implementation.
+
+**For owner review.** Keep support rules on typed ports. Have Banding prepare a smaller version of itself and report its actual coverage and restart choice together. The graph resolves sibling demand, checks cached candidates and transfers checkpoint priority to all inputs when requested. Direct methods suffice for the experiment. The trial still repeats operation lists in two matches. Avoid standardising that forwarding pattern or a new trait on this evidence alone.
+
+For table-only cold starts, the image-based seed covered all four tested scales with less code. Counting patch rows is more accurate but also repeats allocation details. Both are replaced by the same learned rate. Prefer the simpler image-based seed for this uncommon table-only request unless the measured loss of concurrency matters. Keep the [learning policy](../docs/specs/render-nodes.md#memory) decision separate from node authoring. The same input grid can give different working sets and the same work can return different amounts of data.
+
+### Banding implementation
+
+**Decision.** Keep row fitting and application in one node. A request for the corrected layers reads across rows with vertical support at the working scale. An independent request for the table needs the full input. The [node](../crates/foveonic/src/nodes/sensor/banding.rs) can return the table alone through the same typed execution path. The table occupies 16 bytes per working row. The original dispatch sequence, patch banks and arithmetic stay intact.
+
+**Ownership.** The engine propagates input requirements without constructing storage callbacks. After combining requests, the [graph](../crates/foveonic/src/graph/regions.rs) asks for a regional candidate only when the consumers and sibling outputs allow it. It probes each candidate with the right view and transfers checkpoint priority to the inputs in slot order when required. This covers Banding and monochrome histogram filtering. Adaptive Tone can align its output beyond the request.
+
+**Independent review.** Pair regional preparation with the resulting bounds and restart choice in one method. Two separate matches allowed a new candidate to silently fall back to whole storage metadata. Check both artifacts in the joint request and compare all four columns bit for bit. Report the first table-only scratch estimate as generic and derive it from the declared image grid and type.
+
+**Integrated checks.** On Metal, all 821 processor and two engine unit tests passed. Eight focused GPU tests passed, including a grid too small to fit any patches, swapped input dimensions with the same sample count, native and reduced edges, and the patch followed by table-only, joint and fresh table requests. Native and browser Clippy passed. The disposable release comparison against `acd3f59a` matched all four plans and all 15 renders of `blue-parking-sign.x3f` across colour, monochrome and edited tonal ranges. Visible bytes, dimensions, executed operations, retained cache bytes and every returned buffer size agreed. Both request orders matched the standalone whole renders. Planning allocations fell from 61 to 21 for a patch and 45 to 21 for a patch with a table.
+
+**Transition check.** Six alternating Metal pairs measured 2,567 → 2,574 ms for the full 15-render sequence. The first colour patch-to-whole transition measured 515 → 576 ms. Reversing the order for six more pairs gave 2,062 → 2,056 ms overall and 381 → 391 ms for that transition. To isolate the signal, build both revisions with identical probes. For each fresh engine run the first colour recipe from the [regional trials](#banding-regional-trials) three times, starting a new photo session each time. Render the patch, move it, return, then request the whole frame. Record elapsed time through completion and the existing node timings. Across six pairs the first transition measured 385 → 382 ms. The twelve repeats measured 339 → 343 ms with Banding at 67.2 → 67.0 ms. Submission counts, allocations and reused bytes matched. The larger slowdown did not reproduce in isolation. Keep watching the transition.
+
+**Application comparison.** The M1 Pro comparison of snapshot `9b1c6620` against main `5d1f44bf` found all five workflows within noise for latency and peak memory. Six trials per build covered initial selection, one-photo quality editing, two-photo cache workflow, eight-photo editing and memory pressure. Both builds measured 16.6 ms, 33.1 ms and 58.3 ms for the respective warm edits. All 62 macOS change-gate jobs passed. Linux, Windows and packaged release checks were outside this slice.
+
+**Remaining gap.** The [first-run estimate](#banding-regional-trials) uses the image size for table-only scratch. The measured rate still replaces it after a run. With the fitting buffers scoped to the fit, the 500 × 500 patch run recorded 46.7 MiB of scratch, down from 108.0 MiB. The subsequent full table used 204.8 MiB. The engine predicted 46.7 MiB, about 23% of that. It correctly returned 52,224 bytes. The next standalone table estimate covered the measured scratch. All four graph peaks in that sequence matched the prior implementation. Use this order as a regression case for learning. No discrete memory limit was exercised. Keep the [mixed request issue](#mixed-output-requests) separate. The joint test verifies artifact order and table contents, leaving image framing to that work.
+
+**For owner testing.** On a Merrill photo, choose Camera banding with Correct row offsets on. Zoom to native size, pan from the centre to an edge, return to Fit and repeat in monochrome. Check the same area in a fresh render for seams or a shift in row correction.
+
+### Memory outliers in regional renders
+
+**Question.** Can simpler execution and accurate port dimensions remove the need for a second description of memory use? These were disposable release builds from `acd3f59a` on Metal. No production code or [memory policy](../docs/specs/render-nodes.md#memory) changed. GPU time guides submission. The memory estimate helps the scheduler decide which jobs can coexist. Judge it by the work admitted and the peak of the whole job, including failures, retries and unnecessary serialization.
+
+**What varied.** We compared 58 matching graphs with 730 node runs per build on blue-parking-sign, dp2-quattro and sd-quattro-h. The sequence includes cold tables at four scales, both whole request orders, the 15 Merrill regional renders, inspection and Quattro edits. Of 119 repeated combinations of operation kind and input pixel count, 17 differed in scratch by at least 1 MiB. That threshold describes this sample only.
+
+- The ledger subtracts returned capacity from peak ownership. PhaseExtraction returned 199.1 MiB or 85.3 MiB with the same 199.1 MiB peak. HlpCalibration and HighlightRestoration show similar shifts. TwoScaleNoise and SparseRepair also changed total peak. Monochrome groups different stages under one name. Those cases need separate evidence before changing algorithms.
+- RawColorBlend requested the same four images. The trace showed zero, one or two previous images still in flight before the fourth allocation. Reusing its two exclusive intermediate buffers as the next two destinations kept the four dispatches. At 2.03 MP, scratch varied from 23.3 to 69.8 MiB before reuse and held at 23.3 MiB with reuse. On sd Quattro H the node peak fell from 312.8 to 199.1 MiB. The full render still peaked at 1,459 MiB.
+- NoiseBase processed one, four or sixteen tiles from the same 4928 × 3264 input.
+
+**Tile geometry.** The packed tile grid already exists as `atlas_extent()`. Giving tile outputs that grid and their element sizes fixed output sizing and gave Ratio the right input size. NoiseBase and Column still read the sensor frame. A separate experiment used the packed grid for both recording and predicting their scratch. Here is a one-tile render after the engine had seen a whole image, in MiB.
+
+| Node | Original scratch estimate | With tile dimensions | Measured scratch |
+| --- | ---: | ---: | ---: |
+| NoiseBase | 764.11 | 49.68 | 47.77 |
+| Column | 240.81 | 15.70 | 15.06 |
+| Ratio | 78.36 | 4.90 | 4.90 |
+
+The first trial gave directional measurements the tile grid and missed the pattern seed. The follow-up used the actual band estimate count, including one inactive element, and four bytes per pattern seed sample. After the combined changes 14 of 124 repeated groups varied by at least 1 MiB when grouped by the grid used to learn. Changing the grid changes the groups. Compare individual predictions to judge benefit.
+
+**Limit.** A separate sequence requested noise layers, edges, a pattern mask and the final image, first at 0.75 noise reduction and then at 0.5 with whole-image context. The same sixteen tiles could require 764 MiB of scratch on the first path and 61 MiB on the second. The earlier high estimate followed the second path. These probes checked delivery and allocation only. The trial used a central operation match for the two grid choices. Keep that out of production. If further evidence justifies it, test a node choosing an existing grid for learning. Keep the engine responsible for rates and admission.
+
+**Banding.** Two trials used the same arithmetic and preserved patch order.
+
+- Separating fitting from application isolated the fitting cost, but fitting ran again after a request for the complete table. A cold fit reserved about 0.15 MiB of scratch for 204.8 MiB of work. Two graph tests exposed problems after adapting the test graph to the split. A whole table no longer kept the image whole. A cached whole image passed cropped bounds downstream because the apply step inherited the fitted table's rectangle. Reject this split. Preserve both tests.
+- Capping batches at roughly 32 MiB of requested residual storage reused the existing batch loop. A recycled allocation can have more capacity. Native table scratch fell from 204.8 to 56.9 MiB. Half scale still took 57.0 MiB. When a native table was followed by a joint request for corrected layers and the table, graph peak grew from 591.7 to 682.6 MiB. The largest peak across all 58 graphs stayed at 1,865 MiB. Check allocation reuse and retirement before choosing a batch size.
+
+**Admission.** Repeat the [two-job scheduler trial](#banding-regional-trials) at eighth scale with 40 MB above holdings and a simulated roomy device. With one Banding node, bounded batches and the corrected table size, scratch predictions were 21,120 bytes cold, 349,575 after a native image, 926,279 after a native patch and 2,971,712 after a reduced image. Each table needed about 6.82 MB. Earlier work set the same 30,269,600-byte future reservation in every case. All four pairs ran together and produced matching tables. A tight discrete card and the decision when only Banding remains are still untested.
+
+**Review and checks.** Independent review caught the grid errors and test paths that bypassed the split and the reused chroma destination. Rechecked regional edges and reduced scales through the split, a 32 × 24 image with no fitting patches, the shared chroma write path with recycled storage, and both graph regressions. The split passed 818 library tests and failed the two regional tests above. The combined single-node build passed 820 library tests, ten focused GPU checks, the separate output probe and four scheduler cases. The first sandbox run lacked a GPU for four numerical tests. They passed with Metal access. Matched graph sequences retained the same node order, visible pixel and table hashes, including 15 regional images, both Quattro final images, 19 inspection images and eight edits. Five regional renders changed retained bytes.
+
+**Timing screen.** Four alternating pairs ran the same tests in each process. Median totals for the 15 Merrill renders were 2,654 ms before and 2,488 ms combined. The three whole-image requests summed to 805 ms in both. DP2 Quattro measured 909 and 917 ms. The sd Quattro H measured 1,134 and 1,054 ms. Ranges overlapped on both Quattro cameras. The screen cannot attribute a timing change to an individual edit. Compare the eventual implementation with main before landing. The full gate and non-Metal checks remain open.
+
+**Proposed next step.** Keep Banding together. Separate regional integration from changes to learning. Try the two-buffer RawColorBlend change on its own, then correct tile declarations before deciding how much node-specific learning is useful. Keep the batch cap experimental. Before adopting a grid choice, check global context, output subsets and actual admission at low headroom in both request orders. The [learning trials](#learning-from-comparable-work) below test those choices.
+
+### Learning from comparable work
+
+**Question.** Can the engine estimate memory from a small choice of comparable runs and a size that the node already knows? These disposable Metal builds start at `acd3f59a`. The repository changes in this trial are limited to the plan.
+
+**What the engine knew.** The Merrill recipe already selects one of two paths. At 0.75 reduction the local path reads calibrated sensor samples and filters tiles. At 0.5 it first runs NoiseContext on the whole image. The remaining node reads its filtered layers and edges and restores tiles. The node errors below cover that remaining node or its local counterpart. The scheduler measurements include the whole job.
+
+**Comparison.** Start a fresh engine in each order. Run local, global, local and then global, local, global on the blue-parking-sign fixture. Use the [existing test calibration](../crates/foveonic/src/render/recipes/merrill/preview_test.rs) to exercise global context on the same samples. Request a whole image, an edge patch, an interior patch and the whole again per path. Six requests reused the result, leaving 18 measured executions. In two further orders, request projected noise layers, edges, the pattern mask and the final image separately. These produced 24 executions.
+
+The table gives **mean absolute error in MiB per node run**, including first use. Compare predicted output capacity plus scratch with returned capacity plus measured scratch. A warm estimate has already seen its learning target. The warm subset varies by approach.
+
+| Experiment | Whole and regional | Warm only | Inspection sequence |
+| --- | ---: | ---: | ---: |
+| Current node, input pixels | 204.9 | 226.3 | 554.9 |
+| Separate local and restoration nodes | 93.9 | 111.3 | 211.6 |
+| Correct tile declarations and use packed tile pixels | 184.7 | 163.7 | 359.9 |
+| Split and use packed tile pixels | 80.4 | 2.6 | 177.2 |
+| One node, explicit local or restoration marker and packed tile pixels | 80.4 | 2.6 | 177.2 |
+| Split, use reduced tile pixels and estimate the first restoration | 8.5 | 2.6 | 150.2 |
+
+**Learning target.** The split and the two-way marker gave identical predictions and observed sizes in all 42 runs with the same grid. Only the session's memory map needs a marker. Keep diagnostic attribution, cache keys and timing independent. With one shared rate, a whole local render followed by a restored one predicted 772 MiB of scratch for 59 MiB. Reversing the order predicted 59 MiB for 764 MiB.
+
+**How much work.** Use the existing reduced tile dimensions times tile count for scratch and the restored dimensions for returned tiles. The first restoration that needs only RGB tiles can start with one reduced RGB tile atlas as its temporary estimate. In the whole and regional sequence this cold estimate alone brought the split with ordinary tile dimensions from 80.4 to 8.5 MiB mean error. Learning still replaces the first estimate. The first local run remained about 59 MiB low.
+
+**How many targets.** Render noise layers for six offered white balances, then repeat the first two on each path. With geometry fields excluded, hashing the remaining prepared parameter values produced 12 cold estimates in 16 runs. Mean error was 218.6 MiB. The two-way marker had two cold estimates and 109.4 MiB mean error. Some balances changed local reduction from 0.75 to 0.875. Using the reduced tile grid with the same marker brought mean error to 43.1 MiB, including both cold starts. The 14 warm runs improved from 87.9 to 12.1 MiB. Hashes of the 16 rendered images agreed across these trials.
+
+**Output choice.** Adding the required output set to the two-way marker produced 16 cold estimates in 24 inspections. Its eight repeats were accurate but overall error grew from 177.2 to 259.6 MiB. When outputs shared a learning target, the high rate for a projected image could still distort the prediction for tiles alone. Check mixed requests and partial cache hits before adopting a rule for them.
+
+**Admission.** Prime one path on a third photo, then submit two whole jobs for the other path. With 6 GB of headroom the grid and marker trials overlapped both jobs. Select two tighter targets between the observed reservations. Independent review found that maximum admitted width included work later set aside. Compare host starts, successful render windows and the largest overlapping GPU peak above the first opening.
+
+- With 3.1 GB above holdings, two restorations after local filtering took three starts and ran sequentially using either the split or marker with ordinary tile dimensions. With the reduced grid and initial restoration estimate, both versions took two starts and overlapped. The combined split's first reservation fell from 3.07 to 2.55 GB. Its measured GPU peak growth rose from 2.07 to 2.40 GB.
+- With 2.8 GB above holdings, two local renders after restoration took three starts and ran sequentially in both versions. Each pair produced the same images as its roomy run. These simulated limits on Metal do not establish discrete GPU safety or general throughput.
+
+**Checks.** The combined split and marker with the same grid and initial estimate matched predictions, measured node sizes and readback hashes across all five sequences. The 48 whole, regional and inspection images also matched the existing path. All 64 execution sequences matched their controls after accounting for the new operation name. The combined split removed the fallback that performed global filtering inside the local algorithm. It propagated invalid geometry and recorded the learning dimensions separately from input size. It passed 820 library tests, the reduced local and global fixture and the regional continuation test. Three alternating release pairs over the 12 local-first requests gave median totals of 3,070 ms for the existing path and 2,767 ms for the combined split. The ranges overlapped. This is a regression screen. No full gate or discrete GPU run in this tick.
+
+**For review.** Let the recipe choose distinct nodes when inputs and algorithms differ, as the [node specification](../docs/specs/render-nodes.md#splitting-and-merging) already requires. Default to learning by node kind and input size. Let a node choose a different existing size when it predicts allocation better. For a single algorithm with more than one allocation pattern, consider a small typed marker only when a real case needs it. Derive it from the same decision that selects the work. A change to the [learning rule](../docs/specs/render-nodes.md#memory) requires owner agreement.
+
 ## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
@@ -668,7 +808,13 @@ Each is settled with the owner before the step that needs it.
 - [x] Compare [private processing, named observation and dispatch capture](#rawcolorblend-diagnostic-trials) on real nodes.
 - [ ] Preserve [mixed output requests](#mixed-output-requests) and compare each result against its standalone request across families.
 - [x] Stress-test [rectangular storage](#rectangular-storage-trials) separately.
-- [ ] Agree on the split between node preparation and graph selection. Try Banding with its declared inputs before extending the design to the other three cases.
+- [x] Try [Banding with its declared inputs](#banding-regional-trials) before extending the design to the other three cases.
+- [x] Test [memory outliers](#memory-outliers-in-regional-renders) with local rewrites, a graph split and existing tile dimensions.
+- [x] Compare [learning targets and size overrides](#learning-from-comparable-work) with a real node split and a parameter sweep.
+- [x] Compare scheduled table requests under a tight target before and after learning from a native whole render or patch.
+- [x] Adopt the regional split and image-based first-run estimate for table-only requests.
+- [ ] Review the [Banding implementation](#banding-implementation) with the owner.
+- [ ] Test a separate memory learning contract. Default to node kind and input grid. Allow an existing working grid and a small typed marker derived from the allocation decision where measurements justify it. Check prediction errors and admission across whole, regional and inspection runs. Keep cold estimates distinct from learning.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.

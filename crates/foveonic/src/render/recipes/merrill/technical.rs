@@ -192,10 +192,13 @@ pub(super) fn build(
         finish!();
     }
     if let Some(rows) = rows {
-        calibrated = graph.add(
-            Operation::Banding(rows.on_grid(preview.as_ref().map(|grid| grid.grid))),
-            &[calibrated],
-        )?;
+        calibrated = graph
+            .connect(
+                rows.on_grid(preview.as_ref().map(|grid| grid.grid)),
+                "",
+                |ports| Ok([ports.source.from(calibrated)]),
+            )?
+            .primary();
         finish!();
     }
     let noise_controls = settings.merrill_reconstruction();

@@ -473,17 +473,7 @@ impl RenderNode for Operation {
                 CalibratedLayers,
                 Inherited,
             ),
-            Self::Banding(p) => {
-                let [l, t, r, b] = p.output_bounds();
-                let geometry = Fixed([r - l, b - t]);
-                Ports::new(
-                    vec![CalibratedLayers],
-                    "banding.layers",
-                    CalibratedLayers,
-                    geometry,
-                )
-                .with_side("banding.rows", RowTable, geometry)
-            }
+            Self::Banding(p) => p.ports(),
             Self::HighlightDensity(_) => {
                 Ports::new(vec![], "highlight.density", ScalarField, Inherited)
             }

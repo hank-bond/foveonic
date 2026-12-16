@@ -3,7 +3,7 @@ use crate::{
     color_space::ColorSpace,
     gpu::{Binding, Context, GpuTrace, Kernel, ReadGuard, WriteGuard},
     graph::{
-        reach::{Footprint, Input, RegionRequirements, Storage, Window},
+        reach::{Footprint, Input, RegionRequirements, Window},
         DataType, Graph, Ports,
     },
     profile::Profile,
@@ -32,7 +32,7 @@ pub(crate) trait PreparedNode {
         self.describe_ports(&mut Builder::new(Mode::Handles))
     }
 
-    fn regions(&self) -> RegionRequirements<'static> {
+    fn regions(&self) -> RegionRequirements {
         let mut b = Builder::new(Mode::Regions);
         self.describe_ports(&mut b);
         let sides = b
@@ -49,7 +49,6 @@ pub(crate) trait PreparedNode {
         RegionRequirements {
             inputs: b.reads,
             sides,
-            storage: Storage::Whole,
         }
     }
 }
@@ -91,6 +90,8 @@ fixed_kind!(NormalizedCodeRgb, NormalizedCodeRgb, f32);
 fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
 fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
+fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
+fixed_kind!(RowOffsets, RowTable, [f32; 4]);
 fixed_kind!(Sensor, CorrectedSensorRgb, f32);
 fixed_kind!(Mask, HighlightMask, u32);
 fixed_kind!(Clipping, HighlightEvidence, [f32; 4]);
@@ -306,7 +307,6 @@ impl<T> Image<T> {
     pub(crate) fn write(&mut self) -> WriteGuard<'_> {
         self.buffer.write()
     }
-    #[cfg(test)]
     pub(crate) fn buffer(&self) -> &ReadGuard {
         &self.buffer
     }
@@ -343,7 +343,14 @@ pub(crate) trait Returned {
     fn visit(self, f: impl FnMut(Product));
 }
 
-impl<A, B> Returned for (Image<A>, Image<B>) {
+impl<T: Returned> Returned for Option<T> {
+    fn visit(self, f: impl FnMut(Product)) {
+        if let Some(value) = self {
+            value.visit(f)
+        }
+    }
+}
+impl<A: Returned, B: Returned> Returned for (A, B) {
     fn visit(self, mut f: impl FnMut(Product)) {
         self.0.visit(&mut f);
         self.1.visit(f);

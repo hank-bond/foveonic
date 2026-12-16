@@ -3,36 +3,44 @@
 //!
 //! Adapted with owner permission from Foveonic banding/mod.rs and patches.rs at
 //! e47af35. Host fitting matrices depend only on fixed geometric polynomial bases.
-use crate::gpu::Binding::{Read, Write};
+use crate::gpu::{
+    Binding::{Read, Write},
+    GpuTrace, Kernel, ReadGuard,
+};
+use crate::graph::{
+    contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
+    Footprint, StoredRegion, Window,
+};
 use crate::recipe::Shared;
 use crate::source::{MatrixEncoding, Metadata, Result};
+use foveonic_engine::Geometry::Fixed;
 
 // Largest selected polynomial basis. Match the coefficient slots in banding.wgsl.
 const MAX_FIT_COEFFICIENTS: u32 = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
-    pub source: [u32; 4],
-    pub area: [u32; 4],
-    pub values: [f32; 4],
-    pub gains: [f32; 4],
-    pub output: [u32; 4],
+struct Params {
+    source: [u32; 4],
+    area: [u32; 4],
+    values: [f32; 4],
+    gains: [f32; 4],
+    output: [u32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Patch {
-    pub geometry: [u32; 4],
-    pub storage: [u32; 4],
+struct Patch {
+    geometry: [u32; 4],
+    storage: [u32; 4],
 }
-pub(crate) struct Prepared {
-    pub params: Params,
-    pub patches: Shared<Patch>,
-    pub tables: Shared<f32>,
-    pub links: Shared<u32>,
-    pub rows: Shared<[u32; 2]>,
-    pub contributions: u32,
-    pub batches: Shared<[u32; 4]>,
+struct Prepared {
+    params: Params,
+    patches: Shared<Patch>,
+    tables: Shared<f32>,
+    links: Shared<u32>,
+    rows: Shared<[u32; 2]>,
+    contributions: u32,
+    batches: Shared<[u32; 4]>,
 }
 
 /// Cheap graph identity. Fitting tables are materialized only for executed work.
@@ -53,7 +61,7 @@ impl Description {
         ]))
     }
     /// Preserve physical patch-bank phase while restricting corrected output storage.
-    pub(crate) fn for_region(mut self, bounds: [u32; 4]) -> Result<Self> {
+    fn for_region(mut self, bounds: [u32; 4]) -> Result<Self> {
         if (0..2).any(|a| bounds[a] >= bounds[a + 2] || bounds[a + 2] > self.params.source[a]) {
             return Err("invalid row-correction output bounds".into());
         }
@@ -69,8 +77,23 @@ impl Description {
         (self.params.output != [0, 0, self.params.source[0], self.params.source[1]])
             .then_some(self.params.output)
     }
-    pub(crate) fn output_bounds(&self) -> [u32; 4] {
-        self.params.output
+    fn output_extent(&self) -> [u32; 2] {
+        let [l, t, r, b] = self.params.output;
+        [r - l, b - t]
+    }
+
+    pub(crate) fn prepare_region(&self, bounds: [u32; 4]) -> Result<Option<(Self, StoredRegion)>> {
+        if bounds == self.params.output {
+            return Ok(None);
+        }
+        let node = self.clone().for_region(bounds)?;
+        Ok(Some((
+            node,
+            StoredRegion {
+                bounds,
+                restart_from_inputs: true,
+            },
+        )))
     }
     pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
         if let Some(grid) = grid {
@@ -82,7 +105,7 @@ impl Description {
         }
         self
     }
-    pub(crate) fn materialize(&self) -> Result<Prepared> {
+    fn materialize(&self) -> Result<Prepared> {
         materialize(self)
     }
 }
@@ -306,40 +329,90 @@ fn materialize(description: &Description) -> Result<Prepared> {
         batches: batches.into(),
     })
 }
-pub(crate) struct Output {
-    pub image: Option<crate::gpu::ReadGuard>,
-    pub rows: crate::gpu::ReadGuard,
+
+pub(crate) struct Ports {
+    pub source: In<Self, CalibratedLayers>,
+    image: Out<Self, CalibratedLayers>,
+    rows: Out<Self, RowOffsets>,
 }
 
-pub(crate) fn apply(
-    gpu: &crate::gpu::Context,
-    input: &crate::gpu::ReadGuard,
-    p: &Prepared,
-    want_image: bool,
-    profile: &mut crate::profile::Profile,
-) -> Result<Output> {
-    use crate::gpu::Kernel;
-    let mut offsets = gpu.storage(
-        "Applied row biases and sample counts",
-        u64::from(p.params.source[1]) * 16,
-    )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3 + 3 * p.batches.len() as u32);
-    if p.patches.is_empty() {
-        let image = if !want_image {
-            None
-        } else if p.params.output == [0, 0, p.params.source[0], p.params.source[1]] {
-            let mut output = gpu.storage("Unchanged row-correction layers", input.size())?;
-            gpu.copy(input, output.write(), input.size());
+impl PreparedNode for Description {
+    type Ports = Ports;
+    type Output = (Option<Image<CalibratedLayers>>, Image<RowOffsets>);
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        Ports {
+            source: builder.input(
+                CalibratedLayers,
+                Footprint::Rows {
+                    radius: self.patch_side(),
+                },
+                Window::Whole,
+            ),
+            image: builder.primary(
+                "banding.layers",
+                CalibratedLayers,
+                Fixed(self.output_extent()),
+            ),
+            // A crop indexes the full-height table but fits only the rows it needs.
+            // Requesting the table itself requires all the fits.
+            rows: builder.side_with_footprint(
+                "banding.rows",
+                RowOffsets,
+                Fixed([1, self.params.source[1]]),
+                Footprint::Global,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
+        if self.params.source[..2] != ctx.extent {
+            return Err("row correction source grid mismatch".into());
+        }
+        let p = ctx
+            .profile
+            .measure("materialize row correction", || self.materialize())?;
+        let gpu = ctx.gpu;
+        let input = ctx.read(ports.source).buffer();
+        let mut offsets = ctx.zeroed(ports.rows, "Applied row biases and sample counts")?;
+        let mut trace = gpu.trace(ctx.profile.mode.gpu(), 3 + 3 * p.batches.len() as u32);
+        if !p.patches.is_empty() {
+            fit_rows(gpu, input, &p, &mut offsets, &mut trace)?;
+        }
+        let image = if ctx.needed(&ports.image) {
+            let mut output = ctx.zeroed(ports.image, "Row conditioned layers")?;
+            if p.patches.is_empty() && self.compact_bounds().is_none() {
+                gpu.copy(input, output.write(), input.size());
+            } else {
+                let uniform = gpu.uniform(&p.params)?;
+                gpu.dispatch(
+                    Kernel::BandingApply,
+                    &mut [
+                        (0, Read(input)),
+                        (2, Read(&uniform)),
+                        (11, Read(offsets.buffer())),
+                        (12, Write(output.write())),
+                    ],
+                    self.output_extent().map(|v| v.div_ceil(8)),
+                    &mut trace,
+                );
+            }
             Some(output)
         } else {
-            Some(apply_rows(gpu, input, &offsets, &p.params, &mut trace)?)
+            None
         };
-        gpu.finish_trace(&trace, profile)?;
-        return Ok(Output {
-            image,
-            rows: offsets,
-        });
+        gpu.finish_trace(&trace, ctx.profile)?;
+        Ok((image, offsets))
     }
+}
+
+fn fit_rows(
+    gpu: &crate::gpu::Context,
+    input: &ReadGuard,
+    p: &Prepared,
+    offsets: &mut Image<RowOffsets>,
+    trace: &mut GpuTrace,
+) -> Result<()> {
     let uniform = gpu.uniform(&p.params)?;
     let patches = gpu.upload("Row patch traversal", &p.patches)?;
     let tables = gpu.upload("Geometric fitting basis and inverse", &p.tables)?;
@@ -374,7 +447,7 @@ pub(crate) fn apply(
             (4, Write(coefficients.write())),
         ],
         [(p.params.source[2] * MAX_FIT_COEFFICIENTS).div_ceil(32), 1],
-        &mut trace,
+        trace,
     );
     for batch in p.batches.iter() {
         let batch_uniform = gpu.uniform(batch)?;
@@ -390,7 +463,7 @@ pub(crate) fn apply(
                 (8, Read(&batch_uniform)),
             ],
             [(batch[2] * batch[2]).div_ceil(64), batch[1]],
-            &mut trace,
+            trace,
         );
         gpu.dispatch(
             Kernel::BandingQuality,
@@ -403,7 +476,7 @@ pub(crate) fn apply(
                 (8, Read(&batch_uniform)),
             ],
             [batch[1], 1],
-            &mut trace,
+            trace,
         );
         gpu.dispatch(
             Kernel::BandingMeans,
@@ -415,7 +488,7 @@ pub(crate) fn apply(
                 (8, Read(&batch_uniform)),
             ],
             [batch[2].div_ceil(32), batch[1]],
-            &mut trace,
+            trace,
         );
     }
     drop(residuals);
@@ -429,50 +502,11 @@ pub(crate) fn apply(
             (11, Write(offsets.write())),
         ],
         [p.params.source[1].div_ceil(64), 1],
-        &mut trace,
-    );
-    let image = if want_image {
-        Some(apply_rows(gpu, input, &offsets, &p.params, &mut trace)?)
-    } else {
-        None
-    };
-    gpu.finish_trace(&trace, profile)?;
-    Ok(Output {
-        image,
-        rows: offsets,
-    })
-}
-
-fn apply_rows(
-    gpu: &crate::gpu::Context,
-    input: &crate::gpu::ReadGuard,
-    offsets: &crate::gpu::ReadGuard,
-    params: &Params,
-    trace: &mut crate::gpu::GpuTrace,
-) -> Result<crate::gpu::ReadGuard> {
-    use crate::gpu::Kernel;
-    let extent = [
-        params.output[2] - params.output[0],
-        params.output[3] - params.output[1],
-    ];
-    let mut output = gpu.storage(
-        "Row conditioned layers",
-        u64::from(extent[0]) * u64::from(extent[1]) * 12,
-    )?;
-    let uniform = gpu.uniform(params)?;
-    gpu.dispatch(
-        Kernel::BandingApply,
-        &mut [
-            (0, Read(input)),
-            (2, Read(&uniform)),
-            (11, Read(offsets)),
-            (12, Write(output.write())),
-        ],
-        extent.map(|v| v.div_ceil(8)),
         trace,
     );
-    Ok(output)
+    Ok(())
 }
+
 #[cfg(test)]
 #[path = "banding_test.rs"]
 mod tests;

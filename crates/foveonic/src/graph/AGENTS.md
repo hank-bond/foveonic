@@ -10,7 +10,7 @@ Use a stable recipe scope when repeating an operation with the same public outpu
 
 Preserve named output identities and exact parameter keys during organizational changes. Their identities drive inspection and interactive reuse.
 
-`Operation::region_requirements` declares which regions each output reads and which rectangles the operation can store. Every operation supplies its own rules. See [rendering a rectangle](../../../../docs/specs/view-planning.md#rendering-a-rectangle).
+`Operation::region_requirements` describes which regions each output reads and which input windows it accepts. Keep storage decisions separate. When a node can produce a smaller result, `Operation::prepare_region` returns that candidate with its actual bounds and whether a moved view restarts from the inputs. The graph chooses which result to use. See [rendering a rectangle](../../../../docs/specs/view-planning.md#rendering-a-rectangle).
 
 <!-- INDEX:START -->
 

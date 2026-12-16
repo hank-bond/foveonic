@@ -1139,3 +1139,56 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
     assert_eq!(framed(&coarse).params.crop[..2], [0, 0]);
 }
+
+#[test]
+#[ignore = "gpu originals"]
+fn row_table_after_a_patch_matches_a_fresh_whole_render() {
+    use crate::{
+        inspection::Content,
+        profile::Profile,
+        render::{Engine, MerrillBandingMethod, NativePhoto, Settings},
+        source::Source,
+    };
+    use std::sync::Arc;
+
+    let engine = Engine::test_executor();
+    let source =
+        Arc::new(Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap());
+    let height = source.metadata.height();
+    let mut session = NativePhoto::new(source.clone());
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.reconstruction = Some(Default::default());
+    settings.row_correction = true;
+    settings.merrill_banding.enabled = true;
+    settings.merrill_banding.method = MerrillBandingMethod::Reference;
+    let render = |photo: &mut NativePhoto, settings: &Settings, names: &[&str]| {
+        let outputs = engine
+            .render_native_photo(photo, settings, names, || false, &mut Profile::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(outputs.len(), names.len());
+        outputs.into_iter().map(|a| a.content).collect::<Vec<_>>()
+    };
+    let table = |mut outputs: Vec<Content>| {
+        let Some(Content::Table { columns, values }) = outputs.pop() else {
+            panic!("expected row table");
+        };
+        assert_eq!(columns, 4);
+        assert_eq!(values.len(), height * columns);
+        values.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+
+    settings.parameters.preview_region = Some([600, 800, 1100, 1300]);
+    let patch = render(&mut session, &settings, &["final"]);
+    assert!(matches!(patch.as_slice(), [Content::Patch(_)]));
+    let rows = render(&mut session, &settings, &["banding.rows"]);
+    let joint = render(&mut session, &settings, &["final", "banding.rows"]);
+    assert!(joint[0].shown().is_some());
+
+    settings.parameters.preview_region = None;
+    let whole = render(&mut NativePhoto::new(source), &settings, &["banding.rows"]);
+    let whole = table(whole);
+    assert!(whole.iter().any(|&value| value != 0));
+    assert_eq!(table(rows), whole);
+    assert_eq!(table(joint), whole);
+}

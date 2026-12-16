@@ -1,34 +1,18 @@
 //! Checks geometric fitting weights and GPU patch banks, row+1 bias consumption, and immutable inputs.
 use super::*;
+use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
-use crate::{gpu::Context, profile::Profile, source::Matrix};
+
 fn metadata(w: usize, h: usize) -> Metadata {
-    let matrix = |values: Vec<f64>| Matrix {
-        encoding: MatrixEncoding::Uint32,
-        representation: "u32",
-        dimensions: vec![values.len()],
-        values,
-    };
-    Metadata::synthetic(
-        crate::source::ProcessingFamily::Merrill,
-        [w as u32, h as u32],
-        Default::default(),
+    crate::nodes::sensor::areas::tests::metadata(
+        [w, h],
+        &[
+            ("ActiveImageArea", [8., 8., (w - 9) as f64, (h - 9) as f64]),
+            ("KeepImageArea", [0., 0., (w - 1) as f64, (h - 1) as f64]),
+        ],
     )
-    .calibrated(crate::source::Calibration {
-        matrices: [
-            (
-                "ActiveImageArea".into(),
-                matrix(vec![8., 8., (w - 9) as f64, (h - 9) as f64]),
-            ),
-            (
-                "KeepImageArea".into(),
-                matrix(vec![0., 0., (w - 1) as f64, (h - 1) as f64]),
-            ),
-        ]
-        .into(),
-        ..Default::default()
-    })
 }
+
 #[test]
 fn geometric_weights_keep_basis_and_inverse_for_all_selected_polynomial_bases() {
     let mut f = fixture!("banding.json");
@@ -200,9 +184,9 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
     {
         let samples = source;
         let input = gpu.upload("Immutable row-banding input", &samples).unwrap();
-        let p = prepare(&metadata(w, h), gains).unwrap();
-        let result = apply(&gpu, &input, &p, true, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&result.rows).unwrap();
+        let p = describe(&metadata(w, h), gains).unwrap();
+        let (image, offsets) = run(&gpu, &input, &p);
+        let bytes = gpu.readback(offsets.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
         if test_fixtures::updating() {
             return test_fixtures::update("banding.json", |f| {
@@ -231,7 +215,7 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
                 );
             }
         }
-        let bytes = gpu.readback(result.image.as_ref().unwrap()).unwrap();
+        let bytes = gpu.readback(image.unwrap().buffer()).unwrap();
         let corrected = bytemuck::cast_slice::<u8, f32>(&bytes);
         for y in 0..h {
             for x in [0, 7, 8, 31, w - 17, w - 16, w - 9, w - 1] {
@@ -399,32 +383,19 @@ fn regional_row_correction_matches_whole_at_edges_banks_and_reduced_grids() {
         let description = describe(&metadata, [4.6, 2.2, 1.6])
             .unwrap()
             .on_grid(Some(grid));
-        let whole = apply(
-            &gpu,
-            &input,
-            &description.materialize().unwrap(),
-            true,
-            &mut Profile::default(),
-        )
-        .unwrap();
-        let whole_pixels = gpu.readback(whole.image.as_ref().unwrap()).unwrap();
-        let whole_rows = gpu.readback(&whole.rows).unwrap();
+        let (image, offsets) = run(&gpu, &input, &description);
+        let whole_pixels = gpu.readback(image.unwrap().buffer()).unwrap();
+        let whole_rows = gpu.readback(offsets.buffer()).unwrap();
         for bounds in [
             [0, 0, w / 3, h / 3],
             [w / 3, h / 3, w * 2 / 3, h * 2 / 3],
             [w * 2 / 3, h * 2 / 3, w, h],
             [0, 0, w, h],
         ] {
-            let prepared = describe(&metadata, [4.6, 2.2, 1.6])
-                .unwrap()
-                .on_grid(Some(grid))
-                .for_region(bounds)
-                .unwrap()
-                .materialize()
-                .unwrap();
-            let local = apply(&gpu, &input, &prepared, true, &mut Profile::default()).unwrap();
-            let pixels = gpu.readback(local.image.as_ref().unwrap()).unwrap();
-            let rows = gpu.readback(&local.rows).unwrap();
+            let prepared = description.clone().for_region(bounds).unwrap();
+            let (image, offsets) = run(&gpu, &input, &prepared);
+            let pixels = gpu.readback(image.unwrap().buffer()).unwrap();
+            let rows = gpu.readback(offsets.buffer()).unwrap();
             let [l, t, r, b] = bounds;
             assert_eq!(pixels.len(), ((r - l) * (b - t) * 12) as usize);
             for y in t..b {
@@ -444,4 +415,57 @@ fn regional_row_correction_matches_whole_at_edges_banks_and_reduced_grids() {
             }
         }
     }
+}
+
+fn run(
+    gpu: &crate::gpu::Context,
+    input: &crate::gpu::ReadGuard,
+    d: &Description,
+) -> <Description as PreparedNode>::Output {
+    let [w, h, ..] = d.params.source;
+    crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Banding",
+        d,
+        [w, h],
+        &[input],
+        &mut crate::profile::Profile::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn grid_without_fitting_patches_preserves_samples_and_checks_source_shape() {
+    let ctx = Context::test();
+    let gpu = ctx.executor();
+    let d = describe(&metadata(32, 24), [1.; 3]).unwrap();
+    assert!(d.materialize().unwrap().patches.is_empty());
+    let samples = (0..32 * 24 * 3).map(|i| i as f32).collect::<Vec<_>>();
+    let input = ctx.upload("tiny", &samples).unwrap();
+    let invoke = |d: &Description, extent| {
+        crate::graph::contract::run_for_test(
+            gpu,
+            "Banding",
+            d,
+            extent,
+            &[&input],
+            &mut crate::profile::Profile::default(),
+        )
+    };
+    let (image, rows) = invoke(&d, [32, 24]).unwrap();
+    assert_eq!(
+        ctx.readback(image.unwrap().buffer()).unwrap(),
+        bytemuck::cast_slice::<f32, u8>(&samples)
+    );
+    assert_eq!(ctx.readback(rows.buffer()).unwrap(), vec![0; 24 * 16]);
+    let crop = d.clone().for_region([2, 3, 12, 9]).unwrap();
+    let (region, rows) = invoke(&crop, [32, 24]).unwrap();
+    assert_eq!(ctx.readback(rows.buffer()).unwrap(), vec![0; 24 * 16]);
+    let valid = ctx.readback(region.unwrap().buffer()).unwrap();
+    let expected: Vec<_> = (3..9)
+        .flat_map(|y| samples[(y * 32 + 2) * 3..(y * 32 + 12) * 3].iter().copied())
+        .collect();
+    assert_eq!(valid, bytemuck::cast_slice::<f32, u8>(&expected));
+    assert!(invoke(&crop, [24, 32]).is_err());
 }

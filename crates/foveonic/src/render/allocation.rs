@@ -158,13 +158,9 @@ pub(crate) fn image_bytes(extent: [u32; 2], components: u32) -> Option<u64> {
         .checked_mul(size_of::<f32>() as u64)
 }
 
-/// A node's estimate. Once its kind has run on this device, it is the most
-/// that kind took, with no margin, since a node takes the same memory at the
-/// same size: its outputs per byte of the outputs the plan sizes, which here
-/// total `output_bytes`, and its scratch per pixel of its input. Before
-/// that the seed stands in: the audited contract where one exists and the
-/// generic factor otherwise. The learned figure replaces the seed whichever
-/// it was, so there is one rule.
+/// Use the largest observed output capacity per declared byte and scratch
+/// per input pixel for this kind. Until its first run, use an audited
+/// contract where one exists and the generic factor otherwise.
 pub(super) fn node_allocation(
     learned: Option<crate::gpu::NodeMemory>,
     operation: &Operation,
@@ -179,6 +175,17 @@ pub(super) fn node_allocation(
             learned.scratch.at(pixels)?,
         )?;
         return Some((allocation, Basis::Learned));
+    }
+    // Fitting the rows still processes the image when only the offsets are returned.
+    if let (Operation::Banding(node), [false, true]) = (operation, required_outputs) {
+        use crate::graph::RenderNode;
+        let image = node.ports().primary;
+        let image_bytes = image
+            .data
+            .byte_len(image.geometry.resolve(input_extent))?
+            .exact()?;
+        let allocation = GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
+        return Some((allocation, Basis::Generic));
     }
     match estimate(operation, required_outputs, output_bytes) {
         Some(audited) => Some((audited, Basis::Audited)),

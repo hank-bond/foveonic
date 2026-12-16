@@ -8,10 +8,10 @@ pub(crate) use ports::{Ports, RenderNode};
 mod reach;
 mod regions;
 pub use operation::Operation;
-pub(crate) use reach::{Footprint, Storage, Window};
-pub(crate) use regions::Demand;
+pub(crate) use reach::{Footprint, Window};
 #[cfg(test)]
 pub(crate) use regions::{input_demand, lcm};
+pub(crate) use regions::{Demand, StoredRegion};
 
 /// Outputs with no layout of their own, such as evidence tables, are planned
 /// at the widest image layout: RGBA32 float.
@@ -125,6 +125,7 @@ impl DataType {
         };
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
         let bytes = match self {
+            Self::RowTable => pixels.checked_mul(size_of::<[f32; 4]>() as u64)?,
             Self::DefectMap => defect_set::map_bytes(extent),
             Self::HighlightMask => byte_mask::bytes(extent),
             Self::AdaptiveToneFit => adaptive_tone::FIT_BYTES,

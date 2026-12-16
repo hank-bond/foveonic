@@ -4,7 +4,7 @@ use super::Engine;
 use crate::graph::contract::{Invocation, Returned, ScalarParams};
 use crate::nodes::{
     color::{pattern, reconstruction},
-    sensor::{banding, camera_repair, color_field, despeckle, highlight},
+    sensor::{camera_repair, color_field, despeckle, highlight},
 };
 use crate::{
     gpu::{
@@ -887,11 +887,7 @@ impl Traversal {
                 },
             );
             let view = match &node.operation {
-                Operation::Banding(p)
-                    if p.output_bounds() != [0, 0, inherited[0], inherited[1]] =>
-                {
-                    None
-                }
+                Operation::Banding(p) if p.compact_bounds().is_some() => None,
                 Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
                     if let Some(prepared) = window.crop(inherited)? {
                         inherited_view.map(|view| {
@@ -1936,14 +1932,7 @@ impl Traversal {
                     }
                     result.layers
                 }
-                Operation::Banding(description) => {
-                    let prepared = profile
-                        .measure("materialize row correction", || description.materialize())?;
-                    let result =
-                        banding::apply(gpu, &input(0).buffer, &prepared, required[index], profile)?;
-                    publish_side(1, result.rows, values);
-                    result.image
-                }
+                Operation::Banding(description) => run_node!(description),
                 Operation::Highlights(prepared) => {
                     let materialized;
                     let prepared = if prepared.flags.is_none() {

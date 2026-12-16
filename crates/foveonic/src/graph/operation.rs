@@ -414,14 +414,20 @@ impl Operation {
     }
 
     /// Rebase input coordinates onto the rectangles allowed by the
-    /// operation's region requirements.
+    /// operation's region requirements. Return the window inherited by outputs.
     pub(crate) fn take_input_windows(
         &mut self,
         storage: &[Option<[u32; 4]>],
-    ) -> crate::source::Result<()> {
+    ) -> crate::source::Result<Option<[u32; 4]>> {
         use super::Window;
         let mut kept = None;
-        for (input, bounds) in self.region_requirements().inputs.iter().zip(storage) {
+        let reads = self.region_requirements().inputs;
+        let inherited = reads
+            .iter()
+            .zip(storage)
+            .find(|(input, _)| input.window == Window::Keeps)
+            .and_then(|(_, bounds)| *bounds);
+        for (input, bounds) in reads.iter().zip(storage) {
             match (input.window, bounds) {
                 (_, None) => {}
                 (Window::Whole, Some(_)) => {
@@ -437,7 +443,7 @@ impl Operation {
             }
         }
         let Some(bounds) = storage.first().copied().flatten() else {
-            return Ok(());
+            return Ok(inherited);
         };
         match self {
             Self::ToneMask { guide, .. } => *guide = guide.with_input_bounds(bounds)?,
@@ -590,7 +596,7 @@ impl Operation {
             | Self::ExpandBrightnessGuide { .. }
             | Self::Tone(_) => {}
         }
-        Ok(())
+        Ok(inherited)
     }
 
     /// Let each processing stage decide which settings affect its result.
@@ -1069,5 +1075,11 @@ impl From<crate::nodes::sensor::phase_extraction::Params> for Operation {
 impl From<crate::nodes::color::code_gain::Prepared> for Operation {
     fn from(gain: crate::nodes::color::code_gain::Prepared) -> Self {
         Self::CodeGain(gain)
+    }
+}
+
+impl From<banding::Description> for Operation {
+    fn from(value: banding::Description) -> Self {
+        Self::Banding(value)
     }
 }

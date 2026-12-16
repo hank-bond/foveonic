@@ -1,6 +1,6 @@
 //! Maps footprints to input regions and selects storage that every consumer can use.
 
-use super::{Footprint, Graph, Operation, RenderNode, Storage, Window};
+use super::{Footprint, Graph, Operation, RenderNode, Window};
 use crate::source::Result;
 pub(crate) use foveonic_engine::Demand;
 
@@ -48,6 +48,107 @@ pub(crate) fn lcm(a: u32, b: u32) -> u32 {
         (x, y) = (y, x % y);
     }
     a / x * b
+}
+
+/// Storage chosen by the operation in addition to any inherited window.
+pub(crate) struct StoredRegion {
+    pub bounds: [u32; 4],
+    /// A moved view needs the inputs again, so keep them in the session.
+    pub restart_from_inputs: bool,
+}
+
+impl Operation {
+    fn prepare_region(&self, bounds: [u32; 4]) -> Result<Option<(Self, StoredRegion)>> {
+        use crate::nodes::{finish::image_region::Window, monochrome::Stage};
+
+        let candidate = match self {
+            Self::Banding(p) => {
+                let Some((node, region)) = p.prepare_region(bounds)? else {
+                    return Ok(None);
+                };
+                (Self::Banding(node), region)
+            }
+            Self::Monochrome {
+                stage: Stage::Histogram(_),
+                prepared,
+                space,
+            } => {
+                let [w, h, ..] = prepared.params.source;
+                if bounds == [0, 0, w, h] {
+                    return Ok(None);
+                }
+                let node = Self::Monochrome {
+                    stage: Stage::Histogram(Some(bounds)),
+                    prepared: prepared.clone(),
+                    space: *space,
+                };
+                (
+                    node,
+                    StoredRegion {
+                        bounds,
+                        restart_from_inputs: true,
+                    },
+                )
+            }
+            Self::AdaptiveTone {
+                params,
+                window,
+                curve,
+                space,
+            } => {
+                let [w, h] = params.extent();
+                let bounds = params.aligned_output(bounds)?;
+                if bounds == [0, 0, w, h] {
+                    return Ok(None);
+                }
+                let node = Self::AdaptiveTone {
+                    params: *params,
+                    window: Window {
+                        output: Some(bounds),
+                        ..*window
+                    },
+                    curve: curve.clone(),
+                    space: *space,
+                };
+                (
+                    node,
+                    StoredRegion {
+                        bounds,
+                        restart_from_inputs: false,
+                    },
+                )
+            }
+            Self::TonalRanges {
+                window,
+                controls,
+                white,
+                pivot,
+                space,
+                sampling,
+            } => {
+                let node = Self::TonalRanges {
+                    window: Window {
+                        output: Some(bounds),
+                        ..*window
+                    },
+                    controls: *controls,
+                    white: *white,
+                    pivot: *pivot,
+                    sampling: *sampling,
+                    space: *space,
+                };
+                (
+                    node,
+                    StoredRegion {
+                        bounds,
+                        restart_from_inputs: false,
+                    },
+                )
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(candidate))
+    }
 }
 
 impl Graph {
@@ -133,40 +234,24 @@ impl Graph {
         }))
     }
 
-    /// The rectangle each output of `operation` is stored on: the main
-    /// output's own rectangle, if it stores one, otherwise the rectangle it
-    /// keeps from its inputs. Side outputs keep their inputs' rectangle.
-    fn stored(
-        operation: &Operation,
-        storage: &[Option<[u32; 4]>],
-        output: usize,
-    ) -> Option<[u32; 4]> {
-        let reach = operation.region_requirements();
-        let own = match reach.storage {
-            Storage::Rectangle { stored, .. } if output == 0 => stored,
-            _ => None,
-        };
-        own.or_else(|| {
-            reach
-                .inputs
-                .iter()
-                .zip(storage)
-                .find(|(input, _)| input.window == Window::Keeps)
-                .and_then(|(_, bounds)| *bounds)
-        })
-    }
-
-    /// Views participate in cache identity, so each storage candidate must be
-    /// probed with its own concrete framing rather than the authored crop.
+    /// Views participate in cache identity. Resolve each candidate from the
+    /// authored views before probing it, even when reverting to whole storage.
     fn resolve_output_views(
         &mut self,
         index: usize,
-        storage: &[Option<[u32; 4]>],
+        primary: Option<[u32; 4]>,
+        inherited: Option<[u32; 4]>,
         views: &[Option<crate::image::View>],
+        storage: &mut [Option<[u32; 4]>],
     ) {
         let node = &self.nodes[index];
         for (output, (&id, &view)) in node.outputs.iter().zip(views).enumerate() {
-            let bounds = Self::stored(&node.operation, storage, output);
+            let bounds = if output == 0 {
+                primary.or(inherited)
+            } else {
+                inherited
+            };
+            storage[id] = bounds;
             self.outputs[id].view = match (view, bounds) {
                 (Some(view), Some(bounds)) => {
                     Some(crate::nodes::finish::image_region::map_view(view, bounds))
@@ -225,53 +310,42 @@ impl Graph {
                 .map(|&id| self.outputs[id].view)
                 .collect();
             let storage: Vec<_> = node.inputs.iter().map(|&id| output_storage[id]).collect();
-            self.nodes[index].operation.take_input_windows(&storage)?;
+            let inherited = self.nodes[index].operation.take_input_windows(&storage)?;
             let outputs = &self.nodes[index].outputs;
             let main = outputs[0];
             // A rectangle of the main output serves only its own demand, so a
             // node whose side outputs are read keeps its main output whole.
             let rectangle_allowed = outputs.iter().all(|&id| compact[id])
                 && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
-            let candidate = match (
-                self.nodes[index].operation.region_requirements().storage,
-                demands[main],
-            ) {
-                (Storage::Rectangle { on_rectangle, .. }, Demand::Region(bounds))
-                    if rectangle_allowed =>
-                {
-                    on_rectangle(bounds)?
+            let candidate = match demands[main] {
+                Demand::Region(bounds) if rectangle_allowed => {
+                    self.nodes[index].operation.prepare_region(bounds)?
                 }
                 _ => None,
             };
-            if let Some(candidate) = candidate {
-                let original = std::mem::replace(&mut self.nodes[index].operation, candidate);
-                self.resolve_output_views(index, &storage, &views);
-                if !reusable(self, main) {
-                    let candidate = std::mem::replace(&mut self.nodes[index].operation, original);
-                    self.resolve_output_views(index, &storage, &views);
-                    if !reusable(self, main) {
-                        self.nodes[index].operation = candidate;
-                    }
-                }
-            }
-            self.resolve_output_views(index, &storage, &views);
-            let operation = &self.nodes[index].operation;
-            for (output, &id) in self.nodes[index].outputs.iter().enumerate() {
-                output_storage[id] = Self::stored(operation, &storage, output);
-            }
-            let restart = match operation.region_requirements().storage {
-                Storage::Rectangle {
-                    stored: Some(_),
-                    restart,
-                    ..
-                } => restart,
-                _ => &[],
+            let mut resolve = |graph: &mut Self, bounds| {
+                graph.resolve_output_views(index, bounds, inherited, &views, &mut output_storage)
             };
-            if !self.sensor_data_outputs.contains(&main) && !restart.is_empty() {
+            let Some((candidate, region)) = candidate else {
+                resolve(self, None);
+                continue;
+            };
+            // Prefer a cached region, then a cached whole result. On a miss compute the region.
+            let whole = std::mem::replace(&mut self.nodes[index].operation, candidate);
+            resolve(self, Some(region.bounds));
+            if !reusable(self, main) {
+                let candidate = std::mem::replace(&mut self.nodes[index].operation, whole);
+                resolve(self, None);
+                if reusable(self, main) {
+                    continue;
+                }
+                self.nodes[index].operation = candidate;
+                resolve(self, Some(region.bounds));
+            }
+            if region.restart_from_inputs && !self.sensor_data_outputs.contains(&main) {
                 if let Some(mut priority) = self.session_outputs.iter().position(|&id| id == main) {
                     self.session_outputs.remove(priority);
-                    for &slot in restart {
-                        let input = self.nodes[index].inputs[slot];
+                    for &input in &self.nodes[index].inputs {
                         match self.session_outputs.iter().position(|&id| id == input) {
                             Some(existing) if existing < priority => {
                                 self.session_outputs.remove(existing);

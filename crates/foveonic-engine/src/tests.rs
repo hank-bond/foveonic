@@ -18,7 +18,6 @@ fn invalid_read_is_rejected_before_looking_up_connections() {
                 window: Window::Whole,
             }],
             sides: vec![vec![(1, ())]],
-            storage: (),
         },
         |_| panic!("invalid declaration reached input lookup"),
     );
@@ -69,13 +68,11 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
                         window: Window::Reads,
                     }],
                     sides: vec![vec![(0, 1)]],
-                    storage: (),
                 }
             } else {
                 RegionRequirements {
                     inputs: vec![],
                     sides: vec![],
-                    storage: (),
                 }
             }
         },

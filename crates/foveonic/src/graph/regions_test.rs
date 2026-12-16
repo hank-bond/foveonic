@@ -19,10 +19,12 @@ impl Stored for Operation {
             Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
                 window.output.or(window.input)
             }
-            _ => match self.region_requirements().storage {
-                super::super::Storage::Rectangle { stored, .. } => stored,
-                super::super::Storage::Whole => None,
-            },
+            Operation::Banding(p) => p.compact_bounds(),
+            Operation::Monochrome {
+                stage: crate::nodes::monochrome::Stage::Histogram(bounds),
+                ..
+            } => *bounds,
+            _ => None,
         }
     }
 }
@@ -36,26 +38,13 @@ fn parameters() -> Parameters {
 }
 
 fn graph() -> (Graph, usize, usize) {
-    use crate::source::{Matrix, MatrixEncoding, Metadata};
-    let rect = |values: Vec<f64>| Matrix {
-        encoding: MatrixEncoding::Uint32,
-        representation: "u32",
-        dimensions: vec![4],
-        values,
-    };
-    let metadata = Metadata::synthetic(
-        crate::source::ProcessingFamily::Merrill,
+    let metadata = crate::nodes::sensor::areas::tests::metadata(
         [512, 384],
-        Default::default(),
-    )
-    .calibrated(crate::source::Calibration {
-        matrices: [
-            ("ActiveImageArea".into(), rect(vec![8., 8., 503., 375.])),
-            ("KeepImageArea".into(), rect(vec![0., 0., 511., 383.])),
-        ]
-        .into(),
-        ..Default::default()
-    });
+        &[
+            ("ActiveImageArea", [8., 8., 503., 375.]),
+            ("KeepImageArea", [0., 0., 511., 383.]),
+        ],
+    );
     let mut graph = Graph::default();
     let source = graph
         .add(
@@ -128,6 +117,12 @@ fn whole_table_demand_does_not_become_a_photographic_rectangle() {
     let p = parameters().for_region([140, 110, 160, 130]).unwrap();
     let image = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
     let table = graph.named_output(rows, "banding.rows").unwrap();
+    let extents = graph.extents([512, 384]);
+    assert_eq!(extents[table], [1, 384]);
+    assert_eq!(
+        DataType::RowTable.byte_len(extents[table]).unwrap().exact(),
+        Some(384 * 16)
+    );
     graph
         .resolve_regions(
             &[(image, Demand::Whole), (table, Demand::Whole)],

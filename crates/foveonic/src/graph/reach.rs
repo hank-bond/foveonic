@@ -27,29 +27,8 @@ pub(crate) enum Footprint {
     Global,
 }
 
-/// Whether an operation can store only the demanded rectangle of its main
-/// output, for consumers that read rectangles.
-pub(crate) enum Storage<'a> {
-    /// The main output covers its whole domain, or the rectangle the
-    /// operation keeps from its inputs.
-    Whole,
-    /// The main output can cover a demanded rectangle. `stored` is the
-    /// rectangle once it does. A session that kept the main output keeps
-    /// the `restart` inputs instead while it is stored as a rectangle, since
-    /// a rectangle cannot feed a later whole render or another rectangle. `on_rectangle` is the operation
-    /// storing the main output on a demanded rectangle, or None when it
-    /// would store what it already does. It changes numerical storage, not
-    /// the requested semantic domain.
-    Rectangle {
-        stored: Option<[u32; 4]>,
-        restart: &'static [usize],
-        on_rectangle: Box<dyn Fn([u32; 4]) -> crate::source::Result<Option<Operation>> + 'a>,
-    },
-}
-
 pub(crate) type Input = foveonic_engine::Input<Footprint>;
-pub(crate) type RegionRequirements<'a> =
-    foveonic_engine::RegionRequirements<Footprint, Storage<'a>>;
+pub(crate) type RegionRequirements = foveonic_engine::RegionRequirements<Footprint>;
 
 fn whole(footprint: Footprint) -> Input {
     Input {
@@ -78,17 +57,13 @@ fn halo(radius: u32) -> Footprint {
 fn aligned(radius: u32, alignment: u32) -> Footprint {
     Footprint::Halo { radius, alignment }
 }
-/// A main output only, stored whole.
-fn main(inputs: Vec<Input>) -> RegionRequirements<'static> {
+/// A main output only.
+fn main(inputs: Vec<Input>) -> RegionRequirements {
     sided(inputs, Vec::new())
 }
-/// A main output stored whole, and side outputs.
-fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> RegionRequirements<'static> {
-    RegionRequirements {
-        inputs,
-        sides,
-        storage: Storage::Whole,
-    }
+/// A main output and side outputs.
+fn sided(inputs: Vec<Input>, sides: Vec<Vec<(usize, Footprint)>>) -> RegionRequirements {
+    RegionRequirements { inputs, sides }
 }
 /// Every slot read the same way by the main output.
 fn global(slots: usize) -> Vec<Input> {
@@ -107,10 +82,8 @@ impl Operation {
     /// pointwise and local operations depend on absolute position (phase
     /// grids, sensor tables, repair sites); their windows will need a shader
     /// origin as well as a rectangle.
-    pub(crate) fn region_requirements(&self) -> RegionRequirements<'_> {
-        use crate::nodes::finish::{
-            adaptive_tone, image_region::Window, photographic, tone_equalizer,
-        };
+    pub(crate) fn region_requirements(&self) -> RegionRequirements {
+        use crate::nodes::finish::{adaptive_tone, photographic, tone_equalizer};
         match self {
             // Pointwise on one input, with no window yet.
             Self::LinearCodeBase
@@ -248,11 +221,10 @@ impl Operation {
                 main(vec![whole(p.support().radius().map_or(Global, halo))])
             }
             Self::Monochrome {
-                stage,
-                prepared,
-                space,
+                stage, prepared, ..
             } => {
                 use crate::nodes::monochrome::Stage;
+
                 main(match stage {
                     Stage::Mix | Stage::Expand => vec![whole(Pointwise)],
                     Stage::Directional => vec![whole(halo(prepared.directional_support()))],
@@ -260,23 +232,7 @@ impl Operation {
                     // rows, summing in order, so a sample's rounding depends on
                     // every row of its strip before it. A moved patch filters
                     // again from both whole inputs.
-                    Stage::Histogram(stored) => {
-                        return RegionRequirements {
-                            storage: Storage::Rectangle {
-                                stored: *stored,
-                                restart: &[0, 1],
-                                on_rectangle: Box::new(move |bounds| {
-                                    let [w, h, ..] = prepared.params.source;
-                                    Ok((bounds != [0, 0, w, h]).then(|| Self::Monochrome {
-                                        stage: Stage::Histogram(Some(bounds)),
-                                        prepared: prepared.clone(),
-                                        space: *space,
-                                    }))
-                                }),
-                            },
-                            ..main(vec![whole(Global), whole(Pointwise)])
-                        }
-                    }
+                    Stage::Histogram(_) => vec![whole(Global), whole(Pointwise)],
                     Stage::Despeckle => {
                         vec![whole(halo(crate::nodes::monochrome::DESPECKLE_REACH)); 2]
                     }
@@ -302,95 +258,25 @@ impl Operation {
             }
             // The fit table reaches every sample. The application guide may lie
             // on another grid whose mapping is not declared yet.
-            Self::AdaptiveTone {
-                window,
-                params,
-                curve,
-                space,
-            } => RegionRequirements {
-                storage: Storage::Rectangle {
-                    stored: window.output,
-                    restart: &[],
-                    on_rectangle: Box::new(move |bounds| {
-                        let bounds = params.aligned_output(bounds)?;
-                        let [width, height] = params.extent();
-                        Ok(
-                            (bounds != [0, 0, width, height]).then(|| Self::AdaptiveTone {
-                                params: *params,
-                                curve: curve.clone(),
-                                space: *space,
-                                window: Window {
-                                    output: Some(bounds),
-                                    ..*window
-                                },
-                            }),
-                        )
-                    }),
-                },
-                ..main(vec![
-                    whole(aligned(
-                        adaptive_tone::REGIONAL_SUPPORT,
-                        tone_equalizer::GUIDE_SCALE,
-                    )),
-                    whole(Global),
-                    whole(Global),
-                ])
-            },
+            Self::AdaptiveTone { .. } => main(vec![
+                whole(aligned(
+                    adaptive_tone::REGIONAL_SUPPORT,
+                    tone_equalizer::GUIDE_SCALE,
+                )),
+                whole(Global),
+                whole(Global),
+            ]),
             // An unmapped guide shares the RGB's rectangle; a mapped one lies on
             // another grid whose mapping is not declared yet. Gains interpolate
             // between cells of at most a guide cell of samples.
-            Self::TonalRanges {
-                sampling,
-                window,
-                white,
-                controls,
-                pivot,
-                space,
-            } => {
+            Self::TonalRanges { sampling, .. } => {
                 let cell = tone_equalizer::GUIDE_SCALE;
-                RegionRequirements {
-                    storage: Storage::Rectangle {
-                        stored: window.output,
-                        restart: &[],
-                        on_rectangle: Box::new(move |bounds| {
-                            Ok(Some(Self::TonalRanges {
-                                sampling: *sampling,
-                                white: *white,
-                                controls: *controls,
-                                pivot: *pivot,
-                                space: *space,
-                                window: Window {
-                                    output: Some(bounds),
-                                    ..*window
-                                },
-                            }))
-                        }),
-                    },
-                    ..main(match sampling {
-                        None => vec![kept(Pointwise), kept(halo(cell))],
-                        Some(_) => vec![kept(aligned(cell, cell)), whole(Global)],
-                    })
-                }
+                main(match sampling {
+                    None => vec![kept(Pointwise), kept(halo(cell))],
+                    Some(_) => vec![kept(aligned(cell, cell)), whole(Global)],
+                })
             }
-            // A row correction stored as a rectangle restarts from its input.
-            Self::Banding(p) => RegionRequirements {
-                storage: Storage::Rectangle {
-                    stored: p.compact_bounds(),
-                    restart: &[0],
-                    on_rectangle: Box::new(move |bounds| {
-                        if bounds == p.output_bounds() {
-                            return Ok(None);
-                        }
-                        Ok(Some(Self::Banding(p.clone().for_region(bounds)?)))
-                    }),
-                },
-                ..sided(
-                    vec![whole(Footprint::Rows {
-                        radius: p.patch_side(),
-                    })],
-                    vec![global_side(0..1)],
-                )
-            },
+            Self::Banding(p) => p.regions(),
             Self::NoiseBase(p) if !p.uses_global_context() => sided(
                 vec![read(Footprint::Fixed(p.required_sensor_bounds()))],
                 vec![global_side(0..1); 3],

@@ -75,10 +75,12 @@ pub(super) fn build(
         }
     }
     if let Some(rows) = rows {
-        recipe.final_id = recipe.graph.add(
-            Operation::Banding(rows.on_grid(grid.map(|grid| grid.grid))),
-            &[recipe.final_id],
-        )?;
+        recipe.final_id = recipe
+            .graph
+            .connect(rows.on_grid(grid.map(|grid| grid.grid)), "", |ports| {
+                Ok([ports.source.from(recipe.final_id)])
+            })?
+            .primary();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(Prepared::Requested(recipe));

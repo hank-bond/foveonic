@@ -119,17 +119,16 @@ impl Demand {
 pub type SideReads<F> = Vec<Vec<(usize, F)>>;
 
 /// The main output reads every input. Each side output can read a subset.
-pub struct RegionRequirements<F, S> {
+pub struct RegionRequirements<F> {
     pub inputs: Vec<Input<F>>,
     pub sides: SideReads<F>,
-    pub storage: S,
 }
 
 /// Check the connections and return the validated reads for each side output.
-pub fn validate<D: PartialEq + std::fmt::Debug, F, S>(
+pub fn validate<D: PartialEq + std::fmt::Debug, F>(
     inputs: &[usize],
     ports: &Ports<D>,
-    regions: RegionRequirements<F, S>,
+    regions: RegionRequirements<F>,
     lookup: impl Fn(usize) -> Option<D>,
 ) -> Result<SideReads<F>> {
     let expected = &ports.inputs;
@@ -181,11 +180,11 @@ pub fn extents<O, D>(
 }
 
 /// Use the same validated nodes and one extent per output from the forward walk.
-pub fn propagate_demands<'a, O, F: Copy, S>(
-    nodes: &'a [Node<O>],
+pub fn propagate_demands<O, F: Copy>(
+    nodes: &[Node<O>],
     roots: &[(usize, Demand)],
     extents: &[[u32; 2]],
-    requirements: impl Fn(&'a O) -> RegionRequirements<F, S>,
+    requirements: impl Fn(&O) -> RegionRequirements<F>,
     input_demand: impl Fn(F, Demand, [u32; 2]) -> Result<Demand>,
 ) -> Result<Vec<Demand>> {
     let mut demands = vec![Demand::Unused; extents.len()];
