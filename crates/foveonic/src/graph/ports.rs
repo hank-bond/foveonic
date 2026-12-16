@@ -150,8 +150,6 @@ impl RenderNode for Operation {
                     vec![CorrectedSensorRgb]
                 };
                 Ports::new(inputs, "raw-color.rgb", CorrectedSensorRgb, Inherited)
-                    .with_side("raw-color.neutralized", CorrectedSensorRgb, Inherited)
-                    .with_side("raw-color.response", CorrectedSensorRgb, Inherited)
             }
             Self::MaskImage { output, .. } => {
                 Ports::new(vec![HighlightMask], output, SensorMask, Inherited)

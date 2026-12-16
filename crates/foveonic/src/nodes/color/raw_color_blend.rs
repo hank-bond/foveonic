@@ -57,12 +57,6 @@ pub(crate) struct Prepared {
     tables: Vec<f32>,
 }
 
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    pub(crate) neutralized: ReadGuard,
-    pub(crate) raw_color: ReadGuard,
-}
-
 impl Prepared {
     /// Keeps highlight neutralization and chroma protection, while the response
     /// pass only restores output-code scaling.
@@ -207,7 +201,7 @@ pub(crate) fn apply(
     mask: Option<&ReadGuard>,
     prepared: &Prepared,
     profile: &mut Profile,
-) -> Result<Output> {
+) -> Result<ReadGuard> {
     let extent = prepared.extent();
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("raw-color input does not match its extent".into());
@@ -247,14 +241,11 @@ pub(crate) fn apply(
         groups,
         &mut trace,
     );
+    drop(neutralized);
     gpu.finish_trace(&trace, profile)?;
     let yuv = uv_repair::convert(gpu, &raw_color, extent, uv_repair::RGB_TO_YUV, profile)?;
-    let rgb = limit_chroma(gpu, &yuv, extent, profile)?;
-    Ok(Output {
-        rgb,
-        neutralized,
-        raw_color,
-    })
+    drop(raw_color);
+    limit_chroma(gpu, &yuv, extent, profile)
 }
 
 /// Clamps each chroma channel between its neighborhood's second-lowest and

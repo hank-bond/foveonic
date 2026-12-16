@@ -4,7 +4,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. Review the [three-node implementation](#three-node-implementation) with the owner. Resolve [output roles](#output-roles) before changing which intermediate results callers can request. Test rectangular storage separately. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) is reviewed. Test the [regional contract](#rectangular-storage-trials) on Banding. Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
@@ -234,7 +234,7 @@ The Quattro recipe returned `hlp.scratch` alone. It rejected both raw colour int
 
 **Owner direction.** An intermediate belongs in the graph when another node consumes it or a host needs it as a result. Test access alone does not justify a graph port. Revisit the standalone row and histogram requests and the two unlisted raw colour outputs under this rule. Preserve existing callers until we resolve the [inspection contract](../docs/specs/render-nodes.md#ports-and-outputs) and the table requirements above.
 
-**Proposal for review.** Compare a private processing function with a named observation at the point where RawColorBlend finishes neutralization. In the latter trial, the test selects an observation for a run. The node briefly lends its existing buffer to the observer. A test that needs the value later owns a separate snapshot. Verify that subsequent writes and recycling remain possible and that disabled capture adds no copies, waits or retained guards. Identify repeated observations by invocation and iteration, and report the region actually computed. A cache hit or skipped step has no observation. A test needing the value runs the node on purpose.
+**Trial brief.** Compare a private processing function with a named observation at the point where RawColorBlend finishes neutralization. In the latter trial, the test selects an observation for a run. The node briefly lends its existing buffer to the observer. A test that needs the value later owns a separate snapshot. Verify that subsequent writes and recycling remain possible and that disabled capture adds no copies, waits or retained guards. Identify repeated observations by invocation and iteration, and report the region actually computed. A cache hit or skipped step has no observation. A test needing the value runs the node on purpose.
 
 ### Dispatch observation
 
@@ -476,7 +476,98 @@ A separate negative probe on the graph trial attached 12 × 12 and 26 × 6 RootD
 
 **For owner testing.** On a low-ISO Classic image such as SD9, toggle reconstruction and compare brightness and edge detail in Fit and at native zoom. Check a rotated Classic preview. On Quattro, switch between Fit and zoom after an exposure change and compare with a fresh render. The automated cache checks also request sibling outputs in both orders.
 
-**Next decision.** Review which RawColorBlend results a host can request and which only serve diagnostics. Keep BluePattern and Adaptive Tone simplification, rectangular storage and ColorField resumption separate.
+### RawColorBlend diagnostic trials
+
+**Question at `8ef3abb7`.** What must a host be able to request, and how can tests see values that a shader later overwrites? Keep [Inspect and Difference](../docs/specs/pipeline-inspection.md), [node output lifetimes](../docs/specs/render-nodes.md#ports-and-outputs), graph reuse, pixels and profile stages intact. These were disposable release test builds on Metal.
+
+**Consumer trace.** The [Quattro catalogue](../crates/foveonic/src/render/recipes/quattro/inspection.rs) exposes `raw-color.rgb`. Difference can compare it with its input and use it as the input to Sector Color. Neither `raw-color.neutralized` nor `raw-color.response` has a downstream graph consumer or an entry in the engine or GUI lists. The [mask test](../crates/foveonic/src/nodes/color/raw_color_blend_test.rs) reads the neutralized samples. The response feeds the node's own RGB to YUV conversion. The [earlier table probes](#diagnostic-needs) show a distinct use for independently requested Merrill rows and histograms.
+
+**Mixed requests.** [Camera construction](../crates/foveonic/src/render/recipes/mod.rs) replaces the entire list with `final` if any name starts with `finish.`. [Artifact selection](../crates/foveonic/src/render/artifacts.rs) then searches the built graph. This has effects in both directions.
+
+- On DP2 Quattro and sd Quattro H, the two unlisted images failed alone and together with `final`. Requesting `finish.base` with either or both in four combinations per camera returned them. With Universal contrast enabled on sd Quattro H, `finish.tone` exposed them too. Removing the ports deliberately changes these calls to errors. The public engine method accepts names from outside the repository.
+- Independent review suggested checking an explicitly constructed [Tiger recovery mask](../crates/foveonic/src/render/recipes/quattro.rs). On sd Quattro H this listed image succeeded alone and with `final`. The committed build lost it with `finish.base` in either order and with `finish.tone`. The original probe used inactive contrast and could not test this last case.
+
+**Initial three approaches.** All removed the two unlisted ports and their pointwise read rules. RGB kept the three-sample halo. Each released neutralized RGB after response and response RGB after conversion. All passed the packed-mask and chroma checks. For 16 request sets per camera, the only changes in success were the eight mixed requests with `finish.base`. The other 19 returned images matched byte for byte. Eight edit, repeat and native-region renders matched on pixels, executed operations and retained cache bytes. Both full renders matched on pixels and GPU stage order.
+
+| Trial | What the test can do | Cost or limitation |
+| --- | --- | --- |
+| Private function | Call the same neutralization dispatch and read its result directly. | The first test duplicated pass setup and bypassed the surrounding calls. |
+| Local callback | Exercise the whole algorithm and copy only a selected value. | The node names observation sites. A GPU copy uses another submission. A caller can clone a borrowed read guard, extending its lifetime and preventing an exclusive write. |
+| Dispatch capture | Select a kernel write by reflected WGSL field and optional name or occurrence. Snapshot it in queue order before it changes. | Requires encoder access. A copy between dispatches requires a pass boundary. The test instrumentation needed separate handling for the Color Field registry. |
+
+**Capture stress test.** Both intermediate snapshots matched the four original mixed-request hashes. A cached edit produced no capture. A native-region request exposed the actual working allocation, which exceeded the displayed patch. Logging alone tracked 128 Color Field dispatches in two submissions without device copies or readbacks. Capturing five 36-byte states between writes still took two submissions and matched independent CPU equations. The probe labelled the first backward step of each batch inside the batch loop. Caller-provided batch labels remain untested. Selecting that label returned occurrences zero and 32 in order. Selecting 64 returned nothing. Requesting the same event by both selectors made two copies. Timing queries still worked with capture.
+
+The probe scoped counters to a synchronous test closure. It lacked node identity, region metadata and a safe reset for repeated use of the same probe. The first test build also left unguarded calls into a test-only module. Discard the instrumentation. Any future facility needs a real second caller, unambiguous execution scope and a check outside test builds.
+
+**Memory control.** Holding both guards until return in the same build reproduced the original full-frame node peaks. Releasing them at last use reduced those peaks from 268 to 124 MiB on DP2 Quattro and 427 to 313 MiB on sd Quattro H. Both whole-graph peaks stayed unchanged at 1,100 and 1,459 MiB respectively. Allocator reuse affects the exact differences. The reduced final renders kept four dispatches and six submissions with no RawColorBlend device copies or readbacks.
+
+**Review follow-up.** The revised private helper owned mask validation, the uniform, allocation and dispatch dimensions. Both the isolated mask assertion and the complete path ran. The trial also kept explicit camera names when translating finishing names to a request for `final`. All six artifacts in the three previously failing recovery-mask pairs matched separate renders. Both camera-specific comparison pairs matched with and without `finish.base` (DP2 used `shading.rgb`, sd Quattro H used `noise.rgb`). Both cameras returned `linear.edits-input`. The inactive `brightness.input` was unavailable in both forms. Do not use the GUI list alone for validation. A comparison can require a result the GUI does not offer in its menu.
+
+**Performance screen.** Four alternating full-resolution runs with GPU timestamps kept the camera and stage digests. On DP2 Quattro the median was 882 ms for the original, 873 for the helper, 888 for the callback and 893 for dispatch instrumentation. On sd Quattro H it was 1,074, 1,129, 1,116 and 1,073 ms respectively. The helper was slower in all four sd Quattro H pairs. Four further pairs repeated that signal (1,064 vs 1,124 ms).
+
+**Warm timing control.** The revised helper also moved table uploads after the first dispatch. With the same full-resolution sd Quattro H and two warm-ups per process, unprofiled medians were 738.4 ms for the original (16 samples), 734.8 ms with early release and 741.3 ms when holding both guards (eight each, alternating within each process). With timestamps the corresponding warm medians were 1,052, 1,042 and 1,027 ms. All hashes matched. Neither warm check isolates the reason for the first-render result. Repeat cold and warm measurements on the integrated design.
+
+**Why mixed requests need a separate decision.** Independent review identified camera policies that check for exactly `["final"]`. A further trial kept the original node and varied only the translation. With a native DP2 Quattro source, asking for `finish.base` and `raw-color.rgb` together dropped retained cache bytes from 482.1 to 358.4 MiB. The next patch matched on bytes and executed operations. The same check with Merrill's `black.histogram` preserved the cache and patch. Quattro and Merrill base hashes matched their standalone renders. Classic and Quattro can also switch processing paths when given a linear output name. On Classic DP1 a previously unavailable pair with `linear.edits-input` became available. The first comparison failed because the buffers were 2,688 × 1,792 and 2,640 × 1,760. In the aligned 600 × 400 views, 33,505 of 720,000 RGB samples differed. Maximum absolute error was 0.00004143. The standalone view matched across both translations.
+
+**Fourth approach after review.** Test the mask through the only RGB result. Use the existing response bypass so the fixture measures neutralization through the real conversion and chroma limit. Render a 13 × 6 coloured grid with no flags, all flags and the original sparse packed flags. The sparse pattern leaves at least two samples of each state in every clamped 7 × 7 neighbourhood. Check all three channels of both controls and compare each sparse pixel with the corresponding control. Exactly 16 of 78 pixels changed. This passed on both the original node and the single-output trial, which also matched all 19 common image hashes, eight session records and two full camera digests. Real files exercise the ordinary response shader. No diagnostic API or special helper was needed.
+
+The fourth trial's four paired, timestamped first renders measured 882.0 vs 883.1 ms on DP2 Quattro and 1,125.1 vs 1,081.6 ms on sd Quattro H. Camera pixels and stage labels matched. The earlier helper slowdown did not recur in this trial. Timing varied across runs, especially on sd Quattro H.
+
+**Agreed scope.** Make `raw-color.rgb` the only RawColorBlend graph result. Keep the two earlier values as private storage and release them after their last reads. Test the mask through RGB. Preserve both Merrill tables and the selectable `hlp.scratch` image. Defer general dispatch observation until a caller needs it. Keep mixed-request translation in its own tick with cross-family checks of explicit demand, checkpoint selection and colour response. The first rollout would stop returning the two unlisted RawColorBlend names in mixed requests. The listed recovery-mask bug remains open.
+
+### RawColorBlend implementation
+
+The [node](../crates/foveonic/src/nodes/color/raw_color_blend.rs) returns one RGB buffer. It releases neutralized RGB after submitting the response pass and response RGB after conversion to YUV. The graph retains the three-sample halo for each input. The recipe, dispatch order, shader code and shared trace stay intact. No new test hooks or observation interface were needed.
+
+The [packed-mask test](../crates/foveonic/src/nodes/color/raw_color_blend_test.rs) compares every output pixel against unmasked and fully masked controls. A [Quattro inspection test](../crates/foveonic/src/render/recipes/quattro/preview_test.rs) checks that requesting `finish.base` together with `raw-color.rgb` succeeds and that each private name fails in the same request. Independent review found no blocker. The test accepts rejection at either recipe validation or artifact lookup without requiring a particular error message.
+
+**Checks against `8ef3abb7`.** On Metal, 19 shared image digests, eight session renders with operation order and retained bytes, and both full Quattro images and stage lists matched exactly. Of 32 request sets, eight formerly returned a private buffer beside `finish.base` and now fail. On both cameras an already invalid pair of `raw-color.response` and inactive `finish.tone` now reports the unavailable response first. The listed recovery-mask issue above remains separate.
+
+RawColorBlend’s measured peak fell from 268 to 124 MiB for DP2 Quattro and from 427 to 313 MiB for sd Quattro H. Graph peaks stayed at 1,100 and 1,459 MiB. The reduced final renders kept four dispatches and six submissions with no device copies or readbacks in the node.
+
+**Performance and validation.** Four alternating full-resolution pairs on Metal measured median first renders of 897.2 → 880.1 ms on DP2 Quattro and 1,097.6 → 1,070.0 ms on sd Quattro H. The ranges overlapped. The first disposable comparison build picked up a stale engine from the regional trials. Rebuilding the engine from the checked-out sources fixed the build. Future experiments sharing a target directory should refresh every changed crate.
+
+The M1 Pro comparison of snapshot `cd716006` against main `5d1f44bf` found latency and peak memory within noise across initial selection, warm quality editing, cache workflow, eight-photo editing and memory pressure. Warm edits measured 16.6 → 16.6 ms for one photo, 33.2 → 33.1 ms for eight and 58.2 → 58.3 ms under pressure. All 62 macOS change-gate jobs passed, as did the focused mixed inspection test, formatting, native and browser Clippy and documentation checks. Linux, Windows and packaged release checks were outside this slice.
+
+**For owner testing.** Open a DP2 Quattro or sd Quattro H photo with coloured highlights. Inspect the raw colour result and Difference, then switch to Final and pan at native zoom. Compare with a fresh render at the same settings.
+
+### Mixed output requests
+
+**Target.** Each compatible output keeps its [standalone meaning](../docs/specs/pipeline-inspection.md#requirements). Carry the explicit camera and finishing requests through recipe construction. Combine their dependencies and support regions before deciding what work can be shared.
+
+**Gap.** [Request preparation](../crates/foveonic/src/render/recipes/mod.rs) can substitute `final` for the camera targets or clear the requested region. The [artifact lookup](../crates/foveonic/src/render/artifacts.rs) can then return only what that recipe happened to build. The [camera trials](#rawcolorblend-diagnostic-trials) show why simply appending names is insufficient. The [Banding trial](#rectangular-storage-trials) found a 500 × 500 request that became a whole image.
+
+**Revisit after node migration, or sooner if blocked.** Compare separate calls with both request orders. Cover sd Quattro H recovery mask plus active finishing, Merrill regional final plus row table, and Classic and Quattro linear and finishing combinations. Check visible geometry, sampling and pixels for every named result, including Difference inputs. Keep the private RawColorBlend names unavailable. Measure retained bytes, executed stages and the next pan separately. Shared work and cache choices can legitimately differ.
+
+### Rectangular storage trials
+
+**Agreed terminology.** Use `SupportRule` for what the code currently calls `Footprint`. Render region and support region describe the roles of a region in [demand propagation](../docs/specs/processing-graphs.md#regional-demand). Keep the buffer’s physical coverage separate. Carry the naming into the node migration.
+
+**Question at `8ef3abb7`.** Which work belongs to a node when only part of an image needs storage? The engine propagates demand using input reads. It carries the renderer’s storage callback through `RegionRequirements` without using it. The [resolver](../crates/foveonic/src/graph/regions.rs) needs that choice later, after it knows all output demands and upstream storage.
+
+Four disposable release builds exercised Banding, Monochrome Histogram, AdaptiveTone and TonalRanges. Counts below are allocator calls during one resolution of a small graph, excluding graph construction. The four cases are a Banding patch, that patch plus a whole row table, a finishing patch and that patch with a reusable broader result.
+
+| Approach | Patch | With table | Finishing | Reuse | What changed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Existing | 61 | 45 | 79 | 79 | Looking up reads also constructs storage callbacks. |
+| Resolve all output views together | 37 | 29 | 65 | 61 | Less repeated work inside the resolver. Demand walks still build callbacks. |
+| Separate storage lookup | 52 | 36 | 63 | 63 | Removes an unused type parameter from the engine. Adds another central list of operations and keeps the callbacks. |
+| Node proposes a prepared operation and its rectangle | 18 | 18 | 37 | 37 | The node handles alignment and cropping. Returning the rectangle twice lets views disagree with the operation. |
+| Read bounds from the selected operation | 18 | 18 | 37 | 37 | Same allocation count. The installed operation supplies its own bounds and restart inputs for each cache probe. |
+
+**Independent review.** The third trial also treated inherited storage as grounds to transfer a checkpoint to upstream inputs. No current restart node inherits a crop. The fourth trial restored the existing rule that only a node’s own compact result triggers that transfer. Each probe starts from the original views, including when switching back to the compact candidate after two cache misses.
+
+**Input constraint.** A synthetic TonalRanges probe without a sampling map accepted one whole and one cropped `Keeps` input in either order. The first input decided the inherited rectangle. The existing validation only compares two concrete rectangles. Both branches currently derive from the same image. Before wiring independent branches, test their origins and decide whether mixed storage is valid. No new rejection was added.
+
+**Real table demand.** On `blue-parking-sign.x3f` the original and fourth builds rendered a 500 × 500 patch. A subsequent `banding.rows` request in the same session ran only Banding. All 13,056 values matched a fresh whole table byte for byte, including when requested with `final`. That joint request returned a 3,136 × 4,704 image even with the patch setting. The [shared request preparation](../crates/foveonic/src/render/recipes/mod.rs) clears preview regions for multi-output requests. The [Merrill recipe](../crates/foveonic/src/render/recipes/merrill/technical.rs) also checks the names. Only the graph probes combined a regional image demand with the whole table. The session probe compared the joint image dimensions and table bytes. Include delivered geometry in the mixed-request review after node migration, or sooner if a migration depends on it.
+
+**Screen on Metal.** All four prototypes matched the original four plans and 15 Merrill renders across four rounds each. Standard, monochrome and tonal edits each covered a patch, pan, return, whole image and edge. Visible RGBA hashes, dimensions, executed operations, cache bytes and graph peaks matched. All 160 node runs matched in order and output bytes. The fourth trial’s scratch estimates differed by up to 304 bytes. Repeating the unchanged build varied by up to 608 bytes.
+
+In the four paired rounds the fourth approach took 0.76 vs 1.54 µs for patch planning and 1.79 vs 2.61 µs for finishing. These are medians of 2,400 resolutions per round with allocation counting. Render wall times summed across the three settings measured 51.1 vs 51.5 ms for the pan, 35.2 vs 36.2 ms for the return and 173.0 vs 169.3 ms for the edge. First patches and whole renders varied widely. No clear end-to-end regression or speedup.
+
+All builds passed 37 maintained graph tests and four focused GPU tests covering regional row correction, monochrome, tonal ranges and reuse on pan. The fourth build passed both engine tests and 822 library tests including two disposable probes on Metal. Four numerical tests initially lacked a GPU inside the sandbox. The mixed-input probe only logged behaviour. This tick leaves production code unchanged. The full change gate, comparison with main and other platforms remain for integration.
+
+**Proposal for owner review.** A node can prepare a smaller result and report the bounds it actually stores. The graph knows about sibling demand, cache hits, view rebasing and checkpoint selection. Keep input reads independent of storage selection. Banding needs whole rows for a table, Histogram needs two restart inputs, AdaptiveTone rounds to its grid and TonalRanges can inherit a crop. Try the split on a prepared Banding node using its declared input. The trials still rebuild operations in a central match and refer to restart inputs by index. Both restart lists select every input in declaration order. Try retaining the declared inputs as a group before supporting subsets. Check whether a typed node can remove the central reconstruction before standardising an interface.
 
 ## Allocation coverage
 
@@ -569,10 +660,15 @@ Each is settled with the owner before the step that needs it.
 - [x] Review the pilot with the owner and stress the contract on [more nodes](#broader-node-trials).
 - [x] Test a same-type binding swap separately from output publication on RootDetail.
 - [x] Cover mismatched grids in the combined migration, including equal pixel counts. Correct the rotated Classic assertion in the preview test.
-- [ ] Confirm host needs for the row table, histogram and two RawColorBlend intermediates before changing standalone or mixed requests.
+- [x] Confirm host needs for the row table, histogram and two RawColorBlend intermediates before changing standalone or mixed requests.
+- [x] Keep RawColorBlend intermediates private and check mask recovery and inspection through the public result.
+- [x] Review the [RawColorBlend implementation](#rawcolorblend-implementation) with the owner.
 - [x] Declare the detail halo at its output and check the integrated build against the trials.
-- [ ] Review the [three-node implementation](#three-node-implementation) with the owner before widening migration.
-- [ ] Stress-test rectangular storage separately.
+- [x] Review the [three-node implementation](#three-node-implementation) with the owner before widening migration.
+- [x] Compare [private processing, named observation and dispatch capture](#rawcolorblend-diagnostic-trials) on real nodes.
+- [ ] Preserve [mixed output requests](#mixed-output-requests) and compare each result against its standalone request across families.
+- [x] Stress-test [rectangular storage](#rectangular-storage-trials) separately.
+- [ ] Agree on the split between node preparation and graph selection. Try Banding with its declared inputs before extending the design to the other three cases.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.

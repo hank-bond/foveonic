@@ -557,6 +557,31 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn finishing_requests_expose_only_the_raw_color_result() {
+    let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Auto", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    let inspect = |name: &str| {
+        engine.render_artifacts(
+            &source,
+            &settings,
+            &["finish.base", name],
+            &mut Profile::default(),
+        )
+    };
+    let artifacts = inspect("raw-color.rgb").unwrap();
+    assert_eq!(artifacts[1].name, "raw-color.rgb");
+    for name in ["raw-color.neutralized", "raw-color.response"] {
+        assert!(
+            inspect(name).is_err(),
+            "exposed private raw color buffer {name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn small_composition_preserves_native_metadata_and_full_inspection() {
     let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let engine = Engine::test_executor();

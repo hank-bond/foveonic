@@ -1,4 +1,4 @@
-//! Checks the fused chroma limit against a separate clamp and conversion.
+//! Checks fused chroma limiting and packed highlight recovery through the resulting RGB.
 
 use super::*;
 
@@ -92,7 +92,7 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
 
 #[test]
 #[ignore = "gpu"]
-fn neutralization_floors_exactly_the_pixels_its_packed_mask_recovers() {
+fn packed_mask_neutralizes_only_recovered_pixels() {
     use crate::nodes::sensor::byte_mask;
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     // A width that is not a whole number of words.
@@ -122,10 +122,11 @@ fn neutralization_floors_exactly_the_pixels_its_packed_mask_recovers() {
     .unwrap()
     // At zero strength a recovered pixel's score rises to full neutralization.
     .with_masked_highlights([14000.; 3], 0.)
-    .unwrap();
+    .unwrap()
+    .without_color_response();
     let samples = [1000_f32, 2000., 3000.].repeat(cells);
     let input = gpu.upload("Raw color source", &samples).unwrap();
-    let neutralized = |flags: &[u32]| {
+    let render = |flags: &[u32]| {
         let mask = gpu
             .upload("Recovery flags", &byte_mask::pack(flags, extent))
             .unwrap();
@@ -137,18 +138,27 @@ fn neutralization_floors_exactly_the_pixels_its_packed_mask_recovers() {
             &mut Profile::default(),
         )
         .unwrap();
-        bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output.neutralized).unwrap()).to_vec()
+        bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output).unwrap()).to_vec()
     };
-    let plain = neutralized(&vec![0; cells]);
+    let plain = render(&vec![0; cells]);
+    let neutral = render(&vec![1; cells]);
+    // The RGB to YUV round trip introduces a fraction of a code value of error.
+    for (pixels, expected) in [(&plain, [1000., 2000., 3000.]), (&neutral, [2000.; 3])] {
+        for pixel in pixels {
+            for (actual, target) in pixel.iter().zip(expected) {
+                assert!((actual - target).abs() < 1., "{pixel:?} vs {expected:?}");
+            }
+        }
+    }
+
+    // Both colours occur at least twice in every clamped 7x7 neighbourhood,
+    // so the chroma limiter preserves both even at the edges.
     let flags: Vec<u32> = (0..cells as u32)
         .map(|i| u32::from(i % 5 == 2) << (i % 3))
         .collect();
-    let recovered = neutralized(&flags);
-    for i in 0..cells {
-        if flags[i] == 0 {
-            assert_eq!(recovered[i], plain[i], "pixel {i}");
-        } else {
-            assert_ne!(recovered[i], plain[i], "pixel {i}");
-        }
+    let recovered = render(&flags);
+    for (i, flag) in flags.into_iter().enumerate() {
+        let expected = if flag == 0 { plain[i] } else { neutral[i] };
+        assert_eq!(recovered[i], expected, "pixel {i}");
     }
 }

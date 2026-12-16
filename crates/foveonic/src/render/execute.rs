@@ -1342,16 +1342,13 @@ impl Traversal {
                 }
                 Operation::RawColorBlend(prepared) => {
                     check_extent(prepared.extent(), "raw-color extent mismatch")?;
-                    let output = crate::nodes::color::raw_color_blend::apply(
+                    Some(crate::nodes::color::raw_color_blend::apply(
                         gpu,
                         &input(0).buffer,
                         prepared.requires_highlight_mask().then(|| &input(1).buffer),
                         prepared,
                         profile,
-                    )?;
-                    publish_side(1, output.neutralized, values);
-                    publish_side(2, output.raw_color, values);
-                    Some(output.rgb)
+                    )?)
                 }
                 Operation::ChannelNoise(prepared) => {
                     check_extent(prepared.extent(), "channel noise filter extent mismatch")?;

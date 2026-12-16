@@ -78,7 +78,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 ### Regions
 
-- A node **must** declare its reach for each input and its boundary condition, as [camera pipelines](./camera-pipelines.md) and [processing graphs](./processing-graphs.md#regional-demand) require.
+- A node **must** declare the support rule and boundary condition for each input an output reads, as [camera pipelines](./camera-pipelines.md) and [processing graphs](./processing-graphs.md#regional-demand) require.
 - A node that changes its parameters to run on a rectangle **must** declare that change itself, replacing per-variant rewrites in region resolution.
 
 ### Cache identity

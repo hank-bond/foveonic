@@ -31,7 +31,11 @@ The engine constructs and runs both output recipes using shared operations. It r
 
 Working resolution and requested coverage **must** be distinct inputs to planning. Map the requested rectangle from oriented native pixels onto the whole result’s sampling grid at the selected resolution. A supported patch **must** preserve those sample positions and follow the [processing policy](./processing-quality.md) for agreement with the whole image. Each image output **must** describe its own grid. Two components can have different sample spacing and storage dimensions at one requested scale. Preserve each camera pipeline’s early sensor reduction and the corrections that need native coordinates. A later resize to delivery dimensions serves a separate purpose.
 
-Each converted operation **must** declare the input region needed for its requested output region. Coordinate conversion, filter support, alignment and global measurements belong to the operation. The graph **must** propagate requirements backward and combine all consumers' requirements before execution. The initial representation is Unused, one bounding rectangle, or the whole output domain. Combining rectangles **may** include samples between them.
+The **render region** is the area requested from an output on its sampling grid. Whole and partial renders **must** use the same planning rules. A whole render covers the entire output grid.
+
+For each input an output reads, the operation **must** declare a **support rule**. Given the render region, this rule determines the **support region** on the input grid. It includes every sample needed for the calculation, including any neighbours outside the requested area. The operation accounts for coordinate conversion, filter support, alignment and global measurements.
+
+Each support region becomes a render request on the upstream output. The graph **must** combine all requests for that output before applying its own support rules. The initial representation is Unused, one bounding rectangle, or the whole output domain. Combining rectangles **may** include samples between them.
 
 Demand describes required samples independently of storage. A whole table does not imply a whole photographic image. Operations without a regional contract **must** conservatively request their complete input domain. Shared global analysis **must** retain its established photographic domain independently of viewport position.
 

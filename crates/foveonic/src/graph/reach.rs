@@ -185,11 +185,8 @@ impl Operation {
             ))]),
             Self::RawColorBlend(p) => {
                 let slots = if p.requires_highlight_mask() { 2 } else { 1 };
-                let side: Vec<_> = (0..slots).map(|slot| (slot, Pointwise)).collect();
-                sided(
-                    vec![whole(halo(crate::nodes::color::raw_color_blend::CHROMA_SUPPORT)); slots],
-                    vec![side.clone(), side],
-                )
+                let support = crate::nodes::color::raw_color_blend::CHROMA_SUPPORT;
+                main(vec![whole(halo(support)); slots])
             }
             Self::PurpleFringe(_) => main(vec![whole(halo(
                 crate::nodes::color::purple_fringe::SUPPORT,

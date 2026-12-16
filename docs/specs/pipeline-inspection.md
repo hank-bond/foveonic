@@ -11,6 +11,8 @@ implementation: incomplete
 
 - The GUI **must** allow inspecting selected visual image buffers throughout the pipeline. The image inspection selector **must** be limited to these buffers. Diagnostics for node data, including black levels and dark-shield histograms, are deferred. Graph wiring remains internal.
 - Nodes **must** be able to expose multiple named outputs, including sensor-layer images, masks, and other useful side outputs. Outputs **must** identify their layout, processing meaning, and geometry.
+- Quattro raw colour processing **must** expose only the chroma-limited result (`raw-color.rgb`). Neutralized samples and the intermediate camera response stay private even when callers request finishing outputs alongside camera outputs.
+- For the same source, settings and requested region, requesting compatible outputs together **must** preserve each output’s availability, sampling grid, visible region and photographic result from a separate request. The engine **may** share computations and use broader internal buffers.
 - Execution and settings preparation **must** be limited to requested outputs and their dependencies.
 - Each output **must** remain alive until its last required consumer has submitted its read. Displayed artifacts, explicitly retained references, and interaction checkpoints **must** remain immutable and excluded from recycling.
 - Materialization **should** be limited to required outputs where the algorithm permits. Outputs needed internally or downstream **may** occupy temporary storage released after their last required consumer.
