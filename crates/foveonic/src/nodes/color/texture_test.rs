@@ -688,6 +688,25 @@ fn allocation_contract_distinguishes_identity_cleanup_and_spatial_work() {
     let identity_bound = identity.allocation(params, layers()).unwrap();
     assert_eq!(identity_bound.output_bytes, 0);
     assert!(identity_bound.temporary_bytes > 0);
+    let mut patch = params;
+    patch.source = [512, 80, 2, 1];
+    patch.window = [1, 0, 1, 1];
+    patch.region = [300, 0, 400, 80];
+    assert_eq!(identity.allocation(patch, layers()), Some(identity_bound));
+    let joint = identity
+        .allocation(
+            patch,
+            Requested {
+                layers: true,
+                change: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(joint.output_bytes, 100 * 80 * 4);
+    assert_eq!(
+        joint.temporary_bytes,
+        identity_bound.temporary_bytes + params.atlas_pixels() * 4 + size_of::<Parameters>() as u64
+    );
     let mut oversized = params;
     oversized.source = [u32::MAX, u32::MAX, 1, 1];
     oversized.tile[..2].fill(u32::MAX);

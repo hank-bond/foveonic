@@ -431,10 +431,17 @@ impl RenderNode for Operation {
                 Inherited,
             ),
             Self::Black(_) => {
-                Ports::new(vec![SensorLayers], "black.levels", BlackLevels, Inherited).with_side(
+                use crate::nodes::sensor::calibration::{BLACK_CHANNELS, HISTOGRAM_BINS};
+                Ports::new(
+                    vec![SensorLayers],
+                    "black.levels",
+                    BlackLevels,
+                    Fixed([1, BLACK_CHANNELS]),
+                )
+                .with_side(
                     "black.histogram",
                     Histogram,
-                    Inherited,
+                    Fixed([HISTOGRAM_BINS, BLACK_CHANNELS]),
                 )
             }
             Self::Calibrate(_) => Ports::new(

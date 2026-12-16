@@ -85,14 +85,22 @@ fn filter_bilateral(
     Ok(())
 }
 
-/// Contracts for renders that keep every tile use checked geometry before
-/// calling the ordinary atlas helpers, whose products assume validated
-/// camera parameters. The rectangle projected from the tiles may be smaller
-/// than the sensor, as a whole render's image frame is.
 pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
+    if params.window != [0, 0, params.source[2], params.source[3]] {
+        return None;
+    }
+    checked_atlas_extent(params)
+}
+
+/// The ordinary atlas helpers assume validated camera parameters.
+pub(super) fn checked_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
+    let [x, y, width, height] = params.window;
     if params.source.contains(&0)
         || params.tile[..2].contains(&0)
-        || params.window != [0, 0, params.source[2], params.source[3]]
+        || width == 0
+        || height == 0
+        || x.checked_add(width)? > params.source[2]
+        || y.checked_add(height)? > params.source[3]
         || params.region[0] >= params.region[2]
         || params.region[1] >= params.region[3]
         || params.region[2] > params.source[0]
@@ -100,7 +108,7 @@ pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
     {
         return None;
     }
-    let count = params.window[2].checked_mul(params.window[3])?;
+    let count = width.checked_mul(height)?;
     Some([params.tile[0], params.tile[1].checked_mul(count)?])
 }
 

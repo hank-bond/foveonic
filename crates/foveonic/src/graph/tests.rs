@@ -206,6 +206,9 @@ fn demand_tracks_ports_without_requiring_siblings_or_unrelated_nodes() {
         )
         .unwrap();
     let histogram = graph.named_output(black, "black.histogram").unwrap();
+    let extents = graph.extents([4928, 3264]);
+    assert_eq!(extents[black], [1, 3]);
+    assert_eq!(extents[histogram], [4096, 3]);
     let unrelated = graph.add(Operation::Source, &[]).unwrap();
     let required = graph.required(&[histogram]).unwrap();
     assert!(required[source]);
@@ -741,11 +744,11 @@ fn each_data_type_plans_its_own_layout() {
         DataType::HighlightMask.byte_len(extent),
         Some(Exact(5 * 3 * 4))
     );
-    let histogram = DataType::Histogram.byte_len(extent).unwrap();
-    assert_eq!(histogram, Estimated(17 * 3 * 16));
-    assert_eq!(histogram.exact(), None);
+    let tiles = DataType::FilteredTiles.byte_len(extent).unwrap();
+    assert_eq!(tiles, Estimated(17 * 3 * 16));
+    assert_eq!(tiles.exact(), None);
     for data in [
-        DataType::Histogram,
+        DataType::FilteredTiles,
         DataType::SensorRgb,
         DataType::PhaseCells,
     ] {

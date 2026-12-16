@@ -102,20 +102,38 @@ impl Prepared {
         requested: Requested,
     ) -> Option<crate::render::allocation::GpuAllocation> {
         use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-        if self.blur_step_count != 0 || !requested.layers || requested.change {
+        if self.blur_step_count != 0 || !requested.layers {
+            return None;
+        }
+        let params_bytes = uploaded_bytes::<Parameters>(1)?;
+        let uniforms = params_bytes.checked_add(uploaded_bytes::<Uniforms>(1)?)?;
+        if self.returns_raw_layers() {
+            let extent = super::reconstruction::checked_atlas_extent(params)?;
+            // Input-size validation runs before the identity return in apply.
+            image_bytes(extent, 3)?;
+            if !requested.change {
+                return GpuAllocation::new(0, uniforms);
+            }
+            // Inspection projects a one-channel atlas with a second params upload.
+            return GpuAllocation::new(
+                image_bytes(params.output_extent(), 1)?,
+                uniforms
+                    .checked_add(image_bytes(extent, 1)?)?
+                    .checked_add(params_bytes)?,
+            );
+        }
+        if requested.change {
             return None;
         }
         let extent = super::reconstruction::whole_atlas_extent(params)?;
-        // Input-size validation runs before the identity return in apply.
-        let bytes = image_bytes(extent, 3)?;
-        GpuAllocation::new(
-            if self.identity { 0 } else { bytes },
-            uploaded_bytes::<Parameters>(1)?.checked_add(uploaded_bytes::<Uniforms>(1)?)?,
-        )
+        GpuAllocation::new(image_bytes(extent, 3)?, uniforms)
     }
 
+    pub(crate) fn returns_raw_layers(self) -> bool {
+        self.identity
+    }
     pub(crate) fn needs_base(self) -> bool {
-        !self.identity
+        !self.returns_raw_layers()
     }
     pub(crate) fn needs_ratio(self) -> bool {
         self.uniforms.strength[2] != 0.
@@ -204,7 +222,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&params)?;
     let controls = gpu.uniform(&prepared.uniforms)?;
     let steps = &prepared.uniforms.steps[..prepared.blur_step_count];
-    let identity = prepared.identity;
+    let identity = prepared.returns_raw_layers();
     let restore = requested.layers && !identity;
     let mut result = Output {
         layers: (requested.layers && identity).then(|| raw.clone()),

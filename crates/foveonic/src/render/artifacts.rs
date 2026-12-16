@@ -205,7 +205,9 @@ impl Engine {
                     };
                     Content::Table {
                         columns: match output.data {
-                            DataType::Histogram => 4096,
+                            DataType::Histogram => {
+                                crate::nodes::sensor::calibration::HISTOGRAM_BINS as usize
+                            }
                             DataType::RowTable | DataType::DehazeAnalysis => 4,
                             _ => 1,
                         },

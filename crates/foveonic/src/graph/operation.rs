@@ -306,6 +306,16 @@ pub(super) fn native_encoding(params: &EncodeParams) -> bool {
 }
 
 impl Operation {
+    /// The primary output shares the storage of the first input.
+    pub(crate) fn primary_aliases_first_input(&self) -> bool {
+        match self {
+            Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => true,
+            Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => *amount == 0.,
+            Self::Texture { prepared, .. } => prepared.returns_raw_layers(),
+            _ => false,
+        }
+    }
+
     /// The phase-detection operation for the plane its preparation targets.
     pub(crate) fn fppd(prepared: std::sync::Arc<crate::nodes::sensor::fppd::Prepared>) -> Self {
         if prepared.mono() {

@@ -44,6 +44,8 @@ Tone, SharpSignal, Highlight Restoration, CodeGain, PhaseExtraction, RootDetail 
 
 A regional choice can replace the prepared operation. The next grid calculation uses the replacement’s ports. Once storage is settled, [the traversal](../crates/foveonic/src/render/execute.rs) keeps one extent per output for admission and dispatch. Inheritance follows the first connected input even when a cache hit skips its producer or the buffer has no display description. The [Quattro recipe](../crates/foveonic/src/render/recipes/quattro.rs) supplies the original cell dimensions so retained cells keep their grid after the source is released.
 
+For admission, the traversal walks required operations backwards to find the last reader of each buffer. A declared alias extends its input’s lifetime through the alias’s consumers. Cached inputs and retained outputs earn no release credit. A joint request can share one output with an input while allocating another, as neutral Texture does with its layers and diagnostic image.
+
 [Allocation](../crates/foveonic/src/render/allocation.rs), [execution](../crates/foveonic/src/render/execute.rs) and [kernel registration](../crates/foveonic/src/gpu/kernels.rs) also carry operation-specific decisions. The [node survey](../plans/self-contained-nodes.md) inventories those decisions.
 
 ## Request and delivery flow

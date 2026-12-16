@@ -613,24 +613,38 @@ impl Traversal {
         graph: &Graph,
         context: Input<'_>,
     ) -> Option<Vec<super::allocation::NodeCost>> {
-        let mut sizes: Vec<u64> = self
-            .values
-            .iter()
-            .map(|value| value.as_ref().map_or(0, |value| value.buffer.capacity()))
-            .collect();
-        let mut consumers = self.consumers.clone();
         let mut costs = vec![super::allocation::NodeCost::default(); graph.nodes.len()];
-        for (index, node) in graph.nodes.iter().enumerate().skip(self.next_node) {
+        // Walk backwards so every alias extends its input to the last read of
+        // the shared storage. Only producers that run can grant release credit.
+        let retained = costs.len();
+        let mut last_read = vec![0; graph.outputs.len()];
+        for &id in self.targets.iter().chain(&graph.session_outputs) {
+            last_read[id] = retained;
+        }
+        for (index, node) in graph.nodes.iter().enumerate().skip(self.next_node).rev() {
             let outputs: Vec<_> = node.outputs.iter().map(|id| self.required[*id]).collect();
             if !outputs.iter().any(|required| *required) {
                 continue;
+            }
+            let primary = node.outputs[0];
+            let alias = self.required[primary] && node.operation.primary_aliases_first_input();
+            for &id in &self.reads[index] {
+                let end = if alias && id == node.inputs[0] {
+                    last_read[primary].max(index)
+                } else {
+                    index
+                };
+                last_read[id] = last_read[id].max(end);
             }
             let input_extent = node.input_extent(&self.extents, context.extent());
             let mut output_bytes = 0_u64;
             for (&id, required) in node.outputs.iter().zip(&outputs) {
                 if *required {
                     let output = planned_output(&graph.outputs[id], self.extents[id])?;
-                    sizes[id] = output.bytes;
+                    if !(alias && id == primary) && last_read[id] != retained {
+                        let reader = &mut costs[last_read[id]];
+                        reader.released_bytes = reader.released_bytes.checked_add(output.bytes)?;
+                    }
                     output_bytes = output_bytes.checked_add(output.bytes)?;
                 }
             }
@@ -641,18 +655,11 @@ impl Traversal {
                 input_extent,
                 output_bytes,
             )?;
-            let mut released_bytes = 0_u64;
-            for &id in &self.reads[index] {
-                consumers[id] -= 1;
-                if consumers[id] == 0 && !graph.session_outputs.contains(&id) {
-                    released_bytes = released_bytes.checked_add(sizes[id])?;
-                }
-            }
             costs[index] = super::allocation::NodeCost {
                 allocation,
-                released_bytes,
                 basis,
                 input_extent: Some(input_extent),
+                ..Default::default()
             };
         }
         Some(costs)
@@ -1686,7 +1693,7 @@ impl Traversal {
                     )?)
                 }
                 Operation::Black(params) => {
-                    let mut histogram = gpu.storage("Dark-shield histogram", 3 * 4096 * 4)?;
+                    let mut histogram = gpu.zeroed_output(1, "Dark-shield histogram")?;
                     let uniform = gpu.uniform(params)?;
                     dispatch(
                         Kernel::Histogram,
@@ -1698,7 +1705,7 @@ impl Traversal {
                         [params.source[2].div_ceil(64), 1],
                     );
                     let black = if required[index] {
-                        let mut black = gpu.storage("Black levels", 12)?;
+                        let mut black = gpu.output(0)?;
                         dispatch(
                             Kernel::BlackMean,
                             &mut [
@@ -1706,7 +1713,7 @@ impl Traversal {
                                 (2, Read(&uniform)),
                                 (3, Write(black.write())),
                             ],
-                            [3, 1],
+                            [crate::nodes::sensor::calibration::BLACK_CHANNELS, 1],
                         );
                         Some(black)
                     } else {
@@ -2292,7 +2299,7 @@ impl Traversal {
                     }
                     // A camera base of zero means Off too. Running the
                     // native kernel at zero would still clamp signed RGB.
-                    if *amount == 0. {
+                    if node.operation.primary_aliases_first_input() {
                         Some(input(0).buffer.clone())
                     } else {
                         let mut output = gpu.output(0)?;
@@ -2700,13 +2707,292 @@ mod observation_tests {
         for (data, declared, planned) in [
             (DataType::HighlightMask, Some(24), 24),
             (DataType::AdaptiveToneFit, Some(60), 60),
-            (DataType::Histogram, None, 5 * 3 * 16),
+            (DataType::BlackLevels, Some(12), 12),
+            (DataType::Histogram, Some(49_152), 49_152),
+            (DataType::FilteredTiles, None, 5 * 3 * 16),
         ] {
             let mut graph = Graph::default();
             let id = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
             let output = planned_output(&graph.outputs[id], [5, 3]).unwrap();
             assert_eq!(output.declaration.bytes, declared);
             assert_eq!(output.bytes, planned);
+        }
+    }
+
+    fn planned_costs(
+        engine: &Engine,
+        graph: &Graph,
+        context: Input<'_>,
+        targets: &[usize],
+        cache: Option<&mut Cache>,
+    ) -> Vec<crate::render::allocation::NodeCost> {
+        engine
+            .start_graph(
+                context,
+                graph,
+                targets,
+                &mut Profile::default(),
+                &mut Execution {
+                    cache,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .allocation_plan(&engine.gpu, graph, context)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn black_tables_count_once_and_only_levels_are_released_at_calibration() {
+        use crate::{nodes::sensor::calibration, render::allocation::Basis};
+
+        let engine = Engine::new().unwrap();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let mut graph = Graph::default();
+        let sensor = graph.add(Operation::Source, &[]).unwrap();
+        graph.retain_for_session(sensor);
+        let levels = graph
+            .add(
+                Operation::Black(calibration::black(&source.metadata).unwrap()),
+                &[sensor],
+            )
+            .unwrap();
+        let histogram = graph.named_output(levels, "black.histogram").unwrap();
+        let calibrated = graph
+            .add(
+                Operation::Calibrate(calibration::prepare(&source.metadata, "Sunlight").unwrap()),
+                &[sensor, levels],
+            )
+            .unwrap();
+        let plan = |targets: &[usize], cache: Option<&mut Cache>| {
+            planned_costs(&engine, &graph, Input::Source(&source), targets, cache)
+        };
+        let black = graph.outputs[levels].producer;
+        let calibration = graph.outputs[calibrated].producer;
+        for (targets, returned, temporary) in [
+            (&[levels][..], 12, 49_280),
+            (&[histogram][..], 49_152, 128),
+            (&[levels, histogram][..], 49_164, 128),
+        ] {
+            let cost = plan(targets, None)[black];
+            assert_eq!(cost.allocation.output_bytes, returned);
+            assert_eq!(cost.allocation.temporary_bytes, temporary);
+            assert_eq!(cost.basis, Basis::Audited);
+        }
+        let mut tables = engine
+            .run_graph(
+                Input::Source(&source),
+                &graph,
+                &[histogram, levels],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert_eq!(tables[0].buffer.size(), 49_152);
+        assert_eq!(tables[1].buffer.size(), 12);
+        for targets in [&[calibrated][..], &[calibrated, histogram][..]] {
+            let costs = plan(targets, None);
+            assert_eq!(costs[black].basis, Basis::Learned);
+            assert_eq!(costs[calibration].released_bytes, tables[1].buffer.size());
+        }
+        assert_eq!(
+            plan(&[calibrated, levels], None)[calibration].released_bytes,
+            0
+        );
+
+        // A previous checkpoint can still supply levels after it leaves the current roots.
+        let mut cache = Cache::holding(&graph, vec![(levels, tables.pop().unwrap())]);
+        let partial = plan(&[calibrated, histogram], Some(&mut cache));
+        assert_eq!(partial[black].allocation.output_bytes, 49_152);
+        assert_eq!(partial[calibration].released_bytes, 0);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn aliases_release_fresh_storage_once_and_cached_storage_never() {
+        use crate::{color_space::ColorSpace, nodes::finish::tone::Tone};
+
+        let engine = Engine::test_executor();
+        let (image, mut graph, codes) = resumable_fixture(&engine);
+        let context = Input::Rendered(&image);
+        let space = ColorSpace::Srgb;
+        let rgb = graph
+            .add(
+                Operation::LinearCodeRgb {
+                    space,
+                    white: 16384,
+                },
+                &[codes],
+            )
+            .unwrap();
+        let alias = graph
+            .add(
+                Operation::ImageAlias {
+                    data: DataType::LinearRgb(space),
+                    output: "test.alias",
+                    dehaze_basis: None,
+                },
+                &[rgb],
+            )
+            .unwrap();
+        let detail = graph
+            .add(
+                Operation::SharpSignal(crate::nodes::finish::sharpen::SharpSignal {
+                    space,
+                    scale: 1.,
+                }),
+                &[rgb],
+            )
+            .unwrap();
+        let tone = graph
+            .add(
+                Operation::Tone(Tone {
+                    curve: vec![0.; 4096].into(),
+                    exposure: 1.,
+                    space,
+                }),
+                &[alias],
+            )
+            .unwrap();
+        let released = |targets: &[usize], cache: Option<&mut Cache>| {
+            let costs = planned_costs(&engine, &graph, context, targets, cache);
+            [rgb, alias, detail, tone].map(|id| costs[graph.outputs[id].producer].released_bytes)
+        };
+        let mut values = engine
+            .run_graph(
+                context,
+                &graph,
+                &[codes],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let fresh = values.pop().unwrap();
+        assert_eq!(
+            released(&[tone, detail], None),
+            [0, 0, 0, fresh.buffer.size()]
+        );
+        assert_eq!(released(&[tone, rgb], None), [0; 4]);
+        let mut cache = Cache::holding(&graph, vec![(codes, fresh)]);
+        assert_eq!(released(&[tone, detail], Some(&mut cache)), [0; 4]);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn zero_sharpen_keeps_its_input_after_learning_a_nonzero_run() {
+        use crate::{color_space::ColorSpace, nodes::finish::sharpen::SharpSignal};
+
+        let engine = Engine::test_executor();
+        let space = ColorSpace::Srgb;
+        let image = rendered(&engine, [4, 4], Space::LinearRgb(space), &[1., 2., 3.]);
+        let context = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::LinearRgb(space),
+                },
+                &[],
+            )
+            .unwrap();
+        let detail = graph
+            .add(
+                Operation::SharpSignal(SharpSignal { space, scale: 1. }),
+                &[input],
+            )
+            .unwrap();
+        let sharpened = graph
+            .add(Operation::Sharpen { space, amount: 1. }, &[input, detail])
+            .unwrap();
+        let id = graph.outputs[sharpened].producer;
+        engine
+            .run_graph(
+                context,
+                &graph,
+                &[sharpened],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert!(engine
+            .gpu
+            .learned(graph.nodes[id].operation.kind())
+            .is_some());
+        graph.nodes[id].operation = Operation::Sharpen { space, amount: 0. };
+        let costs = planned_costs(&engine, &graph, context, &[sharpened], None);
+        assert_eq!(
+            costs[id].allocation,
+            super::super::allocation::GpuAllocation::default()
+        );
+        assert_eq!(costs[id].released_bytes, 4 * 4 * 4);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn neutral_texture_extends_its_input_through_stitching() {
+        use crate::render::{recipes, Scale};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(8).unwrap();
+        settings.reconstruction = Some(crate::noise::Controls {
+            chroma: 0,
+            luminance: 0,
+            detail_enabled: false,
+            ..Default::default()
+        });
+        let mut graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let texture = graph
+            .nodes
+            .iter()
+            .position(|node| matches!(node.operation, Operation::Texture { .. }))
+            .unwrap();
+        let tiles = graph.nodes[texture].inputs[0];
+        let change = graph.nodes[texture].outputs[1];
+        let stitch = graph
+            .nodes
+            .iter()
+            .position(|node| matches!(node.operation, Operation::StitchLayers { .. }))
+            .unwrap();
+        let image = graph.nodes[stitch].outputs[0];
+        graph.session_outputs.retain(|id| *id != tiles);
+        let mut values = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &[tiles],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let mut cache = Cache::holding(&graph, vec![(tiles, values.pop().unwrap())]);
+        let fresh = planned_costs(&engine, &graph, input.context(), &[image], None);
+        assert_eq!(fresh[texture].released_bytes, 0);
+        assert!(fresh[stitch].released_bytes > 0);
+        for targets in [&[image][..], &[image, change][..]] {
+            let hit = planned_costs(&engine, &graph, input.context(), targets, Some(&mut cache));
+            let expected = if targets.contains(&change) {
+                let extent = graph.extents(input.context().extent())[change];
+                u64::from(extent[0]) * u64::from(extent[1]) * 4
+            } else {
+                0
+            };
+            assert_eq!(hit[texture].allocation.output_bytes, expected);
+            assert_eq!(hit[texture].released_bytes, 0);
+            assert_eq!(hit[stitch].released_bytes, 0);
         }
     }
 

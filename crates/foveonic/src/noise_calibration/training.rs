@@ -50,8 +50,8 @@ fn floats(bytes: Vec<u8>) -> Vec<f32> {
 fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
     let params = calibration::black(&source.metadata)?;
     let uniform = gpu.uniform(&params)?;
-    let mut histogram = gpu.storage("Cap black histogram", 3 * 4096 * 4)?;
-    let mut black = gpu.storage("Cap black levels", 12)?;
+    let mut histogram = gpu.storage("Cap black histogram", calibration::HISTOGRAM_BYTES)?;
+    let mut black = gpu.storage("Cap black levels", calibration::BLACK_LEVELS_BYTES)?;
     let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
         Kernel::Histogram,
@@ -70,7 +70,7 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
             (2, Read(&uniform)),
             (3, Write(black.write())),
         ],
-        [3, 1],
+        [calibration::BLACK_CHANNELS, 1],
         &mut trace,
     );
     gpu.finish_capture_trace(&trace)?;

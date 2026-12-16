@@ -8,6 +8,28 @@ use crate::{
     source::{Metadata, Result},
 };
 
+pub(crate) const BLACK_CHANNELS: u32 = 3;
+pub(crate) const HISTOGRAM_BINS: u32 = 4096;
+pub(crate) const BLACK_LEVELS_BYTES: u64 = BLACK_CHANNELS as u64 * size_of::<f32>() as u64;
+pub(crate) const HISTOGRAM_BYTES: u64 =
+    BLACK_CHANNELS as u64 * HISTOGRAM_BINS as u64 * size_of::<u32>() as u64;
+
+pub(crate) fn black_allocation(
+    output_bytes: u64,
+    return_histogram: bool,
+) -> Option<crate::render::allocation::GpuAllocation> {
+    use crate::render::allocation::{uploaded_bytes, GpuAllocation};
+
+    let uniform = uploaded_bytes::<CalibrationParams>(1)?;
+    // Levels always read the histogram, even when it stays private.
+    let scratch = if return_histogram {
+        uniform
+    } else {
+        uniform.checked_add(HISTOGRAM_BYTES)?
+    };
+    GpuAllocation::new(output_bytes, scratch)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CalibrationParams {

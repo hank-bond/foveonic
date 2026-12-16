@@ -137,7 +137,7 @@ impl Context<'_> {
         self.output_storage(name, bytes)
     }
 
-    /// Packed masks accumulate bits into recycled words and need a clear first.
+    /// Packed masks and histograms accumulate into recycled words and need a clear first.
     pub(crate) fn zeroed_output(&self, slot: usize, label: &str) -> Result<ReadGuard> {
         let (_, bytes) = self.declared_output(slot)?;
         self.storage(label, bytes)

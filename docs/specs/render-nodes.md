@@ -87,18 +87,20 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 ### Memory
 
+Use the [node memory guide](../architecture/node-memory.md) to check declarations and investigate estimates that vary across requests.
+
 - All GPU resource creation **must** go through one allocator that accepts only allocations carrying an owner. Inside a node the owner comes from its execution context, so node code never passes a tag. Code outside nodes, such as display textures, upload staging, readback and thumbnails, uses its own fixed owners.
 - The executor **must** create each output's buffer from the node's declaration, and the node asks its context for it by name. Everything else a node allocates is its scratch.
 - Nodes **must not** reach the GPU device or the low-level creation functions directly, so an unattributed allocation does not compile.
 - Released bytes **must** stay counted against their owner until the GPU work that used them retires.
 - The engine **must** learn each node's memory while the app runs and keep the largest seen. Learning is keyed by node kind. For each kind it keeps, separately, the most one run returned as outputs per byte of the outputs the plan sizes from their declarations, and the most it held beyond them as scratch per pixel of its input, both read from the allocator's attribution. Only a run that finished, and whose outputs were all its own storage, allocated or an input it rewrote in place, is learned: a run that passed an input on teaches nothing about one that writes. The plan sizes a node at the extent it runs at. Each node run **must** be an owner of its own, so runs of one kind in other jobs or on other threads, and their scratch still in flight, do not add to it. Learned memory is kept for the session only. The [memory ledger](../../plans/one-memory-ledger.md) admits work against what is learned.
-- A node's estimate **must** be what its kind took, with no margin, once the kind has run on the device: its outputs scaled linearly by their declared sizes and its scratch by its input pixels. A node takes the same memory at the same size.
-- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts are starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact. What is learned replaces the starting estimate, whichever it was.
+- When a node is known to pass its primary input through, the plan **must** account for the shared storage once. Estimates learned from writing a replacement image do not apply to this case. For a writing run, a node's estimate **must** be what its kind took, with no margin, once the kind has run on the device: its outputs scaled linearly by their declared sizes and its scratch by its input pixels.
+- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts are starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact. A learned estimate replaces the starting estimate for a writing run.
 
 ### Splitting and merging
 
 - A node **should** do one algorithm, in line with "a node does one step's job" in [camera pipelines](./camera-pipelines.md). A parameter that selects a different algorithm or an independently composed pipeline stage **must** become a separate node. A conditional pass within one algorithm **may** stay local. Use the [node boundary test](#what-is-a-node) to distinguish them.
-- A parameter that changes only a port's type label, a layout's size or which optional inputs are present **should** stay a parameter. The estimators key on what actually runs, so such a parameter does not disturb them.
+- A parameter that changes only a port's type label, a layout's size or which optional inputs are present **should** stay a parameter. Check how the parameter affects allocations at the same input size.
 - Two nodes **should** merge only when their kernels, ports and keys are identical and only their names differ. Otherwise nodes that share work share a helper function.
 - Restructuring that is meant to leave output unchanged **must** be proved byte-identical, as [camera pipelines](./camera-pipelines.md) requires.
 

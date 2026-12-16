@@ -2,7 +2,7 @@
 
 use crate::{
     graph::Operation,
-    nodes::{color::reconstruction, color::texture, finish::resize},
+    nodes::{color::reconstruction, color::texture, finish::resize, sensor::calibration},
 };
 
 /// Operations without an audited contract reserve temporaries at three times
@@ -168,7 +168,10 @@ pub(super) fn node_allocation(
     input_extent: [u32; 2],
     output_bytes: u64,
 ) -> Option<(GpuAllocation, Basis)> {
-    if let Some(learned) = learned {
+    // A run that wrote a new image cannot predict a pass-through.
+    let returns_input =
+        required_outputs.first() == Some(&true) && operation.primary_aliases_first_input();
+    if let Some(learned) = learned.filter(|_| !returns_input) {
         let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
         let allocation = GpuAllocation::new(
             learned.output.at(output_bytes)?,
@@ -210,22 +213,22 @@ pub(super) fn estimate(
     output_bytes: u64,
 ) -> Option<GpuAllocation> {
     match (operation, required_outputs) {
-        (
-            Operation::ImageAlias { .. }
-            | Operation::LinearCodeBase
-            | Operation::LinearCodeRgb { .. },
-            [true],
-        ) => Some(GpuAllocation::default()),
-        (Operation::Texture { params, prepared }, [true, false]) => prepared.allocation(
+        (operation, [true]) if operation.primary_aliases_first_input() => {
+            Some(GpuAllocation::default())
+        }
+        (Operation::Black(_), [levels, histogram]) if *levels || *histogram => {
+            calibration::black_allocation(output_bytes, *histogram)
+        }
+        (Operation::Texture { params, prepared }, [true, change]) => prepared.allocation(
             *params,
             texture::Requested {
                 layers: true,
-                change: false,
+                change: *change,
             },
         ),
         (Operation::Color { .. }, [true]) => GpuAllocation::new(
             output_bytes,
-            uploaded_bytes::<crate::nodes::sensor::calibration::ColorUniform>(1)?,
+            uploaded_bytes::<calibration::ColorUniform>(1)?,
         ),
         (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
             output_bytes,

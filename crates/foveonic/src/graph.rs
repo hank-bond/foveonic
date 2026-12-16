@@ -121,10 +121,12 @@ impl DataType {
     pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<OutputBytes> {
         use crate::nodes::{
             finish::adaptive_tone,
-            sensor::{byte_mask, defect_set},
+            sensor::{byte_mask, calibration, defect_set},
         };
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
         let bytes = match self {
+            Self::BlackLevels => calibration::BLACK_LEVELS_BYTES,
+            Self::Histogram => calibration::HISTOGRAM_BYTES,
             Self::RowTable => pixels.checked_mul(size_of::<[f32; 4]>() as u64)?,
             Self::DefectMap => defect_set::map_bytes(extent),
             Self::HighlightMask => byte_mask::bytes(extent),

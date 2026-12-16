@@ -4,13 +4,25 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. Check the [Banding implementation](#banding-implementation) with the owner. Then use the [learning trials](#learning-from-comparable-work) and [memory outliers](#memory-outliers-in-regional-renders) for the separate learning change. Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. Review [black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) before deciding the Banding learning rule. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
 Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
 The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The [operation match](../crates/foveonic/src/graph/ports.rs) forwards declarations to PoolSignal and the seven nodes that own their execution.
+
+## Readiness for parallel migration
+
+A typical migration should require no new architectural decisions. Work through the remaining questions in small slices, each with its own trials, independent review and owner test.
+
+1. **Memory.** Correct black table sizing and release credit. Then decide whether to let Banding learn peak bytes over its support region. Preserve the existing default for ordinary nodes. See the [authoring guide](../docs/architecture/node-memory.md).
+2. **Input ownership.** Exercise pass-through and last-reader rewrites on a real node such as LumaClusters. Compare fresh, shared and cached inputs. Verify that a retained input stays unchanged. Check conditional pass-through and in-place reuse against the [cached input results](#cached-inputs-and-admission).
+3. **Identity and accounting.** Settle neutral operations, cache keys and retained data. Check what invalidates reuse, where identity forwards an input and which owner counts shared preparation.
+4. **Registration and examples.** Settle how to add a node and its kernels. Show the shortest complete migration for an ordinary node and a more complex one. Identify shared files that need one editor.
+5. **Rehearsal.** Give independent agents small batches from different domains. Measure integration conflicts and decisions they had to invent. Resolve recurring questions before distributing the remaining work by domain.
+
+Compare pixels to rounding tolerance where shader arithmetic changes and require byte identity for moves. Check regional renders, partial hits, latency and memory. Keep ColorField suspension, a Highlights redesign, systematic allocation reporting and mixed inspection requests separate unless they block the work.
 
 ## Shared execution helpers
 
@@ -709,6 +721,73 @@ The table gives **mean absolute error in MiB per node run**, including first use
 
 **For review.** Let the recipe choose distinct nodes when inputs and algorithms differ, as the [node specification](../docs/specs/render-nodes.md#splitting-and-merging) already requires. Default to learning by node kind and input size. Let a node choose a different existing size when it predicts allocation better. For a single algorithm with more than one allocation pattern, consider a small typed marker only when a real case needs it. Derive it from the same decision that selects the work. A change to the [learning rule](../docs/specs/render-nodes.md#memory) requires owner agreement.
 
+### Learning peak memory across output choices
+
+**Decision to review at `ae68a267`.** What should a node tell the engine about comparable runs when its largest temporary buffers are released before its output image is allocated? This tick used disposable release builds on Metal. The [accepted rule](../docs/specs/render-nodes.md#memory) still applies in production.
+
+**Banding.** The engine measures the high-water mark of one run. It subtracts the capacity of returned buffers to calculate scratch. A whole image, table and joint request each peaked near 205 MiB on the same photo. Depending on which outputs were returned, the recorded scratch differed by about 186 MiB. That difference comes from how the same peak is divided.
+
+Use `blue-parking-sign.x3f`, Sunlight, Standard, default reconstruction, Camera banding and row correction. Start a fresh engine for each order and a fresh photo session for each request. At native scale render Final at the centre, the table, corrected layers, three more Final regions, the table and both layers and table. The four regions in order are `[600,800,1100,1300]`, `[0,0,480,320]`, `[500,750,750,3900]` and `[100,2100,2900,2250]`. Then request the table and layers separately at eighth scale, the table at quarter scale, layers at half scale, and native layers, centre and table. Repeat in reverse order. All 30 executions compared the predicted output capacity plus temporary bytes with the node's measured peak.
+
+| What the engine learned | Mean absolute error, MiB | Largest underestimate, MiB | Cold starts |
+| --- | ---: | ---: | ---: |
+| Current scratch per input pixel | 158.7 | 158.1 | 2 |
+| Separate table-only runs | 106.1 | 137.8 | 4 |
+| Separate table, whole and region | 124.4 | 145.5 | 6 |
+| Same three groups, scratch per support pixel | 108.0 | 109.7 | 6 |
+| One group, scratch per support pixel | 124.1 | 122.3 | 2 |
+| One group, peak per input pixel | 96.1 | 96.8 | 2 |
+| One group, peak per support pixel | 60.0 | 42.4 | 2 |
+
+**How the prediction works.** Keep learning returned capacity per declared output byte. For the peak trial, also keep the greatest measured total divided by the work size. Predict the larger of the scaled peak and returned capacity. Only the excess over returned capacity is temporary in the plan. A whole image and a standalone table both fit the whole grid. For a regional candidate, use the width times the supported row count, including the clipped vertical margin. Reuse [the existing row support calculation](../crates/foveonic/src/graph/regions.rs) in a tock. Physical input, resource attribution, cache identity and timing stay unchanged.
+
+The first centre-to-table transition went from a 46.7 MiB prediction to 190.9 MiB for 204.9 MiB observed. A separate table marker instead fell back to a 552.3 MiB first estimate. The peak trial still underestimated seven runs. The largest shortfall was on the narrow strip. Two centre renders measured 108 and 169 MiB, so identical geometry does not imply identical peak allocation. A replay using peak per input pixel for every node made some other estimates worse, including StitchLayers. Keep the current default.
+
+**Admission.** Prime two native photo sessions with the centre region. Submit two table jobs at width two with controlled headroom above current holdings. The memory log confirmed that only Banding remained. At 700 MB the current estimates admitted both together. Both peak over supported rows and the table-only marker deferred one job. At 1 GB the peak trial admitted both together and the marker still deferred one. At 2 GB all three admitted both. Two starts and overlapping graph windows indicate overlap. A deferral took three starts with disjoint windows. A post-tick width sample missed both one-node jobs. Each job also reserved 236,027,984 bytes for delivery. These simulated targets on Metal establish a difference in scheduling. They do not establish physical memory safety or a speed benefit. At eighth scale with earlier nodes still to run and 40 MB headroom, the marker again deferred a job while the peak and current estimates admitted both.
+
+**Independent review and simplification.** The first prototype cached a second vector of sizes and targets without charging it to the traversal. The second derived the same facts in planning and execution from one method after region selection and cache cuts. It kept the input grid distinct from the work size. Both peak trials gave the same results. Keep the measured bytes literal in diagnostics. Use a typed choice between learning scratch and learning peak, so an observed peak cannot be read as a scratch rate. Keep the [optional marker](#learning-from-comparable-work) for evidence of different allocation paths that still belong in one node. Banding needs no marker on this evidence.
+
+**A separate error in the graph.** Review found that [allocation planning](../crates/foveonic/src/render/execute.rs) records declared bytes as reusable at the input's last read, even when the learned allocation is smaller. On this sensor both black levels and histogram inherited the fallback of 257,359,872 bytes. Calibrate released this much credit for a 12-byte input. In the tall-region case, changing Banding learning alone left the graph estimate at 858,414,238 bytes. Giving the two outputs exact sizes raised it to 1,124,296,394 bytes against 974,359,584 bytes of observed growth. A later release cannot explain an earlier peak during calibration. Track staging and actual reuse separately. A declaration fix alone does not reconcile every learned capacity with the bytes eligible for reuse.
+
+**Black table check.** Request levels alone, both tables, histogram alone, both in reverse order, levels and histogram. Repeat the sequence backwards. Compare the existing implementation, exact declarations, exact declarations with an initial estimate, then the same estimate with a fixed peak per run. The three levels occupy 12 bytes. The three 4,096-bin histograms occupy 49,152 bytes. Levels need the histogram internally even when it is omitted from delivery. Exact declarations alone seeded 36 bytes of scratch for 49,280 bytes of work. The trial seeded the histogram and 128 bytes of uniform storage, counting each returned buffer once. After histogram-only learning, the existing scratch rule predicted 128 bytes of scratch for a levels request. Fixed peak learning missed by at most 12 bytes across these orders. Varying preview scale left Black on the native grid throughout. Different sensor sizes remain untested.
+
+**Checks.** Readbacks, cache sizes and operation sequences matched the controls across the Banding sequences. Whole joint requests in either order matched standalone readbacks. The isolated scheduler checks returned the same tables. All black table hashes matched, and the sizing changes preserved the 15-render forward sequence. Both learning prototypes passed 821 processor unit tests. Five focused GPU checks passed on the final disposable build. All 15 graph peak forecasts agreed across the three exact-size variants. The extra Black policies improved individual estimates without a demonstrated graph admission benefit. For integration, derive uniform bytes from CalibrationParams and update the [layout](../crates/foveonic/src/graph/tests.rs) and [exact length](../crates/foveonic/src/render/execute.rs) tests that use Histogram as an estimated type. Four alternating pairs of the 15-render Merrill screen measured median totals of 2,628 and 2,657 ms for the current rules and combined trial. Pan totals were 51.5 and 52.7 ms. Ranges overlapped. No main comparison, full change gate, or discrete GPU test for this tick.
+
+**Proposed order.** First correct the two black table declarations and account for the histogram required to produce levels. Check release credit against estimated storage, including results with multiple outputs. Then test an opt-in peak projection for Banding with its existing support region. Keep the work size and projection as facts the node supplies. Learning, observation and admission remain engine responsibilities. Agree the change to the memory specification before integration.
+
+### Black table sizing
+
+The graph now describes one level and 4,096 histogram bins per channel on fixed three-row grids. Both tables still read the original sensor. The [calibration module](../crates/foveonic/src/nodes/sensor/calibration.rs) owns their layout and starting estimate. The executor allocates from the declared sizes and preserves the clear before atomic accumulation. Training and inspection use the same dimensions.
+
+The [regression test](../crates/foveonic/src/render/execute.rs) exercises all three cold requests and checks release after learning from both outputs together. The old build reported a 4,928 × 3,264 grid for levels and 257,359,872 bytes. Calibration now credits 12 bytes after the last read of fresh levels, including when the histogram is requested too, and zero if levels are also a target.
+
+On Metal the [two request orders](#learning-peak-memory-across-output-choices) matched all 16 table readbacks and all 30 render results, cache sizes and operation sequences at `ae68a267`. The tall region estimate was 1,124,296,394 bytes for 974,359,584 bytes of measured growth. This corrects the estimate without reducing actual allocations. Learning is unchanged. A histogram followed by levels still predicts 128 temporary bytes for 49,280 observed. Levels first can overpredict by the same 49,152 bytes on later histogram requests.
+
+**Independent review.** Moved the initial scratch calculation into calibration. A separate Metal probe reproduced an existing issue with cached inputs. Retain the sensor for the session, render Calibrate through an interactive cache, then append an image alias of the calibrated layers and request the alias and histogram. Add the selected checkpoints to the roots on both runs. The second run selects the calibrated layers in place of levels. The cache still held the levels buffer after execution, yet the earlier planner credited 12 bytes at Calibrate. The owner extended the slice to [cached inputs and admission](#cached-inputs-and-admission).
+
+### Cached inputs and admission
+
+**Trial.** Compare excluding cache hits, checking each live buffer for sole ownership and starting with zero releasable bytes. All three agree on the table case and on the measured image and tile cases. The [driver](../crates/foveonic/src/render/driver.rs) plans once before the first step. The only values present then come from the cache. Each holds a clone. Subsequent ticks use the corresponding suffix of the original costs. All three remove the direct credit. None handles a new output name for the same cached storage.
+
+**Aliases.** Independent review exposed that gap. A two-by-two test credited 48 bytes after an alias of a cached input. On `dp2-quattro.x3f`, Sunlight, Standard at quarter scale, render Final and switch to Universal tone with brightness 0.4. Four aliases each credited 14,709,888 bytes for the same cached crop. The direct fix predicted 48,542,630 bytes for the graph. Suppressing credit for alias outputs raised this to 64,723,507 but still released fresh inputs at the alias. Transferring the credit at each alias raised it to 80,904,384. A transfer at the last reader alone cannot handle a branch where another reader of the original intervenes. Readbacks matched the fresh edit in all three trials.
+
+**Implementation.** Walk the same plan backwards. An alias extends its source's lifetime to the latest read through either name. A target or session hint keeps the buffer. Only an output produced by a running operation that owns storage contributes credit, once at its last reader. Cached inputs have no such producer in this plan. This replaces the copied consumer counts and capacity table with one last-read index per output. The execution order and learned rates stay the same. Operations that decide whether to return their input during execution remain a separate question.
+
+**Review follow-up.** At eighth scale with chroma and luminance zero and detail disabled, request `color.rgb` and then Final. Texture reported no output allocation but StitchLayers credited 4,561,920 bytes of cached tiles. The planner now follows the shared primary output independently of `texture.change`. Requesting both had reserved 5,702,400 output bytes. Only the 1,140,480-byte diagnostic image is new. The temporary estimate includes the one-channel atlas over the selected tiles and the parameters uploaded for projection. The [allocation test](../crates/foveonic/src/nodes/color/texture_test.rs) covers partial tile windows. A four-by-four Sharpen run followed by zero strength tried to reserve 192 image bytes and 32 temporary bytes for a pass-through. Known pass-throughs skip learning from writing runs. An intervening reader and a retained alias are covered in the [planner tests](../crates/foveonic/src/render/execute.rs). Revisit externally owned RenderedInput in the ownership slice.
+
+**Admission.** Use the scheduler tests' two native working photos of `blue-parking-sign.x3f`, width two, Sunlight, Standard, exposure auto off, reconstruction chroma zero and Camera row correction. Render `column.layers` separately on each photo, then submit Final for both. Give the scheduler the current held bytes plus the headroom below. Compare delivered image hashes, simultaneous admissions and total starts. A deferred job takes a third start.
+
+| Scale | Extra room, decimal | Previous concurrent jobs | Corrected concurrent jobs |
+| --- | --- | ---: | ---: |
+| Eighth | 50 / 65 / 72 MB | 1 / 2 / 2 | 1 / 1 / 2 |
+| Native | 3.6 / 4 / 4.5 GB | 1 / 2 / 2 | 1 / 1 / 2 |
+
+At native scale Column previously credited 195,085,356 bytes of cached Banding storage. The initial graph forecast rose from 1,609,594,364 to 1,824,188,256 bytes including tile headroom. Both also reserved 236,027,984 bytes for delivery. The scheduler can still run both jobs together with enough room. These are simulated limits on Metal. They show a change in admission, without establishing physical memory safety on a discrete GPU.
+
+**Integrated checks.** All six scheduler cases reproduced the corrected widths and start counts. The twelve deliveries matched the preceding table-only fix byte for byte. The Quattro edit matched a fresh render with zero credit for the cached crop under every alias. The neutral joint Texture request reserved 1,140,480 output bytes and 1,284,528 temporary bytes. Its two readbacks matched the earlier build. The planner still uses declared bytes for fresh storage. The [remaining ownership questions](#readiness-for-parallel-migration) include conditional rewrites and actual recycled capacity.
+
+The independent reviews above were followed by 17 focused checks, 821 processor and two engine unit tests, native and browser Clippy, formatting and documentation checks. A concurrent prototype build interrupted eight GUI scenarios in the initial table-only run. The full combined Mac change gate passed all 62 jobs on a quiet host. Six trials per workflow against main at `5d1f44bf` were within noise for latency and peak memory on initial selection, warm quality edit, two-photo cache, eight-photo warm edit and eight-photo memory pressure. The eight-photo edit measured 33.2 and 33.1 ms. Under pressure it measured 58.4 and 58.3 ms, with peak memory 1,573.0 and 1,597.9 MiB. No discrete-GPU or cross-platform comparison in this slice.
+
 ## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
@@ -813,8 +892,12 @@ Each is settled with the owner before the step that needs it.
 - [x] Compare [learning targets and size overrides](#learning-from-comparable-work) with a real node split and a parameter sweep.
 - [x] Compare scheduled table requests under a tight target before and after learning from a native whole render or patch.
 - [x] Adopt the regional split and image-based first-run estimate for table-only requests.
-- [ ] Review the [Banding implementation](#banding-implementation) with the owner.
-- [ ] Test a separate memory learning contract. Default to node kind and input grid. Allow an existing working grid and a small typed marker derived from the allocation decision where measurements justify it. Check prediction errors and admission across whole, regional and inspection runs. Keep cold estimates distinct from learning.
+- [x] Review the [Banding implementation](#banding-implementation) with the owner.
+- [x] Compare typed allocation markers, work sizes and learned peak across whole, regional and inspection runs. Check admission with only Banding left.
+- [x] Review the [learning tick](#learning-peak-memory-across-output-choices) and its separate black table finding with the owner.
+- [x] Correct black levels and histogram sizing, including first use and both request orders. Verify what the planner credits on release.
+- [x] Check [cached input release and admission](#cached-inputs-and-admission) with retained image buffers.
+- [ ] Agree the learning rule before production changes. Check a peak projection over Banding support. Keep the default for other nodes unless measurements justify a change.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.
