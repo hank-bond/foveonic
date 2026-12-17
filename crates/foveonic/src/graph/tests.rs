@@ -804,6 +804,29 @@ mod typed_ports {
     }
 
     #[test]
+    fn phase_outputs_follow_their_own_grids() {
+        use crate::nodes::sensor::phase_extraction::Params;
+
+        let cells = Params::new(5, 3).unwrap();
+        for (params, blue_grid, blue_bytes) in
+            [(cells, [10, 6], 240), (cells.with_triplets(), [5, 3], 60)]
+        {
+            let ports = params.ports();
+            for (port, grid, expected) in [
+                (&ports.primary, [5, 3], 180),
+                (&ports.sides[0], blue_grid, blue_bytes),
+            ] {
+                let extent = port.geometry.resolve([5, 3]);
+                assert_eq!(extent, grid);
+                assert_eq!(
+                    port.data.byte_len(extent),
+                    Some(OutputBytes::Exact(expected))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn optional_input_group_is_checked_before_insertion() {
         let mut g = Graph::default();
         let rgb = g

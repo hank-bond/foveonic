@@ -10,7 +10,26 @@ The node describes its work. The engine measures allocations, learns from comple
 
 The [current engine](../specs/render-nodes.md#memory) learns by node kind. It scales returned capacity by declared output bytes and scratch by input pixels. The order below guides design decisions. Alternative working sizes, allocation tags and learning peak memory directly are still experimental.
 
+## Before marking a node migrated
+
+Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs). Declare each output once, then request storage with its handle. The same declaration supplies the size to the planner and allocator. The [port builder](../../crates/foveonic/src/graph/contract.rs) rejects estimated output layouts when building the schema. It cannot tell whether the declared grid matches the algorithm. If the node has to repeat the byte calculation or modify a shared check to get an ordinary output through, investigate the [interface](./principles.md#justify-each-design-choice) before adding a workaround.
+
+Check the [node contract](../specs/render-nodes.md#conformance) for each primary and side output. Use shared checks for recurring rules. Record the following evidence with the slice.
+
+| Check | Evidence |
+| --- | --- |
+| Logical size | Resolve each port at a known extent. Compare its byte length with an independently calculated example. Include packing boundaries, odd sizes, fixed tables or alternate grids where applicable. No output can rely on a planning estimate. |
+| Geometry and support | Check whole and regional results across the supported scales. A compact output can need a larger input region. A tiled output uses its packed dimensions. |
+| Allocation | Obtain new storage from the typed output handle. For example, use `ctx.output(ports.detail)` or `ctx.zeroed(ports.mask, label)`. Use the node context for private temporaries. Compare requested lengths separately from buffer capacity. |
+| Ownership | Identify pass-through and rewrite paths. Check the last reader and a retained input. A shared buffer counts once. |
+| Requests | Exercise optional inputs, each distinct output layout, joint requests and partial cache hits where applicable. Verify the results against separate renders. |
+| Profiling | Match measured runs to planned nodes as described below. Record missing observations, including pass-throughs, separately from prediction errors. Check whole-job latency and memory. |
+
+For example, Phase Extraction on a 5 × 3 cell grid produces 180 bytes of RGB and a 10 × 6 blue plane of 240 bytes. Triplet input keeps the 180-byte RGB result and produces a 5 × 3 blue plane of 60 bytes. Either choice can have a valid scalar layout. The example checks which grid the node actually needs.
+
 ## What explains the allocation?
+
+Start with declarations. Steps 2 to 4 guide engine experiments after those declarations are verified. A node author need not provide a prediction formula or tag.
 
 1. **Check output sizes and input support.** Give each output its actual layout and extent. If the primary output shares the first input’s storage, [identify that alias](../../crates/foveonic/src/graph/operation.rs) so the planner can follow its readers. Check the other outputs separately. Declare the [support region](../specs/view-planning.md#rendering-a-rectangle) each input needs to produce it. Banding returns one four-float entry per working-grid row when asked for its table. Fitting that small table still reads the whole working image. For a cropped image, fitting needs full-width rows around the crop. Reuse that support calculation when evaluating the estimate.
 2. **Look for a better measure of work.** If input pixels predict scratch poorly, look for dimensions the algorithm already computes. A filter that packs reduced tiles into an atlas can use the reduced tile area times the tile count. Check that this improves predictions across scales and regions before proposing an override.

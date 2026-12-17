@@ -11,7 +11,7 @@ Agreed with the owner on 2026-12-04. The terms pipeline, step, method, node and 
 
 ## Why
 
-Facts about each node are spread across many matches over several files, one central execution match and one ordered central kernel list. Its scratch memory is estimated by hand in a separate file that nothing checks. Adding a node means touching all of them. The aim is that adding a node, eventually including one a user contributes, means writing one module.
+Facts about each node are spread across many matches over several files, one central execution match and one ordered central kernel list. Some outputs still inherit an estimated storage size while the node calculates the allocation independently. Adding a node means touching all of them. The aim is that adding a node, eventually including one a user contributes, means writing one module.
 
 ## Requirements
 
@@ -106,4 +106,8 @@ Use the [node memory guide](../architecture/node-memory.md) to check declaration
 
 ## Conformance
 
-Every node is one module that implements the node contract, and no execution match or central kernel list remains. A test checks every node's declared output sizes against the buffers it creates. A control dragged away from neutral and back executes no identity node and hits the same downstream cache entries as before the drag. A Merrill render in Color Field highlight mode with clipped highlights never blocks the render thread on a readback.
+A migrated node **must** declare the exact logical size of every output it offers, including optional outputs when present. An input from an older producer can still have an estimated size during migration. New output storage **must** come from the declared port. A test checks the requested logical length for each layout. A recycled allocation can have greater capacity. A shared output can require no new allocation.
+
+Profile the whole graph throughout migration. Evaluate peak prediction primarily on nodes with verified declarations and ownership. Investigate a miss for incorrect declarations, unexpected allocation or release, and estimator error. Prediction accuracy alone does not determine whether a node has migrated. The engine owns prediction.
+
+The migration is complete when every node is one module that implements the node contract and no execution match or central kernel list remains. A control dragged away from neutral and back executes no identity node and hits the same downstream cache entries as before the drag. A Merrill render in Color Field highlight mode with clipped highlights never blocks the render thread on a readback.

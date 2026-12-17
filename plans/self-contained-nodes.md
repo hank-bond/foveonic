@@ -4,7 +4,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. Review [black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) before deciding the Banding learning rule. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. Review the [exact output layout implementation](#exact-output-layouts) with the owner. Next, test input ownership on a real rewrite. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
@@ -16,11 +16,12 @@ The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarati
 
 A typical migration should require no new architectural decisions. Work through the remaining questions in small slices, each with its own trials, independent review and owner test.
 
-1. **Memory.** Correct black table sizing and release credit. Then decide whether to let Banding learn peak bytes over its support region. Preserve the existing default for ordinary nodes. See the [authoring guide](../docs/architecture/node-memory.md).
+1. **Output declarations.** Enforce exact sizes on migrated outputs. Use the [migration checks](../docs/architecture/node-memory.md#before-marking-a-node-migrated). Profile the whole graph and record coverage gaps. Evaluate prediction separately from conformance.
 2. **Input ownership.** Exercise pass-through and last-reader rewrites on a real node such as LumaClusters. Compare fresh, shared and cached inputs. Verify that a retained input stays unchanged. Check conditional pass-through and in-place reuse against the [cached input results](#cached-inputs-and-admission).
 3. **Identity and accounting.** Settle neutral operations, cache keys and retained data. Check what invalidates reuse, where identity forwards an input and which owner counts shared preparation.
 4. **Registration and examples.** Settle how to add a node and its kernels. Show the shortest complete migration for an ordinary node and a more complex one. Identify shared files that need one editor.
-5. **Rehearsal.** Give independent agents small batches from different domains. Measure integration conflicts and decisions they had to invent. Resolve recurring questions before distributing the remaining work by domain.
+5. **Rehearsal.** Give independent agents small batches from different domains. Record actual mistakes, integration conflicts and decisions that had to be repeated. Use the [design principles](../docs/architecture/principles.md#justify-each-design-choice) to remove the cause of an observed mistake with the simplest effective change. Different implementations alone do not warrant a new check.
+6. **Migration and measurement.** Correct each layout with its producer, including tile outputs. Verify pass-through and last-reader accounting. After migration, repeat the [prediction trials](#predicting-peak-and-returned-storage) on verified nodes. Check delivery reservations separately before interpreting job admission.
 
 Compare pixels to rounding tolerance where shader arithmetic changes and require byte identity for moves. Check regional renders, partial hits, latency and memory. Keep ColorField suspension, a Highlights redesign, systematic allocation reporting and mixed inspection requests separate unless they block the work.
 
@@ -788,6 +789,70 @@ At native scale Column previously credited 195,085,356 bytes of cached Banding s
 
 The independent reviews above were followed by 17 focused checks, 821 processor and two engine unit tests, native and browser Clippy, formatting and documentation checks. A concurrent prototype build interrupted eight GUI scenarios in the initial table-only run. The full combined Mac change gate passed all 62 jobs on a quiet host. Six trials per workflow against main at `5d1f44bf` were within noise for latency and peak memory on initial selection, warm quality edit, two-photo cache, eight-photo warm edit and eight-photo memory pressure. The eight-photo edit measured 33.2 and 33.1 ms. Under pressure it measured 58.4 and 58.3 ms, with peak memory 1,573.0 and 1,597.9 MiB. No discrete-GPU or cross-platform comparison in this slice.
 
+### Predicting peak and returned storage
+
+**Trial at `973868db`.** Ask the estimator for the peak additional GPU allocation during a node and the output capacity that survives it. Existing inputs are already live. The planner carries the outputs to their last readers and accounts for aliases and retention. A node can reach its peak before it allocates those outputs. The scheduler still needs a rule for when to credit reuse. No production policy or node interface changed.
+
+**Method.** Keep the existing output capacity estimate and first-run rules. Compare two predictions for the peak. One adds predicted outputs to the largest observed excess over returned capacity per pixel, scaled to the current area. The other scales total peak per pixel and takes at least the predicted outputs. Use the first input's support for a resolved regional output and the input grid otherwise. The four-way trial also lets both formulas use the input grid. For each node kind, pick the lowest cumulative absolute error, favoring the larger prediction on ties. Score the predictions issued at planning time after a successful measured run. A separate replay fits a line through the origin from support area to peak, with the same output floor.
+
+Run the [Banding orders](#learning-peak-memory-across-output-choices), joint and partial hits, three regional editing sequences, a DP2 Quattro edit and the [NoiseBase orders and white balances](#learning-from-comparable-work). The ten Metal sequences covered 120 graph plans and 55 measured node kinds. Of 1,490 planned operations, 1,261 supplied measurements. Skips and pass-throughs supply no learning evidence. Only 20 measured runs used a different support area. These cases do not establish a general rule for multi-input grids.
+
+**Results.** Mean absolute errors in MiB. Graph error compares the padded graph estimate with peak growth above the opening allocation, excluding the separate delivery reservation. Replay each row against the same measurements within each group. An underestimate in the last column is a node miss of more than 64 MiB.
+
+| Output sizing | Peak prediction | Node error | Graph error | Large underestimates |
+| --- | --- | ---: | ---: | ---: |
+| Current | Current | 61.3 | 467.5 | 10 |
+| Current | Four candidates | 56.8 | 465.1 | 10 |
+| Current | Two candidates on support | 56.4 | 462.4 | 10 |
+| Current | Fitted line | 50.1 | 412.5 | 29 |
+| Two NoiseBase tile sizes corrected | Current | 55.5 | 393.1 | 12 |
+| Same | Two candidates on support | 53.4 | 400.5 | 12 |
+| Same | Fitted line | 49.8 | 362.4 | 32 |
+
+The two candidates improved Banding's worst shortfall from 186.0 to 42.4 MiB across all 97 Banding runs. A tie on the next Monochrome crop after seven cold stages raised one graph forecast from 10.2 to 268.9 MiB. Choosing scratch on ties instead missed the first crop-to-table transition by 122.3 MiB. Better node averages alone do not establish better admission.
+
+**Declarations and comparable work.** A disposable sizing probe used 12 bytes per packed tile pixel for filtered layers and four for pattern seeds. Mean NoiseBase output error fell from 166.7 to 21.8 MiB. In the reverse inspection sequence, a pattern-mask request returned 313.4 MiB. Its output forecast fell from 1,880.6 to 331.7 MiB. Correct sizing exposed a different problem. After restoration, a local filter peaked at 999.2 MiB against a 480.5 MiB forecast.
+
+Replay the 58 runs that alternate local filtering and restoration. Separate their peak histories using the known recipe choice, identifiable by one versus two declared input ports even on cache hits. Keep output learning shared and seed an unseen path at four times predicted output capacity. With two candidates, mean NoiseBase peak error fell from 216.5 to 158.9 MiB and the largest shortfall from 518.7 to 296.1 MiB. Cold starts doubled from five to ten. The remaining worst miss was a first request for projected layers. This replay did not implement automatic port grouping or test its admission effect.
+
+**Reuse and admission.** Prime two photos at `column.layers`, then submit two eighth-scale Final jobs. At 70 MB headroom, immediately crediting reusable output storage forecast 68.34 MB and admitted both. Crediting it only after the current peak forecast 71.99 MB and deferred one. Ignoring reuse forecast 102.99 MB. At 72 MB the first two policies admitted both. Two runs with identical peak and output sizes can allocate the output on opposite sides of the peak. A winning formula does not establish that timing.
+
+Independent review found that eight current plans credited more bytes on release than all predicted outputs had supplied. Ten did so after the isolated tile correction. Capping cumulative release credit changed no full graph peak here. Check individual output lifetimes and remaining work after a submission. In the [table-only test](#learning-peak-memory-across-output-choices), the two-candidate rule deferred one job at 700 MB and admitted both at 1 GB. Each table job still reserved 236,027,984 bytes for a view. Check delivery accounting before treating that deferral as necessary.
+
+**Checks.** Review caught a mix of local and full-image coordinates and scoring against measurements learned after planning. The revised trial used the graph's region pass, checked translated crops and reproduced all 1,064 learned choices from the issued forecasts. Graph targets, node order and all 122 readback hashes matched across the current, two-candidate and corrected-size trials. The two-candidate build passed 823 processor tests and 14 focused GPU checks. Four alternating pairs of the 15-request Merrill sequence measured 3,332 and 3,285 ms median without memory logging. Ranges overlapped. These disposable builds did not run the full change gate, a comparison against main or discrete GPU trials.
+
+**Decision.** Keep the current learning rule during migration. Correct output declarations first. Retest cold local filtering and restoration separately after migration. Peak and returned capacity remain the two quantities under evaluation.
+
+### Exact output layouts
+
+**Scope.** The migration check covers the outputs of a [prepared node](../crates/foveonic/src/graph/contract.rs). An older producer can still supply an input. In particular, Highlight Restoration reads HighlightEvidence on one path. Rejecting an estimated input would force a separate migration first. Keep profiling every node and check the [migration evidence](../docs/architecture/node-memory.md#before-marking-a-node-migrated) for each migrated one.
+
+At `973868db` seven prepared nodes publish up to twelve outputs. All use the port for allocation. This inventory covers logical sizing only. Ownership, peak prediction and the general migration checks remain separate.
+
+| Prepared node | Outputs and geometry to verify |
+| --- | --- |
+| Code Gain | One RGB grid at the input extent |
+| Sharp Signal | One scalar grid, with a margin on the input read |
+| Tone | One RGB grid in the selected color space |
+| Root Detail | Signed RGB and scalar detail at the inherited extent |
+| Phase Extraction | Cell-grid RGB and either cell-grid or double-width, double-height blue |
+| Highlight Restoration | Sensor RGB, packed coverage and optional packed recovery flags, with independent row padding |
+| Banding | Corrected layers at the stored extent and four floats per working row, including for a compact image |
+
+Ten older types still have estimated lengths. They are HighlightEvidence, PackedLabCodes, BrightnessGuide, ShadowColorGuide, DehazeAnalysis, FilteredTiles, ConditionedTiles, BandEstimates, PatternSeedTiles and RatioTiles. Correct each with its producer and remove the fallback when the last one moves.
+
+**Disposable trials.** The same phase extraction output changes type with calibration and changes dimensions with triplet input. Deliberately map the uncalibrated blue branch to PackedLabCodes to test whether an output can slip through with a planning estimate.
+
+1. An output marker trait rejected HighlightEvidence as a primary or side output at compile time. The changed blue branch compiled and the size test exposed the estimate. The marker proved the handle had permission without checking its mapping.
+2. An exhaustive storage match gave each graph type its image layout, fixed size, per-pixel size, packing rule or explicit legacy estimate. Omitting the arm for a new type failed compilation. The typed port builder rejected an estimated primary, side or runtime mapping during schema construction, including an unrequested side output. Existing input handles still worked. There was no new node method or sizing formula.
+3. A separate enum for typed outputs rejected both the direct and remapped examples at compile time. The extra conversion to a graph type still depended on a separate sizing decision. Removing the RowTable sizing arm still compiled. A seven-row test expected 112 bytes and received an estimate.
+
+**Checks and review.** Independent review checked both the enum conversion and the actual blue mapping. The storage match rejected the changed sensor.blue branch before execution. The storage trial passed 825 processor tests, including four new checks. The separate output enum passed 821. Each passed 22 focused Metal checks, including regional rows, phase and mask partial hits and sharpening before tone. Three rotations of the [15 Merrill requests](#learning-peak-memory-across-output-choices) matched readback hashes, cache bytes and operation order. Median totals were 3,402 ms for the current code, 3,418 ms for the storage match and 3,315 ms for the separate enum. The ranges overlapped. No change gate, comparison with main or discrete GPU run for the tick.
+
+**Implementation.** The exhaustive [storage match](../crates/foveonic/src/graph.rs) supplies image descriptions and logical byte counts. The [typed builder](../crates/foveonic/src/graph/contract.rs) checks each resolved output type during schema construction. An estimated layout fails with the output name and type. Planning and allocation keep their shared geometry and checked arithmetic. The phase test checks dimensions and bytes separately because a transposed grid could have the right byte count.
+
+**Scope of enforcement.** The [NoiseBase measurements](#predicting-peak-and-returned-storage) show how a planned size can diverge from the allocation. Use that failure to judge the shared sizing path. The injected mistakes above compare the alternatives. They do not establish that an agent has bypassed registration. Leave registration enforcement alone unless real migrations expose a problem. Keep the geometry and partial-hit tests that exercise existing behaviour.
+
 ## Allocation coverage
 
 The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
@@ -897,9 +962,13 @@ Each is settled with the owner before the step that needs it.
 - [x] Review the [learning tick](#learning-peak-memory-across-output-choices) and its separate black table finding with the owner.
 - [x] Correct black levels and histogram sizing, including first use and both request orders. Verify what the planner credits on release.
 - [x] Check [cached input release and admission](#cached-inputs-and-admission) with retained image buffers.
-- [ ] Agree the learning rule before production changes. Check a peak projection over Banding support. Keep the default for other nodes unless measurements justify a change.
+- [x] Compare [peak and returned storage](#predicting-peak-and-returned-storage) with automatic model selection, first-use estimates and reuse credit.
+- [x] Compare [exact output layouts](#exact-output-layouts) on the seven typed nodes.
+- [x] Require exact layouts for migrated outputs. Allow estimated inputs from older producers during migration.
+- [ ] Prove input ownership and last-reader credit on a real rewrite, including retained and shared storage.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.
 - [ ] Migrate nodes one domain at a time: split the mode variants, make the two merges, declare outputs and fix the extent and key defects as each node moves, and prove each domain byte-identical. Decide what retained accounting the contract keeps. Keep profile `kind` strings stable or update their readers.
 - [ ] Delete the execution match, the per-variant matches and the central kernel list.
+- [ ] Reevaluate peak prediction after migration using verified layouts, ownership and separate delivery charges.

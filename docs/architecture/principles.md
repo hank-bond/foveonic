@@ -79,7 +79,11 @@ For example, zoom and the loupe can both ask for pixels in a region. Try express
 
 When moving from tick to tock, point to a real case that gets better with each proposed mechanism. Evidence can be a mistake the compiler now catches, a decision a new caller no longer has to repeat, a failing test that now passes or a measured cost that falls. Compare against the simplest working approach. Include the cost of creating, maintaining and removing any extra state. If the benefit depends on a future use, record what would make it worth revisiting.
 
-Use the least machinery that prevents a recurring class of mistakes. Prefer making the wrong operation impossible through ownership, types or a single source of truth. If that would duplicate knowledge or complicate normal use, try a focused lint or test. Introduce a representative mistake to verify the check catches it. Record which mistakes remain possible and why more enforcement would cost too much.
+Give a coding agent one obvious way to perform each common operation. When an agent makes a mistake, reproduce it and identify the choice that allowed it. Fix the instance and remove that choice for future callers where practical. For example, if the planner and a node disagree about an output size, have both use the port declaration. Keep the rule in the stable layer that owns it.
+
+Use the tick to find the simplest effective fix. Compare removing a decision with using an existing type, engine check, lint or behavioural test. Weigh the likelihood and impact of recurrence against the code, maintenance and routine work each option adds. A hypothetical mistake alone does not justify a new mechanism. Replay the observed failure to verify the fix covers the class of error.
+
+For a failure visible only in measurements, a diagnostic or profile can provide enforcement if a [required release check](../releases.md#compare-performance-before-publication) runs it and blocks publication on an unresolved regression. An optional report helps investigation but cannot prevent a recurrence from shipping.
 
 For example, a [rendering trial](../../plans/refactor.md#output-geometry-and-memory-estimates) timed repeated queries against a precomputed table of output sizes. Admission computes the plan once. Judge the table by the cost of building, using and retaining it for that one query.
 

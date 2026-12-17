@@ -4,7 +4,7 @@ use crate::{
     gpu::{Binding, Context, GpuTrace, Kernel, ReadGuard, WriteGuard},
     graph::{
         reach::{Footprint, Input, RegionRequirements, Window},
-        DataType, Graph, Ports,
+        DataType, Graph, Ports, Storage,
     },
     profile::Profile,
     source::Result,
@@ -141,6 +141,18 @@ pub(crate) struct Builder<P> {
     marker: PhantomData<fn() -> P>,
 }
 
+fn typed_output(name: &'static str, data: DataType, geometry: Geometry) -> OutputPort<DataType> {
+    assert!(
+        !matches!(data.storage(), Storage::LegacyEstimate),
+        "output {name} has no exact layout for {data:?}"
+    );
+    OutputPort {
+        name,
+        data,
+        geometry,
+    }
+}
+
 impl<P> Builder<P> {
     fn new(mode: Mode) -> Self {
         Self {
@@ -180,11 +192,7 @@ impl<P> Builder<P> {
     ) -> Out<P, T> {
         if matches!(self.mode, Mode::Schema) {
             assert!(self.primary.is_none());
-            self.primary = Some(OutputPort {
-                name,
-                data: t.data(),
-                geometry,
-            });
+            self.primary = Some(typed_output(name, t.data(), geometry));
         }
         Out(0, PhantomData)
     }
@@ -222,11 +230,7 @@ impl<P> Builder<P> {
         }
         self.side_count += 1;
         if matches!(self.mode, Mode::Schema) {
-            self.sides.push(OutputPort {
-                name,
-                data: t.data(),
-                geometry,
-            });
+            self.sides.push(typed_output(name, t.data(), geometry));
         }
         Out(self.side_count, PhantomData)
     }
@@ -550,5 +554,23 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         let [w, h] = self.extent;
         self.gpu
             .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)], self.trace)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
+    fn rejects_estimated_primary() {
+        Builder::<()>::new(Mode::Schema).primary("clipping", Clipping, Geometry::Inherited);
+    }
+
+    #[test]
+    #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
+    fn rejects_estimated_side_before_any_request() {
+        let mut builder = Builder::<()>::new(Mode::Schema);
+        builder.side_with_footprint("clipping", Clipping, Geometry::Inherited, Footprint::Global);
     }
 }

@@ -119,8 +119,10 @@ fn whole_table_demand_does_not_become_a_photographic_rectangle() {
     let table = graph.named_output(rows, "banding.rows").unwrap();
     let extents = graph.extents([512, 384]);
     assert_eq!(extents[table], [1, 384]);
+    let data = graph.outputs[table].data;
+    assert_eq!(data, DataType::RowTable);
     assert_eq!(
-        DataType::RowTable.byte_len(extents[table]).unwrap().exact(),
+        data.byte_len(extents[table]).unwrap().exact(),
         Some(384 * 16)
     );
     graph

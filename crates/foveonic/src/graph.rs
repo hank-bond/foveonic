@@ -71,75 +71,90 @@ pub enum DataType {
     EncodedRgb16(crate::render::TiffColorSpace),
 }
 
+enum Storage {
+    Image(crate::image::Space),
+    Fixed(u64),
+    PerPixel(u64),
+    DefectMap,
+    HighlightMask,
+    LegacyEstimate,
+}
+
 impl DataType {
-    /// Image outputs carry physical dimensions and a canonical buffer layout.
-    /// Tables, packed cells and reconstruction tiles are not displayable images.
-    pub(crate) fn image_description(self, extent: [u32; 2]) -> Option<crate::image::Description> {
-        use crate::image::{Description, Space};
-        let space = match self {
-            Self::PhaseCells
-            | Self::DefectMap
-            | Self::HighlightMask
-            | Self::HighlightEvidence
-            | Self::PackedLabCodes => return None,
-            Self::CorrectedSensorRgb => Space::CorrectedSensorRgb,
-            Self::CorrectedSensorBlue => Space::CorrectedSensorBlue,
-            Self::SensorRgb => Space::SensorRgb,
-            Self::SensorBlue => Space::SensorBlue,
-            Self::SensorLayers => Space::SensorLayers,
-            Self::ScalarField => Space::ScalarField,
-            Self::SensorMask => Space::SensorMask,
-            Self::Monochrome => Space::Monochrome,
-            Self::LuminanceRatio => Space::LuminanceRatio,
-            Self::SignedDetail => Space::SignedDetail,
-            Self::CalibratedLayers => Space::CalibratedLayers,
-            Self::NormalizedCodeRgb => Space::NormalizedCodeRgb,
-            Self::LinearCodeRgb => Space::LinearCodeRgb,
-            Self::SignedCodeRgb => Space::SignedCodeRgb,
-            Self::UnsignedCodeRgb => Space::UnsignedCodeRgb,
-            Self::LinearRgb(space) => Space::LinearRgb(space),
-            Self::ToneMappedRgb(space) => Space::ToneMappedRgb(space),
-            Self::EncodedRgb16(space) => Space::EncodedRgb16(space),
-            Self::BrightnessGuide
-            | Self::BlackLevels
-            | Self::Histogram
-            | Self::RowTable
+    fn storage(self) -> Storage {
+        use crate::{
+            image::Space,
+            nodes::{finish::adaptive_tone, sensor::calibration},
+        };
+        use Storage::Image;
+
+        match self {
+            Self::CorrectedSensorRgb => Image(Space::CorrectedSensorRgb),
+            Self::CorrectedSensorBlue => Image(Space::CorrectedSensorBlue),
+            Self::SensorRgb => Image(Space::SensorRgb),
+            Self::SensorBlue => Image(Space::SensorBlue),
+            Self::SensorLayers => Image(Space::SensorLayers),
+            Self::ScalarField => Image(Space::ScalarField),
+            Self::SensorMask => Image(Space::SensorMask),
+            Self::Monochrome => Image(Space::Monochrome),
+            Self::LuminanceRatio => Image(Space::LuminanceRatio),
+            Self::SignedDetail => Image(Space::SignedDetail),
+            Self::CalibratedLayers => Image(Space::CalibratedLayers),
+            Self::NormalizedCodeRgb => Image(Space::NormalizedCodeRgb),
+            Self::LinearCodeRgb => Image(Space::LinearCodeRgb),
+            Self::SignedCodeRgb => Image(Space::SignedCodeRgb),
+            Self::UnsignedCodeRgb => Image(Space::UnsignedCodeRgb),
+            Self::LinearRgb(space) => Image(Space::LinearRgb(space)),
+            Self::ToneMappedRgb(space) => Image(Space::ToneMappedRgb(space)),
+            Self::EncodedRgb16(space) => Image(Space::EncodedRgb16(space)),
+            Self::BlackLevels => Storage::Fixed(calibration::BLACK_LEVELS_BYTES),
+            Self::Histogram => Storage::Fixed(calibration::HISTOGRAM_BYTES),
+            Self::AdaptiveToneFit => Storage::Fixed(adaptive_tone::FIT_BYTES),
+            Self::RowTable => Storage::PerPixel(size_of::<[f32; 4]>() as u64),
+            Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
+            Self::DefectMap => Storage::DefectMap,
+            Self::HighlightMask => Storage::HighlightMask,
+            Self::HighlightEvidence
+            | Self::PackedLabCodes
+            | Self::BrightnessGuide
             | Self::ShadowColorGuide
             | Self::DehazeAnalysis
-            | Self::AdaptiveToneFit
             | Self::FilteredTiles
             | Self::ConditionedTiles
             | Self::BandEstimates
             | Self::PatternSeedTiles
-            | Self::RatioTiles => return None,
+            | Self::RatioTiles => Storage::LegacyEstimate,
+        }
+    }
+
+    /// Image outputs carry physical dimensions and a canonical buffer layout.
+    /// Tables, packed cells and reconstruction tiles are not displayable images.
+    pub(crate) fn image_description(self, extent: [u32; 2]) -> Option<crate::image::Description> {
+        let Storage::Image(space) = self.storage() else {
+            return None;
         };
-        Some(Description::new(extent, space))
+        Some(crate::image::Description::new(extent, space))
     }
 
     /// Logical storage at this extent. Only planning may use an estimate.
     /// Returns None on overflow.
     pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<OutputBytes> {
-        use crate::nodes::{
-            finish::adaptive_tone,
-            sensor::{byte_mask, calibration, defect_set},
-        };
+        use crate::nodes::sensor::{byte_mask, defect_set};
+
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-        let bytes = match self {
-            Self::BlackLevels => calibration::BLACK_LEVELS_BYTES,
-            Self::Histogram => calibration::HISTOGRAM_BYTES,
-            Self::RowTable => pixels.checked_mul(size_of::<[f32; 4]>() as u64)?,
-            Self::DefectMap => defect_set::map_bytes(extent),
-            Self::HighlightMask => byte_mask::bytes(extent),
-            Self::AdaptiveToneFit => adaptive_tone::FIT_BYTES,
-            Self::PhaseCells => pixels.checked_mul(size_of::<[f32; 6]>() as u64)?,
-            _ => match self.image_description(extent) {
-                Some(image) => image.checked_byte_len()?,
-                None => {
-                    return Some(OutputBytes::Estimated(
-                        pixels.checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)?,
-                    ))
-                }
-            },
+        let bytes = match self.storage() {
+            Storage::Image(space) => {
+                crate::image::Description::new(extent, space).checked_byte_len()?
+            }
+            Storage::Fixed(bytes) => bytes,
+            Storage::PerPixel(bytes) => pixels.checked_mul(bytes)?,
+            Storage::DefectMap => defect_set::map_bytes(extent),
+            Storage::HighlightMask => byte_mask::bytes(extent),
+            Storage::LegacyEstimate => {
+                return Some(OutputBytes::Estimated(
+                    pixels.checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)?,
+                ))
+            }
         };
         Some(OutputBytes::Exact(bytes))
     }
