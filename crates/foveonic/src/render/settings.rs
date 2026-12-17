@@ -162,7 +162,7 @@ pub struct RenderParameters {
     /// The rectangle a patch's own storage covers, on the image the family
     /// cuts patches from: the Merrill image frame, or the Quattro image
     /// already cropped and turned to the camera's orientation. The recipe
-    /// plans it from the patch graph's footprints; None plans it.
+    /// plans it from the patch graph's support rules; None plans it.
     /// Every branch of one patch shares it, so their images align.
     pub patch_storage: Option<[u32; 4]>,
     /// Selected-range color preview.

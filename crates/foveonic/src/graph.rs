@@ -8,7 +8,7 @@ pub(crate) use ports::{Ports, RenderNode};
 mod reach;
 mod regions;
 pub use operation::Operation;
-pub(crate) use reach::{Footprint, Window};
+pub(crate) use reach::{SupportRule, Window};
 #[cfg(test)]
 pub(crate) use regions::{input_demand, lcm};
 pub(crate) use regions::{Demand, StoredRegion};
@@ -214,7 +214,6 @@ pub struct Output {
     pub data: DataType,
     pub name: &'static str,
     cache_scope: String,
-    pub dependencies: Vec<usize>,
     pub(crate) view: Option<crate::image::View>,
 }
 
@@ -257,7 +256,6 @@ impl Graph {
         }
         for output in &self.outputs {
             retained.add_bytes(output.cache_scope.capacity());
-            retained.add_bytes(output.dependencies.capacity() * std::mem::size_of::<usize>());
         }
         complete.then_some(())
     }
@@ -299,6 +297,10 @@ impl Graph {
         self.retain_for_session(output);
     }
 
+    pub(crate) fn dependencies(&self, id: usize) -> &[usize] {
+        &self.nodes[self.outputs[id].producer].inputs
+    }
+
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
     pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
         let validation = (|| -> Result<_> {
@@ -310,13 +312,12 @@ impl Graph {
                 return Err("linear edit baking requires a linear sample base".into());
             }
             let ports = operation.ports();
-            let reads =
-                foveonic_engine::validate(inputs, &ports, operation.region_requirements(), |id| {
-                    self.outputs.get(id).map(|o| o.data)
-                })?;
-            Ok((ports.primary, ports.sides, reads))
+            foveonic_engine::validate(inputs, &ports, operation.region_requirements(), |id| {
+                self.outputs.get(id).map(|o| o.data)
+            })?;
+            Ok(ports.outputs)
         })();
-        let (output, sides, reads) = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
+        let declared = validation.map_err(|error| crate::support::reported_error("graph.add", error, crate::support::OperationContext {
             component: Some("graph".into()), phase: Some("validate-node-inputs".into()),
             settings: Some(serde_json::json!({"operation":operation.kind(),"label":operation.label(),
                 "inputs":inputs,"input_types":inputs.iter().map(|&id|self.outputs.get(id).map(|output|format!("{:?}",output.data))).collect::<Vec<_>>()})),
@@ -324,23 +325,14 @@ impl Graph {
         }))?;
         let id = self.outputs.len();
         let producer = self.nodes.len();
-        self.outputs.push(Output {
-            producer,
-            data: output.data,
-            name: output.name,
-            cache_scope: String::new(),
-            dependencies: inputs.to_vec(),
-            view: None,
-        });
-        let mut outputs = vec![id];
-        for (side, slots) in sides.into_iter().zip(reads) {
+        let mut outputs = Vec::with_capacity(declared.len());
+        for output in declared {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
-                data: side.data,
-                name: side.name,
+                data: output.data,
+                name: output.name,
                 cache_scope: String::new(),
-                dependencies: slots.iter().map(|(slot, _)| inputs[*slot]).collect(),
                 view: None,
             });
         }
@@ -412,7 +404,6 @@ impl Graph {
                     } else {
                         format!("{scope}/{}", output.cache_scope)
                     },
-                    dependencies: output.dependencies.iter().map(|id| mapping[*id]).collect(),
                     view: output.view,
                 });
             }
@@ -482,7 +473,6 @@ impl Graph {
                     dehaze_basis: None,
                 };
                 node.inputs.truncate(1);
-                out.dependencies.truncate(1);
             }
         }
 
@@ -514,15 +504,7 @@ impl Graph {
         }
         let map = |id: usize| compact[source[id]];
         let mut keep = live.iter();
-        self.outputs.retain_mut(|output| {
-            if !*keep.next().unwrap() {
-                return false;
-            }
-            for id in &mut output.dependencies {
-                *id = map(*id).unwrap();
-            }
-            true
-        });
+        self.outputs.retain(|_| *keep.next().unwrap());
         let mut producer = 0;
         self.nodes.retain_mut(|node| {
             if compact[node.outputs[0]].is_none() {
@@ -554,8 +536,7 @@ impl Graph {
         }
     }
 
-    /// A node may run without keeping every side output. Track which outputs
-    /// are needed so a cached main result does not hide a missing side result.
+    /// A cached result does not satisfy requests for other outputs of its node.
     pub fn required(&self, roots: &[usize]) -> Result<Vec<bool>> {
         self.required_until(roots, &vec![false; self.outputs.len()])
     }
@@ -572,7 +553,7 @@ impl Graph {
             if !required[id] {
                 required[id] = true;
                 if !cached[id] {
-                    pending.extend_from_slice(&output.dependencies);
+                    pending.extend_from_slice(&self.nodes[output.producer].inputs);
                 }
             }
         }

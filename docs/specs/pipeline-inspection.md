@@ -10,7 +10,7 @@ implementation: incomplete
 ## Requirements
 
 - The GUI **must** allow inspecting selected visual image buffers throughout the pipeline. The image inspection selector **must** be limited to these buffers. Diagnostics for node data, including black levels and dark-shield histograms, are deferred. Graph wiring remains internal.
-- Nodes **must** be able to expose multiple named outputs, including sensor-layer images, masks, and other useful side outputs. Outputs **must** identify their layout, processing meaning, and geometry.
+- Nodes **must** be able to expose multiple named outputs, including sensor-layer images, masks and tables. Outputs **must** identify their layout, processing meaning, and geometry.
 - Quattro raw colour processing **must** expose only the chroma-limited result (`raw-color.rgb`). Neutralized samples and the intermediate camera response stay private even when callers request finishing outputs alongside camera outputs.
 - For the same source, settings and requested region, requesting compatible outputs together **must** preserve each output’s availability, sampling grid, visible region and photographic result from a separate request. The engine **may** share computations and use broader internal buffers.
 - Execution and settings preparation **must** be limited to requested outputs and their dependencies.
@@ -35,6 +35,6 @@ Output dependency tracking and temporary lifetimes govern execution. Interaction
 
 ## Conformance
 
-An earlier sensor-stage image and a named side output can each be selected for inspection. Execution follows the requested dependencies, transient outputs become reusable after their last consumer, and retained artifacts stay immutable across subsequent renders. Recomputed artifacts belong to the requested configuration.
+An earlier sensor-stage image and a named mask can each be selected for inspection. Execution follows the requested dependencies, transient outputs become reusable after their last consumer, and retained artifacts stay immutable across subsequent renders. Recomputed artifacts belong to the requested configuration.
 
 Inline group rows have pointer-driven expansion tests. Signed layer/channel comparisons retain paired views from one render configuration; GPU fixtures cover neutral, positive/negative, amplified, signed and over-range samples before display mapping. A Merrill worker fixture checks eight operation/input pairs and settings-dependent baseline changes. Native captures and owner acceptance of the implemented interface are recorded in the [inspection plan](../../plans/archived/inspection-differences.md). Combined RGB magnitude heatmaps and scalar/branch-specific comparisons remain subsequent work.

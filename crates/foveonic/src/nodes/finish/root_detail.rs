@@ -5,7 +5,7 @@ use crate::{
         contract::{
             Builder, Detail, Image, In, LinearCodeRgb, Out, PreparedNode, Run, SignedCodeRgb,
         },
-        Footprint, Window,
+        SupportRule, Window,
     },
     source::Result,
 };
@@ -96,8 +96,8 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
-    pub source: In<Self, LinearCodeRgb>,
-    rgb: Out<Self, SignedCodeRgb>,
+    pub input: In<Self, LinearCodeRgb>,
+    pub rgb: Out<Self, SignedCodeRgb>,
     pub detail: Out<Self, Detail>,
 }
 
@@ -107,29 +107,25 @@ impl PreparedNode for Prepared {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        let source = b.input(LinearCodeRgb, Footprint::Pointwise, Window::Whole);
-        let rgb = b.primary("root.rgb", SignedCodeRgb, Inherited);
-        let detail = b.side_with_footprint(
+        let input = b.input(LinearCodeRgb, SupportRule::Pointwise, Window::Whole);
+        let rgb = b.output("root.rgb", SignedCodeRgb, Inherited);
+        let detail = b.output_with_support_rule(
             "detail.signal",
             Detail,
             Inherited,
-            Footprint::Halo {
+            SupportRule::Halo {
                 radius: SIGNAL_SUPPORT,
                 alignment: 1,
             },
         );
-        Ports {
-            source,
-            rgb,
-            detail,
-        }
+        Ports { input, rgb, detail }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         if self.extent() != ctx.extent {
             return Err("root detail extent mismatch".into());
         }
-        let source = ctx.read(ports.source);
+        let source = ctx.read(ports.input);
         let mut rgb = ctx.zeroed(ports.rgb, "Root-space signed RGB")?;
         let mut mono = ctx.scratch_plane("Root-space weighted mono")?;
         let mut vertical = ctx.scratch_plane("Signed detail first pass")?;

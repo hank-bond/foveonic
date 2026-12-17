@@ -6,7 +6,7 @@ use crate::{
     color_space::ColorSpace,
     graph::{
         contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams},
-        Footprint, Window,
+        SupportRule, Window,
     },
     nodes::color::color_mode,
     recipe::Key,
@@ -342,8 +342,8 @@ impl Tone {
 }
 
 pub(crate) struct TonePorts {
-    pub source: In<Self, Linear>,
-    mapped: Out<Self, Mapped>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Mapped>,
 }
 
 impl PreparedNode for Tone {
@@ -352,15 +352,15 @@ impl PreparedNode for Tone {
 
     fn describe_ports(&self, builder: &mut Builder<TonePorts>) -> TonePorts {
         TonePorts {
-            source: builder.input(Linear(self.space), Footprint::Pointwise, Window::Keeps),
-            mapped: builder.primary("tone.rgb", Mapped(self.space), Inherited),
+            input: builder.input(Linear(self.space), SupportRule::Pointwise, Window::Keeps),
+            output: builder.output("tone.rgb", Mapped(self.space), Inherited),
         }
     }
 
     fn execute(&self, ctx: &mut Run<TonePorts>, ports: TonePorts) -> Result<Image<Mapped>> {
-        debug_assert!(ctx.needed(&ports.mapped));
-        let source = ctx.read(ports.source);
-        let mut output = ctx.output(ports.mapped)?;
+        debug_assert!(ctx.needed(&ports.output));
+        let source = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
         let curve = ctx.table("Color-mode tone curve", &self.curve)?;
         let params = ctx.params([self.exposure, 0., 0., 0.])?;
         shader::Tone {

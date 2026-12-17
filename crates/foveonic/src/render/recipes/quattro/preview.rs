@@ -83,12 +83,12 @@ pub(super) fn build(
             .as_ref()
             .ok_or("preview requires clipping inputs")?;
         Ok([
-            p.source.from(rgb),
+            p.input.from(rgb),
             clipping.controls.from(evidence),
             clipping.unfiltered.from(unfiltered),
         ])
     })?;
-    let restored = node.primary();
+    let restored = node.id(&node.ports.rgb)?.index();
     let highlight_mask = node.id(&node.ports.mask)?.index();
     let recovery_mask = node
         .ports

@@ -200,7 +200,8 @@ pub(super) fn append(
     if prepared.needs_ratio() {
         texture_inputs.push(ratio.ok_or("missing luminance conditioning")?);
     }
-    let restored = graph.add(Operation::Texture { params, prepared }, &texture_inputs)?;
+    let texture = graph.add(Operation::Texture { params, prepared }, &texture_inputs)?;
+    let restored = graph.named_output(texture, "texture.layers-tiles")?;
     show(graph, restored, request.view);
     checkpoint!();
     Ok(Some(Reconstructed {

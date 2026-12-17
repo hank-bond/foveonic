@@ -9,7 +9,7 @@ use crate::gpu::{
 };
 use crate::graph::{
     contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
-    Footprint, StoredRegion, Window,
+    StoredRegion, SupportRule, Window,
 };
 use crate::recipe::Shared;
 use crate::source::{MatrixEncoding, Metadata, Result};
@@ -52,6 +52,10 @@ pub(crate) struct Description {
     origin: [u32; 2],
 }
 impl Description {
+    pub(crate) fn image_slot(&self) -> usize {
+        self.handles().image.slot()
+    }
+
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params).join(crate::recipe::Key::pod(&[
             self.native_height,
@@ -331,8 +335,8 @@ fn materialize(description: &Description) -> Result<Prepared> {
 }
 
 pub(crate) struct Ports {
-    pub source: In<Self, CalibratedLayers>,
-    image: Out<Self, CalibratedLayers>,
+    pub input: In<Self, CalibratedLayers>,
+    pub image: Out<Self, CalibratedLayers>,
     rows: Out<Self, RowOffsets>,
 }
 
@@ -342,25 +346,25 @@ impl PreparedNode for Description {
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         Ports {
-            source: builder.input(
+            input: builder.input(
                 CalibratedLayers,
-                Footprint::Rows {
+                SupportRule::Rows {
                     radius: self.patch_side(),
                 },
                 Window::Whole,
             ),
-            image: builder.primary(
+            image: builder.output(
                 "banding.layers",
                 CalibratedLayers,
                 Fixed(self.output_extent()),
             ),
             // A crop indexes the full-height table but fits only the rows it needs.
             // Requesting the table itself requires all the fits.
-            rows: builder.side_with_footprint(
+            rows: builder.output_with_support_rule(
                 "banding.rows",
                 RowOffsets,
                 Fixed([1, self.params.source[1]]),
-                Footprint::Global,
+                SupportRule::Global,
             ),
         }
     }
@@ -373,7 +377,7 @@ impl PreparedNode for Description {
             .profile
             .measure("materialize row correction", || self.materialize())?;
         let gpu = ctx.gpu;
-        let input = ctx.read(ports.source).buffer();
+        let input = ctx.read(ports.input).buffer();
         let mut offsets = ctx.zeroed(ports.rows, "Applied row biases and sample counts")?;
         let mut trace = gpu.trace(ctx.profile.mode.gpu(), 3 + 3 * p.batches.len() as u32);
         if !p.patches.is_empty() {

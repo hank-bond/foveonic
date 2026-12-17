@@ -169,8 +169,9 @@ pub(super) fn node_allocation(
     output_bytes: u64,
 ) -> Option<(GpuAllocation, Basis)> {
     // A run that wrote a new image cannot predict a pass-through.
-    let returns_input =
-        required_outputs.first() == Some(&true) && operation.primary_aliases_first_input();
+    let returns_input = operation
+        .first_input_alias()
+        .is_some_and(|slot| required_outputs[slot]);
     if let Some(learned) = learned.filter(|_| !returns_input) {
         let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
         let allocation = GpuAllocation::new(
@@ -180,15 +181,19 @@ pub(super) fn node_allocation(
         return Some((allocation, Basis::Learned));
     }
     // Fitting the rows still processes the image when only the offsets are returned.
-    if let (Operation::Banding(node), [false, true]) = (operation, required_outputs) {
-        use crate::graph::RenderNode;
-        let image = node.ports().primary;
-        let image_bytes = image
-            .data
-            .byte_len(image.geometry.resolve(input_extent))?
-            .exact()?;
-        let allocation = GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
-        return Some((allocation, Basis::Generic));
+    if let Operation::Banding(node) = operation {
+        let slot = node.image_slot();
+        if !required_outputs[slot] && required_outputs.contains(&true) {
+            use crate::graph::RenderNode;
+            let image = &node.ports().outputs[slot];
+            let image_bytes = image
+                .data
+                .byte_len(image.geometry.resolve(input_extent))?
+                .exact()?;
+            let allocation =
+                GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
+            return Some((allocation, Basis::Generic));
+        }
     }
     match estimate(operation, required_outputs, output_bytes) {
         Some(audited) => Some((audited, Basis::Audited)),
@@ -213,19 +218,20 @@ pub(super) fn estimate(
     output_bytes: u64,
 ) -> Option<GpuAllocation> {
     match (operation, required_outputs) {
-        (operation, [true]) if operation.primary_aliases_first_input() => {
+        (operation, [true]) if operation.first_input_alias() == Some(0) => {
             Some(GpuAllocation::default())
         }
         (Operation::Black(_), [levels, histogram]) if *levels || *histogram => {
             calibration::black_allocation(output_bytes, *histogram)
         }
-        (Operation::Texture { params, prepared }, [true, change]) => prepared.allocation(
-            *params,
-            texture::Requested {
-                layers: true,
-                change: *change,
-            },
-        ),
+        (Operation::Texture { params, prepared }, outputs) if outputs[texture::LAYERS] => prepared
+            .allocation(
+                *params,
+                texture::Requested {
+                    layers: true,
+                    change: outputs[texture::CHANGE],
+                },
+            ),
         (Operation::Color { .. }, [true]) => GpuAllocation::new(
             output_bytes,
             uploaded_bytes::<calibration::ColorUniform>(1)?,

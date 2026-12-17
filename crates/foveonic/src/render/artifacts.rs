@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(graph.nodes.len(), 3);
         assert_eq!(graph.nodes[2].inputs, [0, 1]);
         assert_eq!(graph.outputs[2].producer, 2);
-        assert_eq!(graph.outputs[2].dependencies, [0, 1]);
+        assert_eq!(graph.dependencies(2), [0, 1]);
         assert_eq!(graph.session_outputs, [0, 2]);
         assert_eq!(graph.sensor_data_outputs, [0, 2]);
         assert_eq!(graph.patch_inputs, [0, 2]);
@@ -391,7 +391,7 @@ mod tests {
         let plan = ArtifactPlan::resolve(&mut built, &["final"], &settings).unwrap();
         assert_eq!(plan.roots, [1]);
         assert_eq!(built.graph.outputs[1].view, Some(view));
-        assert_eq!(built.graph.outputs[1].dependencies, [0]);
+        assert_eq!(built.graph.dependencies(1), [0]);
         assert_eq!(built.graph.nodes.len(), 2);
         assert!(matches!(
             built.graph.nodes[1].operation,

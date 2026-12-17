@@ -49,7 +49,7 @@ Each additional layer owns one mask. Copying it to another layer makes an indepe
 
 **Agreed.** The pipeline author chooses which results belong together. The [graph](../specs/render-nodes.md) validates compatible typed ports. Sparse and dense masks require different representations. Two histograms with the same representation can connect even if choosing the wrong one produces a poor photograph. A node knows its inputs and declared outputs, never the identity of a neighbouring operation. The execution engine needs no category for finishing.
 
-A node owns its algorithm, shaders, configuration, output geometry, dependencies, spatial reach and tests. Each output type defines the storage layout and byte length for the declared dimensions. A fixed table can have the same length at every scale. The engine provides storage through the execution context and accounts for it. The scheduler uses the estimates to decide which work fits. The [node contract](../specs/render-nodes.md#ports-and-outputs) applies to primary and side outputs alike.
+A node owns its algorithm, shaders, configuration, output geometry, dependencies, spatial reach and tests. Each output type defines the storage layout and byte length for the declared dimensions. A fixed table can have the same length at every scale. The engine provides storage through the execution context and accounts for it. The scheduler uses the estimates to decide which work fits. The [node contract](../specs/render-nodes.md#ports-and-outputs) applies to every output.
 
 A connected group can expose a single result. **Proposed.** Use ordinary functions to add those nodes to one flat graph. The scheduler can see reusable intermediate work without a second nested execution model.
 

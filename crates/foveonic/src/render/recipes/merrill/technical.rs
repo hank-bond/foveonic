@@ -192,13 +192,12 @@ pub(super) fn build(
         finish!();
     }
     if let Some(rows) = rows {
-        calibrated = graph
-            .connect(
-                rows.on_grid(preview.as_ref().map(|grid| grid.grid)),
-                "",
-                |ports| Ok([ports.source.from(calibrated)]),
-            )?
-            .primary();
+        let band = graph.connect(
+            rows.on_grid(preview.as_ref().map(|grid| grid.grid)),
+            "",
+            |ports| Ok([ports.input.from(calibrated)]),
+        )?;
+        calibrated = band.id(&band.ports.image)?.index();
         finish!();
     }
     let noise_controls = settings.merrill_reconstruction();
@@ -408,9 +407,8 @@ pub(super) fn build(
     if sharpen || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
         let sharp = crate::nodes::finish::sharpen::SharpSignal { space, scale };
-        let signal = graph
-            .connect(sharp, "", |p| Ok([p.source.from(linear)]))?
-            .primary();
+        let node = graph.connect(sharp, "", |p| Ok([p.input.from(linear)]))?;
+        let signal = node.id(&node.ports.output)?.index();
         finish!();
         if sharpen {
             let amount = profile.measure("prepare sharpening amount", || {

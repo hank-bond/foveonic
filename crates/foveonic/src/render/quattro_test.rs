@@ -232,9 +232,10 @@ fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
             .add(Operation::SourcePhaseCells { extent: [3, 2] }, &[])
             .unwrap();
         let params = phase_extraction::Params::new(3, 2).unwrap();
-        let rgb = graph
-            .add(Operation::PhaseExtraction(params), &[cells])
+        let pair = graph
+            .connect(params, "", |p| Ok([p.input.from(cells)]))
             .unwrap();
+        let rgb = pair.id(&pair.ports.rgb).unwrap().index();
         let alias = graph
             .add(
                 Operation::ImageAlias {

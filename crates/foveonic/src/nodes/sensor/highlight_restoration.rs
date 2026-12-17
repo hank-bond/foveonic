@@ -2,7 +2,7 @@
 
 use crate::graph::{
     contract::{Builder, Clipping, Image, In, Mask, Out, PreparedNode, Returned, Run, Sensor},
-    Footprint::Global,
+    SupportRule::Global,
     Window::Whole,
 };
 use crate::{
@@ -314,7 +314,7 @@ pub(crate) struct ClippingInputs {
 }
 
 pub(crate) struct Ports {
-    pub source: In<Self, Sensor>,
+    pub input: In<Self, Sensor>,
     pub clipping: Option<ClippingInputs>,
     pub rgb: Out<Self, Sensor>,
     pub mask: Out<Self, Mask>,
@@ -343,12 +343,12 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         Ports {
-            rgb: builder.primary("highlight-restoration.rgb", Sensor, Inherited),
-            mask: builder.side_like_primary("highlight-restoration.mask", Mask, Inherited),
-            flags: self.has_recovery_mask().then(|| {
-                builder.side_like_primary("highlight-restoration.recovery-flags", Mask, Inherited)
-            }),
-            source: builder.input(Sensor, Global, Whole),
+            rgb: builder.output("highlight-restoration.rgb", Sensor, Inherited),
+            mask: builder.output("highlight-restoration.mask", Mask, Inherited),
+            flags: self
+                .has_recovery_mask()
+                .then(|| builder.output("highlight-restoration.recovery-flags", Mask, Inherited)),
+            input: builder.input(Sensor, Global, Whole),
             clipping: self.requires_evidence().then(|| ClippingInputs {
                 controls: builder.input(Clipping, Global, Whole),
                 unfiltered: builder.input(Sensor, Global, Whole),
@@ -362,7 +362,7 @@ impl PreparedNode for Prepared {
         }
         let [w, h] = self.extent();
         let cells = u64::from(w) * u64::from(h);
-        let input = ctx.read(ports.source).buffer();
+        let input = ctx.read(ports.input).buffer();
         if input.size() != cells * 12 {
             return Err("highlight RGB geometry mismatch".into());
         }

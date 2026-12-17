@@ -17,7 +17,6 @@ fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
     graph.nodes[0].inputs.reserve(23);
     graph.nodes[0].outputs.reserve(29);
     graph.outputs[0].cache_scope.reserve(31);
-    graph.outputs[0].dependencies.reserve(37);
 
     // Even a fully cached root retains its complete authored graph.
     assert_eq!(graph.required_until(&[source], &[true]).unwrap(), [true]);
@@ -26,8 +25,7 @@ fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
         + (graph.session_outputs.capacity()
             + graph.sensor_data_outputs.capacity()
             + graph.nodes[0].inputs.capacity()
-            + graph.nodes[0].outputs.capacity()
-            + graph.outputs[0].dependencies.capacity())
+            + graph.nodes[0].outputs.capacity())
             * std::mem::size_of::<usize>()
         + graph.outputs[0].cache_scope.capacity();
     let mut retained = crate::recipe::RetainedBytes::default();
@@ -525,19 +523,16 @@ fn code_scale_requires_finalization_once_before_root_detail() {
     assert!(graph.add(root().into(), &[ready]).is_ok());
 
     let node = graph
-        .connect(gain(), "", |p| Ok([p.source.from(normalized)]))
+        .connect(gain(), "", |p| Ok([p.input.from(normalized)]))
         .unwrap();
-    let finalized = node.id(&node.ports.gained).unwrap();
+    let finalized = node.id(&node.ports.output).unwrap();
     assert!(graph.add(gain().into(), &[finalized.index()]).is_err());
     for scope in ["first", "second"] {
         let node = graph
-            .connect(root(), scope, |p| Ok([p.source.bind(finalized)]))
+            .connect(root(), scope, |p| Ok([p.input.bind(finalized)]))
             .unwrap();
         let detail = node.id(&node.ports.detail).unwrap();
-        assert_eq!(
-            graph.outputs[detail.index()].dependencies,
-            [finalized.index()]
-        );
+        assert_eq!(graph.dependencies(detail.index()), [finalized.index()]);
     }
     assert_eq!(
         DataType::from(crate::image::Space::NormalizedCodeRgb),
@@ -818,14 +813,16 @@ mod typed_ports {
     fn phase_outputs_follow_their_own_grids() {
         use crate::nodes::sensor::phase_extraction::Params;
 
+        use crate::graph::contract::PreparedNode;
         let cells = Params::new(5, 3).unwrap();
         for (params, blue_grid, blue_bytes) in
             [(cells, [10, 6], 240), (cells.with_triplets(), [5, 3], 60)]
         {
             let ports = params.ports();
+            let handles = params.handles();
             for (port, grid, expected) in [
-                (&ports.primary, [5, 3], 180),
-                (&ports.sides[0], blue_grid, blue_bytes),
+                (&ports.outputs[handles.rgb.slot()], [5, 3], 180),
+                (&ports.outputs[handles.blue.slot()], blue_grid, blue_bytes),
             ] {
                 let extent = port.geometry.resolve([5, 3]);
                 assert_eq!(extent, grid);
@@ -865,16 +862,16 @@ mod typed_ports {
             )
             .unwrap();
         assert!(g
-            .connect(restored(), "", |p| Ok([p.source.from(rgb)]))
+            .connect(restored(), "", |p| Ok([p.input.from(rgb)]))
             .is_err());
         assert!(g
             .connect(restored(), "", |p| Ok([
-                p.source.from(rgb),
+                p.input.from(rgb),
                 p.clipping.as_ref().unwrap().unfiltered.from(raw)
             ]))
             .is_err());
         use crate::graph::contract::{ordered_inputs, PreparedNode};
-        let source = restored().handles().source;
+        let source = restored().handles().input;
         assert!(ordered_inputs([source.from(rgb), source.from(raw)]).is_err());
         assert_eq!(g.nodes.len(), 3);
         let node = g
@@ -882,16 +879,16 @@ mod typed_ports {
                 let c = p.clipping.as_ref().unwrap();
                 Ok([
                     c.unfiltered.from(raw),
-                    p.source.from(rgb),
+                    p.input.from(rgb),
                     c.controls.from(ctrl),
                 ])
             })
             .unwrap();
-        let main = node.primary();
+        let main = node.id(&node.ports.rgb).unwrap().index();
         let mask = node.id(&node.ports.mask).unwrap().index();
         let flags = node.id(node.ports.flags.as_ref().unwrap()).unwrap().index();
         for id in [main, mask, flags] {
-            let mut dependencies = g.outputs[id].dependencies.clone();
+            let mut dependencies = g.dependencies(id).to_vec();
             dependencies.sort_unstable();
             assert_eq!(dependencies, [rgb, ctrl, raw]);
             let d = g.demands(&[(id, Demand::Whole)], [8, 8]).unwrap();
@@ -915,17 +912,17 @@ mod typed_ports {
             )
             .unwrap();
         for (scale, expected) in [(1., [38, 38, 50, 50]), (0.5, [39, 39, 49, 49])] {
-            let signal = g
+            let node = g
                 .connect(
                     SharpSignal {
                         space: ColorSpace::Srgb,
                         scale,
                     },
                     "",
-                    |p| Ok([p.source.from(rgb)]),
+                    |p| Ok([p.input.from(rgb)]),
                 )
-                .unwrap()
-                .primary();
+                .unwrap();
+            let signal = node.id(&node.ports.output).unwrap().index();
             let request = Demand::Region([40, 40, 48, 48]);
             let d = g.demands(&[(signal, request)], [128, 128]).unwrap();
             assert_eq!(d[rgb], Demand::Region(expected));

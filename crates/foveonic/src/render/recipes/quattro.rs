@@ -167,7 +167,7 @@ impl FamilyRecipe for Quattro {
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
         let names = super::camera_targets(names);
-        // A patch is built on the rectangle of the photograph its footprints
+        // A patch is built on the rectangle of the photograph its support rules
         // plan, and shows the requested one from it. Without a plan it covers
         // the whole photograph, which is how the plan is made.
         let patch = match settings.parameters.preview_region {
@@ -337,9 +337,9 @@ fn compose(
             raw_params
         },
         "",
-        |p| Ok([p.source.from(input)]),
+        |p| Ok([p.input.from(input)]),
     )?;
-    let raw = pair.primary();
+    let raw = pair.id(&pair.ports.rgb)?.index();
     let raw_blue = pair.id(&pair.ports.blue)?.index();
     let sensor_view = |extent: [u32; 2]| crate::image::View {
         sampling: None,
@@ -398,9 +398,9 @@ fn compose(
         input
     };
     let pair = graph.connect(calibration::extraction(metadata)?, "", |p| {
-        Ok([p.source.from(calibrated_input)])
+        Ok([p.input.from(calibrated_input)])
     })?;
-    let extracted = pair.primary();
+    let extracted = pair.id(&pair.ports.rgb)?.index();
     let extracted_blue = pair.id(&pair.ports.blue)?.index();
     graph.set_view(extracted, color_view);
     graph.set_view(extracted_blue, blue_view);
@@ -617,8 +617,8 @@ fn compose(
     finish!(chroma);
     let restoration = highlights::prepare_restoration(metadata)?;
     let preview_restoration = early_reduction.then(|| restoration.clone());
-    let node = graph.connect(restoration, "", |p| Ok([p.source.from(chroma)]))?;
-    let restored = node.primary();
+    let node = graph.connect(restoration, "", |p| Ok([p.input.from(chroma)]))?;
+    let restored = node.id(&node.ports.rgb)?.index();
     let native_highlight_mask = node.id(&node.ports.mask)?.index();
     let native_recovery_mask = node
         .ports

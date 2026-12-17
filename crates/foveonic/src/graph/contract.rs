@@ -1,9 +1,9 @@
-//! Describes node-local connections and read footprints, and binds them for one invocation.
+//! Describes node-local connections and support rules, and binds them for one invocation.
 use crate::{
     color_space::ColorSpace,
     gpu::{Binding, Context, GpuTrace, Kernel, ReadGuard, WriteGuard},
     graph::{
-        reach::{Footprint, Input, RegionRequirements, Window},
+        reach::{Input, RegionRequirements, SupportRule, Window},
         DataType, Graph, Ports, Storage,
     },
     profile::Profile,
@@ -35,20 +35,9 @@ pub(crate) trait PreparedNode {
     fn regions(&self) -> RegionRequirements {
         let mut b = Builder::new(Mode::Regions);
         self.describe_ports(&mut b);
-        let sides = b
-            .side_reads
-            .into_iter()
-            .map(|footprint| {
-                b.reads
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| (i, footprint.unwrap_or(r.footprint)))
-                    .collect()
-            })
-            .collect();
         RegionRequirements {
             inputs: b.reads,
-            sides,
+            overrides: b.overrides,
         }
     }
 }
@@ -59,8 +48,7 @@ impl<N: PreparedNode> super::RenderNode for N {
         self.describe_ports(&mut b);
         Ports {
             inputs: b.types,
-            primary: b.primary.expect("missing primary output"),
-            sides: b.sides,
+            outputs: b.outputs,
         }
     }
 }
@@ -122,7 +110,7 @@ pub(crate) struct In<P, T>(usize, PhantomData<fn() -> (P, T)>);
 pub(crate) struct Out<P, T>(usize, PhantomData<fn() -> (P, T)>);
 
 // Requesting just the handles during dispatch must not allocate the graph's
-// type and footprint vectors again.
+// type and support rule vectors again.
 enum Mode {
     Handles,
     Schema,
@@ -132,11 +120,10 @@ enum Mode {
 pub(crate) struct Builder<P> {
     mode: Mode,
     inputs: usize,
-    side_count: usize,
-    side_reads: Vec<Option<Footprint>>,
+    output_count: usize,
+    overrides: Vec<(usize, SupportRule)>,
     types: Vec<DataType>,
-    primary: Option<OutputPort<DataType>>,
-    sides: Vec<OutputPort<DataType>>,
+    outputs: Vec<OutputPort<DataType>>,
     reads: Vec<Input>,
     marker: PhantomData<fn() -> P>,
 }
@@ -158,11 +145,10 @@ impl<P> Builder<P> {
         Self {
             mode,
             inputs: 0,
-            side_count: 0,
-            side_reads: vec![],
+            output_count: 0,
+            overrides: vec![],
             types: vec![],
-            primary: None,
-            sides: vec![],
+            outputs: vec![],
             reads: vec![],
             marker: PhantomData,
         }
@@ -171,68 +157,55 @@ impl<P> Builder<P> {
     pub(crate) fn input<T: Kind>(
         &mut self,
         t: T,
-        footprint: Footprint,
+        support_rule: SupportRule,
         window: Window,
     ) -> In<P, T> {
         let slot = self.inputs;
         self.inputs += 1;
         match self.mode {
             Mode::Schema => self.types.push(t.data()),
-            Mode::Regions => self.reads.push(Input { footprint, window }),
+            Mode::Regions => self.reads.push(Input {
+                support_rule,
+                window,
+            }),
             Mode::Handles => {}
         }
         In(slot, PhantomData)
     }
 
-    pub(crate) fn primary<T: Kind>(
+    pub(crate) fn output<T: Kind>(
         &mut self,
         name: &'static str,
         t: T,
         geometry: Geometry,
     ) -> Out<P, T> {
+        let slot = self.output_count;
+        self.output_count += 1;
         if matches!(self.mode, Mode::Schema) {
-            assert!(self.primary.is_none());
-            self.primary = Some(typed_output(name, t.data(), geometry));
+            self.outputs.push(typed_output(name, t.data(), geometry));
         }
-        Out(0, PhantomData)
+        Out(slot, PhantomData)
     }
 
-    /// This output depends on all the same inputs and regions as the primary.
-    pub(crate) fn side_like_primary<T: Kind>(
+    /// Use one support rule for all inputs when computing this output.
+    pub(crate) fn output_with_support_rule<T: Kind>(
         &mut self,
         name: &'static str,
         t: T,
         geometry: Geometry,
+        support_rule: SupportRule,
     ) -> Out<P, T> {
-        self.add_side(name, t, geometry, None)
-    }
-
-    /// This output reads every input with the specified footprint.
-    pub(crate) fn side_with_footprint<T: Kind>(
-        &mut self,
-        name: &'static str,
-        t: T,
-        geometry: Geometry,
-        footprint: Footprint,
-    ) -> Out<P, T> {
-        self.add_side(name, t, geometry, Some(footprint))
-    }
-
-    fn add_side<T: Kind>(
-        &mut self,
-        name: &'static str,
-        t: T,
-        geometry: Geometry,
-        footprint: Option<Footprint>,
-    ) -> Out<P, T> {
+        let output = self.output(name, t, geometry);
         if matches!(self.mode, Mode::Regions) {
-            self.side_reads.push(footprint);
+            self.overrides.push((output.0, support_rule));
         }
-        self.side_count += 1;
-        if matches!(self.mode, Mode::Schema) {
-            self.sides.push(typed_output(name, t.data(), geometry));
-        }
-        Out(self.side_count, PhantomData)
+        output
+    }
+}
+
+impl<P, T> Out<P, T> {
+    pub(crate) fn slot(&self) -> usize {
+        self.0
     }
 }
 
@@ -272,10 +245,6 @@ pub(crate) struct Connected<'a, P> {
 }
 
 impl<P> Connected<'_, P> {
-    pub(crate) fn primary(&self) -> usize {
-        self.outputs[0]
-    }
-
     pub(crate) fn id<T>(&self, port: &Out<P, T>) -> Result<OutputId<T>> {
         self.outputs
             .get(port.0)
@@ -303,10 +272,10 @@ impl Graph {
     ) -> Result<Connected<'_, N::Ports>> {
         let ports = node.handles();
         let inputs = ordered_inputs(wire(&ports)?)?;
-        let primary = self.add_scoped(node.into(), &inputs, scope)?;
+        let first = self.add_scoped(node.into(), &inputs, scope)?;
         Ok(Connected {
             ports,
-            outputs: &self.nodes[self.outputs[primary].producer].outputs,
+            outputs: &self.nodes[self.outputs[first].producer].outputs,
         })
     }
 }
@@ -473,8 +442,9 @@ pub(crate) fn run_for_test<N: PreparedNode>(
     use super::RenderNode;
 
     let schema = prepared.ports();
-    let declared: Vec<_> = std::iter::once(schema.primary)
-        .chain(schema.sides)
+    let declared: Vec<_> = schema
+        .outputs
+        .into_iter()
         .map(|p| crate::gpu::DeclaredOutput {
             name: p.name,
             bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap().exact(),
@@ -585,14 +555,19 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
-    fn rejects_estimated_primary() {
-        Builder::<()>::new(Mode::Schema).primary("clipping", Clipping, Geometry::Inherited);
+    fn rejects_estimated_output() {
+        Builder::<()>::new(Mode::Schema).output("clipping", Clipping, Geometry::Inherited);
     }
 
     #[test]
     #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
-    fn rejects_estimated_side_before_any_request() {
+    fn rejects_estimated_output_with_support_rule() {
         let mut builder = Builder::<()>::new(Mode::Schema);
-        builder.side_with_footprint("clipping", Clipping, Geometry::Inherited, Footprint::Global);
+        builder.output_with_support_rule(
+            "clipping",
+            Clipping,
+            Geometry::Inherited,
+            SupportRule::Global,
+        );
     }
 }

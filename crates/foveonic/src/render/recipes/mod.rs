@@ -452,7 +452,7 @@ impl Engine {
             Ok((built, plan))
         };
         let (mut built, mut artifacts) = build(&effective, &authored, profile, execution)?;
-        // A patch first builds over the whole frame. Its operations' footprints
+        // A patch first builds over the whole frame. Its operations' support rules
         // then say which rectangle it reads, and it is built again on that.
         if planned.parameters.preview_region.is_some() {
             if let Some(storage) = built.graph.patch_storage(

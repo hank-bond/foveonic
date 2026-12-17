@@ -3,7 +3,7 @@
 use crate::{
     graph::{
         contract::{Builder, Image, In, Kind, Out, PreparedNode, Run},
-        DataType, Footprint, Window,
+        DataType, SupportRule, Window,
     },
     source::Result,
 };
@@ -181,8 +181,8 @@ impl Kind for Blue {
 }
 
 pub(crate) struct Ports {
-    pub source: In<Self, Cells>,
-    rgb: Out<Self, Rgb>,
+    pub input: In<Self, Cells>,
+    pub rgb: Out<Self, Rgb>,
     pub blue: Out<Self, Blue>,
 }
 
@@ -199,9 +199,9 @@ impl PreparedNode for Params {
             ("sensor.rgb", "sensor.blue")
         };
         Ports {
-            source: b.input(self.input_kind(), Footprint::Global, Window::Whole),
-            rgb: b.primary(rgb, Rgb { calibrated }, Inherited),
-            blue: b.side_like_primary(blue, Blue { calibrated }, Fixed(self.blue_extent())),
+            input: b.input(self.input_kind(), SupportRule::Global, Window::Whole),
+            rgb: b.output(rgb, Rgb { calibrated }, Inherited),
+            blue: b.output(blue, Blue { calibrated }, Fixed(self.blue_extent())),
         }
     }
 
@@ -209,7 +209,7 @@ impl PreparedNode for Params {
         if self.extent() != ctx.extent {
             return Err("phase extraction extent does not match source cells".into());
         }
-        let source = ctx.read(ports.source);
+        let source = ctx.read(ports.input);
         let bytes = self
             .input_kind()
             .data()

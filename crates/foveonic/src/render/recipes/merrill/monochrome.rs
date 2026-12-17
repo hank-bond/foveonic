@@ -75,12 +75,12 @@ pub(super) fn build(
         }
     }
     if let Some(rows) = rows {
-        recipe.final_id = recipe
+        let node = recipe
             .graph
             .connect(rows.on_grid(grid.map(|grid| grid.grid)), "", |ports| {
-                Ok([ports.source.from(recipe.final_id)])
-            })?
-            .primary();
+                Ok([ports.input.from(recipe.final_id)])
+            })?;
+        recipe.final_id = node.id(&node.ports.image)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(Prepared::Requested(recipe));

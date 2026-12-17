@@ -8,7 +8,7 @@ use crate::{
 };
 use bytemuck::Zeroable;
 
-/// The rectangle an operation's main output is stored on: its own, or the
+/// The rectangle on which an operation stores its image, its own, or the
 /// one an adaptive or tonal-ranges operation keeps from its input.
 trait Stored {
     fn stored(&self) -> Option<[u32; 4]>;
@@ -54,14 +54,11 @@ fn graph() -> (Graph, usize, usize) {
             &[],
         )
         .unwrap();
-    let rows = graph
-        .add(
-            Operation::Banding(
-                crate::nodes::sensor::banding::describe(&metadata, [1.; 3]).unwrap(),
-            ),
-            &[source],
-        )
+    let band = crate::nodes::sensor::banding::describe(&metadata, [1.; 3]).unwrap();
+    let node = graph
+        .connect(band, "", |p| Ok([p.input.from(source)]))
         .unwrap();
+    let rows = node.id(&node.ports.image).unwrap().index();
     (graph, source, rows)
 }
 
@@ -673,9 +670,9 @@ fn only_the_detail_output_expands_the_root_read() {
     graph.mark_patch_input(input);
     let root = root_detail::Prepared::new(extent, [0, 0, 91, 73], 0.001, 200, 1.).unwrap();
     let pair = graph
-        .connect(root, "", |p| Ok([p.source.from(input)]))
+        .connect(root, "", |p| Ok([p.input.from(input)]))
         .unwrap();
-    let rgb = pair.primary();
+    let rgb = pair.id(&pair.ports.rgb).unwrap().index();
     let detail = pair.id(&pair.ports.detail).unwrap().index();
     for (rect, halo) in [
         ([8, 9, 25, 30], [6, 7, 27, 32]),
@@ -704,7 +701,7 @@ fn only_the_detail_output_expands_the_root_read() {
 }
 
 #[test]
-fn side_outputs_keep_their_declared_extents() {
+fn outputs_keep_their_declared_extents() {
     // Quattro's blue plane has twice the colour grid's width and height, and
     // what reads it keeps that extent.
     let mut quattro = Graph::default();
@@ -712,10 +709,11 @@ fn side_outputs_keep_their_declared_extents() {
         .add(Operation::SourcePhaseCells { extent: [6, 4] }, &[])
         .unwrap();
     let params = phase_extraction::Params::new(6, 4).unwrap();
-    let rgb = quattro
-        .add(Operation::PhaseExtraction(params), &[cells])
+    let pair = quattro
+        .connect(params, "", |p| Ok([p.input.from(cells)]))
         .unwrap();
-    let blue = quattro.named_output(rgb, "sensor.blue").unwrap();
+    let rgb = pair.id(&pair.ports.rgb).unwrap().index();
+    let blue = pair.id(&pair.ports.blue).unwrap().index();
     let alias = quattro
         .add(
             Operation::ImageAlias {
@@ -732,7 +730,7 @@ fn side_outputs_keep_their_declared_extents() {
         [[6, 4], [12, 8], [12, 8]]
     );
 
-    // A regional noise estimate projects its side outputs onto its region.
+    // A regional noise estimate projects its other outputs onto its region.
     let (mut graph, _, rows) = graph();
     let p = parameters().for_region([140, 110, 160, 130]).unwrap();
     let tiles = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();

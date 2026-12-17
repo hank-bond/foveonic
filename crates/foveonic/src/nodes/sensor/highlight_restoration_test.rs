@@ -589,7 +589,7 @@ fn apply(
     let inputs = if let Some(evidence) = evidence {
         let clipping = ports.clipping.unwrap();
         ordered_inputs([
-            ports.source.from(input),
+            ports.input.from(input),
             clipping.controls.from(evidence.controls),
             clipping.unfiltered.from(evidence.unfiltered),
         ])?

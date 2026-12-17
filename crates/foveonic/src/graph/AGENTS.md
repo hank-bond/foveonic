@@ -4,7 +4,7 @@ summary: "Graph operations define supported node parameters, typed ports, cache 
 
 # Graph definitions
 
-The [graph builder](../graph.rs) supplies operation declarations to the [engine](../../../foveonic-engine/src/AGENTS.md) for connection checks, output sizing and regional demand. Keep sampling transforms and footprint calculations here with their operations. Keep each input type and each output’s name, type and geometry in the same [port declaration](./ports.rs). Forward to the prepared node when it owns the declaration. Recipes author connections. For nodes using [typed handles](./contract.rs), describe ports and footprints together on the prepared node. Its execution method owns the algorithm. The [renderer](../render/AGENTS.md) supplies inputs and publishes returned storage.
+The [graph builder](../graph.rs) supplies operation declarations to the [engine](../../../foveonic-engine/src/AGENTS.md) for connection checks, output sizing and regional demand. Keep sampling transforms and support rules here with their operations. Keep each input type and each output’s name, type and geometry in the same [port declaration](./ports.rs). Forward to the prepared node when it owns the declaration. Recipes author connections. For nodes using [typed handles](./contract.rs), describe ports and support rules together on the prepared node. Its execution method owns the algorithm. The [renderer](../render/AGENTS.md) supplies inputs and publishes returned storage.
 
 Use a stable recipe scope when repeating an operation with the same public output name. This keeps cache versions independent without adding camera identities to numerical operations.
 
@@ -18,10 +18,10 @@ Preserve named output identities and exact parameter keys during organizational 
 
 ### Source files
 
-- **[contract.rs](./contract.rs)** Describes node-local connections and read footprints, and binds them for one invocation.
+- **[contract.rs](./contract.rs)** Describes node-local connections and support rules, and binds them for one invocation.
 - **[operation.rs](./operation.rs)** Defines supported operations, parameter keys, and storage window transforms.
 - **[ports.rs](./ports.rs)** Describes each prepared operation's typed inputs and named output grids.
 - **[reach.rs](./reach.rs)** Declares, per operation, how far each output reads each input and which inputs may be rectangles.
-- **[regions.rs](./regions.rs)** Maps footprints to input regions and selects storage that every consumer can use.
+- **[regions.rs](./regions.rs)** Maps render regions to input support regions and selects storage that every consumer can use.
 
 <!-- INDEX:END -->

@@ -136,10 +136,10 @@ impl Response for ToneResponse<'_> {
             exposure: self.settings.exposure.exp2(),
             space,
         };
-        recipe.final_id = recipe
+        let node = recipe
             .graph
-            .connect(tone, "", |p| Ok([p.source.from(recipe.final_id)]))?
-            .primary();
+            .connect(tone, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         Ok(())
     }
 }

@@ -3,9 +3,9 @@
 use super::*;
 
 #[test]
-fn invalid_read_is_rejected_before_looking_up_connections() {
-    let ports = Ports::new(vec!["samples"], "main", "samples", Geometry::Inherited).with_side(
-        "side",
+fn invalid_override_is_rejected_before_looking_up_connections() {
+    let ports = Ports::new(vec!["samples"], "image", "samples", Geometry::Inherited).with_output(
+        "table",
         "samples",
         Geometry::Inherited,
     );
@@ -14,10 +14,10 @@ fn invalid_read_is_rejected_before_looking_up_connections() {
         &ports,
         RegionRequirements {
             inputs: vec![Input {
-                footprint: (),
+                support_rule: (),
                 window: Window::Whole,
             }],
-            sides: vec![vec![(1, ())]],
+            overrides: vec![(2, ())],
         },
         |_| panic!("invalid declaration reached input lookup"),
     );
@@ -25,6 +25,52 @@ fn invalid_read_is_rejected_before_looking_up_connections() {
         result.unwrap_err().to_string(),
         "region requirements do not match the node ports"
     );
+}
+
+#[test]
+fn output_names_and_support_rule_overrides_are_unambiguous() {
+    let mut ports = Ports::new(vec![()], "rgb", (), Geometry::Inherited);
+    let check = |ports: &Ports<()>, overrides| {
+        validate(
+            &[0],
+            ports,
+            RegionRequirements {
+                inputs: vec![Input {
+                    support_rule: 1,
+                    window: Window::Whole,
+                }],
+                overrides,
+            },
+            |_| Some(()),
+        )
+    };
+    assert!(check(&ports, vec![(0, 2)]).is_ok());
+    assert!(check(&ports, vec![(0, 2), (0, 3)]).is_err());
+    ports = ports.with_output("rgb", (), Geometry::Inherited);
+    assert!(check(&ports, vec![]).is_err());
+    ports.outputs[1].name = "";
+    assert!(check(&ports, vec![]).is_err());
+    ports.outputs.clear();
+    assert!(check(&ports, vec![]).is_err());
+}
+
+#[test]
+fn any_output_can_override_the_shared_input_support_rules() {
+    let requirements = RegionRequirements {
+        inputs: vec![
+            Input {
+                support_rule: 2,
+                window: Window::Whole,
+            },
+            Input {
+                support_rule: 4,
+                window: Window::Reads,
+            },
+        ],
+        overrides: vec![(0, 3)],
+    };
+    assert!(requirements.support_rules(0).eq([3, 3]));
+    assert!(requirements.support_rules(1).eq([2, 4]));
 }
 
 #[test]
@@ -43,7 +89,7 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
     ];
     let sizes = extents(&nodes, 3, [12, 8], |&split| {
         if split {
-            Ports::new(vec![()], "half", (), Geometry::Fixed([6, 4])).with_side(
+            Ports::new(vec![()], "half", (), Geometry::Fixed([6, 4])).with_output(
                 "full",
                 (),
                 Geometry::Inherited,
@@ -64,15 +110,15 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
             if split {
                 RegionRequirements {
                     inputs: vec![Input {
-                        footprint: 2,
+                        support_rule: 2,
                         window: Window::Reads,
                     }],
-                    sides: vec![vec![(0, 1)]],
+                    overrides: vec![(1, 1)],
                 }
             } else {
                 RegionRequirements {
                     inputs: vec![],
-                    sides: vec![],
+                    overrides: vec![],
                 }
             }
         },

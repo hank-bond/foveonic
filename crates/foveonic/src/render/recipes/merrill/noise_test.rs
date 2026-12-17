@@ -401,9 +401,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
             [full.graph.nodes[shield].outputs[0], original, black]
         );
         let repair = position(&full, |op| matches!(op, Operation::Repair(_)));
-        assert!(full.graph.outputs[full.graph.nodes[repair].outputs[0]]
-            .dependencies
-            .contains(&original));
+        assert!(full.graph.nodes[repair].inputs.contains(&original));
 
         let dng = super::dng_base::build(
             &engine,

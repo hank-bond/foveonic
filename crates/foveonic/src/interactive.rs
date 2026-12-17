@@ -368,6 +368,24 @@ struct PlannedRecipe {
     sensor_data: HashSet<u64>,
     restart: HashSet<u64>,
 }
+impl PlannedRecipe {
+    fn current_priority(&self, generation: u64) -> Option<(u8, usize)> {
+        self.selected.iter().enumerate().find_map(|(rank, name)| {
+            self.versions
+                .get(name)
+                .filter(|version| version.generation == generation)?;
+            let priority = if self.restart.contains(&generation) {
+                0
+            } else if self.primary.contains(name) {
+                1
+            } else {
+                2
+            };
+            Some((priority, rank))
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     diagnostic_id: crate::platform::sync::OnceLock<u64>,
@@ -474,7 +492,7 @@ impl Cache {
                         || self.planned.restart.contains(&generation),
                     sensor_data: self.sensor_data.contains(&generation)
                         || self.planned.sensor_data.contains(&generation),
-                    priority: self.current_priority(generation),
+                    priority: self.planned.current_priority(generation),
                     used_frame: entry.used,
                 }
             })
@@ -563,7 +581,7 @@ impl Cache {
                 .u64("allocation_generation", allocation.1)
                 .bool(
                     "selected",
-                    self.current_priority(version.generation).is_some(),
+                    self.planned.current_priority(version.generation).is_some(),
                 )
                 .bool(
                     "sensor_dependency",
@@ -704,8 +722,8 @@ impl Cache {
         let previous = std::mem::take(&mut self.planned.versions);
         let mut dirty = vec![false; graph.outputs.len()];
         for (id, output) in graph.outputs.iter().enumerate() {
-            let parents: Vec<_> = output
-                .dependencies
+            let parents: Vec<_> = graph
+                .dependencies(id)
                 .iter()
                 .map(|input| self.planned.versions[&graph.outputs[*input].cache_name()].clone())
                 .collect();
@@ -721,9 +739,9 @@ impl Cache {
     /// Probe an exact retained output without changing planning state or use order.
     fn contains_output(&self, graph: &Graph, target: usize) -> bool {
         let mut versions: Vec<Option<Arc<Version>>> = Vec::with_capacity(target + 1);
-        for (id, output) in graph.outputs[..=target].iter().enumerate() {
-            let parents: Option<Vec<_>> = output
-                .dependencies
+        for id in 0..=target {
+            let parents: Option<Vec<_>> = graph
+                .dependencies(id)
                 .iter()
                 .map(|&input| versions[input].clone())
                 .collect();
@@ -764,21 +782,23 @@ impl Cache {
             .zip(&dirty)
             .any(|(required, dirty)| *required && *dirty);
         if initial {
-            let node = graph
+            let pivot = graph
                 .nodes
                 .iter()
-                .find(|node| {
-                    matches!(
-                        node.operation,
-                        crate::graph::Operation::Texture { .. }
-                            | crate::graph::Operation::BlueGuidedReconstruct(_)
-                    ) && required[node.outputs[0]]
+                .position(|node| match node.operation {
+                    crate::graph::Operation::Texture { .. } => {
+                        required[node.outputs[crate::nodes::color::texture::LAYERS]]
+                    }
+                    crate::graph::Operation::BlueGuidedReconstruct(_) => required[node.outputs[0]],
+                    _ => false,
                 })
-                .unwrap_or(&graph.nodes[graph.outputs[targets[0]].producer]);
-            let pivot = graph.outputs[node.outputs[0]].producer;
+                .unwrap_or(graph.outputs[targets[0]].producer);
             for (id, output) in graph.outputs.iter().enumerate() {
                 dirty[id] = output.producer == pivot
-                    || output.dependencies.iter().any(|input| dirty[*input]);
+                    || graph.nodes[output.producer]
+                        .inputs
+                        .iter()
+                        .any(|input| dirty[*input]);
             }
         }
         let finishing: Vec<_> = graph
@@ -809,7 +829,7 @@ impl Cache {
                 .enumerate()
                 .filter(|(id, _)| required[*id] && dirty[*id])
             {
-                for &input in &output.dependencies {
+                for &input in &graph.nodes[output.producer].inputs {
                     let name = graph.outputs[input].cache_name();
                     if !dirty[input] && required[input] && !frontier.contains(&name) {
                         frontier.push(name);
@@ -1001,26 +1021,6 @@ impl Cache {
             entry.value.buffer.identity(),
         );
     }
-    fn current_priority(&self, generation: u64) -> Option<(u8, usize)> {
-        self.planned
-            .selected
-            .iter()
-            .enumerate()
-            .find_map(|(rank, name)| {
-                self.planned
-                    .versions
-                    .get(name)
-                    .filter(|version| version.generation == generation)?;
-                let priority = if self.planned.restart.contains(&generation) {
-                    0
-                } else if self.planned.primary.contains(name) {
-                    1
-                } else {
-                    2
-                };
-                Some((priority, rank))
-            })
-    }
     fn prune_identities(&mut self) {
         self.identities.retain(|_, bucket| {
             bucket.retain(|identity| identity.strong_count() != 0);
@@ -1117,7 +1117,8 @@ impl Cache {
             })
             .max_by_key(|(_, entry)| {
                 (
-                    self.current_priority(entry.version.generation)
+                    self.planned
+                        .current_priority(entry.version.generation)
                         .unwrap_or((u8::MAX, usize::MAX)),
                     std::cmp::Reverse(entry.used),
                 )
@@ -1255,10 +1256,25 @@ impl Execution<'_> {
     pub fn seed(&self, name: &str) -> Option<Value> {
         self.cache.as_ref()?.get(name)
     }
-    pub fn store(&mut self, name: &str, value: &Value) {
-        if let Some(cache) = &mut self.cache {
-            cache.put(name, value);
+    pub fn store_checkpoints(
+        &mut self,
+        graph: &Graph,
+        outputs: &[usize],
+        values: &[Option<Value>],
+    ) {
+        let Some(cache) = &mut self.cache else {
+            return;
+        };
+        let first = cache.entries.len();
+        for &id in outputs {
+            if let Some(value) = &values[id] {
+                cache.put(&graph.outputs[id].cache_name(), value);
+            }
         }
+        // Eviction breaks ties by insertion order. Use the plan's order for
+        // siblings admitted together, even if execution resumed on a later tick.
+        cache.entries[first..]
+            .sort_unstable_by_key(|entry| cache.planned.current_priority(entry.version.generation));
     }
 }
 
@@ -1504,8 +1520,9 @@ mod tests {
             .contains(&cache.planned.versions[&finishing_name].generation));
         let restart = *cache.planned.restart.iter().next().unwrap();
         assert!(
-            cache.current_priority(restart).unwrap()
+            cache.planned.current_priority(restart).unwrap()
                 < cache
+                    .planned
                     .current_priority(cache.planned.versions[&finishing_name].generation)
                     .unwrap()
         );

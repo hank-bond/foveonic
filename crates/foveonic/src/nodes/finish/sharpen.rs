@@ -4,7 +4,7 @@ use crate::{
     color_space::ColorSpace,
     graph::{
         contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
-        Footprint, Window,
+        SupportRule, Window,
     },
     source::Result,
 };
@@ -35,8 +35,8 @@ pub(crate) struct SharpSignal {
 }
 
 pub(crate) struct SignalPorts {
-    pub source: In<Self, Linear>,
-    detail: Out<Self, Detail>,
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Detail>,
 }
 
 impl PreparedNode for SharpSignal {
@@ -44,13 +44,13 @@ impl PreparedNode for SharpSignal {
     type Output = Image<Detail>;
 
     fn describe_ports(&self, builder: &mut Builder<SignalPorts>) -> SignalPorts {
-        let halo = Footprint::Halo {
+        let halo = SupportRule::Halo {
             radius: signal_margin(self.scale),
             alignment: 1,
         };
         SignalPorts {
-            source: builder.input(Linear(self.space), halo, Window::Whole),
-            detail: builder.primary("detail.signal", Detail, Inherited),
+            input: builder.input(Linear(self.space), halo, Window::Whole),
+            output: builder.output("detail.signal", Detail, Inherited),
         }
     }
 
@@ -58,8 +58,8 @@ impl PreparedNode for SharpSignal {
         if !self.scale.is_finite() || self.scale <= 0. || self.scale > 1. {
             return Err("invalid high-pass working scale".into());
         }
-        let source = ctx.read(ports.source);
-        let mut detail = ctx.output(ports.detail)?;
+        let source = ctx.read(ports.input);
+        let mut detail = ctx.output(ports.output)?;
         let params = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
         shader::SharpSignal {
             rgb: source.binding(),

@@ -22,35 +22,6 @@ use crate::{
 };
 use web_time::Instant;
 
-fn collect_outputs(
-    results: impl Returned,
-    ids: &[usize],
-    required: &[bool],
-    values: &mut [Option<Value>],
-    publish_side: impl Fn(usize, crate::gpu::ReadGuard, &mut [Option<Value>]),
-) -> Result<Option<crate::gpu::ReadGuard>> {
-    let mut primary = None;
-    results.visit(|image| {
-        let (slot, buffer) = image.parts();
-        if slot == 0 {
-            primary = required[ids[0]].then_some(buffer);
-        } else {
-            publish_side(slot, buffer, values)
-        }
-    });
-    for (slot, &id) in ids.iter().enumerate() {
-        let missing = if slot == 0 {
-            primary.is_none()
-        } else {
-            values[id].is_none()
-        };
-        if required[id] && missing {
-            return Err("missing requested node output".into());
-        }
-    }
-    Ok(primary)
-}
-
 fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
     let (allocation_id, generation) = value.buffer.identity();
     crate::profile::ResourceObservation {
@@ -105,6 +76,7 @@ fn trace_graph_outputs(
     graph_id: Option<u64>,
     graph: &Graph,
     ids: &[usize],
+    extents: &[[u32; 2]],
     values: &[Option<Value>],
     cached: &[bool],
     reachable: Option<&[bool]>,
@@ -123,6 +95,8 @@ fn trace_graph_outputs(
                 }
                 fields
                     .u64("output_id", id as u64)
+                    .u64("width", extents[id][0] as u64)
+                    .u64("height", extents[id][1] as u64)
                     .str("name", &graph.outputs[id].cache_name())
                     .str("data_type", &format!("{:?}", graph.outputs[id].data))
                     .bool("seeded", cached[id])
@@ -131,7 +105,7 @@ fn trace_graph_outputs(
                     .u64("producer", graph.outputs[id].producer as u64)
                     .str(
                         "dependencies",
-                        &serde_json::to_string(&graph.outputs[id].dependencies)
+                        &serde_json::to_string(graph.dependencies(id))
                             .expect("graph output dependencies"),
                     );
                 if let Some(reachable) = reachable {
@@ -365,7 +339,6 @@ pub(super) struct Traversal {
     cached: Vec<bool>,
     required: Vec<bool>,
     reachable: Option<Vec<bool>>,
-    reads: Vec<Vec<usize>>,
     consumers: Vec<usize>,
     targets: Vec<usize>,
     stage_total: usize,
@@ -478,7 +451,7 @@ impl Engine {
                         id,
                         name: output.cache_name(),
                         producer: output.producer,
-                        dependencies: output.dependencies.clone(),
+                        dependencies: graph.nodes[output.producer].inputs.clone(),
                         data_type: format!("{:?}", output.data),
                         session_hint: graph.session_outputs.contains(&id),
                         sensor_data: graph.sensor_data_outputs.contains(&id),
@@ -506,7 +479,6 @@ impl Engine {
         {
             return Err(Box::new(SourceRequired));
         }
-        // A cached main output does not guarantee that a side output is cached.
         // Request only what is missing so a partial run cannot replace retained values.
         let reachable =
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(|| required.clone());
@@ -515,30 +487,19 @@ impl Engine {
             .zip(&cached)
             .map(|(needed, cached)| *needed && !*cached)
             .collect();
-        let mut reads = vec![Vec::new(); graph.nodes.len()];
-        for (id, output) in graph.outputs.iter().enumerate() {
-            if required[id] && !cached[id] {
-                for &input in &output.dependencies {
-                    if !reads[output.producer].contains(&input) {
-                        reads[output.producer].push(input);
-                    }
-                }
-            }
-        }
         let mut consumers = vec![0; graph.outputs.len()];
-        for inputs in &reads {
-            for &input in inputs {
-                consumers[input] += 1;
+        let mut stage_total = 0;
+        for node in &graph.nodes {
+            if node.outputs.iter().any(|&id| required[id]) {
+                stage_total += 1;
+                for input in node.distinct_inputs() {
+                    consumers[input] += 1;
+                }
             }
         }
         for &target in targets {
             consumers[target] += 1;
         }
-        let stage_total = graph
-            .nodes
-            .iter()
-            .filter(|node| node.outputs.iter().any(|id| required[*id] && !cached[*id]))
-            .count();
         let stage_completed = 0;
         if stage_total == 0 {
             if let Some(progress) = execution.progress {
@@ -566,7 +527,6 @@ impl Engine {
             cached,
             required,
             reachable,
-            reads,
             consumers,
             targets: targets.to_vec(),
             stage_total,
@@ -626,14 +586,15 @@ impl Traversal {
             if !outputs.iter().any(|required| *required) {
                 continue;
             }
-            let primary = node.outputs[0];
-            let alias = self.required[primary] && node.operation.primary_aliases_first_input();
-            for &id in &self.reads[index] {
-                let end = if alias && id == node.inputs[0] {
-                    last_read[primary].max(index)
-                } else {
-                    index
-                };
+            let alias = node
+                .operation
+                .first_input_alias()
+                .map(|slot| node.outputs[slot])
+                .filter(|&id| self.required[id]);
+            for &id in &node.inputs {
+                let end = alias
+                    .filter(|_| id == node.inputs[0])
+                    .map_or(index, |out| last_read[out].max(index));
                 last_read[id] = last_read[id].max(end);
             }
             let input_extent = node.input_extent(&self.extents, context.extent());
@@ -641,7 +602,7 @@ impl Traversal {
             for (&id, required) in node.outputs.iter().zip(&outputs) {
                 if *required {
                     let output = planned_output(&graph.outputs[id], self.extents[id])?;
-                    if !(alias && id == primary) && last_read[id] != retained {
+                    if alias != Some(id) && last_read[id] != retained {
                         let reader = &mut costs[last_read[id]];
                         reader.released_bytes = reader.released_bytes.checked_add(output.bytes)?;
                     }
@@ -672,10 +633,6 @@ impl Traversal {
         retained.add_bytes(self.required.capacity() * size_of::<bool>());
         if let Some(reachable) = &self.reachable {
             retained.add_bytes(reachable.capacity() * size_of::<bool>());
-        }
-        retained.add_bytes(self.reads.capacity() * size_of::<Vec<usize>>());
-        for reads in &self.reads {
-            retained.add_bytes(reads.capacity() * size_of::<usize>());
         }
         retained
             .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
@@ -718,7 +675,6 @@ impl Traversal {
             cached,
             required,
             reachable,
-            reads,
             consumers,
             targets,
             stage_total,
@@ -739,7 +695,7 @@ impl Traversal {
                 context.node = Some(node_index as u64);
                 crate::diagnostics::enter(context)
             });
-            let run = node.outputs.iter().any(|id| required[*id] && !cached[*id]);
+            let run = node.outputs.iter().any(|id| required[*id]);
             let _node_scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Graph,
                 node.operation.label(),
@@ -778,7 +734,7 @@ impl Traversal {
                             name: graph.outputs[id].cache_name(),
                             required: reachable[id],
                             cached_available: cached[id],
-                            requested_for_execution: run && required[id],
+                            requested_for_execution: required[id],
                             published: false,
                             resource: values[id].as_ref().map(resource_observation),
                         })
@@ -817,6 +773,7 @@ impl Traversal {
                     graph_id,
                     graph,
                     &node.outputs,
+                    extents,
                     values,
                     cached,
                     reachable.as_deref(),
@@ -847,7 +804,8 @@ impl Traversal {
                 }
                 Ok(())
             };
-            let inherited_scale = reads[node_index]
+            let inherited_scale = node
+                .inputs
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
                 .unwrap_or(super::Scale::NATIVE);
@@ -876,7 +834,8 @@ impl Traversal {
             let extent = extents[index];
             let output_description =
                 |id: usize| graph.outputs[id].data.image_description(extents[id]);
-            let inherited_view = reads[node_index]
+            let inherited_view = node
+                .inputs
                 .iter()
                 .find_map(|id| values[*id].as_ref().and_then(|value| value.view));
             crate::diagnostics::event(
@@ -886,8 +845,18 @@ impl Traversal {
                     fields.u64("node", node_index as u64);
                     fields.str("operation", node.operation.kind());
                     fields.u64("scale", working_scale.divisor() as u64);
-                    fields.u64("width", extent[0] as u64);
-                    fields.u64("height", extent[1] as u64);
+                    // A node has a single output grid only when its requested grids agree.
+                    let mut grids = node
+                        .outputs
+                        .iter()
+                        .filter(|&&id| required[id])
+                        .map(|&id| extents[id]);
+                    if let Some([w, h]) = grids.next() {
+                        if grids.all(|grid| grid == [w, h]) {
+                            fields.u64("width", w as u64);
+                            fields.u64("height", h as u64);
+                        }
+                    }
                     fields.u64("input_scale", inherited_scale.divisor() as u64);
                     fields.u64("input_width", inherited[0] as u64);
                     fields.u64("input_height", inherited[1] as u64);
@@ -935,41 +904,42 @@ impl Traversal {
             let view_baked = matches!(
                 node.operation,
                 Operation::CodeCrop(_) | Operation::Encode { .. }
-            ) || reads[node_index]
+            ) || node
+                .inputs
                 .iter()
                 .any(|id| values[*id].as_ref().is_some_and(|v| v.view_baked))
                 || matches!((&node.operation, &context), (Operation::RenderedInput { .. }, Input::Rendered(image)) if image.description.view_baked);
-            let desc = output_description(index).map(|mut d| {
-                d.view_baked = view_baked;
-                if matches!(d.space, crate::image::Space::LinearRgb(_)) {
-                    d.linear_white = match node.operation {
-                        Operation::LinearCodeRgb { white, .. } => white,
-                        Operation::RenderedInput { .. } => match &context {
-                            Input::Rendered(image) => image.description.linear_white,
-                            _ => 4095,
-                        },
-                        _ => reads[node_index]
-                            .first()
-                            .and_then(|id| values[*id].as_ref())
-                            .and_then(|v| v.description)
-                            .map_or(4095, |d| d.linear_white),
-                    };
-                }
-                d
-            });
+            let inherited_white = node
+                .inputs
+                .first()
+                .and_then(|id| values[*id].as_ref())
+                .and_then(|v| v.description)
+                .map_or(4095, |d| d.linear_white);
+            let describe = |id| {
+                output_description(id).map(|mut d| {
+                    d.view_baked = view_baked;
+                    if matches!(d.space, crate::image::Space::LinearRgb(_)) {
+                        d.linear_white = match node.operation {
+                            Operation::LinearCodeRgb { white, .. } => white,
+                            Operation::RenderedInput { .. } => match &context {
+                                Input::Rendered(image) => image.description.linear_white,
+                                _ => 4095,
+                            },
+                            _ => inherited_white,
+                        };
+                    }
+                    d
+                })
+            };
             let output_value = |id: usize, buffer| Value {
                 working_scale,
                 view_baked,
                 view,
                 buffer,
-                description: if id == index {
-                    desc
-                } else {
-                    output_description(id)
-                },
+                description: describe(id),
             };
             // Some kernels always write all planes, even when a cached plane already exists.
-            let publish_side = |slot: usize, buffer, values: &mut [Option<Value>]| {
+            let publish = |slot: usize, buffer, values: &mut [Option<Value>]| {
                 let id = node.outputs[slot];
                 if required[id] {
                     values[id] = Some(output_value(id, buffer));
@@ -1005,15 +975,13 @@ impl Traversal {
                 required: &|slot| required[node.outputs[slot]],
             };
             macro_rules! run_node {
-                ($prepared:expr) => {
-                    collect_outputs(
-                        invocation.run($prepared, profile, trace)?,
-                        &node.outputs,
-                        required,
-                        values,
-                        publish_side,
-                    )?
-                };
+                ($prepared:expr) => {{
+                    invocation.run($prepared, profile, trace)?.visit(|image| {
+                        let (slot, buffer) = image.parts();
+                        publish(slot, buffer, values);
+                    });
+                    None
+                }};
             }
             let output = match &node.operation {
                 Operation::CodeCrop(prepared) => {
@@ -1086,7 +1054,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, output.map, values);
+                    publish(1, output.map, values);
                     required[index].then_some(output.blue)
                 }
                 Operation::DarkOffsetBlueRepair(prepared) => {
@@ -1361,7 +1329,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, output.source_after, values);
+                    publish(1, output.source_after, values);
                     Some(output.rgb)
                 }
                 Operation::TwoScaleNoise(prepared) => {
@@ -1372,7 +1340,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, output.source_after, values);
+                    publish(1, output.source_after, values);
                     Some(output.rgb)
                 }
                 Operation::HighlightRestoration(prepared) => run_node!(prepared.as_ref()),
@@ -1422,7 +1390,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, output.residual, values);
+                    publish(1, output.residual, values);
                     required[index].then_some(output.rgb)
                 }
                 Operation::ResidualRgb {
@@ -1524,7 +1492,7 @@ impl Traversal {
                         profile,
                     )?;
                     if let Some(blue) = output.blue {
-                        publish_side(1, blue, values);
+                        publish(1, blue, values);
                     }
                     required[index].then_some(output.rgb)
                 }
@@ -1544,8 +1512,8 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, output.blue, values);
-                    publish_side(2, output.scratch, values);
+                    publish(1, output.blue, values);
+                    publish(2, output.scratch, values);
                     required[index].then_some(output.rgb)
                 }
                 Operation::PhaseGain(prepared) => {
@@ -1605,7 +1573,7 @@ impl Traversal {
                         prepared,
                         profile,
                     )?;
-                    publish_side(1, layers, values);
+                    publish(1, layers, values);
                     required[index].then_some(rgb)
                 }
                 Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) => Some(
@@ -1719,7 +1687,7 @@ impl Traversal {
                     } else {
                         None
                     };
-                    publish_side(1, histogram, values);
+                    publish(1, histogram, values);
                     black
                 }
                 Operation::Calibrate(calibration) => {
@@ -1755,7 +1723,7 @@ impl Traversal {
                 Operation::NoiseContext(params) => {
                     let context =
                         reconstruction::global_context(gpu, &input(0).buffer, *params, profile)?;
-                    publish_side(1, context.edges, values);
+                    publish(1, context.edges, values);
                     Some(context.layers)
                 }
                 Operation::NoiseBase(params) => {
@@ -1929,15 +1897,18 @@ impl Traversal {
                         *params,
                         *prepared,
                         texture::Requested {
-                            layers: required[index],
-                            change: required[node.outputs[1]],
+                            layers: required[node.outputs[texture::LAYERS]],
+                            change: required[node.outputs[texture::CHANGE]],
                         },
                         profile,
                     )?;
                     if let Some(buffer) = result.change {
-                        publish_side(1, buffer, values);
+                        publish(texture::CHANGE, buffer, values);
                     }
-                    result.layers
+                    if let Some(buffer) = result.layers {
+                        publish(texture::LAYERS, buffer, values);
+                    }
+                    None
                 }
                 Operation::Banding(description) => run_node!(description),
                 Operation::Highlights(prepared) => {
@@ -2297,7 +2268,7 @@ impl Traversal {
                     {
                         return Err("sharpen inputs have different image extents".into());
                     }
-                    if node.operation.primary_aliases_first_input() {
+                    if node.operation.passes_through() {
                         Some(input(0).buffer.clone())
                     } else {
                         let mut output = gpu.output(0)?;
@@ -2336,7 +2307,7 @@ impl Traversal {
                     let transform = gpu.uniform(&destination.transform(*space))?;
                     let mut output = gpu.storage(
                         "Encoded packed RGB16",
-                        desc.expect("encoded description").byte_len(),
+                        describe(index).expect("encoded description").byte_len(),
                     )?;
                     let uniform = gpu.uniform(&encoded_params)?;
                     dispatch(
@@ -2362,10 +2333,15 @@ impl Traversal {
                 });
             profile.record(node.operation.label(), start);
             let publication = profile.mode.enabled().then(Instant::now);
-            if !cached[index] {
-                values[index] = output.map(|buffer| output_value(index, buffer));
+            if let Some(buffer) = output {
+                publish(0, buffer, values);
             }
             for (slot, &id) in node.outputs.iter().enumerate() {
+                if required[id] && values[id].is_none() {
+                    return Err(
+                        format!("missing requested output {}", graph.outputs[id].name).into(),
+                    );
+                }
                 if let (Some(view), Some(value)) = (graph.outputs[id].view, values[id].as_mut()) {
                     value.view = Some(view);
                 }
@@ -2373,9 +2349,9 @@ impl Traversal {
                     if !cached[id] {
                         node_gpu.returned(slot, &value.buffer);
                     }
-                    execution.store(&graph.outputs[id].cache_name(), value);
                 }
             }
+            execution.store_checkpoints(graph, &node.outputs, values);
             let learned = node_gpu.learn();
             if let (Some(bytes), Some(log)) = (learned, log.as_mut()) {
                 log.runs.push(LoggedRun {
@@ -2400,6 +2376,7 @@ impl Traversal {
                 graph_id,
                 graph,
                 &node.outputs,
+                extents,
                 values,
                 cached,
                 reachable.as_deref(),
@@ -2411,7 +2388,7 @@ impl Traversal {
             *stage_completed += 1;
             *pending_stages += 1;
             let retirement = profile.mode.enabled().then(Instant::now);
-            for &id in &reads[node_index] {
+            for id in node.distinct_inputs() {
                 consumers[id] -= 1;
                 if consumers[id] == 0 {
                     values[id] = None;
@@ -2959,7 +2936,11 @@ mod observation_tests {
             .position(|node| matches!(node.operation, Operation::Texture { .. }))
             .unwrap();
         let tiles = graph.nodes[texture].inputs[0];
-        let change = graph.nodes[texture].outputs[1];
+        let outputs = &graph.nodes[texture].outputs;
+        use crate::nodes::color::texture::{CHANGE, LAYERS};
+        assert_eq!(graph.outputs[outputs[LAYERS]].name, "texture.layers-tiles");
+        let change = outputs[CHANGE];
+        assert_eq!(graph.outputs[change].name, "texture.change");
         let stitch = graph
             .nodes
             .iter()
@@ -3101,10 +3082,10 @@ mod observation_tests {
                 &[],
             )
             .unwrap();
-        let restored = graph
-            .connect(prepared, "", |p| Ok([p.source.from(input)]))
-            .unwrap()
-            .primary();
+        let node = graph
+            .connect(prepared, "", |p| Ok([p.input.from(input)]))
+            .unwrap();
+        let restored = node.id(&node.ports.rgb).unwrap().index();
         (graph, restored)
     }
 
@@ -3387,8 +3368,9 @@ mod observation_tests {
             assert!(node.completion_wait_ms.is_some());
             for (slot, id) in targets.into_iter().enumerate() {
                 let hit = id == rgb || id == cached;
-                assert_eq!(node.outputs[slot].cached_available, hit);
-                assert_eq!(node.outputs[slot].published, !hit);
+                let output = node.outputs.iter().find(|out| out.id == id).unwrap();
+                assert_eq!(output.cached_available, hit);
+                assert_eq!(output.published, !hit);
                 if hit {
                     assert!(results[slot]
                         .buffer
@@ -3976,12 +3958,11 @@ mod observation_tests {
         }
     }
 
-    #[test]
-    #[ignore = "gpu"]
-    fn partial_cache_hits_preserve_either_output_and_publish_only_the_missing_one() {
-        let engine = Engine::new().unwrap();
+    fn root_pair(engine: &Engine) -> (RenderedImage, Graph, [usize; 2]) {
         let extent = [8, 8];
-        let image = rendered(&engine, extent, Space::LinearCodeRgb, &[100., -40., 260.]);
+        let mut image = rendered(engine, extent, Space::LinearCodeRgb, &[100., -40., 260.]);
+
+        image.description.view_baked = true;
         let mut graph = Graph::default();
         let input = graph
             .add(
@@ -3993,9 +3974,59 @@ mod observation_tests {
             .unwrap();
         let prepared = root_detail::Prepared::new(extent, [0, 0, 8, 8], 0.5, 100, 1.).unwrap();
         let pair = graph
-            .connect(prepared, "", |p| Ok([p.source.from(input)]))
+            .connect(prepared, "", |p| Ok([p.input.from(input)]))
             .unwrap();
-        let targets = [pair.primary(), pair.id(&pair.ports.detail).unwrap().index()];
+        let targets = [
+            pair.id(&pair.ports.rgb).unwrap().index(),
+            pair.id(&pair.ports.detail).unwrap().index(),
+        ];
+        (image, graph, targets)
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn sibling_restart_eviction_follows_consumer_order() {
+        let engine = Engine::test_executor();
+        let (image, mut graph, targets) = root_pair(&engine);
+        let detail = crate::nodes::finish::signed_response::prepare_linear_detail(0.5).unwrap();
+        let end = graph
+            .add(Operation::SignedLinearDetail(Arc::new(detail)), &targets)
+            .unwrap();
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        execution.plan(&graph, &[end]).unwrap();
+        // The scheduler creates a fresh execution on each tick.
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        engine
+            .run_graph(
+                Input::Rendered(&image),
+                &graph,
+                &[end],
+                &mut Profile::default(),
+                &mut execution,
+            )
+            .unwrap();
+        cache.commit(false, Some(1));
+        cache.drop_restart_input().unwrap();
+        let execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        assert!(!execution.can_reuse(&graph, targets[0]));
+        assert!(execution.can_reuse(&graph, targets[1]));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn partial_cache_hits_preserve_either_output_and_publish_only_the_missing_one() {
+        let engine = Engine::test_executor();
+        let (image, graph, targets) = root_pair(&engine);
         check_partial_hits(&engine, Input::Rendered(&image), graph, targets);
     }
 
@@ -4015,9 +4046,12 @@ mod observation_tests {
                 .add(Operation::SourcePhaseCells { extent: [3, 2] }, &[])
                 .unwrap();
             let pair = graph
-                .connect(params, "", |p| Ok([p.source.from(cells)]))
+                .connect(params, "", |p| Ok([p.input.from(cells)]))
                 .unwrap();
-            let targets = [pair.primary(), pair.id(&pair.ports.blue).unwrap().index()];
+            let targets = [
+                pair.id(&pair.ports.rgb).unwrap().index(),
+                pair.id(&pair.ports.blue).unwrap().index(),
+            ];
             check_partial_hits(&engine, Input::Source(&source), graph, targets);
         }
     }
@@ -4040,51 +4074,64 @@ mod observation_tests {
                 &mut Execution::default(),
             )
             .unwrap();
+        if let Input::Rendered(image) = input {
+            for value in &fresh {
+                assert_eq!(
+                    value.description.unwrap().view_baked,
+                    image.description.view_baked
+                );
+            }
+        }
         for &target in &targets {
             graph.retain_for_session(target);
         }
-        for (cached_slot, &cached) in targets.iter().enumerate() {
-            let mut cache = Cache::default();
-            let mut execution = Execution {
-                cache: Some(&mut cache),
-                ..Default::default()
-            };
-            execution.plan(&graph, &[cached]).unwrap();
-            let retained = engine
-                .run_graph(
-                    input,
-                    &graph,
-                    &[cached],
-                    &mut Profile::default(),
-                    &mut execution,
-                )
-                .unwrap()
-                .remove(0);
-            execution.plan(&graph, &targets).unwrap();
-            let mut profile = Profile::new(Mode::Wall);
-            let results = engine
-                .run_graph(input, &graph, &targets, &mut profile, &mut execution)
-                .unwrap();
-            assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
-            for (expected, actual) in fresh.iter().zip(&results) {
-                assert_eq!(expected.description, actual.description);
-                assert_eq!(
-                    engine.gpu.readback(&expected.buffer).unwrap(),
-                    engine.gpu.readback(&actual.buffer).unwrap()
-                );
-            }
-            let observation = profile
-                .nodes
-                .iter()
-                .find(|node| node.operation == operation)
-                .unwrap();
-            assert!(observation.executed);
-            assert_eq!(observation.outputs.len(), 2);
-            for (slot, output) in observation.outputs.iter().enumerate() {
-                assert!(output.required);
-                assert_eq!(output.cached_available, slot == cached_slot);
-                assert_eq!(output.requested_for_execution, slot != cached_slot);
-                assert_eq!(output.published, slot != cached_slot);
+        for (targets, expected) in [
+            (targets, [&fresh[0], &fresh[1]]),
+            ([targets[1], targets[0]], [&fresh[1], &fresh[0]]),
+        ] {
+            for (cached_slot, &cached) in targets.iter().enumerate() {
+                let mut cache = Cache::default();
+                let mut execution = Execution {
+                    cache: Some(&mut cache),
+                    ..Default::default()
+                };
+                execution.plan(&graph, &[cached]).unwrap();
+                let retained = engine
+                    .run_graph(
+                        input,
+                        &graph,
+                        &[cached],
+                        &mut Profile::default(),
+                        &mut execution,
+                    )
+                    .unwrap()
+                    .remove(0);
+                execution.plan(&graph, &targets).unwrap();
+                let mut profile = Profile::new(Mode::Wall);
+                let results = engine
+                    .run_graph(input, &graph, &targets, &mut profile, &mut execution)
+                    .unwrap();
+                assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+                for (expected, actual) in expected.iter().zip(&results) {
+                    assert_eq!(expected.description, actual.description);
+                    assert_eq!(
+                        engine.gpu.readback(&expected.buffer).unwrap(),
+                        engine.gpu.readback(&actual.buffer).unwrap()
+                    );
+                }
+                let observation = profile
+                    .nodes
+                    .iter()
+                    .find(|node| node.operation == operation)
+                    .unwrap();
+                assert!(observation.executed);
+                assert_eq!(observation.outputs.len(), 2);
+                for output in &observation.outputs {
+                    assert!(output.required);
+                    assert_eq!(output.cached_available, output.id == cached);
+                    assert_eq!(output.requested_for_execution, output.id != cached);
+                    assert_eq!(output.published, output.id != cached);
+                }
             }
         }
     }

@@ -15,12 +15,12 @@ pub enum Window {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Input<F> {
-    pub footprint: F,
+pub struct Input<Rule> {
+    pub support_rule: Rule,
     pub window: Window,
 }
 
-/// Inputs refer to earlier output IDs. The main output precedes its side outputs.
+/// Inputs refer to earlier output IDs. Outputs follow declaration order.
 pub struct Node<O> {
     pub operation: O,
     pub inputs: Vec<usize>,
@@ -28,6 +28,14 @@ pub struct Node<O> {
 }
 
 impl<O> Node<O> {
+    /// Multiple ports can borrow the same buffer. Its lifetime ends once per reader.
+    pub fn distinct_inputs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, &input)| (!self.inputs[..slot].contains(&input)).then_some(input))
+    }
+
     /// Cache hits and skipped reads do not change a connection's grid.
     pub fn input_extent(&self, extents: &[[u32; 2]], source: [u32; 2]) -> [u32; 2] {
         self.inputs.first().map_or(source, |&id| extents[id])
@@ -55,28 +63,26 @@ pub struct OutputPort<D> {
     pub geometry: Geometry,
 }
 
-/// Every operation has a primary result. Side outputs follow in binding order.
+/// Output order assigns slots for binding. Every output can be requested independently.
 pub struct Ports<D> {
     pub inputs: Vec<D>,
-    pub primary: OutputPort<D>,
-    pub sides: Vec<OutputPort<D>>,
+    pub outputs: Vec<OutputPort<D>>,
 }
 
 impl<D> Ports<D> {
     pub fn new(inputs: Vec<D>, name: &'static str, data: D, geometry: Geometry) -> Self {
         Self {
             inputs,
-            primary: OutputPort {
+            outputs: vec![OutputPort {
                 name,
                 data,
                 geometry,
-            },
-            sides: Vec::new(),
+            }],
         }
     }
 
-    pub fn with_side(mut self, name: &'static str, data: D, geometry: Geometry) -> Self {
-        self.sides.push(OutputPort {
+    pub fn with_output(mut self, name: &'static str, data: D, geometry: Geometry) -> Self {
+        self.outputs.push(OutputPort {
             name,
             data,
             geometry,
@@ -115,33 +121,43 @@ impl Demand {
     }
 }
 
-/// Input slots and footprints in the same order as the declared side outputs.
-pub type SideReads<F> = Vec<Vec<(usize, F)>>;
-
-/// The main output reads every input. Each side output can read a subset.
-pub struct RegionRequirements<F> {
-    pub inputs: Vec<Input<F>>,
-    pub sides: SideReads<F>,
+/// Every output reads the node's inputs. An override changes how far one
+/// output reads on all of them without changing the accepted input windows.
+pub struct RegionRequirements<Rule> {
+    pub inputs: Vec<Input<Rule>>,
+    pub overrides: Vec<(usize, Rule)>,
 }
 
-/// Check the connections and return the validated reads for each side output.
-pub fn validate<D: PartialEq + std::fmt::Debug, F>(
+impl<Rule: Copy> RegionRequirements<Rule> {
+    pub fn support_rules(&self, output: usize) -> impl Iterator<Item = Rule> + '_ {
+        let override_rule = self.overrides.iter().find(|(slot, _)| *slot == output);
+        self.inputs
+            .iter()
+            .map(move |input| override_rule.map_or(input.support_rule, |&(_, rule)| rule))
+    }
+}
+
+pub fn validate<D: PartialEq + std::fmt::Debug, Rule>(
     inputs: &[usize],
     ports: &Ports<D>,
-    regions: RegionRequirements<F>,
+    regions: RegionRequirements<Rule>,
     lookup: impl Fn(usize) -> Option<D>,
-) -> Result<SideReads<F>> {
+) -> Result<()> {
     let expected = &ports.inputs;
     if inputs.len() != expected.len() {
         return Err("wrong number of node inputs".into());
     }
+    if ports.outputs.is_empty()
+        || ports.outputs.iter().enumerate().any(|(i, p)| {
+            p.name.is_empty() || ports.outputs[..i].iter().any(|other| other.name == p.name)
+        })
+    {
+        return Err("node outputs need unique nonempty names".into());
+    }
     if regions.inputs.len() != expected.len()
-        || regions.sides.len() != ports.sides.len()
-        || regions
-            .sides
-            .iter()
-            .flatten()
-            .any(|(slot, _)| *slot >= expected.len())
+        || regions.overrides.iter().enumerate().any(|(i, (slot, _))| {
+            *slot >= ports.outputs.len() || regions.overrides[..i].iter().any(|(s, _)| s == slot)
+        })
     {
         return Err("region requirements do not match the node ports".into());
     }
@@ -156,7 +172,7 @@ pub fn validate<D: PartialEq + std::fmt::Debug, F>(
         }
     }
 
-    Ok(regions.sides)
+    Ok(())
 }
 
 /// Visit validated nodes in dependency order. Count every output slot.
@@ -170,9 +186,8 @@ pub fn extents<O, D>(
     for node in nodes {
         let inherited = node.input_extent(&extents, source);
         let ports = ports(&node.operation);
-        debug_assert_eq!(node.outputs.len(), 1 + ports.sides.len());
-        let outputs = std::iter::once(ports.primary).chain(ports.sides);
-        for (&id, output) in node.outputs.iter().zip(outputs) {
+        debug_assert_eq!(node.outputs.len(), ports.outputs.len());
+        for (&id, output) in node.outputs.iter().zip(ports.outputs) {
             extents[id] = output.geometry.resolve(inherited);
         }
     }
@@ -180,12 +195,12 @@ pub fn extents<O, D>(
 }
 
 /// Use the same validated nodes and one extent per output from the forward walk.
-pub fn propagate_demands<O, F: Copy>(
+pub fn propagate_demands<O, Rule: Copy>(
     nodes: &[Node<O>],
     roots: &[(usize, Demand)],
     extents: &[[u32; 2]],
-    requirements: impl Fn(&O) -> RegionRequirements<F>,
-    input_demand: impl Fn(F, Demand, [u32; 2]) -> Result<Demand>,
+    requirements: impl Fn(&O) -> RegionRequirements<Rule>,
+    input_demand: impl Fn(Rule, Demand, [u32; 2]) -> Result<Demand>,
 ) -> Result<Vec<Demand>> {
     let mut demands = vec![Demand::Unused; extents.len()];
     for &(id, demand) in roots {
@@ -206,20 +221,9 @@ pub fn propagate_demands<O, F: Copy>(
             if demand == Demand::Unused {
                 continue;
             }
-            let mut merge = |slot: usize, footprint| -> Result<()> {
-                let input = node.inputs[slot];
-                let required = input_demand(footprint, demand, extents[input])?;
+            for (&input, support_rule) in node.inputs.iter().zip(regions.support_rules(output)) {
+                let required = input_demand(support_rule, demand, extents[input])?;
                 demands[input] = demands[input].union(required);
-                Ok(())
-            };
-            if output == 0 {
-                for (slot, input) in regions.inputs.iter().enumerate() {
-                    merge(slot, input.footprint)?;
-                }
-            } else {
-                for &(slot, footprint) in &regions.sides[output - 1] {
-                    merge(slot, footprint)?;
-                }
             }
         }
     }

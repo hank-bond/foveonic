@@ -306,8 +306,8 @@ pub(super) fn native_encoding(params: &EncodeParams) -> bool {
 }
 
 impl Operation {
-    /// The entire operation returns its first input unchanged, with no side outputs.
-    pub(super) fn passes_through(&self) -> bool {
+    /// The entire operation returns its first input unchanged, as its only output.
+    pub(crate) fn passes_through(&self) -> bool {
         match self {
             Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => {
                 crate::nodes::finish::sharpen::is_identity(*amount)
@@ -316,12 +316,14 @@ impl Operation {
         }
     }
 
-    /// The primary output shares the storage of the first input.
-    pub(crate) fn primary_aliases_first_input(&self) -> bool {
+    /// Which output, if any, keeps the first input's storage alive.
+    pub(crate) fn first_input_alias(&self) -> Option<usize> {
         match self {
-            Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => true,
-            Self::Texture { prepared, .. } => prepared.returns_raw_layers(),
-            _ => self.passes_through(),
+            Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => Some(0),
+            Self::Texture { prepared, .. } if prepared.returns_raw_layers() => {
+                Some(crate::nodes::color::texture::LAYERS)
+            }
+            _ => self.passes_through().then_some(0),
         }
     }
 
@@ -619,7 +621,7 @@ impl Operation {
     }
 
     /// Let each processing stage decide which settings affect its result.
-    /// Track inputs separately for each output so side outputs can be reused safely.
+    /// Outputs can depend on different settings even when they share inputs.
     pub(crate) fn key(&self, output: &str) -> crate::recipe::Key {
         use crate::{noise::RecipeStage as N, recipe::Key};
         let key = match self {

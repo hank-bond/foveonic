@@ -85,7 +85,7 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
     };
     let plan = |op: &Operation| {
         use crate::graph::RenderNode;
-        let port = op.ports().primary;
+        let port = &op.ports().outputs[0];
         let extent = port.geometry.resolve([128, 96]);
         let bytes = port.data.byte_len(extent).unwrap().planned();
         estimate(op, &[true], bytes).unwrap()
@@ -114,10 +114,12 @@ fn fitting_only_the_row_table_still_reserves_image_scale_scratch() {
     use crate::nodes::sensor::{areas, banding};
 
     let metadata = areas::tests::metadata([512, 384], &[("KeepImageArea", [0., 0., 511., 383.])]);
-    let node = Operation::Banding(banding::describe(&metadata, [1.; 3]).unwrap());
+    let rows = banding::describe(&metadata, [1.; 3]).unwrap();
+    let mut requested = [true; 2];
+    requested[rows.image_slot()] = false;
+    let node = Operation::Banding(rows);
     let table_bytes = 384 * 16;
-    let (cold, basis) =
-        node_allocation(None, &node, &[false, true], [512, 384], table_bytes).unwrap();
+    let (cold, basis) = node_allocation(None, &node, &requested, [512, 384], table_bytes).unwrap();
     assert_eq!(basis, Basis::Generic);
     assert_eq!(cold.output_bytes, table_bytes);
     assert_eq!(

@@ -4,7 +4,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts) and [typed output IDs](#typed-output-ids) await commit. Review [identity resolution and rewriting](#identity-resolution-and-rewriting-trials) with the owner before changing production. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts) and [typed output IDs](#typed-output-ids) await commit. The [Merrill identity pilot](#merrill-identity-pilot) awaits owner testing. Check [peer ports](#peer-ports) with the owner. Handle [inspection roles and alias removal](#peer-outputs-and-inspection-roles) separately. Prepared empty repairs remain the next identity case. Keep active writes separate. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
@@ -44,7 +44,7 @@ Agreed order for D2, with separate comparisons and reviews at each step:
 1. **D2.3** — Share recurring mechanical work. Keep the graph, algorithms, scheduler and execution structure intact. Compare small helpers on the same callers and preserve photographic bytes, ownership, profiling and timing.
 2. **D2.4** — Pilot node-owned execution with Tone, a spatial filter and a scratch user. Compare ways of supplying the context using what remains after D2.3.
 3. **D2.5** — Test declarations for facts needed before execution, starting with the distinction between required outputs and unavoidable writes. Compare the simplest working imperative approach. Keep the learning rule unchanged until reviewed.
-4. **Stress-test the contract** — Try nodes with different read footprints per output, rectangular storage, buffer reuse and complex control flow. Revisit the contract if migrating a node forces unrelated changes elsewhere.
+4. **Stress-test the contract** — Try nodes with different support rules per output, rectangular storage, buffer reuse and complex control flow. Revisit the contract if migrating a node forces unrelated changes elsewhere.
 5. **Migrate the remaining nodes** — Once typical migrations follow the same pattern without further design decisions, divide independent groups among agents. Keep one owner for shared engine changes.
 
 **Later** — Test suspension within Color Field. The scheduler already steps between nodes. The solver currently reads back convergence after batches of up to 16 iterations. Let the node keep solver state and let the scheduler use the wait for another job where possible. Preserve cancellation, memory attribution and the existing arithmetic. Publish outputs and retire inputs only on completion. A wait to release reconstruction storage in ResidualRgb is a different problem.
@@ -81,7 +81,7 @@ For owner testing, open a Merrill photo at Fit, drag exposure, switch to a nativ
 
 The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) needs one answer to three questions. Which data does this operation read, how much of it does it need for a rectangle, and how does it get those values when it runs? The pilot splits those responsibilities as follows.
 
-- **The prepared node** describes named local inputs and outputs in ordinary Rust. The graph can collect types and grids, collect read footprints, or obtain just the handles from the same method. Each handle identifies a port within a node. It holds no graph ID, image or producer.
+- **The prepared node** describes named local inputs and outputs in ordinary Rust. The graph can collect types and grids, collect support rules, or obtain just the handles from the same method. Each handle identifies a port within a node. It holds no graph ID, image or producer.
 - **The recipe** passes a prepared node and its connections to the graph. The graph validates the links and returns the outputs of that insertion. Store the prepared value once in `Operation`. Forward to it for declarations and execution.
 - **The execution context** lends inputs, exposes demand and allocates typed outputs from their declared sizes. Attach the output slot at allocation. Distinguish fully overwritten buffers from packed masks that require zeros. Leave arithmetic, shader bindings, pass order and scratch within the node.
 - **The engine** takes the owned results once the input borrows end. It checks for missing requested results before cache storage and learning, attaches view and scale, attributes storage, preserves cached siblings and retires inputs. D2.4 preserved the existing primary and side publication rules. [D2.5](#d25-publication) addresses the extra RGB result.
@@ -89,7 +89,7 @@ The [render node contract](../docs/specs/render-nodes.md#ports-and-outputs) need
 | Node | Declaration | Execution |
 | --- | --- | --- |
 | Tone | Linear RGB in the selected space, pointwise reads on a retained rectangle, one mapped image on the inherited grid | Read the image, reuse the prepared curve, upload the exposure uniform and dispatch once. The curve is prepared data. |
-| SharpSignal | Linear RGB with a halo, one signed detail image | Use the same scale-dependent margin in the footprint and shader parameters. An 8 × 8 request needs 12 × 12 input at full scale and 10 × 10 at half scale away from edges. |
+| SharpSignal | Linear RGB with a halo, one signed detail image | Use the same scale-dependent margin in the support rule and shader parameters. An 8 × 8 request needs 12 × 12 input at full scale and 10 × 10 at half scale away from edges. |
 | Highlight Restoration | Corrected RGB, optional clipping information and unfiltered RGB together, restored RGB, coverage and optional flags | Keep the multi-pass algorithm local. Return named buffers. The node knows why clipping data exists. The engine only needs the connections. |
 
 ### What changed the proposal
@@ -108,7 +108,7 @@ On the M1 Pro, four timed blocks per build reversed order within each pair. Each
 
 ### Pilot limits
 
-The pilot covers whole storage with inherited grids and side outputs that share all primary reads. Test different per-output footprints and rectangular storage before expanding it. RootDetail is a useful check because only its detail output needs a halo. Keep the existing typed graph validator and diagnostics. The scratch builds used declared output names for three GPU storage labels. Kernel registration, identity, cache keys and the broader migration remain separate work.
+The pilot covers whole storage with inherited grids and side outputs that share all primary reads. Test different per-output support rules and rectangular storage before expanding it. RootDetail is a useful check because only its detail output needs a halo. Keep the existing typed graph validator and diagnostics. The scratch builds used declared output names for three GPU storage labels. Kernel registration, identity, cache keys and the broader migration remain separate work.
 
 ### Production pilot
 
@@ -195,8 +195,8 @@ D2.6 tested three isolated migrations from `3a94930a`. RootDetail has one source
 | Trial | What the node author owns | Finding |
 | --- | --- | --- |
 | Override `regions()` | A separate description of both reads | Repeats the primary rule and contradicts the port declaration that detail inherits it. |
-| List typed input reads per output | Each input handle and its footprint | Can express mixed reads and subsets. An omitted input can drop a live graph dependency. No current side output needs this flexibility. |
-| Give a side output one footprint | Only the rule that differs from the primary | Covers every current side output together with `side_like_primary`. Expands over all inputs once the declaration is complete. |
+| List typed input reads per output | Each input handle and its support rule | Can express mixed reads and subsets. An omitted input can drop a live graph dependency. No current side output needs this flexibility. |
+| Give a side output one support rule | Only the rule that differs from the primary | Covers every current side output together with `side_like_primary`. Expands over all inputs once the declaration is complete. |
 
 **Decision.** Keep the third option’s shared read rule. The [output roles investigation](#output-roles) leaves the naming and representation open. RootDetail declares the halo beside `detail.signal`. The engine already accepts the expanded reads. Revisit explicit input lists when an actual side output needs different rules across inputs that it cannot inherit. Independent review checked this against the current graph, including optional inputs in RawColorBlend and mixed primary reads in DirectionalBanding. Preserve declaration order independence. The [later grid probes](#broader-node-trials) reproduced inconsistent dimensions. Cover the mismatch when moving execution. Keep test imports local.
 
@@ -204,7 +204,7 @@ D2.6 tested three isolated migrations from `3a94930a`. RootDetail has one source
 
 Four interleaved blocks on M1 Pro Metal matched DP1 pixel hashes, dimensions, operation sequences and cache bytes in all 480 renders including warmups. Classic intentionally renders the whole photo for regional requests. At roughly six megapixels, the expected savings did not justify a separate patch path. Only the synthetic test exercised the patch boundary. This trial establishes neither rectangular storage nor reduced work on partial cache hits.
 
-| Median milliseconds, 16 samples per step | Current | Override | Input list | One footprint |
+| Median milliseconds, 16 samples per step | Current | Override | Input list | One support rule |
 | --- | ---: | ---: | ---: | ---: |
 | Quarter scale, strong response, initial / edit | 69.56 / 7.07 | 66.76 / 7.13 | 70.45 / 6.64 | 70.39 / 6.69 |
 | Quarter scale, default response, initial / edit | 52.98 / 1.55 | 54.48 / 1.55 | 55.37 / 1.55 | 54.19 / 1.55 |
@@ -214,7 +214,7 @@ RootDetail ran on the initial renders. The exposure edits reused earlier work. T
 
 ## Output roles
 
-The graph uses the first output as a default connection, as the source of input footprints and as the target of rectangular storage. These roles can differ. For example, the Merrill monochrome recipe continues with `column.layers`, a side output, while the primary output carries tiles. Of the four operations that can choose a new storage rectangle, only Merrill Banding also declares another output.
+Before the peer-port change, the graph used the first output as a default connection, as the source of input support rules and as the target of rectangular storage. These roles can differ. For example, the Merrill monochrome recipe continues with `column.layers`, a side output, while the primary output carries tiles. Of the four operations that can choose a new storage rectangle, only Merrill Banding also declares another output.
 
 **Why the existing guard matters.** Banding corrects image layers and computes a table of row biases and counts. A cropped run allocates a full-height table but skips fitting patches outside the requested rows. That table cannot satisfy a whole-table request. Today requesting both disables the image crop. Keep this behaviour during the refactor.
 
@@ -224,7 +224,48 @@ The graph uses the first output as a default connection, as the source of input 
 
 Independent review identified an ordering dependency. With a pre-transformed input, moving the image to slot one lost `view_baked` from its description. Applying image metadata per output preserved it in both positions on a whole image. Nondefault linear white, baked crops and differing output views remain untested. The final experiment passed 37 graph tests and three Metal tests. The control with the old metadata path failed as expected.
 
-**Next comparison.** Try peer typed outputs with shared input rules, a per-output override and an explicit handle for the output a node can crop. Compare with keeping the current primary shortcut. Keep one owner for each rule. Preserve named cache identities and existing recipe connections. Check the executor’s image metadata, Texture’s checkpoint and allocation decisions, patch alignment and restart inputs. Banding’s table uses 16 bytes per source row even when the image is cropped. Its current size estimate uses image area. Account for that before migrating its allocation.
+### Peer outputs and inspection roles
+
+**Tick on the Merrill identity pilot.** Disposable release builds on Metal at `a4889287`. Start from the [earlier reversal](#output-roles). Keep the current declaration as the control. Try one typed output declaration with shared input reads and an optional support rule override on all seven migrated nodes. Then declare Banding rows first and connect the image by its typed handle. The trial translated declarations to the existing engine schema. The trial kept the existing execution path and port names. No production changes.
+
+**Why there was a primary.** It supplied a convenient return value for wiring, the input read defaults and an implicit crop target. These need separate answers. RootDetail’s signal needs a halo. Its RGB reads one pixel. Banding can restrict its image when rows are unrequested. Fitting the table alone still needs image-scale scratch. Neither operation needs a ranking of its results. Publication already depends on demand after cache lookup.
+
+**Findings.** Reversing Banding required naming its image in the recipe, rectangle selection, view rebasing and the cold table estimate. The old executor propagated the baked flag only to the description at slot zero. It failed the reversal test. Preparing metadata per output fixed that test. The synthetic matrix checked both declaration orders, four request orders and both partial cache hits. A patch on `blue-parking-sign.x3f` followed by the whole row table and a combined request matched a fresh table. The color and monochrome pooling check passed. The peer trial passed 830 unit tests including its additional plan test.
+
+**Matched control.** On 46 DP3 Merrill low and medium graphs, both peer orders and the conservative alias trial matched 69 image and patch readbacks, three row tables, 14 metadata records, six rejected requests and a Dehaze pick. Changing order alone preserved requested roots, executed operations, peak and delivery estimates and held bytes on every graph. A first run used inactive row correction and a tone method that cleared brightness. Repeated with the row method explicitly enabled, reconstruction on for rows, and Universal tone for the brightness cases.
+
+**Aliases.** Independent review prompted checks on the delivered artifact, including its name and view. The following distinctions affected behavior.
+
+| Experiment | Observed result |
+| --- | --- |
+| Remove aliases and recover names from producers | With Universal tone, brightness 0.2 and contrast zero, a request for `tone.rgb` and `final` returned `tone.rgb` twice. Keeping the recipe’s explicit `finish.base` label preserved both roles on one result. |
+| Drop a Dehaze guide’s camera basis | The picker refused the guide. Carrying the basis on the requested artifact restored the same measured color. The calculation still has its own keyed parameters. |
+| Remove all framing aliases | A DP2 Quattro `linear.base` patch at [120, 300, 400, 495] became a 284 × 199 whole image. The same bytes were meant to show a 280 × 195 patch inset by two pixels, with white level 16384. |
+| Treat an absent view as inheritance | With baked pixels the unframed output shows full storage. After folding, an unframed alias of a cropped 10 × 8 image incorrectly showed the input’s 6 × 6 crop. Requiring equal explicit view options preserved both views and the Quattro patch. |
+
+**Reuse.** With public labels and picker context preserved and equal declared views required, 41 executed ImageAlias operations across the twelve inspection requests fell to eleven. On the first change from zero sharpening to 0.75 in each cached sequence, Despeckle and Color were reused. Six graphs held 15.5 to 93.2 MB less at completion. These are two originals and a particular edit sequence. They establish neither a general saving nor a reduction in peak memory.
+
+**Timing screen.** Six rotating rounds on the same Mac, reversing the order halfway. Each round timed ten inspection or final requests and twelve cached edits, counted once per request before readback. Median sums were 940 ms on the unchanged processor, 963 ms with the peer adapter and 917 ms with the adapter and conservative alias removal. The adapter alone ran 2.4% slower by this measure. Its instrumentation and conversion to the old schema are included. The combined trial changed cache hits. Check the two changes separately on the integrated build before drawing a performance conclusion.
+
+**Trial proposal.** Require local port names. Use `output` by convention for a single result. Connect multiple outputs by typed handle. Keep graph IDs, stable recipe scopes and public inspection names distinct. Declare a crop target or a storage transfer through the affected port when needed. Keep the complete-table guard. Start with removing aliases that preserve the exact view and interpretation, carrying public names and delivery metadata with the requested roles. Keep changes to framing or interpretation explicit. LinearCodeBase and LinearCodeRgb share bytes but change the sample contract. No trial removed those conversions.
+
+**Limits.** The trial still uses the first slot in legacy diagnostics and did not reverse Texture, migrate its checkpoint and storage rules, or change patch alignment. The picker prototype omitted the heap allocation for its copied basis in retained CPU accounting. Resolve that before using it for admission. After a combined render, the table-only Banding run predicted 6.27 MB of scratch and used 67.81 MB in both orders and the control. Keep this as evidence for [mixed requests](#mixed-output-requests). This trial did not test concurrent admission.
+
+### Peer ports
+
+**Tock A.** The seven prepared nodes use a single output declaration. Rust fields name the local inputs and outputs. Recipes select each result through its handle. The graph owns one list of connected inputs per node. Each input specifies a support rule. An output can override the rules for all inputs with `output_with_support_rule`. No existing output needs to select a subset of inputs. The pipeline owns the choice between valid connections.
+
+Banding identifies its image through the handle when preparing a rectangle or sizing cold scratch for a table request. The table still requires full coverage. A node can share the first input’s storage through a particular output. Texture still has a legacy numerical slot contract. Its layers and change slots have names and a check against the declaration. Other legacy operations still use positional bindings. This slice leaves inspection aliases, checkpoint selection policy, shader code and the estimator’s learning rules in place.
+
+**Review.** Reversing all four migrated multi-output declarations exposed six tests that assumed an ID or a profile position. Check by handle or output ID and exercise both request orders. Reversing RootDetail also changed which of its 12-byte RGB and 4-byte detail samples survived a single restart eviction. The cache now orders only newly admitted siblings by the existing plan. An intermediate version used the temporary execution’s checkpoint list. Two pressure tests caught lost checkpoints when the driver created a fresh execution on a later tick. The persistent cache holds the plan across ticks.
+
+**Support region check.** Both the unchanged processor and the first implementation failed 38 of 143 isolated noise checks. Stand-alone inputs inherited sensor dimensions even after a grid change. Seed the real graph at the operation’s inputs and compare each output on its own grid. The full support region check then passed in the reversed build. The test still cannot check data types it cannot seed or compare on noise.
+
+**Evidence.** The normal release build and a disposable build with the four multi-output declarations reversed matched the pre-slice processor on 47 graphs and 362 executed nodes. The 46 Merrill graphs repeated the [trial checks](#peer-outputs-and-inspection-roles). The Quattro patch also matched its original pixels, view and white level. Requested roots, executed operations, estimated graph peaks, delivery estimates and held bytes matched throughout. Individual observed peaks varied on repeats of both builds. The highest was 543.6 MiB in all three. The partial-hit, restart eviction, scheduled pressure, table, pooling and retained-cell checks passed in both orders. The integrated allocation and support region checks passed.
+
+**Performance.** Six trials per workflow on the same Mac against main at `5d1f44bf`. The comparison used cached baselines for four workflows. All five latency and memory results were within the harness thresholds. Eight-photo warm edits held at 33.2 ms. Eight-photo initial selection moved from 1058.5 to 1077.4 ms in the edit workflow and to 1082.8 ms under pressure. Both changes were below the 31.8 ms threshold. Keep these initial timings with the earlier small differences for the final review. Peak memory changes ranged from −14.1 to +10.5 MiB.
+
+**Checks.** Independent review found no remaining blocker after the cache and diagnostic fixes. All 833 library tests across the two crates passed on the Mac, including four GPU tests that had no adapter inside the sandbox. Workspace Clippy, formatting, documentation checks and all 62 macOS change-gate jobs passed. The full release inventory and other platforms were outside this slice. Ready for owner testing.
 
 ### Diagnostic needs
 
@@ -310,7 +351,7 @@ See the [typed dispatch trials](#typed-dispatch-trials) for the comparison on re
 
 - Try ordinary fixed calls before supporting arbitrary lists or inactive arguments. Check RGB prefilter, Texture and Highlight Restoration for unused inputs. Keep atomic writes and subsequent reads of packed masks safe. Independent review flagged [startup compilation](../crates/foveonic/src/gpu/kernels.rs). Measure that cost before multiplying entry points, particularly for BluePattern's 17 stages.
 - Try moving BlueDespeckle's Reject check to tests. Production uses Preserve. Separate the status readback from the shader's status write. Check whether ChannelNoise can route its unchanged input directly to reconstruction while preserving the selectable name, cache behaviour and region planning. TwoScaleNoise really changes that source.
-- Preserve real differences in footprint, coverage, storage reuse and publication. See [RootDetail](#rootdetail-trials) and [Banding](#output-roles). Independent review also identified [BlueGuidedReconstruct](../crates/foveonic/src/nodes/color/blue_guided_reconstruct.rs), which reuses the vertical guide as the RGB output after its last read. Allocating every output up front could cost a whole plane.
+- Preserve real differences in support rules, coverage, storage reuse and publication. See [RootDetail](#rootdetail-trials) and [Banding](#output-roles). Independent review also identified [BlueGuidedReconstruct](../crates/foveonic/src/nodes/color/blue_guided_reconstruct.rs), which reuses the vertical guide as the RGB output after its last read. Allocating every output up front could cost a whole plane.
 - Keep optional observation names for meaningful steps in the trial. A removed copy changes subsequent occurrence numbers. Ordinals describe one execution. BluePattern rebinds on each call, while a Color Field batch can reuse bindings.
 
 ### Simplifying both sides of a dispatch
@@ -471,7 +512,7 @@ A separate negative probe on the graph trial attached 12 × 12 and 26 × 6 RootD
 
 - [CodeGain](../crates/foveonic/src/nodes/color/code_gain.rs) keeps its keyed grid and Q12 gain. A mismatched invocation fails before output allocation.
 - [PhaseExtraction](../crates/foveonic/src/nodes/sensor/phase_extraction.rs) declares the source layout and the blue grid alongside the RGB output. Both outputs need all source cells. The test runner now resolves each declared grid.
-- [RootDetail](../crates/foveonic/src/nodes/finish/root_detail.rs) declares pointwise RGB reads. The side output overrides the footprint for all its inputs with a two-sample halo. The builder expands side reads after the declaration, so the rule also covers inputs declared later. Keep different per-input overrides out until a node needs them.
+- [RootDetail](../crates/foveonic/src/nodes/finish/root_detail.rs) declares pointwise RGB reads. The side output overrides the support rule for all its inputs with a two-sample halo. The builder expands side reads after the declaration, so the rule also covers inputs declared later. Keep different per-input overrides out until a node needs them.
 
 **Shader boundary.** Each node includes its generated calls in a private module so Rust can check the uniform fields there. The [build script](../crates/foveonic/bindings.rs) still selects kernels centrally. A node retains the sample kind up to the binding expression. A shader borrows the storage element type for reading or exclusive writing. A scratch plane offers those same borrows and has no graph slot. RootDetail uses two such planes across three passes. Its signed response table uses the same single-array WGSL layout as Tone’s float table. Keep the existing local profiling groups. Same-element binding order still relies on pixel tests.
 
@@ -554,7 +595,7 @@ The M1 Pro comparison of snapshot `cd716006` against main `5d1f44bf` found laten
 
 ### Rectangular storage trials
 
-**Agreed terminology.** Use `SupportRule` for what the code currently calls `Footprint`. Render region and support region describe the roles of a region in [demand propagation](../docs/specs/processing-graphs.md#regional-demand). Keep the buffer’s physical coverage separate. Carry the naming into the node migration.
+**Agreed terminology.** A `SupportRule` determines an input’s support region from a requested render region. Each support region becomes a render region upstream during [demand propagation](../docs/specs/processing-graphs.md#regional-demand). The output grid’s extent gives its dimensions. The buffer’s physical coverage describes which part of that grid is stored. Both are separate from the requested regions. The peer-port implementation uses this naming throughout the graph and node interface.
 
 **Question at `8ef3abb7`.** Which work belongs to a node when only part of an image needs storage? The engine propagates demand using input reads. It carries the renderer’s storage callback through `RegionRequirements` without using it. The [resolver](../crates/foveonic/src/graph/regions.rs) needs that choice later, after it knows all output demands and upstream storage.
 
@@ -978,7 +1019,23 @@ The control deliberately made `sharpen.rgb` available for explicit inspection at
 
 **Regression screen.** Three rotating rounds on one Mac. Each round measured 16 inspection or final requests and 12 cached edits on DP3 Merrill low and medium originals. Median summed render time through API return was 1,293 ms for the control. With pruning it was 1,259 ms for fresh outputs, 1,262 ms for copy on share and 1,261 ms for direct output on share. All ranges overlapped. These timers exclude test readback and hashing. ColorDQ and patch checks ran separately. No speed or peak memory benefit established.
 
-**Next decision.** Pilot node-owned identity and pruning on native Merrill sharpening with no change to inspection availability. Require agreement on pixels, active nodes, cache hits, retained bytes and patch storage before expanding. Keep the [empty repairs](#input-ownership-trials) as the next test of the same rule. Keep active writes separate. An ordinary out-of-place kernel needs evidence of a benefit before adding an in-place variant. Already ordered repairs can continue to use the engine's copy helper. Run the integrated comparison against main for production.
+**Decision.** [Pilot node-owned identity](#merrill-identity-pilot) and pruning on native Merrill sharpening with no change to inspection availability. Require agreement on pixels, active nodes, cache hits, retained bytes and patch storage before expanding. Keep the [empty repairs](#input-ownership-trials) as the next test of the same rule. Keep active writes separate. An ordinary out-of-place kernel needs evidence of a benefit before adding an in-place variant. Already ordered repairs can continue to use the engine's copy helper. Run the integrated comparison against main for production.
+
+### Merrill identity pilot
+
+Native Merrill color and monochrome sharpening now [declare when the RGB input is unchanged](../crates/foveonic/src/nodes/finish/sharpen.rs). The recipe selects the native method and resolves Auto. It builds the stage even when the selected strength is zero. The [graph](../crates/foveonic/src/graph.rs) follows chains of unchanged values, removes unneeded producers and remaps dependencies and retention hints before either patch sizing or cache planning. A different explicit frame keeps an ImageAlias with just the image input. Active sharpening still writes a fresh output. No shader changed.
+
+The pilot covers single-output operations that forward their first input. All surviving nodes keep their full port lists. Selective side-output demand still belongs to the later required-set calculation. Resolve the typed pairing of input and output for active writes separately. The graph still has a low-level execution path for tests that construct operations directly. It uses the same neutral predicate.
+
+**Inspection.** [Requested roles](../crates/foveonic/src/render/artifacts.rs) can share one graph root. Explicit names keep request order and spelling. The final role asks for the recipe's result and takes the surviving output's name, including for DNG. It has no node of its own. An inspection-only request has no photographic endpoint to keep alive. The existing BuiltRecipe still requires an endpoint, so it takes the first requested output after resolution. Only single-output previews use that ID for spatial planning. The menu is unchanged. With manual zero, sharpening stays unavailable. A direct request for detail still works. When a finishing request needs the entire camera result, only monochrome exposed that detail at manual zero. Preserve that behavior until the inspection decision.
+
+**Independent review.** Reproduced three issues before fixing them. A mixed finishing request hid the original names from the camera and exposed manual-zero sharpening. An inspection-only request kept the unrequested photographic tail live. The final role used the removed stage's name. The reviewer rechecked all three. Regression tests cover these cases, chains, hints, shared roots and different framing.
+
+**Checks.** All 62 macOS change-gate jobs passed on snapshot `7afba8b2`. The processor code matched the timing build. Formatting, processor Clippy and the documentation index passed. On Metal, 829 processor tests and eleven focused GPU checks passed. The expanded mixed inspection test also passed in both modes. Against the typed output snapshot at `1ed66589`, 14 original and inspection images, 12 cached edits, four ColorDQ images and nine patch buffers matched byte for byte. All 14 metadata records, six rejected requests, 12 edit traces and nine patch traces matched. All 34 graph records agreed on active operations, requested outputs, estimated output sizes and bytes held at completion. Individual peaks differed by up to 31.3 MiB.
+
+**Comparison.** The coordinator compared the tracked snapshot at `a4889287` with cached main `5d1f44bf` on the same M1 Pro. Six trials with separate memory runs for `latency-initial-1`, `latency-warm-edit-quality-1`, `latency-cache-workflow-2`, `latency-warm-edit-8` and `latency-memory-pressure-8` stayed within the comparison thresholds. Eight-photo warm editing held at 33.2 ms. Initial selection for that workflow rose from 1,058.5 to 1,088.9 ms, close to the 31.8 ms threshold. The other eight-photo selection rose by 0.7 ms. Peak differences ranged from −22.6 to +21.4 MiB.
+
+**Next identity case.** Exercise the same rule on prepared empty repairs. Verify that an empty repair does not create a second cache identity or release an input early. Keep the active write and its copy budget unchanged until the ownership decision.
 
 ## Allocation coverage
 
@@ -1013,12 +1070,12 @@ All 115 operation variants and every engine site that singles out a variant were
 
 ## Identity
 
-26 pipeline sites leave nodes out when controls are neutral, and several nodes check again while executing. The specifications require that neutral operations skip their work and preserve samples. Leaving a node out also chooses routes (the fused or split response on Classic and Quattro, the DNG bake, Merrill's tile reconstruction bypass), prunes masks, guides and whole-photo branches, moves the interactive cache's restart point, and changes reach, estimates and progress counts. This is why identity is a graph pass after building, not a skip during execution. Every node gets its own cache version today, so the passed-through identity is forwarded where versions are resolved, in `interactive::Cache::resolve`.
+The original survey found 26 pipeline sites that left nodes out when controls were neutral, with several nodes checking again during execution. The specifications require that neutral operations skip their work and preserve samples. Leaving a node out also chooses routes (the fused or split response on Classic and Quattro, the DNG bake, Merrill's tile reconstruction bypass), prunes masks, guides and whole-photo branches, moves the interactive cache's restart point, and changes reach, estimates and progress counts. This is why identity is a graph pass after building, not a skip during execution. The [Merrill pilot](#merrill-identity-pilot) redirects readers before `interactive::Cache::resolve` assigns versions.
 
 - **Structure encoded as values.** Section bypass and the tone method are written as neutral values in `processing_settings` and `active_tone_settings`. Pipelines gate on the enable flags and method directly instead.
 - **Dead inputs.** At zero luminance cleanup, Ratio and Pattern are dropped as Texture inputs. That is an unread input, not a pass-through, and pruning covers it once Texture declares the inputs optional.
 - **Missing declarations.** Dehaze, PerceptualGrade, AdvancedColor, LinearBrightness, LinearLocalContrast, LinearUniversalSharpen, PhotographicTone, Saturation, LinearWhiteBalance and ColorDq have no identity check. Several sensor nodes pass through internally with no pipeline check: directional banding, cell gain, spatial color gain, calibrated defects, red detail and pool.
-- **Disagreements.** MonoSharpen stays in the graph at amount 0 and its signal stage still runs. Texture's node-level identity is broader than the pipeline's. The Color Editor node runs at identity when only Advanced Color is active. `linear_edits.rs:1083` and `finishing.rs:38` look like leftovers.
+- **Disagreements.** The [pilot](#merrill-identity-pilot) removes neutral MonoSharpen and any unused signal. Texture's node-level identity is broader than the pipeline's. The Color Editor node runs at identity when only Advanced Color is active. `linear_edits.rs:1083` and `finishing.rs:38` look like leftovers.
 - **Inspection lists** hold a third copy of these checks.
 
 ## Defects found

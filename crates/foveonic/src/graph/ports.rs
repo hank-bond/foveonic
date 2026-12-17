@@ -75,7 +75,7 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     geometry,
                 )
-                .with_side("noise.source-after", CorrectedSensorRgb, geometry)
+                .with_output("noise.source-after", CorrectedSensorRgb, geometry)
             }
             Self::ExtractBlue(_) => Ports::new(
                 vec![CorrectedSensorRgb],
@@ -167,7 +167,7 @@ impl RenderNode for Operation {
                     UnsignedCodeRgb,
                     geometry,
                 )
-                .with_side("reconstruction.residual", LuminanceRatio, geometry)
+                .with_output("reconstruction.residual", LuminanceRatio, geometry)
             }
             Self::ResidualRgb { .. } => Ports::new(
                 vec![UnsignedCodeRgb, LuminanceRatio],
@@ -271,7 +271,7 @@ impl RenderNode for Operation {
                 CorrectedSensorBlue,
                 Inherited,
             )
-            .with_side("luma-repair.defects", DefectMap, Inherited),
+            .with_output("luma-repair.defects", DefectMap, Inherited),
             Self::DarkOffsetBlueRepair(_) => Ports::new(
                 vec![CorrectedSensorBlue],
                 "luma-repair.dark-offsets",
@@ -291,7 +291,7 @@ impl RenderNode for Operation {
                 CorrectedSensorRgb,
                 Inherited,
             )
-            .with_side("noise.source-after", CorrectedSensorRgb, Inherited),
+            .with_output("noise.source-after", CorrectedSensorRgb, Inherited),
             Self::RgbDespeckle(_) => Ports::new(
                 vec![CorrectedSensorRgb],
                 "chroma-despeckle.rgb",
@@ -325,15 +325,15 @@ impl RenderNode for Operation {
                 CorrectedSensorRgb,
                 Inherited,
             )
-            .with_side("hlp.blue", CorrectedSensorBlue, Fixed(p.blue_extent()))
-            .with_side("hlp.scratch", CorrectedSensorRgb, Fixed(p.scratch_extent())),
+            .with_output("hlp.blue", CorrectedSensorBlue, Fixed(p.blue_extent()))
+            .with_output("hlp.scratch", CorrectedSensorRgb, Fixed(p.scratch_extent())),
             Self::SparseRepair(p) => Ports::new(
                 vec![CorrectedSensorRgb, CorrectedSensorBlue],
                 "hlp-repair.rgb",
                 CorrectedSensorRgb,
                 Inherited,
             )
-            .with_side(
+            .with_output(
                 "hlp-repair.blue",
                 CorrectedSensorBlue,
                 Fixed(p.blue_extent()),
@@ -355,7 +355,7 @@ impl RenderNode for Operation {
                 },
                 Inherited,
             )
-            .with_side("color.corrected-layers", CalibratedLayers, Inherited),
+            .with_output("color.corrected-layers", CalibratedLayers, Inherited),
             Self::RangeReconstruct(_) => Ports::new(
                 vec![CalibratedLayers],
                 "reconstruction.codes",
@@ -438,7 +438,7 @@ impl RenderNode for Operation {
                     BlackLevels,
                     Fixed([1, BLACK_CHANNELS]),
                 )
-                .with_side(
+                .with_output(
                     "black.histogram",
                     Histogram,
                     Fixed([HISTOGRAM_BINS, BLACK_CHANNELS]),
@@ -522,7 +522,7 @@ impl RenderNode for Operation {
                     CalibratedLayers,
                     geometry,
                 )
-                .with_side("noise.global-edges", ScalarField, geometry)
+                .with_output("noise.global-edges", ScalarField, geometry)
             }
             Self::NoiseBase(p) => {
                 let inputs = if p.uses_global_context() {
@@ -532,9 +532,9 @@ impl RenderNode for Operation {
                 };
                 let projected = Fixed(p.output_extent());
                 Ports::new(inputs, "noise.tiles", FilteredTiles, Inherited)
-                    .with_side("noise.layers", CalibratedLayers, projected)
-                    .with_side("noise.edges", ScalarField, projected)
-                    .with_side("noise.pattern-seed-tiles", PatternSeedTiles, Inherited)
+                    .with_output("noise.layers", CalibratedLayers, projected)
+                    .with_output("noise.edges", ScalarField, projected)
+                    .with_output("noise.pattern-seed-tiles", PatternSeedTiles, Inherited)
             }
             Self::Column { params, .. } => Ports::new(
                 vec![CalibratedLayers],
@@ -542,7 +542,7 @@ impl RenderNode for Operation {
                 ConditionedTiles,
                 Inherited,
             )
-            .with_side(
+            .with_output(
                 "column.layers",
                 CalibratedLayers,
                 Fixed(params.output_extent()),
@@ -557,7 +557,7 @@ impl RenderNode for Operation {
                 };
                 let ports = Ports::new(inputs, stage.output(), data, Inherited);
                 if matches!(stage, Stage::Correct(Band::Coarse, Axis::Rows)) {
-                    ports.with_side(
+                    ports.with_output(
                         "column.layers",
                         CalibratedLayers,
                         Fixed(prepared.params().output_extent()),
@@ -572,7 +572,7 @@ impl RenderNode for Operation {
                 RatioTiles,
                 Inherited,
             )
-            .with_side("detail.raw-ratio", LuminanceRatio, Fixed(p.output_extent())),
+            .with_output("detail.raw-ratio", LuminanceRatio, Fixed(p.output_extent())),
             Self::Pattern { params, .. } => {
                 let geometry = Fixed(params.output_extent());
                 Ports::new(
@@ -581,8 +581,8 @@ impl RenderNode for Operation {
                     RatioTiles,
                     Inherited,
                 )
-                .with_side("detail.ratio", LuminanceRatio, geometry)
-                .with_side("pattern.mask", ScalarField, geometry)
+                .with_output("detail.ratio", LuminanceRatio, geometry)
+                .with_output("pattern.mask", ScalarField, geometry)
             }
             Self::Texture { params, prepared } => {
                 let mut inputs = vec![ConditionedTiles];
@@ -592,7 +592,7 @@ impl RenderNode for Operation {
                 if prepared.needs_ratio() {
                     inputs.push(RatioTiles);
                 }
-                Ports::new(inputs, "texture.layers-tiles", FilteredTiles, Inherited).with_side(
+                Ports::new(inputs, "texture.layers-tiles", FilteredTiles, Inherited).with_output(
                     "texture.change",
                     LuminanceRatio,
                     Fixed(params.output_extent()),

@@ -368,8 +368,8 @@ fn compose(
             } else {
                 gain
             };
-            let node = graph.connect(gain, "", |p| Ok([p.source.from(final_id)]))?;
-            let codes = node.id(&node.ports.gained)?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.from(final_id)]))?;
+            let codes = node.id(&node.ports.output)?;
             finish!(codes.index());
             Some(codes)
         } else {
@@ -389,11 +389,11 @@ fn compose(
     };
     let connected = graph.connect(root, "", |p| {
         Ok([match gained {
-            Some(codes) => p.source.bind(codes),
-            None => p.source.from(final_id),
+            Some(codes) => p.input.bind(codes),
+            None => p.input.from(final_id),
         }])
     })?;
-    final_id = connected.primary();
+    final_id = connected.id(&connected.ports.rgb)?.index();
     let detail = connected.id(&connected.ports.detail)?.index();
     finish!();
     if dng {

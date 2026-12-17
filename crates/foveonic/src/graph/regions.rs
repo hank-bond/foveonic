@@ -1,24 +1,23 @@
-//! Maps footprints to input regions and selects storage that every consumer can use.
+//! Maps render regions to input support regions and selects storage that every consumer can use.
 
-use super::{Footprint, Graph, Operation, RenderNode, Window};
+use super::{Graph, Operation, RenderNode, SupportRule, Window};
 use crate::source::Result;
 pub(crate) use foveonic_engine::Demand;
 
-/// The rectangle of an input that a demand on an output needs, by the
-/// output's footprint on that input. A neighbourhood never reaches past the
-/// input's `extent`.
+/// Derive the input support region from the requested render region.
+/// Halo and row expansion stop at the edges of the input grid.
 pub(crate) fn input_demand(
-    footprint: Footprint,
+    support_rule: SupportRule,
     demand: Demand,
     extent: [u32; 2],
 ) -> Result<Demand> {
     let clamp = |b| Demand::region(b, extent);
-    Ok(match (footprint, demand) {
+    Ok(match (support_rule, demand) {
         (_, Demand::Unused) => Demand::Unused,
-        (Footprint::Pointwise, demand) => demand,
-        (Footprint::Fixed(rectangle), _) => Demand::Region(rectangle),
-        (Footprint::Global, _) | (_, Demand::Whole) => Demand::Whole,
-        (Footprint::Halo { radius, alignment }, Demand::Region(b)) => clamp([
+        (SupportRule::Pointwise, demand) => demand,
+        (SupportRule::Fixed(rectangle), _) => Demand::Region(rectangle),
+        (SupportRule::Global, _) | (_, Demand::Whole) => Demand::Whole,
+        (SupportRule::Halo { radius, alignment }, Demand::Region(b)) => clamp([
             b[0].saturating_sub(radius) / alignment * alignment,
             b[1].saturating_sub(radius) / alignment * alignment,
             b[2].saturating_add(radius)
@@ -28,13 +27,13 @@ pub(crate) fn input_demand(
                 .div_ceil(alignment)
                 .saturating_mul(alignment),
         ]),
-        (Footprint::Rows { radius }, Demand::Region(b)) => clamp([
+        (SupportRule::Rows { radius }, Demand::Region(b)) => clamp([
             0,
             b[1].saturating_sub(radius),
             extent[0],
             b[3].saturating_add(radius),
         ]),
-        (Footprint::Resample(params), Demand::Region(b)) => {
+        (SupportRule::Resample(params), Demand::Region(b)) => {
             crate::nodes::finish::resize::input_bounds(&params, Some(b))?
                 .map_or(Demand::Whole, Demand::Region)
         }
@@ -58,11 +57,15 @@ pub(crate) struct StoredRegion {
 }
 
 impl Operation {
-    fn prepare_region(&self, bounds: [u32; 4]) -> Result<Option<(Self, StoredRegion)>> {
+    fn prepare_region(
+        &self,
+        slot: usize,
+        bounds: [u32; 4],
+    ) -> Result<Option<(Self, StoredRegion)>> {
         use crate::nodes::{finish::image_region::Window, monochrome::Stage};
 
         let candidate = match self {
-            Self::Banding(p) => {
+            Self::Banding(p) if slot == p.image_slot() => {
                 let Some((node, region)) = p.prepare_region(bounds)? else {
                     return Ok(None);
                 };
@@ -183,7 +186,7 @@ impl Graph {
 
     /// The rectangle of the patch inputs that a patch showing `view` of
     /// `root` needs, for a graph built with the whole frame as its patch.
-    /// Footprints decide its reach. Its corner aligns to every phase the
+    /// Support rules determine the bounds. Its corner aligns to every phase the
     /// operations after the patch inputs depend on, so a patch built on it
     /// computes what the whole frame computes there.
     pub(crate) fn patch_storage(
@@ -204,12 +207,16 @@ impl Graph {
         }
         for node in &self.nodes {
             if node.inputs.iter().any(|&id| after[id]) {
-                for &id in &node.outputs {
+                let requirements = node.operation.region_requirements();
+                for (slot, &id) in node.outputs.iter().enumerate() {
                     after[id] = true;
-                }
-                for input in node.operation.region_requirements().inputs {
-                    if let Footprint::Halo { alignment: a, .. } = input.footprint {
-                        alignment = lcm(alignment, a);
+                    if demands[id] == Demand::Unused {
+                        continue;
+                    }
+                    for support_rule in requirements.support_rules(slot) {
+                        if let SupportRule::Halo { alignment: a, .. } = support_rule {
+                            alignment = lcm(alignment, a);
+                        }
                     }
                 }
             }
@@ -239,18 +246,17 @@ impl Graph {
     fn resolve_output_views(
         &mut self,
         index: usize,
-        primary: Option<[u32; 4]>,
+        selected: Option<(usize, [u32; 4])>,
         inherited: Option<[u32; 4]>,
         views: &[Option<crate::image::View>],
         storage: &mut [Option<[u32; 4]>],
     ) {
         let node = &self.nodes[index];
-        for (output, (&id, &view)) in node.outputs.iter().zip(views).enumerate() {
-            let bounds = if output == 0 {
-                primary.or(inherited)
-            } else {
-                inherited
-            };
+        for (&id, &view) in node.outputs.iter().zip(views) {
+            let bounds = selected
+                .filter(|&(target, _)| target == id)
+                .map(|(_, bounds)| bounds)
+                .or(inherited);
             storage[id] = bounds;
             self.outputs[id].view = match (view, bounds) {
                 (Some(view), Some(bounds)) => {
@@ -301,9 +307,17 @@ impl Graph {
         let mut output_storage = vec![None; self.outputs.len()];
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
-            if node.outputs.iter().all(|&id| demands[id] == Demand::Unused) {
+            let mut requested = node
+                .outputs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| demands[id] != Demand::Unused);
+            let Some((slot, &target)) = requested.next() else {
                 continue;
-            }
+            };
+            // A compact render can serve only one requested output.
+            let rectangle_allowed =
+                requested.next().is_none() && node.outputs.iter().all(|&id| compact[id]);
             let views: Vec<_> = node
                 .outputs
                 .iter()
@@ -311,20 +325,20 @@ impl Graph {
                 .collect();
             let storage: Vec<_> = node.inputs.iter().map(|&id| output_storage[id]).collect();
             let inherited = self.nodes[index].operation.take_input_windows(&storage)?;
-            let outputs = &self.nodes[index].outputs;
-            let main = outputs[0];
-            // A rectangle of the main output serves only its own demand, so a
-            // node whose side outputs are read keeps its main output whole.
-            let rectangle_allowed = outputs.iter().all(|&id| compact[id])
-                && outputs[1..].iter().all(|&id| demands[id] == Demand::Unused);
-            let candidate = match demands[main] {
+            let candidate = match demands[target] {
                 Demand::Region(bounds) if rectangle_allowed => {
-                    self.nodes[index].operation.prepare_region(bounds)?
+                    self.nodes[index].operation.prepare_region(slot, bounds)?
                 }
                 _ => None,
             };
-            let mut resolve = |graph: &mut Self, bounds| {
-                graph.resolve_output_views(index, bounds, inherited, &views, &mut output_storage)
+            let mut resolve = |graph: &mut Self, bounds: Option<[u32; 4]>| {
+                graph.resolve_output_views(
+                    index,
+                    bounds.map(|b| (target, b)),
+                    inherited,
+                    &views,
+                    &mut output_storage,
+                )
             };
             let Some((candidate, region)) = candidate else {
                 resolve(self, None);
@@ -333,17 +347,18 @@ impl Graph {
             // Prefer a cached region, then a cached whole result. On a miss compute the region.
             let whole = std::mem::replace(&mut self.nodes[index].operation, candidate);
             resolve(self, Some(region.bounds));
-            if !reusable(self, main) {
+            if !reusable(self, target) {
                 let candidate = std::mem::replace(&mut self.nodes[index].operation, whole);
                 resolve(self, None);
-                if reusable(self, main) {
+                if reusable(self, target) {
                     continue;
                 }
                 self.nodes[index].operation = candidate;
                 resolve(self, Some(region.bounds));
             }
-            if region.restart_from_inputs && !self.sensor_data_outputs.contains(&main) {
-                if let Some(mut priority) = self.session_outputs.iter().position(|&id| id == main) {
+            if region.restart_from_inputs && !self.sensor_data_outputs.contains(&target) {
+                if let Some(mut priority) = self.session_outputs.iter().position(|&id| id == target)
+                {
                     self.session_outputs.remove(priority);
                     for &input in &self.nodes[index].inputs {
                         match self.session_outputs.iter().position(|&id| id == input) {

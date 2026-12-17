@@ -3,7 +3,7 @@
 use crate::{
     graph::{
         contract::{Builder, Image, In, LinearCodeRgb, NormalizedCodeRgb, Out, PreparedNode, Run},
-        Footprint, Window,
+        SupportRule, Window,
     },
     source::Result,
 };
@@ -49,8 +49,8 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
-    pub source: In<Self, NormalizedCodeRgb>,
-    pub gained: Out<Self, LinearCodeRgb>,
+    pub input: In<Self, NormalizedCodeRgb>,
+    pub output: Out<Self, LinearCodeRgb>,
 }
 
 impl PreparedNode for Prepared {
@@ -60,8 +60,8 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         Ports {
-            source: b.input(NormalizedCodeRgb, Footprint::Pointwise, Window::Whole),
-            gained: b.primary("color.gained-codes", LinearCodeRgb, Inherited),
+            input: b.input(NormalizedCodeRgb, SupportRule::Pointwise, Window::Whole),
+            output: b.output("color.gained-codes", LinearCodeRgb, Inherited),
         }
     }
 
@@ -69,9 +69,9 @@ impl PreparedNode for Prepared {
         if self.shape[..2] != ctx.extent {
             return Err("signed code gain extent mismatch".into());
         }
-        let mut gained = ctx.zeroed(ports.gained, "Gained signed RGB codes")?;
+        let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
         shader::CodeGain {
-            source: ctx.read(ports.source).binding(),
+            source: ctx.read(ports.input).binding(),
             params: &ctx.uniform(self)?,
             destination: gained.binding(),
         }
