@@ -236,9 +236,31 @@ impl<P> Builder<P> {
     }
 }
 
+/// An output in the graph that created it. The declaration fixes its kind.
+/// Copying the ID lets consumers share it without borrowing the graph.
+pub(crate) struct OutputId<T>(usize, PhantomData<fn() -> T>);
+
+impl<T> Copy for OutputId<T> {}
+
+impl<T> Clone for OutputId<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> OutputId<T> {
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+}
+
 pub(crate) struct Link<P, V>(usize, V, PhantomData<fn() -> P>);
 
 impl<P, T> In<P, T> {
+    pub(crate) fn bind(&self, output: OutputId<T>) -> Link<P, usize> {
+        self.from(output.index())
+    }
+
     pub(crate) fn from<V>(&self, value: V) -> Link<P, V> {
         Link(self.0, value, PhantomData)
     }
@@ -254,10 +276,10 @@ impl<P> Connected<'_, P> {
         self.outputs[0]
     }
 
-    pub(crate) fn id<T>(&self, port: &Out<P, T>) -> Result<usize> {
+    pub(crate) fn id<T>(&self, port: &Out<P, T>) -> Result<OutputId<T>> {
         self.outputs
             .get(port.0)
-            .copied()
+            .map(|&index| OutputId(index, PhantomData))
             .ok_or_else(|| "output missing from this node".into())
     }
 }

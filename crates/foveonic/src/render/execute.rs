@@ -3997,7 +3997,7 @@ mod observation_tests {
         let pair = graph
             .connect(prepared, "", |p| Ok([p.source.from(input)]))
             .unwrap();
-        let targets = [pair.primary(), pair.id(&pair.ports.detail).unwrap()];
+        let targets = [pair.primary(), pair.id(&pair.ports.detail).unwrap().index()];
         check_partial_hits(&engine, Input::Rendered(&image), graph, targets);
     }
 
@@ -4019,7 +4019,7 @@ mod observation_tests {
             let pair = graph
                 .connect(params, "", |p| Ok([p.source.from(cells)]))
                 .unwrap();
-            let targets = [pair.primary(), pair.id(&pair.ports.blue).unwrap()];
+            let targets = [pair.primary(), pair.id(&pair.ports.blue).unwrap().index()];
             check_partial_hits(&engine, Input::Source(&source), graph, targets);
         }
     }

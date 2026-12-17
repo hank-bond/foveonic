@@ -676,7 +676,7 @@ fn only_the_detail_output_expands_the_root_read() {
         .connect(root, "", |p| Ok([p.source.from(input)]))
         .unwrap();
     let rgb = pair.primary();
-    let detail = pair.id(&pair.ports.detail).unwrap();
+    let detail = pair.id(&pair.ports.detail).unwrap().index();
     for (rect, halo) in [
         ([8, 9, 25, 30], [6, 7, 27, 32]),
         ([0, 0, 15, 12], [0, 0, 17, 14]),

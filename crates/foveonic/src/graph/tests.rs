@@ -507,15 +507,13 @@ fn code_scale_requires_finalization_once_before_root_detail() {
         .unwrap();
     assert_eq!(graph.outputs[normalized].data, DataType::NormalizedCodeRgb);
     assert_eq!(graph.outputs[ready].data, DataType::LinearCodeRgb);
-    let gain = || Operation::CodeGain(code_gain::Prepared::new([1, 1], 1.675).unwrap());
+    let gain = || code_gain::Prepared::new([1, 1], 1.675).unwrap();
     let root = || {
-        Operation::RootDetail(
-            crate::nodes::finish::root_detail::Prepared::new([1, 1], [0, 0, 1, 1], 0.5, 1000, 1.)
-                .unwrap(),
-        )
+        crate::nodes::finish::root_detail::Prepared::new([1, 1], [0, 0, 1, 1], 0.5, 1000, 1.)
+            .unwrap()
     };
-    assert!(graph.add(root(), &[normalized]).is_err());
-    assert!(graph.add(gain(), &[ready]).is_err());
+    assert!(graph.add(root().into(), &[normalized]).is_err());
+    assert!(graph.add(gain().into(), &[ready]).is_err());
     let log = || {
         Operation::LogReconstruct(
             crate::nodes::color::log_reconstruction::Prepared::new([4, 4], [1.; 10]).unwrap(),
@@ -523,11 +521,24 @@ fn code_scale_requires_finalization_once_before_root_detail() {
     };
     assert!(graph.add(log(), &[ready, layers]).is_err());
     let reconstructed = graph.add(log(), &[normalized, layers]).unwrap();
-    assert!(graph.add(root(), &[reconstructed]).is_ok());
-    let finalized = graph.add(gain(), &[normalized]).unwrap();
-    assert!(graph.add(gain(), &[finalized]).is_err());
-    assert!(graph.add(root(), &[finalized]).is_ok());
-    assert!(graph.add(root(), &[ready]).is_ok());
+    assert!(graph.add(root().into(), &[reconstructed]).is_ok());
+    assert!(graph.add(root().into(), &[ready]).is_ok());
+
+    let node = graph
+        .connect(gain(), "", |p| Ok([p.source.from(normalized)]))
+        .unwrap();
+    let finalized = node.id(&node.ports.gained).unwrap();
+    assert!(graph.add(gain().into(), &[finalized.index()]).is_err());
+    for scope in ["first", "second"] {
+        let node = graph
+            .connect(root(), scope, |p| Ok([p.source.bind(finalized)]))
+            .unwrap();
+        let detail = node.id(&node.ports.detail).unwrap();
+        assert_eq!(
+            graph.outputs[detail.index()].dependencies,
+            [finalized.index()]
+        );
+    }
     assert_eq!(
         DataType::from(crate::image::Space::NormalizedCodeRgb),
         DataType::NormalizedCodeRgb
@@ -877,8 +888,8 @@ mod typed_ports {
             })
             .unwrap();
         let main = node.primary();
-        let mask = node.id(&node.ports.mask).unwrap();
-        let flags = node.id(node.ports.flags.as_ref().unwrap()).unwrap();
+        let mask = node.id(&node.ports.mask).unwrap().index();
+        let flags = node.id(node.ports.flags.as_ref().unwrap()).unwrap().index();
         for id in [main, mask, flags] {
             let mut dependencies = g.outputs[id].dependencies.clone();
             dependencies.sort_unstable();

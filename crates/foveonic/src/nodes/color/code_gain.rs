@@ -50,7 +50,7 @@ impl Prepared {
 
 pub(crate) struct Ports {
     pub source: In<Self, NormalizedCodeRgb>,
-    gained: Out<Self, LinearCodeRgb>,
+    pub gained: Out<Self, LinearCodeRgb>,
 }
 
 impl PreparedNode for Prepared {

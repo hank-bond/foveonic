@@ -154,12 +154,15 @@ fn compose(
     graph.set_view(final_id, native_view);
     macro_rules! finish {
         () => {
+            finish!(final_id)
+        };
+        ($output:expr) => {
             execution.check()?;
             if requested(&graph, names) {
                 return Ok(BuiltRecipe {
                     sampling: None,
                     graph,
-                    final_id,
+                    final_id: $output,
                     params,
                     rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
                     rgb_extent: [params.source[0], params.source[1]],
@@ -251,7 +254,7 @@ fn compose(
         graph.retain_as_sensor_data(final_id);
     }
     let mut dehaze_matrix = None;
-    if route.high_iso()? {
+    let gained = if route.high_iso()? {
         if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
             dehaze_matrix = Some(range::color_matrix(
                 metadata,
@@ -268,6 +271,7 @@ fn compose(
             &[final_id],
         )?;
         finish!();
+        None
     } else {
         if route.small_chroma()? {
             for p in prepare::prepare_chroma(
@@ -322,25 +326,6 @@ fn compose(
                 final_id = graph.add(Operation::LogReconstruct(fir), &[final_id, corrected])?;
                 finish!();
             }
-        } else if route.restore_gain()? {
-            if let Some(gain) = prepare::prepare_reconstruction_gain(
-                metadata,
-                color.matrix_green_sum,
-                color.digital_gain,
-            )? {
-                // The filtered reference path fuses this required color gain into
-                // its final integer reconstruction. Bypassing spatial filtering
-                // must retain that gain without changing enabled-path rounding.
-                let gain = if let Some(grid) = &preview {
-                    gain.with_extent(grid.extent())?
-                } else {
-                    gain
-                };
-                final_id = graph
-                    .connect(gain, "", |p| Ok([p.source.from(final_id)]))?
-                    .primary();
-                finish!();
-            }
         }
         if route.recursive_chroma()? {
             if let Some(chroma) = prepare::prepare_recursive_chroma(
@@ -357,7 +342,32 @@ fn compose(
                 finish!();
             }
         }
-    }
+        let gain = if route.restore_gain()? {
+            prepare::prepare_reconstruction_gain(
+                metadata,
+                color.matrix_green_sum,
+                color.digital_gain,
+            )?
+        } else {
+            None
+        };
+        if let Some(gain) = gain {
+            // The filtered reference path fuses this required color gain into
+            // its final integer reconstruction. Bypassing spatial filtering
+            // must retain that gain without changing enabled-path rounding.
+            let gain = if let Some(grid) = &preview {
+                gain.with_extent(grid.extent())?
+            } else {
+                gain
+            };
+            let node = graph.connect(gain, "", |p| Ok([p.source.from(final_id)]))?;
+            let codes = node.id(&node.ports.gained)?;
+            finish!(codes.index());
+            Some(codes)
+        } else {
+            None
+        }
+    };
     let root = if let Some(grid) = &preview {
         prepare::prepare_root_on_grid(
             metadata,
@@ -369,9 +379,14 @@ fn compose(
     } else {
         prepare::prepare_root(metadata, params.crop, params.source[2])?
     };
-    let connected = graph.connect(root, "", |p| Ok([p.source.from(final_id)]))?;
+    let connected = graph.connect(root, "", |p| {
+        Ok([match gained {
+            Some(codes) => p.source.bind(codes),
+            None => p.source.from(final_id),
+        }])
+    })?;
     final_id = connected.primary();
-    let detail = connected.id(&connected.ports.detail)?;
+    let detail = connected.id(&connected.ports.detail)?.index();
     finish!();
     if dng {
         let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;

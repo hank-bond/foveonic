@@ -144,6 +144,37 @@ fn classic_calibration_inspection_defers_color_selection() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn classic_gain_inspection_stops_before_root_detail() {
+    use crate::source::{Matrix, MatrixEncoding};
+
+    let mut source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
+    // Only RootDetail reads this scalar. The gain must remain inspectable.
+    let metadata = std::sync::Arc::make_mut(&mut source.metadata);
+    metadata.calibration.matrices.insert(
+        "GreenWeight".into(),
+        Matrix {
+            encoding: MatrixEncoding::Float32,
+            representation: "native",
+            dimensions: vec![2],
+            values: vec![0., 1.],
+        },
+    );
+    metadata.redescribe();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.reconstruction = None;
+    let inspect =
+        |name| engine.render_artifacts(&source, &settings, &[name], &mut Profile::default());
+    let gained = inspect("color.gained-codes").unwrap();
+    assert_eq!(gained[0].name, "color.gained-codes");
+    let error = inspect("root.rgb")
+        .err()
+        .expect("expected invalid GreenWeight");
+    assert!(error.to_string().contains("GreenWeight"), "{error}");
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn classic_low_iso_filter_toggle_preserves_photographic_and_dng_brightness() {
     let source = Source::open(crate::test_originals().join("sd9.x3f")).unwrap();
     assert!(

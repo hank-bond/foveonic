@@ -339,7 +339,7 @@ fn compose(
         |p| Ok([p.source.from(input)]),
     )?;
     let raw = pair.primary();
-    let raw_blue = pair.id(&pair.ports.blue)?;
+    let raw_blue = pair.id(&pair.ports.blue)?.index();
     let sensor_view = |extent: [u32; 2]| crate::image::View {
         sampling: None,
         crop: [0, 0, extent[0], extent[1]],
@@ -400,7 +400,7 @@ fn compose(
         Ok([p.source.from(calibrated_input)])
     })?;
     let extracted = pair.primary();
-    let extracted_blue = pair.id(&pair.ports.blue)?;
+    let extracted_blue = pair.id(&pair.ports.blue)?.index();
     graph.set_view(extracted, color_view);
     graph.set_view(extracted_blue, blue_view);
     finish!(extracted);
@@ -618,8 +618,14 @@ fn compose(
     let preview_restoration = early_reduction.then(|| restoration.clone());
     let node = graph.connect(restoration, "", |p| Ok([p.source.from(chroma)]))?;
     let restored = node.primary();
-    let native_highlight_mask = node.id(&node.ports.mask)?;
-    let native_recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
+    let native_highlight_mask = node.id(&node.ports.mask)?.index();
+    let native_recovery_mask = node
+        .ports
+        .flags
+        .as_ref()
+        .map(|h| node.id(h))
+        .transpose()?
+        .map(|id| id.index());
     if is_tiger && names.contains(&"highlight-restoration.recovery-mask") {
         let flags = native_recovery_mask.ok_or("missing recovery flags")?;
         let mask = graph.add(

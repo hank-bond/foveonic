@@ -89,8 +89,14 @@ pub(super) fn build(
         ])
     })?;
     let restored = node.primary();
-    let highlight_mask = node.id(&node.ports.mask)?;
-    let recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
+    let highlight_mask = node.id(&node.ports.mask)?.index();
+    let recovery_mask = node
+        .ports
+        .flags
+        .as_ref()
+        .map(|h| node.id(h))
+        .transpose()?
+        .map(|id| id.index());
     let rgb = if let Some(prepared) = stage2::prepare_shading(metadata, white_balance)? {
         graph.add_scoped(
             Operation::SpatialColorGain {
