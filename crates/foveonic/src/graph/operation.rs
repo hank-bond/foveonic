@@ -312,6 +312,9 @@ impl Operation {
             Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => {
                 crate::nodes::finish::sharpen::is_identity(*amount)
             }
+            Self::LumaClusters(p) => p.is_identity(),
+            Self::ChromaClusters(p) => p.is_identity(),
+            Self::ChromaRepair { prepared, stage } => prepared.is_identity(*stage),
             _ => false,
         }
     }

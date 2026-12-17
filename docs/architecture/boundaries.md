@@ -16,9 +16,11 @@ Read the [implemented paths](../interactive-rendering-architecture.md#from-a-hos
 | Platform | OS and browser capabilities. Independent of photographic code. |
 | Recipe | Typed controls, portable identifiers and edit semantics. Usable without a GPU or GUI. |
 | Engine | Graph traversal, regional planning, admission, memory, reuse and GPU execution. Can use platform services. Builds without camera or photographic operation definitions. |
-| Processing | Shared operations and camera family modules. Uses recipe and engine contracts. Owns concrete operations, their spatial requirements and recipe composition. |
+| Processing | Shared operations and camera family modules. Uses recipe and engine contracts. Owns concrete operations, their spatial requirements and the pipeline builders that connect them. |
 | Foveonic library | Integrates processing, recipes and execution into workflows shared by hosts. |
 | GUI, CLI and Quick Look | Depend on the library. The CLI can remain a binary in the library package. |
+
+Test this placement when extracting the builders. The GUI and CLI should be able to request a photograph from the same edits without wiring nodes. Check that display and export can share the photographic pipeline and that Engine still builds without camera definitions. Revisit the split if those callers need to duplicate pipeline decisions.
 
 The diagram below shows responsibilities. A box need not become its own package.
 

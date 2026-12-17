@@ -6,7 +6,7 @@ summary: "Make Foveonic a general raw editor with Fujifilm RAF as the stress tes
 
 **Next** — Review the handover and catalogue X3F assumptions for the command-line RAF probe. Implementation waits for the [cleanup review](./coherence-cleanup.md).
 
-**Review goal** — One agreed RAF reaches shared finishing. Record which source and recipe boundaries it tested and which mosaic questions remain.
+**Review goal** — One agreed RAF reaches the shared RGB adjustments. Record which source and recipe boundaries it tested and which mosaic questions remain.
 
 ## Direction (owner, 2026-11-26)
 
@@ -38,7 +38,7 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
   - Left after step 3: Classic's two exposure-bias reads (`classic/white_balance.rs`, `classic/spatial_gain.rs`) prefer the embedded EXIF bias over `EXPCOMP` and accept any number, which is not what the record's exposure compensation does, so they stay the family's own. The EXIF writer still reads `WB_DESC` for the white balance tag, and `CaptureFacts` still resolves from the property map; both go with step 4. `Metadata::new` lives in the source module and calls up into the family code for `describe`. Metadata dereferences to its calibration for reading only; tests change `metadata.calibration` by name and describe the metadata again where they then read a choice or the window. `MetadataSummary::new` still has only test callers and `Metadata::synthetic` still states a family beside the model. `render::family_of` still returns a `Result` at about 80 call sites though it cannot fail. About twenty stored-size casts remain where four-value rectangles are built.
 - [ ] **6. One owner for a supported original.** It answers which files are originals and provides the preview, capture properties and decoded source.
 - [ ] **7. A mosaic sample layout.** One plane with a color filter pattern, beside the three-layer layouts. Covers upload, reduced working scales and the disk cache.
-- [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run shared finishing. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
+- [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run the shared photographic adjustments. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
   - Moved from the handover (owner, 2026-11-30): shared edits re-enter the family through the family rather than a lookup from X3F metadata (Adaptive Tone's whole photo, the Color Editor's neutral color guide with its Foveon-only fields, the DNG bake's reference), and DNG methods move to an X3F-only trait. Done when the probe needs them, after items 5 and 6 settle how a photograph names its family.
 - [ ] **9. Demosaic node.** Port the edge-aware filter bank without its cleanup and smoothing steps.
 - [ ] **10. Uncorrected TIFF export.** Sensor RGB needs linear encoding and no destination color space. Decide which later stages are disabled and whether white balance applies.
@@ -48,7 +48,7 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 
 - Whether Uncorrected applies white balance, and which later stages it disables.
 - Whether steps before the shared RGB boundary and steps after it are declared the same way, or as two lists. Settled for building (2026-11-30): sensor-side builds stay hand-written in each family and everything after the handover is one shared function. Still open for the declaration of steps and methods (item 3).
-
+- **Universal contrast placement (deferred).** Keep global Universal Contrast after the camera response during the refactor. In a separate photographic trial, compare applying the same luminance adjustment before and after the response on the same edits across camera profiles. Check the midtone pivot, highlight detail and color ratios. Include a neutral control and compare DNG reader output with TIFF. Local Contrast is a separate spatial adjustment and stays fixed in this comparison.
 - Universal contrast in a DNG. With a Universal contrast of 0.3, what a DNG reader shows differs from the TIFF by mean 0.0072 and maximum 0.016 of full scale (SD9, Classic DNG residual test, 2026-11-30), against mean 0.0001 under Reference. `dng_settings` hands the contrast to the camera's own contrast curve. Universal contrast keeps each pixel's color ratios after the camera response, which a DNG profile's per-channel tone curve cannot state exactly. Awaiting the owner's choice of approach.
 
 ## Sensor-to-RGB follow-ups
@@ -90,7 +90,7 @@ These come from reading the code on 2026-11-26 unless dated otherwise.
 
 These come from reading the code on 2026-11-26.
 
-- **The recipe seam already fits.** `build_camera` selects the family once and returns the graph, the working RGB extent and its valid bounds. Shared finishing and linear edits run after it.
+- **The recipe seam already fits.** `build_camera` selects the family once and returns the graph, the working RGB extent and its valid bounds. Shared linear edits run within the camera recipe before its tone response. Universal Contrast runs after the camera recipe.
 - **The camera family is asked everywhere.** `ProcessingFamily` is matched in 29 files and derived again from the model string in at least six places.
 - **A source is an X3F.** `Source` holds a CAMF blob and three-layer sample layouts. `Metadata` is the CAMF dictionary. Shared nodes, DNG writing, inspection, the disk cache and several GUI modules read its keys by name.
 - **A saved recipe mixes three things.** `Settings` holds shared edits, Foveon-only fields and per-render parameters. Family rules live in `settings.rs`, `capabilities.rs`, `edits.rs` and the GUI's `normalize`.

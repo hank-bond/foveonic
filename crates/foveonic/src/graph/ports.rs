@@ -253,11 +253,11 @@ impl RenderNode for Operation {
                 CorrectedSensorBlue,
                 Inherited,
             ),
-            Self::LumaClusters(_) => Ports::new(
+            Self::LumaClusters(p) => Ports::new(
                 vec![CorrectedSensorBlue],
                 "luma-clusters.blue",
                 CorrectedSensorBlue,
-                Inherited,
+                Fixed(p.extent()),
             ),
             Self::PhaseGain(_) => Ports::new(
                 vec![CorrectedSensorBlue],
@@ -298,20 +298,20 @@ impl RenderNode for Operation {
                 CorrectedSensorRgb,
                 Inherited,
             ),
-            Self::ChromaClusters(_) => Ports::new(
+            Self::ChromaClusters(p) => Ports::new(
                 vec![CorrectedSensorRgb],
                 "chroma-clusters.rgb",
                 CorrectedSensorRgb,
-                Inherited,
+                Fixed(p.extent()),
             ),
-            Self::ChromaRepair { stage, .. } => Ports::new(
+            Self::ChromaRepair { stage, prepared: p } => Ports::new(
                 vec![CorrectedSensorRgb],
                 match stage {
                     crate::nodes::sensor::chroma_repair::Stage::Single => "chroma-repair.single",
                     crate::nodes::sensor::chroma_repair::Stage::General => "chroma-repair.rgb",
                 },
                 CorrectedSensorRgb,
-                Inherited,
+                Fixed(p.extent()),
             ),
             Self::BlueRefresh(_) => Ports::new(
                 vec![CorrectedSensorRgb, CorrectedSensorBlue],

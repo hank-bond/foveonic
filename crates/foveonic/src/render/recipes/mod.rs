@@ -448,7 +448,8 @@ impl Engine {
             if planned.parameters.preview_region.is_some() {
                 built.graph.set_view(built.final_id, built.view());
             }
-            let plan = ArtifactPlan::resolve(&mut built, names, planned)?;
+            let plan =
+                ArtifactPlan::resolve(source.context().extent(), &mut built, names, planned)?;
             Ok((built, plan))
         };
         let (mut built, mut artifacts) = build(&effective, &authored, profile, execution)?;
@@ -567,7 +568,12 @@ pub(super) fn sensor_data_graph(
         profile,
         execution,
     )?;
-    let plan = ArtifactPlan::resolve(&mut built, &["final"], &effective)?;
+    let plan = ArtifactPlan::resolve(
+        source.context().extent(),
+        &mut built,
+        &["final"],
+        &effective,
+    )?;
     let required = built.graph.required(&plan.roots)?;
     built.graph.sensor_data_outputs.retain(|id| required[*id]);
     Ok(built.graph)

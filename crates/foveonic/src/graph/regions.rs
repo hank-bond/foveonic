@@ -157,7 +157,10 @@ impl Operation {
 impl Graph {
     /// Each output's extent, from the graph's source extent forward.
     pub(crate) fn extents(&self, source: [u32; 2]) -> Vec<[u32; 2]> {
-        foveonic_engine::extents(&self.nodes, self.outputs.len(), source, Operation::ports)
+        self.outputs
+            .iter()
+            .map(|output| output.geometry.resolve(source))
+            .collect()
     }
 
     pub(crate) fn demands(
@@ -241,6 +244,15 @@ impl Graph {
         }))
     }
 
+    fn resolve_geometry(&mut self, index: usize) {
+        let node = &self.nodes[index];
+        let inherited = self.input_geometry(&node.inputs);
+        let ports = node.operation.ports();
+        for (&id, port) in node.outputs.iter().zip(ports.outputs) {
+            self.outputs[id].geometry = port.geometry.relative_to(inherited);
+        }
+    }
+
     /// Views participate in cache identity. Resolve each candidate from the
     /// authored views before probing it, even when reverting to whole storage.
     fn resolve_output_views(
@@ -305,6 +317,9 @@ impl Graph {
         let demands = self.demands(roots, source)?;
         let compact = self.compact_storage(&demands);
         let mut output_storage = vec![None; self.outputs.len()];
+        // After the first compact result even a reader that drops the window
+        // can inherit a smaller grid. Follow port geometry from there on.
+        let mut resized = false;
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
             let mut requested = node
@@ -313,6 +328,9 @@ impl Graph {
                 .enumerate()
                 .filter(|&(_, &id)| demands[id] != Demand::Unused);
             let Some((slot, &target)) = requested.next() else {
+                if resized {
+                    self.resolve_geometry(index);
+                }
                 continue;
             };
             // A compact render can serve only one requested output.
@@ -331,7 +349,11 @@ impl Graph {
                 }
                 _ => None,
             };
+            let update_geometry = resized || candidate.is_some();
             let mut resolve = |graph: &mut Self, bounds: Option<[u32; 4]>| {
+                if update_geometry {
+                    graph.resolve_geometry(index);
+                }
                 graph.resolve_output_views(
                     index,
                     bounds.map(|b| (target, b)),
@@ -356,6 +378,7 @@ impl Graph {
                 self.nodes[index].operation = candidate;
                 resolve(self, Some(region.bounds));
             }
+            resized = true;
             if region.restart_from_inputs && !self.sensor_data_outputs.contains(&target) {
                 if let Some(mut priority) = self.session_outputs.iter().position(|&id| id == target)
                 {

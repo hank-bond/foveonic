@@ -312,7 +312,9 @@ fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
 #[test]
 #[ignore = "gpu"]
 fn blue_plane_outputs_are_planned_at_their_rendered_size() {
-    let engine = Engine::test_executor();
+    // Earlier renders on a shared device can teach the planner the capacity
+    // of an oversized recycled buffer. Check the declared sizes on a fresh device.
+    let engine = Engine::new().unwrap();
     let source = supported_source();
     let input = recipes::RecipeInput::Original(&source);
     let settings = Settings::new("", "");

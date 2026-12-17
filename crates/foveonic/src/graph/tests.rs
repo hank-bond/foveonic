@@ -930,3 +930,94 @@ mod typed_ports {
         }
     }
 }
+
+#[test]
+fn empty_repairs_only_forward_the_prepared_grid() {
+    use crate::nodes::sensor::luma_cluster::Prepared;
+
+    let extent = [64, 48];
+    for prepared in [extent, [48, 64], [128, 96]] {
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorBlue,
+                },
+                &[],
+            )
+            .unwrap();
+        let mut output = graph
+            .add(
+                Operation::LumaClusters(Prepared::new(prepared, vec![], 8).unwrap().into()),
+                &[input],
+            )
+            .unwrap();
+        graph.resolve_identities(extent, [&mut output].into_iter());
+        assert_eq!(output == input, prepared == extent);
+        assert_eq!(graph.extents(extent)[output], prepared);
+    }
+}
+
+#[test]
+fn shared_chroma_preparation_only_keeps_stages_with_work() {
+    use crate::nodes::sensor::{
+        chroma_clusters,
+        chroma_repair::{Prepared, Stage},
+    };
+    use std::sync::Arc;
+
+    let extent = [64, 48];
+    let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    for (bits, kept) in [
+        (0, "import.image"),
+        (255, "chroma-repair.single"),
+        (1, "chroma-repair.rgb"),
+    ] {
+        let mut graph = Graph::default();
+        let mut output = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        let prepared = Arc::new(
+            Prepared::new(
+                extent,
+                vec![[6, 6, bits]],
+                0,
+                [1.; 9],
+                identity,
+                false,
+                false,
+            )
+            .unwrap(),
+        );
+        for stage in [Stage::Single, Stage::General] {
+            output = graph
+                .add(
+                    Operation::ChromaRepair {
+                        prepared: prepared.clone(),
+                        stage,
+                    },
+                    &[output],
+                )
+                .unwrap();
+        }
+        output = graph
+            .add(
+                Operation::ChromaClusters(
+                    chroma_clusters::Prepared::new(extent, vec![], 0, 8)
+                        .unwrap()
+                        .into(),
+                ),
+                &[output],
+            )
+            .unwrap();
+        graph.resolve_identities(extent, [&mut output].into_iter());
+        assert_eq!(graph.outputs[output].name, kept);
+        assert_eq!(graph.nodes.len(), if bits == 0 { 1 } else { 2 });
+        assert_eq!(graph.extents(extent)[output], extent);
+    }
+}

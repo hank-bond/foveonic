@@ -194,6 +194,10 @@ impl Prepared {
             candidates: candidates.into(),
         })
     }
+    pub(crate) fn is_identity(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
@@ -221,7 +225,7 @@ pub(crate) fn apply(
     if input.size() != u64::from(width) * u64::from(height) * 4 {
         return Err("luma cluster input does not match its extent".into());
     }
-    if prepared.jobs.is_empty() {
+    if prepared.is_identity() {
         return Ok(input);
     }
     let mut output = gpu.own_or_copy(input, "Cluster-repaired blue")?;

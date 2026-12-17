@@ -176,6 +176,10 @@ impl Prepared {
             weights: weight_table.into(),
         })
     }
+    pub(crate) fn is_identity(&self) -> bool {
+        self.regions.is_empty()
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
@@ -210,7 +214,7 @@ pub(crate) fn apply(
     if input.size() != cells * 12 {
         return Err("chroma cluster input geometry mismatch".into());
     }
-    if prepared.regions.is_empty() {
+    if prepared.is_identity() {
         return Ok(input);
     }
     let mut output = gpu.own_or_copy(input, "Ordered chroma clusters")?;

@@ -49,6 +49,14 @@ pub enum Geometry {
 }
 
 impl Geometry {
+    /// Compose a port with its first input while the source size is still unknown.
+    pub fn relative_to(self, input: Self) -> Self {
+        match self {
+            Self::Inherited => input,
+            Self::Fixed(_) => self,
+        }
+    }
+
     pub fn resolve(self, inherited: [u32; 2]) -> [u32; 2] {
         match self {
             Self::Inherited => inherited,
@@ -173,25 +181,6 @@ pub fn validate<D: PartialEq + std::fmt::Debug, Rule>(
     }
 
     Ok(())
-}
-
-/// Visit validated nodes in dependency order. Count every output slot.
-pub fn extents<O, D>(
-    nodes: &[Node<O>],
-    output_count: usize,
-    source: [u32; 2],
-    ports: impl Fn(&O) -> Ports<D>,
-) -> Vec<[u32; 2]> {
-    let mut extents = vec![source; output_count];
-    for node in nodes {
-        let inherited = node.input_extent(&extents, source);
-        let ports = ports(&node.operation);
-        debug_assert_eq!(node.outputs.len(), ports.outputs.len());
-        for (&id, output) in node.outputs.iter().zip(ports.outputs) {
-            extents[id] = output.geometry.resolve(inherited);
-        }
-    }
-    extents
 }
 
 /// Use the same validated nodes and one extent per output from the forward walk.

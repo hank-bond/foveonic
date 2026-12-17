@@ -30,6 +30,7 @@ impl ArtifactPlan {
     }
 
     pub(super) fn resolve(
+        input_extent: [u32; 2],
         built: &mut BuiltRecipe,
         names: &[&str],
         settings: &Settings,
@@ -64,6 +65,7 @@ impl ArtifactPlan {
         };
         // Distinct inspection names can resolve to the same physical value.
         graph.resolve_identities(
+            input_extent,
             targets
                 .iter_mut()
                 .map(|t| &mut t.output)
@@ -295,6 +297,7 @@ mod tests {
     fn final_uses_the_name_of_the_resolved_output() {
         let mut built = neutral_sharpen();
         let plan = ArtifactPlan::resolve(
+            [8, 8],
             &mut built,
             &["final"],
             &Settings::new("Sunlight", "Standard"),
@@ -317,6 +320,7 @@ mod tests {
             )
             .unwrap();
         let plan = ArtifactPlan::resolve(
+            [8, 8],
             &mut built,
             &["import.image"],
             &Settings::new("Sunlight", "Standard"),
@@ -330,9 +334,17 @@ mod tests {
     fn forwarded_names_share_one_root_and_preserve_request_order() {
         let settings = Settings::new("Sunlight", "Standard");
         let mut built = neutral_sharpen();
-        assert!(ArtifactPlan::resolve(&mut built, &["final", "sharpen.rgb"], &settings).is_err());
-        let plan =
-            ArtifactPlan::resolve(&mut built, &["sharpen.rgb", "import.image"], &settings).unwrap();
+        assert!(
+            ArtifactPlan::resolve([8, 8], &mut built, &["final", "sharpen.rgb"], &settings)
+                .is_err()
+        );
+        let plan = ArtifactPlan::resolve(
+            [8, 8],
+            &mut built,
+            &["sharpen.rgb", "import.image"],
+            &settings,
+        )
+        .unwrap();
         assert_eq!(
             plan.targets
                 .iter()
@@ -365,7 +377,7 @@ mod tests {
             graph.mark_patch_input(id);
             graph.retain_as_sensor_data(id);
         }
-        graph.resolve_identities([&mut built.final_id, &mut active].into_iter());
+        graph.resolve_identities([8, 8], [&mut built.final_id, &mut active].into_iter());
         assert_eq!(built.final_id, 0);
         assert_eq!(active, 2);
         assert_eq!(graph.nodes.len(), 3);
@@ -388,7 +400,7 @@ mod tests {
         };
         built.graph.set_view(built.final_id, view);
         let settings = Settings::new("Sunlight", "Standard");
-        let plan = ArtifactPlan::resolve(&mut built, &["final"], &settings).unwrap();
+        let plan = ArtifactPlan::resolve([8, 8], &mut built, &["final"], &settings).unwrap();
         assert_eq!(plan.roots, [1]);
         assert_eq!(built.graph.outputs[1].view, Some(view));
         assert_eq!(built.graph.dependencies(1), [0]);

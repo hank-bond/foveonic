@@ -132,6 +132,7 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             let mut artifacts = {
                 let input = crate::render::recipes::RecipeInput::Original(&source);
                 let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+                    input.context().extent(),
                     &mut built,
                     &["dehaze.analysis", "final"],
                     &settings,
@@ -1409,6 +1410,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                     let artifacts = {
                         let input = crate::render::recipes::RecipeInput::Original(&source);
                         let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+                            input.context().extent(),
                             &mut built,
                             &[
                                 "linear.edits-input",

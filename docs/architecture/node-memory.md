@@ -23,6 +23,7 @@ Check the [node contract](../specs/render-nodes.md#conformance) for every output
 | Allocation | Obtain new storage from the typed output handle. For example, use `ctx.output(ports.detail)` or `ctx.zeroed(ports.mask, label)`. Use the node context for private temporaries. Compare requested lengths separately from buffer capacity. |
 | Ownership | Identify pass-through and rewrite paths. Check the last reader and a retained input. A shared buffer counts once. |
 | Requests | Exercise optional inputs, each distinct output layout, joint requests and partial cache hits where applicable. Verify the results against separate renders. |
+| Per-output demand | Use `ctx.needed(&ports.image)` or the corresponding handle before work that serves only that output. Compare allocations and dispatches for separate requests, joint requests and partial cache hits. Verify that unrequested results are released and cached siblings stay unchanged. Record any extra work that remains and why. |
 | Profiling | Match measured runs to planned nodes as described below. Record missing observations, including pass-throughs, separately from prediction errors. Check whole-job latency and memory. |
 
 For example, Phase Extraction on a 5 × 3 cell grid produces 180 bytes of RGB and a 10 × 6 blue plane of 240 bytes. Triplet input keeps the 180-byte RGB result and produces a 5 × 3 blue plane of 60 bytes. Either choice can have a valid scalar layout. The example checks which grid the node actually needs.

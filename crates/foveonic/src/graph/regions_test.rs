@@ -162,6 +162,17 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
                 cached == "both" || (cached == "whole" && !compact)
             })
             .unwrap();
+        let extents = graph.extents([512, 384]);
+        let outputs = &graph.nodes[graph.outputs[image].producer].outputs;
+        let [l, t, r, b] = bounds;
+        let expected = if cached == "whole" {
+            [512, 384]
+        } else {
+            [r - l, b - t]
+        };
+        for id in [rows, outputs[0], outputs[3]] {
+            assert_eq!(extents[id], expected);
+        }
         let Operation::NoiseBase(resolved) = graph.nodes[graph.outputs[image].producer].operation
         else {
             panic!("base")

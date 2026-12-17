@@ -4,7 +4,7 @@ summary: "Graph traversal uses the operation declarations supplied by the caller
 
 # Graph traversal
 
-Validate connections at construction. Both walks use the same nodes in dependency order, with output IDs indexing the same set of extents. See [rendering a rectangle](../../../docs/specs/view-planning.md#rendering-a-rectangle).
+Validate connections and compose each port’s geometry with its first input at construction. The caller keeps that geometry on the output. Backward demand uses the grids before storage selection. Reapply port geometry when a region changes storage. See [rendering a rectangle](../../../docs/specs/view-planning.md#rendering-a-rectangle).
 
 <!-- INDEX:START -->
 

@@ -1,6 +1,7 @@
 //! Builds typed dependency-ordered graphs and validates connections between operation ports.
 
 use crate::{color_space::ColorSpace, source::Result};
+use foveonic_engine::Geometry;
 pub(crate) mod contract;
 mod operation;
 mod ports;
@@ -213,6 +214,8 @@ pub struct Output {
     pub producer: usize,
     pub data: DataType,
     pub name: &'static str,
+    // Inherited here means the source grid, even through a chain of inputs.
+    geometry: Geometry,
     cache_scope: String,
     pub(crate) view: Option<crate::image::View>,
 }
@@ -301,6 +304,12 @@ impl Graph {
         &self.nodes[self.outputs[id].producer].inputs
     }
 
+    fn input_geometry(&self, inputs: &[usize]) -> Geometry {
+        inputs
+            .first()
+            .map_or(Geometry::Inherited, |&id| self.outputs[id].geometry)
+    }
+
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
     pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
         let validation = (|| -> Result<_> {
@@ -326,12 +335,14 @@ impl Graph {
         let id = self.outputs.len();
         let producer = self.nodes.len();
         let mut outputs = Vec::with_capacity(declared.len());
+        let inherited = self.input_geometry(inputs);
         for output in declared {
             outputs.push(self.outputs.len());
             self.outputs.push(Output {
                 producer,
                 data: output.data,
                 name: output.name,
+                geometry: output.geometry.relative_to(inherited),
                 cache_scope: String::new(),
                 view: None,
             });
@@ -399,6 +410,7 @@ impl Graph {
                     producer,
                     data: output.data,
                     name: output.name,
+                    geometry: output.geometry,
                     cache_scope: if output.cache_scope.is_empty() {
                         scope.to_owned()
                     } else {
@@ -443,7 +455,11 @@ impl Graph {
 
     /// Resolve identities before planning. Recipes transfer every external
     /// output ID here so a removed stage leaves no separate cache identity.
-    pub(crate) fn resolve_identities<'a>(&mut self, roots: impl Iterator<Item = &'a mut usize>) {
+    pub(crate) fn resolve_identities<'a>(
+        &mut self,
+        input_extent: [u32; 2],
+        roots: impl Iterator<Item = &'a mut usize>,
+    ) {
         if !self
             .nodes
             .iter()
@@ -460,6 +476,12 @@ impl Graph {
                 unreachable!("identity has a single output")
             };
             let input = source[node.inputs[0]];
+            // A malformed repair must still run its input validation.
+            if self.outputs[input].geometry.resolve(input_extent)
+                != self.outputs[output].geometry.resolve(input_extent)
+            {
+                continue;
+            }
             let view = self.outputs[input].view;
             let out = &mut self.outputs[output];
             if out.view.is_none() || out.view == view {

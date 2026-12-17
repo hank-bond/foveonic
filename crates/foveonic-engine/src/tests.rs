@@ -87,17 +87,11 @@ fn requests_clip_to_each_grid_before_combining_at_the_shared_input() {
             outputs: vec![1, 2],
         },
     ];
-    let sizes = extents(&nodes, 3, [12, 8], |&split| {
-        if split {
-            Ports::new(vec![()], "half", (), Geometry::Fixed([6, 4])).with_output(
-                "full",
-                (),
-                Geometry::Inherited,
-            )
-        } else {
-            Ports::new(vec![], "source", (), Geometry::Inherited)
-        }
-    });
+    let source = Geometry::Inherited;
+    let half = Geometry::Fixed([6, 4]).relative_to(source);
+    let full = Geometry::Inherited.relative_to(source);
+    assert_eq!(Geometry::Inherited.relative_to(half), half);
+    let sizes = [source, half, full].map(|grid| grid.resolve([12, 8]));
     assert_eq!(sizes, [[12, 8], [6, 4], [12, 8]]);
     let demands = propagate_demands(
         &nodes,

@@ -1,11 +1,13 @@
 ---
-summary: "Shared photographic finishing offers universal tone, a linear Color Editor and sharpening beside existing camera-derived methods."
+summary: "Shared photographic adjustments include Universal tone, a linear Color Editor and sharpening alongside camera-derived methods."
 kind: reference
 status: accepted
 implementation: conforming
 ---
 
-# Photographic finishing
+# Shared photographic adjustments
+
+The [pipeline](../architecture/design.md#camera-capabilities-and-the-graph) places each adjustment where it has the inputs it needs and produces the intended photographic effect. The historical term “finishing” implies no common execution stage. For example, Universal Local Contrast operates before the camera tone response and global Universal Contrast currently operates after it.
 
 Camera recipes must retain sensor calibration, corrections, noise cleanup, reconstruction and base camera appearance. Photographic operations with matching numerical meanings should be reusable across architectures. Existing methods and defaults must remain available while the owner evaluates alternatives.
 

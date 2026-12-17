@@ -92,6 +92,17 @@ impl Prepared {
             transforms: transforms.into(),
         })
     }
+    fn batches(&self, stage: Stage) -> &[[u32; 2]] {
+        &self.batches[match stage {
+            Stage::Single => 0,
+            Stage::General => 1,
+        }]
+    }
+
+    pub(crate) fn is_identity(&self, stage: Stage) -> bool {
+        self.batches(stage).is_empty()
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
@@ -233,10 +244,7 @@ pub(crate) fn apply(
     if input.size() != cells * 12 {
         return Err("chroma repair input geometry mismatch".into());
     }
-    let stage_batches = &prepared.batches[match stage {
-        Stage::Single => 0,
-        Stage::General => 1,
-    }];
+    let stage_batches = prepared.batches(stage);
     if stage_batches.is_empty() {
         return Ok(input);
     }
