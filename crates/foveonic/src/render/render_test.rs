@@ -1305,6 +1305,35 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     engine.render(&source, &settings, &mut profile).unwrap();
     assert!(!sharpens(&profile));
+    for rendering in [Rendering::Color, Rendering::Monochrome] {
+        let mut manual = settings.clone();
+        manual.rendering = rendering;
+        for names in [&["sharpen.rgb"][..], &["finish.base", "sharpen.rgb"]] {
+            assert!(
+                engine
+                    .render_artifacts(&source, &manual, names, &mut Profile::default())
+                    .is_err(),
+                "{rendering:?} {names:?}"
+            );
+        }
+        let detail = engine.render_artifacts(
+            &source,
+            &manual,
+            &["finish.base", "detail.signal"],
+            &mut Profile::default(),
+        );
+        assert_eq!(detail.is_ok(), rendering == Rendering::Monochrome);
+    }
+    let artifacts = engine
+        .render_artifacts(
+            &source,
+            &settings,
+            &["detail.signal", "final"],
+            &mut Profile::default(),
+        )
+        .unwrap();
+    assert_eq!(artifacts[0].name, "detail.signal");
+    assert_eq!(artifacts.len(), 2);
 }
 
 #[test]

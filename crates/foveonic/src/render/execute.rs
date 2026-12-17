@@ -2297,8 +2297,6 @@ impl Traversal {
                     {
                         return Err("sharpen inputs have different image extents".into());
                     }
-                    // A camera base of zero means Off too. Running the
-                    // native kernel at zero would still clamp signed RGB.
                     if node.operation.primary_aliases_first_input() {
                         Some(input(0).buffer.clone())
                     } else {

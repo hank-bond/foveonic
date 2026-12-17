@@ -404,23 +404,18 @@ pub(super) fn build(
     }
     // Final sharpening uses the actual reconstructed RGB, independently of
     // denoising and texture restoration. Inspection can request it without sharpening.
-    let signal = if settings.sharpen_selected() || names.contains(&"detail.signal") {
+    let sharpen = settings.native_sharpening_enabled();
+    if sharpen || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
         let sharp = crate::nodes::finish::sharpen::SharpSignal { space, scale };
         let signal = graph
             .connect(sharp, "", |p| Ok([p.source.from(linear)]))?
             .primary();
         finish!();
-        Some(signal)
-    } else {
-        None
-    };
-    if settings.sharpen_selected() {
-        let amount = profile.measure("prepare sharpening amount", || {
-            super::applied_sharpen_amount(settings, source.metadata())
-        })?;
-        if amount != 0. || names.contains(&"sharpen.rgb") {
-            let signal = signal.ok_or("missing sharpening signal")?;
+        if sharpen {
+            let amount = profile.measure("prepare sharpening amount", || {
+                super::applied_sharpen_amount(settings, source.metadata())
+            })?;
             linear = graph.add(Operation::Sharpen { amount, space }, &[linear, signal])?;
             finish!();
         }

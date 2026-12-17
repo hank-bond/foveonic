@@ -166,6 +166,7 @@ impl FamilyRecipe for Quattro {
         profile: &mut crate::profile::Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
+        let names = super::camera_targets(names);
         // A patch is built on the rectangle of the photograph its footprints
         // plan, and shows the requested one from it. Without a plan it covers
         // the whole photograph, which is how the plan is made.

@@ -407,7 +407,7 @@ fn every_operation_reads_no_further_than_its_footprints() {
                 &mut Execution::default(),
             );
             let mut graph = match prepared {
-                Ok(prepared) => prepared.built.graph,
+                Ok((prepared, _)) => prepared.built.graph,
                 Err(error) => {
                     unbuilt.push(format!("{name}: {error}"));
                     continue;

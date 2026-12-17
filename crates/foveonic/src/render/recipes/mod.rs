@@ -1,6 +1,6 @@
 //! Selects authored photographic and DNG-base graphs before shared execution.
 
-use super::{Engine, Settings};
+use super::{artifacts::ArtifactPlan, Engine, Settings};
 use crate::{
     graph::Graph,
     interactive::Execution,
@@ -377,7 +377,7 @@ impl Engine {
         recipe: Recipe<'_>,
         profile: &mut Profile,
         execution: &mut Execution<'_>,
-    ) -> Result<PreparedRecipe> {
+    ) -> Result<(PreparedRecipe, ArtifactPlan)> {
         let names = match recipe {
             Recipe::Photographic(names) => names,
             Recipe::DngBase => &["final"],
@@ -431,7 +431,7 @@ impl Engine {
                      authored: &Settings,
                      profile: &mut Profile,
                      execution: &mut Execution<'_>|
-         -> Result<BuiltRecipe> {
+         -> Result<(BuiltRecipe, ArtifactPlan)> {
             let mut built = match recipe {
                 Recipe::Photographic(_) => build_photographic(
                     self, source, effective, authored, names, profile, execution,
@@ -448,9 +448,10 @@ impl Engine {
             if planned.parameters.preview_region.is_some() {
                 built.graph.set_view(built.final_id, built.view());
             }
-            Ok(built)
+            let plan = ArtifactPlan::resolve(&mut built, names, planned)?;
+            Ok((built, plan))
         };
-        let mut built = build(&effective, &authored, profile, execution)?;
+        let (mut built, mut artifacts) = build(&effective, &authored, profile, execution)?;
         // A patch first builds over the whole frame. Its operations' footprints
         // then say which rectangle it reads, and it is built again on that.
         if planned.parameters.preview_region.is_some() {
@@ -464,7 +465,8 @@ impl Engine {
                     settings.parameters.patch_storage = Some(storage);
                     settings
                 };
-                built = build(&plan(&effective), &plan(&authored), profile, execution)?;
+                (built, artifacts) =
+                    build(&plan(&effective), &plan(&authored), profile, execution)?;
             }
         }
         linear_edits::prioritize_cache(&mut built.graph);
@@ -474,12 +476,15 @@ impl Engine {
         if let Some(progress) = execution.progress {
             progress(super::RenderProgress::Prepared);
         }
-        Ok(PreparedRecipe {
-            built,
-            settings: planned.clone(),
-            requested: requested.clone(),
-            regional,
-        })
+        Ok((
+            PreparedRecipe {
+                built,
+                settings: planned.clone(),
+                requested: requested.clone(),
+                regional,
+            },
+            artifacts,
+        ))
     }
 }
 
@@ -491,12 +496,17 @@ pub(super) fn build_camera(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
-    let names = if names.iter().any(|n| n.starts_with("finish.")) {
-        &["final"][..]
+    family_recipe_of(source.metadata())?.build(engine, source, settings, names, profile, execution)
+}
+
+/// Finishing needs the camera's full result. Families check inspection
+/// availability against the original request before narrowing it here.
+fn camera_targets<'a>(names: &'a [&'a str]) -> &'a [&'a str] {
+    if names.iter().any(|n| n.starts_with("finish.")) {
+        &["final"]
     } else {
         names
-    };
-    family_recipe_of(source.metadata())?.build(engine, source, settings, names, profile, execution)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,18 +567,8 @@ pub(super) fn sensor_data_graph(
         profile,
         execution,
     )?;
-    let mut roots = vec![built.final_id];
-    if settings.parameters.dehaze_estimate && effective.dehaze_auto() {
-        if let Some(estimate) = built
-            .graph
-            .outputs
-            .iter()
-            .position(|o| o.name == "dehaze.analysis")
-        {
-            roots.push(estimate);
-        }
-    }
-    let required = built.graph.required(&roots)?;
+    let plan = ArtifactPlan::resolve(&mut built, &["final"], &effective)?;
+    let required = built.graph.required(&plan.roots)?;
     built.graph.sensor_data_outputs.retain(|id| required[*id]);
     Ok(built.graph)
 }

@@ -50,7 +50,15 @@ impl FamilyRecipe for Classic {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
-        compose(engine, source, settings, names, profile, execution, false)
+        compose(
+            engine,
+            source,
+            settings,
+            super::camera_targets(names),
+            profile,
+            execution,
+            false,
+        )
     }
 
     fn build_dng(

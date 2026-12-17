@@ -306,13 +306,22 @@ pub(super) fn native_encoding(params: &EncodeParams) -> bool {
 }
 
 impl Operation {
+    /// The entire operation returns its first input unchanged, with no side outputs.
+    pub(super) fn passes_through(&self) -> bool {
+        match self {
+            Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => {
+                crate::nodes::finish::sharpen::is_identity(*amount)
+            }
+            _ => false,
+        }
+    }
+
     /// The primary output shares the storage of the first input.
     pub(crate) fn primary_aliases_first_input(&self) -> bool {
         match self {
             Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => true,
-            Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => *amount == 0.,
             Self::Texture { prepared, .. } => prepared.returns_raw_layers(),
-            _ => false,
+            _ => self.passes_through(),
         }
     }
 

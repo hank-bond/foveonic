@@ -131,15 +131,13 @@ fn original_dehaze_shares_whole_frame_analysis_with_fast_and_regional_correction
             .unwrap();
             let mut artifacts = {
                 let input = crate::render::recipes::RecipeInput::Original(&source);
-                let plan = engine
-                    .plan_artifacts(
-                        &settings,
-                        input,
-                        &mut built,
-                        &["dehaze.analysis", "final"],
-                        &mut profile,
-                        &mut execution,
-                    )
+                let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+                    &mut built,
+                    &["dehaze.analysis", "final"],
+                    &settings,
+                )
+                .unwrap();
+                plan.plan_regions(&settings, input, &mut built, &mut profile, &mut execution)
                     .unwrap();
                 let values = engine
                     .run_graph(
@@ -1410,22 +1408,26 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         .unwrap();
                     let artifacts = {
                         let input = crate::render::recipes::RecipeInput::Original(&source);
-                        let plan = engine
-                            .plan_artifacts(
-                                &settings,
-                                input,
-                                &mut built,
-                                &[
-                                    "linear.edits-input",
-                                    "base-response.mask",
-                                    "base-response.analysis",
-                                    "base-response.analysis-mask",
-                                    "base-response.rgb",
-                                ],
-                                &mut profile,
-                                &mut execution,
-                            )
-                            .unwrap();
+                        let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+                            &mut built,
+                            &[
+                                "linear.edits-input",
+                                "base-response.mask",
+                                "base-response.analysis",
+                                "base-response.analysis-mask",
+                                "base-response.rgb",
+                            ],
+                            &settings,
+                        )
+                        .unwrap();
+                        plan.plan_regions(
+                            &settings,
+                            input,
+                            &mut built,
+                            &mut profile,
+                            &mut execution,
+                        )
+                        .unwrap();
                         let values = engine
                             .run_graph(
                                 input.context(),

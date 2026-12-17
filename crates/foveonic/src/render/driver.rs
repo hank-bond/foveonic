@@ -262,20 +262,15 @@ impl RecipeExecution {
     ) -> Result<Self> {
         let reuse = engine.gpu.reuse_scope();
         let mut own_work = engine.gpu.own_work();
-        let names = match recipe {
-            Recipe::Photographic(names) => names,
-            Recipe::DngBase => &["final"],
-        };
         let graph_id =
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
         let started = own_work.record(&engine.gpu, || {
-            let mut prepared =
+            let (mut prepared, mut plan) =
                 engine.prepare_recipe(source, settings, recipe, profile, execution)?;
-            let plan = engine.plan_artifacts(
+            plan.plan_regions(
                 &prepared.settings,
                 source,
                 &mut prepared.built,
-                names,
                 profile,
                 execution,
             )?;

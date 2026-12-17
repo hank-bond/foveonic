@@ -73,7 +73,21 @@ impl FamilyRecipe for Merrill {
         profile: &mut Profile,
         execution: &mut Execution<'_>,
     ) -> Result<BuiltRecipe> {
-        photographic::build(engine, source, settings, names, profile, execution)
+        let targets = super::camera_targets(names);
+        if !settings.sharpen_selected() {
+            if names.contains(&"sharpen.rgb") {
+                return Err("unavailable output sharpen.rgb".into());
+            }
+            // Color high-pass was available on its own only when requested
+            // directly from the camera. Monochrome always produces it.
+            if !settings.is_monochrome()
+                && names.contains(&"detail.signal")
+                && !targets.contains(&"detail.signal")
+            {
+                return Err("unavailable output detail.signal".into());
+            }
+        }
+        photographic::build(engine, source, settings, targets, profile, execution)
     }
 
     fn build_dng(

@@ -320,7 +320,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
     let mut rendered = Vec::new();
     for name in names {
         let (mut profile, mut execution) = (Profile::default(), Default::default());
-        let mut prepared = engine
+        let (mut prepared, mut plan) = engine
             .prepare_recipe(
                 input,
                 &settings,
@@ -329,16 +329,14 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
                 &mut execution,
             )
             .unwrap();
-        let plan = engine
-            .plan_artifacts(
-                &prepared.settings,
-                input,
-                &mut prepared.built,
-                &[name],
-                &mut profile,
-                &mut execution,
-            )
-            .unwrap();
+        plan.plan_regions(
+            &prepared.settings,
+            input,
+            &mut prepared.built,
+            &mut profile,
+            &mut execution,
+        )
+        .unwrap();
         let graph = &prepared.built.graph;
         let traversal = engine
             .start_graph(

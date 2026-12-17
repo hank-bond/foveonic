@@ -191,7 +191,7 @@ pub(super) fn build(
     }
     let signal = node!(Stage::Signal, &[corrected]);
     let mut linear = node!(Stage::Expand, &[corrected]);
-    if settings.sharpen_selected() {
+    if settings.native_sharpening_enabled() {
         let amount = profile.measure("prepare sharpening amount", || {
             super::applied_sharpen_amount(settings, metadata)
         })?;

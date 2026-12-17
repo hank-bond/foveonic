@@ -289,15 +289,13 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         );
         let mut artifacts = {
             let input = crate::render::recipes::RecipeInput::Original(&source);
-            let plan = engine
-                .plan_artifacts(
-                    &settings,
-                    input,
-                    &mut recipe,
-                    &["phase-detection.blue", "extraction.blue"],
-                    &mut profile,
-                    &mut execution,
-                )
+            let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+                &mut recipe,
+                &["phase-detection.blue", "extraction.blue"],
+                &settings,
+            )
+            .unwrap();
+            plan.plan_regions(&settings, input, &mut recipe, &mut profile, &mut execution)
                 .unwrap();
             let values = engine
                 .run_graph(

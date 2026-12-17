@@ -340,6 +340,11 @@ impl Settings {
         }
     }
 
+    pub(super) fn native_sharpening_enabled(&self) -> bool {
+        self.sharpening_enabled
+            && self.photographic.sharpening.method != PhotographicMethod::Universal
+    }
+
     pub fn sharpen_selected(&self) -> bool {
         self.processing_sharpen_amount()
             .is_none_or(|amount| amount > 0.)
@@ -399,9 +404,7 @@ impl Settings {
     }
 
     fn processing_sharpen_amount(&self) -> Option<f32> {
-        if self.photographic.sharpening.method == PhotographicMethod::Universal {
-            Some(0.)
-        } else if self.sharpening_enabled {
+        if self.native_sharpening_enabled() {
             self.sharpen_amount
         } else {
             Some(0.)

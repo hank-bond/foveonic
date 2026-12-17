@@ -4,7 +4,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. Review [exact output layouts](#exact-output-layouts) and [typed output IDs](#typed-output-ids) with the owner before the input ownership trials. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Next** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts) and [typed output IDs](#typed-output-ids) await commit. Review [identity resolution and rewriting](#identity-resolution-and-rewriting-trials) with the owner before changing production. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
@@ -921,7 +921,64 @@ The banding sequence again varied by up to 180 MiB above the control on three re
 
 **Checks.** In a disposable build Rust rejected both a Detail ID and a bare integer at RootDetail’s typed input. A graph test feeds two consumers from the same gain output. An SD9 test with malformed GreenWeight still inspects gained codes and fails when requesting root RGB. All 18 Metal readback hashes matched the prior output layout tree on SD9 with filtering off and on. They cover separate and joint inspection, native, half and quarter resolution photographs and the DNG base.
 
-**Owner check.** On a low-ISO SD9 photograph, disable noise filtering and inspect the gained codes, root RGB and detail. Toggle filtering back on and compare the photo and DNG brightness. The next boundary to investigate is [input ownership](#readiness-for-parallel-migration).
+**Integrated checks.** Independent review found no remaining issue on the revised snapshot `1ed66589`. The macOS change gate passed all 62 jobs, including 824 processor tests. Separately, 26 maintained Metal tests and the temporary readback comparison passed. Workspace Clippy, formatting and documentation checks passed.
+
+On an M1 Pro, [the comparison](../docs/testing-coverage.md#compare-two-builds) used six trials, peak memory measurements and cached main baselines from `5d1f44bf`. All five workflows were within noise. These covered single-photo initial selection and quality edits, the two-photo cache workflow, eight-photo warm edits and eight-photo memory pressure. Warm edits for eight photos took 33.1 ms versus 33.2 ms on main. Under pressure, initial selection increased by 30.9 ms against a 31.8 ms threshold and peak memory rose by 21.2 MiB against a 47.2 MiB threshold. These results cover the integrated branch. The full release matrix and discrete GPU comparisons remain outside this slice.
+
+**Owner check.** On a low-ISO SD9 photograph, disable noise filtering and inspect the gained codes, root RGB and detail. Toggle filtering back on and compare the photo and DNG brightness.
+
+### Input ownership trials
+
+**Initial trial.** See the [combined trials](#identity-resolution-and-rewriting-trials) before choosing a production fix. The [node contract](../docs/specs/render-nodes.md#reading-passing-through-and-rewriting) separates forwarding an unchanged input from rewriting a buffer. The trials used the uncommitted typed output snapshot `1ed66589`. Keep the existing last-reader transfer and GPU exclusivity check. Give LumaClusters, ChromaClusters and each ChromaRepair stage one node-owned answer to whether it forwards its input. The graph can ask that question without knowing about jobs, regions or batches. Keep both ChromaRepair stages independent even though they share preparation.
+
+**Reproduction.** Warm the estimator with an active LumaClusters repair. Supply a cached 128 × 128 blue plane, run an empty repair and pool the result. The repair forwarded the same 65,536 bytes, but the planner charged that much for a new output and credited it at the pool while the cache still held it. Declaring the pass-through removed both errors. Estimated additional peak fell from 90,182 to 18,092 bytes including headroom. Two successive empty repairs of the cached plane fell from 144,548 to zero. On fresh storage the final reader received credit exactly once.
+
+**Alternatives.** A separate update trait duplicated the node interface. A runner accepting either read inputs or one transferred input excluded Repair, which reads original samples while modifying another input. Pairing typed input and output handles allowed ordinary execution and publication. The trial still selected the transfer separately from binding it and could copy before validating the prepared extent. Try the pair next on a node that also reads a second input before adopting a general rewrite interface. Validate first and bind once. ResidualRgb can select an out-of-place kernel when shared. Forcing every rewrite to copy would lose that option.
+
+**Active writes.** Continue budgeting for a possible copy. A last graph reader can still share storage with a retained value under another name. In 23 Quattro graphs, removing the matched output charge and release credit retrospectively for both cluster rewrites changed no predicted graph peaks. Actual reuse still matters. Requesting both the original and repaired blue planes forced a copy on both cameras. The repaired pixels matched requesting the repair alone.
+
+**Independent review.** A bare graph test omitted the [checkpoint roots](../crates/foveonic/src/render/artifacts.rs) and suggested a false release. Including those roots and recreating execution each tick preserved both direct and forwarded checkpoints with zero release credit. The copy profile called them requested. Avoid duplicating checkpoint state. A separate synthetic graph charged an externally held 48 KiB RenderedInput plus 144 KiB of scratch and later credited the image. Its current encoder uses the direct graph path without admission. Revisit external ownership before admitting imported graphs.
+
+**Checks.** Disposable release builds on Metal. The small repair change passed 824 processor tests and nine focused checks including regional renders. All 24 initial blue-plane cases matched the baseline. Six more covered a later reader through an alias and checkpoint selection. Later readers matched an independent pool. Both forced chroma stages changed pixels while preserving the caller's RGB and the empty stage took zero additional bytes. Ten readbacks matched across eight requests on DP2 Quattro and SD Quattro H, including native and quarter-scale photographs. The originals exercised active repairs. Empty repairs used synthetic inputs.
+
+**Regression screen.** Three rotating rounds on one Mac, summing render times across eight requests per round and excluding readback. The medians were 2,537 ms on the control, 2,553 ms with the three local declarations and 2,583 ms with the prebound typed pair. All ranges overlapped. Across 62 focused memory records the small change preserved all 92 repair output sizes. Maximum scratch difference was 32 bytes. Two regional peaks rose by 135 and 163 MiB in the first comparison. Repeating in reverse order put both within 1 MiB of the control. The maximum across the suite stayed at 2,212 MiB in all four runs. Repeat the integrated comparison during tock.
+
+### Identity resolution and rewriting trials
+
+**Proposal for review.** Keep read-only inputs by default. Where the algorithm permits it, have the node pair a typed input with its output. The node can declare from its preparation that the result is the same value, or that a real write can reuse storage. Those answers have different consumers. A graph can remove the first operation. The second still runs and needs a new cache version even when it keeps the same allocation.
+
+**Resolve identity first.** In Merrill sharpening the signed detail signal reads a neighbourhood. Applying that signal reads just one RGB pixel and its corresponding detail. At zero strength the node returns the original RGB, including negative samples a dispatch would clamp. Compare the following ways of presenting that fact to the graph.
+
+| Trial | Observation |
+| --- | --- |
+| Replace the operation with an image alias | Removes the need for detail but still creates a separate cache identity. |
+| Redirect equal explicit views | Missed every neutral case in the two-file probe. An absent output view inherits framing from the input. A changed crop or storage window still prevents forwarding. |
+| Reconnect readers before patch sizing, leave unused nodes | Pixels and patch sizes matched. The cache still saw the unused signal. Returning to neutral kept an extra 15,481,024 or 31,065,600 bytes alive on the low and medium files and saved work on later edits. |
+| Remove unreachable producers as well | Restored the baseline operation and cache observations on all 12 edits. The extra detail planes disappeared. Explicit detail requests still ran the signal. |
+
+**Ownership.** Resolve requested names first and keep each role paired with its resolved value. Several roles can use one render root. Simplify before patch sizing, regional demand, checkpoint selection and admission. Reuse the same step for a rebuilt patch and sensor retention. Keep the selection of inspection and analysis roots in the renderer. The trial's extra name list, parallel vectors and hard-coded analysis name in the graph are disposable. Start with a single output of the same type, grid and effective view. Keep metadata-bearing aliases and independently requested side outputs outside this rule until tested.
+
+**When to overwrite.** Across eight focused Metal checks, 16 of 83 observed operation kinds had at least one run with a pointwise first input, one output, matching data type, bytes and grid. In 479 of 501 qualifying invocations the input was both exclusive and at its last reader. The workload repeats many Merrill patches. This is a shortlist for shader review. A pointwise declaration alone cannot establish safe GPU access. Keep the original available to neighbouring samples, later dispatches and any other input that still reads it.
+
+Sharpening and ColorDQ exercised two inputs and one respectively. The unary trial exposed a hard-coded second-input check. Move extent checks to the node using its typed handles. The graph knows remaining readers and the GPU guard knows actual ownership. Both have to agree. Avoid assuming that one remaining reader means one input slot. These two nodes cannot bind the same value twice. Exercise that case before applying the mechanism to a node that can.
+
+**Fallback experiment.** Three policies on one release binary, identical requests and cache decisions. Totals cover 15 sharpening and three ColorDQ dispatches. Storage requests include recycled buffers. They do not measure peak memory.
+
+| Policy | Output storage requested | Device copies |
+| --- | ---: | ---: |
+| Always request a new output | 1,025,000,076 B | 0 B |
+| Rewrite, copy shared inputs first | 605,002,560 B | 605,002,560 B |
+| Rewrite, write a fresh output directly when shared | 605,002,560 B | 0 B |
+
+Direct output needs a suitable shader path. The experiment generated two variants and selected one at execution. The paired ports worked. The duplicate dispatch setup and generic callback still need justification. Keep the existing copy helper for algorithms that require initialized storage. Avoid blanket conversion or an optimistic admission discount.
+
+**Evidence and limits.** Disposable Metal release builds from the typed output snapshot. Independent review prompted the unary trial, the corrected view check and the comparison of actual cache activity. The final variant passed 824 processor tests and eleven focused checks including automatic and zero sharpening, monochrome, retained images and patches. Against the matched control, all 38 inspection and edit readbacks, four ColorDQ readbacks, nine patch buffers and 26 image metadata observations matched. The 40 probe graphs held identical bytes at the end. Their individual peaks varied by up to 31.4 MiB. The highest peak across the six main focused tests was 2,409 MiB on both builds.
+
+The control deliberately made `sharpen.rgb` available for explicit inspection at manual zero. All four skipped signal runs were in those synthetic requests. The existing final-only recipe already avoids this work. Preserve current inspection availability until the [inspection decision](#identity) is settled. Neither the menu nor production code changed in these trials.
+
+**Regression screen.** Three rotating rounds on one Mac. Each round measured 16 inspection or final requests and 12 cached edits on DP3 Merrill low and medium originals. Median summed render time through API return was 1,293 ms for the control. With pruning it was 1,259 ms for fresh outputs, 1,262 ms for copy on share and 1,261 ms for direct output on share. All ranges overlapped. These timers exclude test readback and hashing. ColorDQ and patch checks ran separately. No speed or peak memory benefit established.
+
+**Next decision.** Pilot node-owned identity and pruning on native Merrill sharpening with no change to inspection availability. Require agreement on pixels, active nodes, cache hits, retained bytes and patch storage before expanding. Keep the [empty repairs](#input-ownership-trials) as the next test of the same rule. Keep active writes separate. An ordinary out-of-place kernel needs evidence of a benefit before adding an in-place variant. Already ordered repairs can continue to use the engine's copy helper. Run the integrated comparison against main for production.
 
 ## Allocation coverage
 
@@ -1035,6 +1092,7 @@ Each is settled with the owner before the step that needs it.
 - [x] Compare [peak and returned storage](#predicting-peak-and-returned-storage) with automatic model selection, first-use estimates and reuse credit.
 - [x] Compare [exact output layouts](#exact-output-layouts) on the seven typed nodes.
 - [x] Require exact layouts for migrated outputs. Allow estimated inputs from older producers during migration.
+- [x] Compare [node-owned identity and input rewriting](#identity-resolution-and-rewriting-trials) on single-input and mixed-input nodes, including cached edits.
 - [ ] Prove input ownership and last-reader credit on a real rewrite, including retained and shared storage.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.

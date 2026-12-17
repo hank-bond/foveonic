@@ -450,6 +450,110 @@ impl Graph {
             .ok_or_else(|| format!("node output {name:?} does not exist").into())
     }
 
+    /// Resolve identities before planning. Recipes transfer every external
+    /// output ID here so a removed stage leaves no separate cache identity.
+    pub(crate) fn resolve_identities<'a>(&mut self, roots: impl Iterator<Item = &'a mut usize>) {
+        if !self
+            .nodes
+            .iter()
+            .any(|node| node.operation.passes_through())
+        {
+            return;
+        }
+        let mut source: Vec<_> = (0..self.outputs.len()).collect();
+        for node in &mut self.nodes {
+            if !node.operation.passes_through() {
+                continue;
+            }
+            let [output] = node.outputs[..] else {
+                unreachable!("identity has a single output")
+            };
+            let input = source[node.inputs[0]];
+            let view = self.outputs[input].view;
+            let out = &mut self.outputs[output];
+            if out.view.is_none() || out.view == view {
+                source[output] = input;
+            } else {
+                // The recipe assigned a new frame here. Preserve that metadata
+                // without keeping the other inputs of the neutral operation.
+                node.operation = Operation::ImageAlias {
+                    data: out.data,
+                    output: out.name,
+                    dehaze_basis: None,
+                };
+                node.inputs.truncate(1);
+                out.dependencies.truncate(1);
+            }
+        }
+
+        let roots: Vec<_> = roots.collect();
+        let mut live = vec![false; self.outputs.len()];
+        for id in &roots {
+            live[source[**id]] = true;
+        }
+        // Keep complete port lists on surviving nodes. Per-output demand is
+        // resolved later, when the graph knows which values are cached.
+        for node in self.nodes.iter().rev() {
+            if node.outputs.iter().any(|&id| live[id]) {
+                for &id in &node.inputs {
+                    live[source[id]] = true;
+                }
+                for &id in &node.outputs {
+                    live[id] = true;
+                }
+            }
+        }
+
+        self.compact(&source, &live, roots);
+    }
+
+    fn compact(&mut self, source: &[usize], live: &[bool], roots: Vec<&mut usize>) {
+        let mut compact = vec![None; live.len()];
+        for (new, old) in (0..live.len()).filter(|&id| live[id]).enumerate() {
+            compact[old] = Some(new);
+        }
+        let map = |id: usize| compact[source[id]];
+        let mut keep = live.iter();
+        self.outputs.retain_mut(|output| {
+            if !*keep.next().unwrap() {
+                return false;
+            }
+            for id in &mut output.dependencies {
+                *id = map(*id).unwrap();
+            }
+            true
+        });
+        let mut producer = 0;
+        self.nodes.retain_mut(|node| {
+            if compact[node.outputs[0]].is_none() {
+                return false;
+            }
+            for id in &mut node.inputs {
+                *id = map(*id).unwrap();
+            }
+            for id in &mut node.outputs {
+                *id = map(*id).unwrap();
+                self.outputs[*id].producer = producer;
+            }
+            producer += 1;
+            true
+        });
+        for group in [
+            &mut self.session_outputs,
+            &mut self.sensor_data_outputs,
+            &mut self.patch_inputs,
+        ] {
+            for id in std::mem::take(group).into_iter().filter_map(map) {
+                if !group.contains(&id) {
+                    group.push(id);
+                }
+            }
+        }
+        for id in roots {
+            *id = map(*id).unwrap();
+        }
+    }
+
     /// A node may run without keeping every side output. Track which outputs
     /// are needed so a cached main result does not hide a missing side result.
     pub fn required(&self, roots: &[usize]) -> Result<Vec<bool>> {

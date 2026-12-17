@@ -10,6 +10,12 @@ use crate::{
 };
 use foveonic_engine::Geometry::Inherited;
 
+/// A nonpositive amount leaves the RGB input untouched. Dispatching the
+/// kernel at zero would still clamp signed values.
+pub(crate) fn is_identity(amount: f32) -> bool {
+    amount <= 0.
+}
+
 mod shader {
     use crate::graph::contract::ScalarParams;
     include!(concat!(env!("OUT_DIR"), "/sharp_signal.rs"));
