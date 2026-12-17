@@ -4,6 +4,7 @@ use super::*;
 use crate::gpu::Binding::{Read, Write};
 use crate::source::{Matrix, Metadata};
 use crate::test_fixtures::{self, fixture};
+use crate::{graph::contract::run_for_test, profile::Profile};
 fn matrix(dimensions: Vec<usize>, values: Vec<f64>, encoding: MatrixEncoding) -> Matrix {
     Matrix {
         dimensions,
@@ -329,7 +330,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
 #[ignore = "gpu"]
 fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     let (m, f) = fixture();
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let raw: Vec<_> = numbers(&f["original"])
         .into_iter()
@@ -346,8 +347,17 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         let input = gpu
             .upload("Immutable calibrated fixture", &samples)
             .unwrap();
-        let result = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&result).unwrap()).to_vec();
+        let result = run_for_test(
+            gpu.executor(),
+            "Repair",
+            &p,
+            [p.params.source[0], p.params.source[1]],
+            &[&input, &original],
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let actual =
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(result.buffer()).unwrap()).to_vec();
         if gain == 1. {
             repaired = actual.clone();
         }
@@ -373,15 +383,6 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         );
     }
     // Independently inspect runtime main overrides and the ordered dynamic list.
-    let mut output = gpu
-        .upload(
-            "Detector output backing",
-            &numbers(&f["input"])
-                .into_iter()
-                .map(|v| v as f32)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
     let mut records = gpu.upload("Detector records", &p.records).unwrap();
     let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
@@ -390,15 +391,6 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         &mut records,
         &uniform,
         p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
-    correct_lists(
-        &gpu,
-        &records,
-        &mut output,
-        &uniform,
-        &p,
         &mut Default::default(),
     )
     .unwrap();
@@ -434,17 +426,26 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         vec![0.; 9],
         vec![],
     );
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload("Capacity raw signal", &[10_f32, 0., 0.].repeat(32 * 32))
         .unwrap();
-    let mut output = gpu
+    let input = gpu
         .upload(
             "Capacity calibrated output",
             &[30_f32, 20., 10.].repeat(32 * 32),
         )
         .unwrap();
+    run_for_test(
+        gpu.executor(),
+        "Repair",
+        &p,
+        [32, 32],
+        &[&input, &original],
+        &mut Profile::default(),
+    )
+    .unwrap();
     let mut records = gpu.upload("Capacity records", &p.records).unwrap();
     let uniform = gpu.uniform(&p.params).unwrap();
     select_bad_reds(
@@ -453,15 +454,6 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         &mut records,
         &uniform,
         p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
-    correct_lists(
-        &gpu,
-        &records,
-        &mut output,
-        &uniform,
-        &p,
         &mut Default::default(),
     )
     .unwrap();
@@ -492,7 +484,7 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         })
         .collect();
     let m = metadata(9, 9, vec![], jpeg, vec![0.; 9], vec![]);
-    let p = prepare(&m, Threshold::Manual(2)).unwrap();
+    let p = std::sync::Arc::new(prepare(&m, Threshold::Manual(2)).unwrap());
     let gpu = Context::test();
     let original = gpu
         .upload(
@@ -509,8 +501,17 @@ fn gpu_jpeg_camera_list_repairs_reported_dark_block() {
         let input = gpu
             .upload("Dark defect camera code fixture", &samples)
             .unwrap();
-        let output = apply(&gpu, &original, input.clone(), &p, &mut Profile::default()).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+        let result = run_for_test(
+            gpu.executor(),
+            "Repair",
+            &p,
+            [p.params.source[0], p.params.source[1]],
+            &[&input, &original],
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let actual =
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(result.buffer()).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&samples)

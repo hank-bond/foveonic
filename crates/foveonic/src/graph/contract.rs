@@ -29,7 +29,13 @@ pub(crate) trait PreparedNode {
     ) -> Result<Self::Output>;
 
     fn handles(&self) -> Self::Ports {
-        self.describe_ports(&mut Builder::new(Mode::Handles))
+        self.bindings().0
+    }
+
+    fn bindings(&self) -> (Self::Ports, Option<RewriteSlots>) {
+        let mut builder = Builder::new(Mode::Handles);
+        let ports = self.describe_ports(&mut builder);
+        (ports, builder.rewrite)
     }
 
     fn regions(&self) -> RegionRequirements {
@@ -62,6 +68,7 @@ pub(crate) trait Kind {
 
 macro_rules! fixed_kind {
     ($kind:ident, $data:ident, $element:ty) => {
+        #[derive(Clone, Copy)]
         pub(crate) struct $kind;
 
         impl Kind for $kind {
@@ -80,11 +87,15 @@ fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
 fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
 fixed_kind!(RowOffsets, RowTable, [f32; 4]);
+fixed_kind!(SensorLayers, SensorLayers, f32);
+fixed_kind!(CorrectedSensorBlue, CorrectedSensorBlue, f32);
 fixed_kind!(Sensor, CorrectedSensorRgb, f32);
 fixed_kind!(Mask, HighlightMask, u32);
 fixed_kind!(Clipping, HighlightEvidence, [f32; 4]);
 
+#[derive(Clone, Copy)]
 pub(crate) struct Linear(pub ColorSpace);
+#[derive(Clone, Copy)]
 pub(crate) struct Mapped(pub ColorSpace);
 
 impl Kind for Linear {
@@ -109,6 +120,28 @@ pub(crate) struct In<P, T>(usize, PhantomData<fn() -> (P, T)>);
 
 pub(crate) struct Out<P, T>(usize, PhantomData<fn() -> (P, T)>);
 
+/// A node can transfer one input into a matching output. Only the invocation
+/// owns the buffer. Recipes and planning use the same storage-free handles.
+pub(crate) struct Rewrite<P, T> {
+    input: In<P, T>,
+    output: Out<P, T>,
+}
+
+impl<P, T> Rewrite<P, T> {
+    pub(crate) fn input(&self) -> &In<P, T> {
+        &self.input
+    }
+
+    pub(crate) fn output(&self) -> &Out<P, T> {
+        &self.output
+    }
+}
+
+pub(crate) struct RewriteSlots {
+    pub input: usize,
+    pub output: usize,
+}
+
 // Requesting just the handles during dispatch must not allocate the graph's
 // type and support rule vectors again.
 enum Mode {
@@ -121,6 +154,7 @@ pub(crate) struct Builder<P> {
     mode: Mode,
     inputs: usize,
     output_count: usize,
+    rewrite: Option<RewriteSlots>,
     overrides: Vec<(usize, SupportRule)>,
     types: Vec<DataType>,
     outputs: Vec<OutputPort<DataType>>,
@@ -146,6 +180,7 @@ impl<P> Builder<P> {
             mode,
             inputs: 0,
             output_count: 0,
+            rewrite: None,
             overrides: vec![],
             types: vec![],
             outputs: vec![],
@@ -185,6 +220,24 @@ impl<P> Builder<P> {
             self.outputs.push(typed_output(name, t.data(), geometry));
         }
         Out(slot, PhantomData)
+    }
+
+    pub(crate) fn rewrite<T: Kind + Copy>(
+        &mut self,
+        name: &'static str,
+        kind: T,
+        geometry: Geometry,
+        support_rule: SupportRule,
+        window: Window,
+    ) -> Rewrite<P, T> {
+        assert!(self.rewrite.is_none(), "only one rewrite per node");
+        let input = self.input(kind, support_rule, window);
+        let output = self.output(name, kind, geometry);
+        self.rewrite = Some(RewriteSlots {
+            input: input.0,
+            output: output.0,
+        });
+        Rewrite { input, output }
     }
 
     /// Use one support rule for all inputs when computing this output.
@@ -400,13 +453,15 @@ pub(crate) struct Invocation<'a> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
     pub(crate) input: &'a dyn Fn(usize) -> &'a ReadGuard,
+    pub(crate) rewrite: Option<ReadGuard>,
     pub(crate) required: &'a dyn Fn(usize) -> bool,
 }
 
 impl<'a> Invocation<'a> {
     pub(crate) fn run<N: PreparedNode>(
-        &self,
+        self,
         node: &N,
+        ports: N::Ports,
         profile: &mut Profile,
         trace: &mut GpuTrace,
     ) -> Result<N::Output> {
@@ -416,12 +471,13 @@ impl<'a> Invocation<'a> {
             gpu: self.gpu,
             extent: self.extent,
             input: self.input,
+            rewrite: self.rewrite,
             required: self.required,
             profile,
             trace: local.as_mut().unwrap_or(trace),
             marker: PhantomData,
         };
-        let result = node.execute(&mut ctx, node.handles())?;
+        let result = node.execute(&mut ctx, ports)?;
         if let Some(trace) = local {
             self.gpu.finish_trace(&trace, profile)?;
         }
@@ -456,19 +512,27 @@ pub(crate) fn run_for_test<N: PreparedNode>(
         declared.iter().map(|d| d.bytes.unwrap()).sum(),
         extent,
     );
+    let (ports, rewrite) = prepared.bindings();
     Invocation {
         gpu: &node,
+        rewrite: rewrite.map(|pair| inputs[pair.input].clone()),
         extent,
         required: &|_| true,
         input: &|slot| inputs[slot],
     }
-    .run(prepared, profile, &mut crate::gpu::GpuTrace::default())
+    .run(
+        prepared,
+        ports,
+        profile,
+        &mut crate::gpu::GpuTrace::default(),
+    )
 }
 
 pub(crate) struct Run<'a, 'r, P> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
     input: &'a dyn Fn(usize) -> &'a ReadGuard,
+    rewrite: Option<ReadGuard>,
     required: &'a dyn Fn(usize) -> bool,
     pub(crate) profile: &'r mut Profile,
     trace: &'r mut GpuTrace,
@@ -490,6 +554,33 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
             buffer: self.gpu.output(p.0)?,
             marker: PhantomData,
         })
+    }
+
+    fn take_rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<(Image<T>, &'static str)> {
+        let slot = port.output.slot();
+        let buffer = self.rewrite.take().expect("declared rewrite input");
+        let (name, bytes) = self.gpu.declared_output(slot)?;
+        if buffer.size() != bytes {
+            return Err("rewrite input length differs from the declared output".into());
+        }
+        Ok((
+            Image {
+                slot,
+                buffer,
+                marker: PhantomData,
+            },
+            name,
+        ))
+    }
+
+    pub(crate) fn forward<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {
+        self.take_rewrite(port).map(|(image, _)| image)
+    }
+
+    pub(crate) fn rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {
+        let (mut image, name) = self.take_rewrite(port)?;
+        image.buffer = self.gpu.own_or_copy(image.buffer, name)?;
+        Ok(image)
     }
 
     pub(crate) fn zeroed<T>(&self, p: Out<P, T>, label: &str) -> Result<Image<T>> {

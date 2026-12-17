@@ -143,7 +143,7 @@ impl Context<'_> {
         self.storage(label, bytes)
     }
 
-    fn declared_output(&self, slot: usize) -> Result<(&'static str, u64)> {
+    pub(crate) fn declared_output(&self, slot: usize) -> Result<(&'static str, u64)> {
         let node = self.node.as_ref().expect("only nodes declare outputs");
         let output = node.outputs[slot];
         Ok((

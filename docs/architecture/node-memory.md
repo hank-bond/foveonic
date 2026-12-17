@@ -14,6 +14,10 @@ The [current engine](../specs/render-nodes.md#memory) learns by node kind. It sc
 
 Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs). Declare each output once, then request storage with its handle. The same declaration supplies the size to the planner and allocator. The [port builder](../../crates/foveonic/src/graph/contract.rs) rejects estimated output layouts when building the schema. It cannot tell whether the declared grid matches the algorithm. If the node has to repeat the byte calculation or modify a shared check to get an ordinary output through, investigate the [interface](./principles.md#justify-each-design-choice) before adding a workaround.
 
+For a same-grid rewrite, declare the input and output together with `builder.rewrite`. Connect the pair through `.input()` and `.output()` in the recipe. Call `ctx.rewrite` before changing pixels, or `ctx.forward` to return an unchanged input. See [blue cluster repair](../../crates/foveonic/src/nodes/sensor/luma_cluster.rs).
+
+The last reader of a graph value may still share the GPU allocation with a cache entry or another value. The engine checks the allocation guard before granting write access. Budget for a possible copy of the logical bytes. A successful transfer owns the allocation’s full capacity, while an unchanged input keeps its previous owner.
+
 Check the [node contract](../specs/render-nodes.md#conformance) for every output. Use shared checks for recurring rules. Record the following evidence with the slice.
 
 | Check | Evidence |

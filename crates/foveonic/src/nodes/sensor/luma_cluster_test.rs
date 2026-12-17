@@ -1,5 +1,6 @@
 //! Checks stable cluster priorities, dependency batches and support validation.
 use super::*;
+use crate::{graph::contract::run_for_test, profile::Profile};
 
 fn test_clusters() -> Vec<Cluster> {
     [([16, 16], 5), ([16, 25], 8), ([48, 48], 5), ([16, 34], 5)]
@@ -28,16 +29,27 @@ fn batched_repair_matches_catalogue_order() {
         .map(|i| ((i * 17 + i / 11) % 503) as f32)
         .collect();
     let input = gpu.upload("Luma cluster input", &samples).unwrap();
-    let mut profile = Profile::default();
+    let repair = |p: Prepared, source: &crate::gpu::ReadGuard| {
+        let p = std::sync::Arc::new(p);
+        run_for_test(
+            gpu.executor(),
+            "LumaClusters",
+            &p,
+            p.extent(),
+            &[source],
+            &mut Profile::default(),
+        )
+        .unwrap()
+    };
     let p = Prepared::new([64, 64], test_clusters(), 8).unwrap();
-    let batched = apply(&gpu, input.clone(), &p, &mut profile).unwrap();
+    let batched = repair(p, &input);
     let mut serial = input;
     for cluster in test_clusters() {
         let p = Prepared::new([64, 64], vec![cluster], 8).unwrap();
-        serial = apply(&gpu, serial, &p, &mut profile).unwrap();
+        serial = repair(p, &serial).buffer().clone();
     }
     assert_eq!(
-        gpu.readback(&batched).unwrap(),
+        gpu.readback(batched.buffer()).unwrap(),
         gpu.readback(&serial).unwrap()
     );
 }

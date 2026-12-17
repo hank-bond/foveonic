@@ -4,7 +4,7 @@ use super::Engine;
 use crate::graph::contract::{Invocation, Returned, ScalarParams};
 use crate::nodes::{
     color::{pattern, reconstruction},
-    sensor::{camera_repair, color_field, despeckle, highlight},
+    sensor::{color_field, despeckle, highlight},
 };
 use crate::{
     gpu::{
@@ -202,55 +202,35 @@ fn check_residual_extents(
     Ok(())
 }
 
-/// Runs a node that rewrites its input. The last graph reader takes the value,
-/// so the node rewrites the buffer when nothing else holds it. When the node
-/// copied instead, the profile records who held the input.
-#[allow(clippy::too_many_arguments)]
-fn rewrite_input(
-    values: &mut [Option<Value>],
+fn copy_reason(
+    values: &[Option<Value>],
     consumers: &[usize],
     targets: &[usize],
     execution: &Execution<'_>,
-    profile: &mut Profile,
-    stage: &'static str,
     id: usize,
-    apply: impl FnOnce(crate::gpu::ReadGuard, &mut Profile) -> Result<crate::gpu::ReadGuard>,
-) -> Result<crate::gpu::ReadGuard> {
+    input: &crate::gpu::ReadGuard,
+) -> crate::profile::CopyReason {
     use crate::profile::CopyReason;
-    let input = last_read_or_share(values, consumers, id);
-    let (allocation, bytes) = (input.identity().0, input.size());
-    let reason = profile.mode.enabled().then(|| {
-        let target = targets.contains(&id);
-        let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(&input);
-        if consumers[id] > 1 + usize::from(target) {
-            CopyReason::LaterReader
-        } else if execution.checkpoints.contains(&id) {
-            CopyReason::Checkpoint
-        } else if target {
-            CopyReason::Requested
-        } else if execution
-            .cache
-            .as_deref()
-            .is_some_and(|cache| cache.buffers().any(shares))
-        {
-            CopyReason::Cached
-        } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
-            // Another live value of this graph is an alias of the input.
-            CopyReason::LaterReader
-        } else {
-            CopyReason::Unexplained
-        }
-    });
-    let output = apply(input, profile)?;
-    // A node with nothing to repair returns its input, and a sole owner rewrites it.
-    if let (Some(reason), true) = (reason, output.identity().0 != allocation) {
-        profile.copies.push(crate::profile::ForcedCopy {
-            stage,
-            bytes,
-            reason,
-        });
+    let target = targets.contains(&id);
+    let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(input);
+    if consumers[id] > 1 + usize::from(target) {
+        CopyReason::LaterReader
+    } else if execution.checkpoints.contains(&id) {
+        CopyReason::Checkpoint
+    } else if target {
+        CopyReason::Requested
+    } else if execution
+        .cache
+        .as_deref()
+        .is_some_and(|cache| cache.buffers().any(shares))
+    {
+        CopyReason::Cached
+    } else if values.iter().flatten().any(|value| shares(&value.buffer)) {
+        // Another live value of this graph is an alias of the input.
+        CopyReason::LaterReader
+    } else {
+        CopyReason::Unexplained
     }
-    Ok(output)
 }
 
 /// The graph's last reader takes the value, so its node can reuse the buffer
@@ -968,18 +948,57 @@ impl Traversal {
             let mut dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
                 gpu.dispatch(kernel, buffers, groups, trace)
             };
-            let invocation = Invocation {
-                gpu,
-                extent: inherited,
-                input: &|slot| &input(slot).buffer,
-                required: &|slot| required[node.outputs[slot]],
-            };
+            let mut copy = None;
+            let mut take_for_rewrite =
+                |input: usize, output: usize, values: &mut [Option<Value>]| {
+                    let id = node.inputs[input];
+                    let buffer = last_read_or_share(values, consumers, id);
+                    if profile.mode.enabled() {
+                        let reason =
+                            copy_reason(values, consumers, targets, execution, id, &buffer);
+                        copy = Some((
+                            node.outputs[output],
+                            buffer.identity().0,
+                            crate::profile::ForcedCopy {
+                                stage: node.operation.label(),
+                                bytes: buffer.size(),
+                                reason,
+                            },
+                        ));
+                    }
+                    buffer
+                };
             macro_rules! run_node {
                 ($prepared:expr) => {{
-                    invocation.run($prepared, profile, trace)?.visit(|image| {
-                        let (slot, buffer) = image.parts();
-                        publish(slot, buffer, values);
-                    });
+                    use crate::graph::contract::PreparedNode as _;
+                    let prepared = $prepared;
+                    let (ports, rewrite) = prepared.bindings();
+                    let rewrite = if let Some(pair) = rewrite {
+                        if extents[node.inputs[pair.input]] != extents[node.outputs[pair.output]] {
+                            return Err("rewrite input and output extents differ".into());
+                        }
+                        Some(take_for_rewrite(pair.input, pair.output, values))
+                    } else {
+                        None
+                    };
+                    let invocation = Invocation {
+                        gpu,
+                        extent: inherited,
+                        input: &|slot| {
+                            &values[node.inputs[slot]]
+                                .as_ref()
+                                .expect("validated input is live")
+                                .buffer
+                        },
+                        required: &|slot| required[node.outputs[slot]],
+                        rewrite,
+                    };
+                    invocation
+                        .run(prepared, ports, profile, trace)?
+                        .visit(|image| {
+                            let (slot, buffer) = image.parts();
+                            publish(slot, buffer, values);
+                        });
                     None
                 }};
             }
@@ -1344,26 +1363,7 @@ impl Traversal {
                     Some(output.rgb)
                 }
                 Operation::HighlightRestoration(prepared) => run_node!(prepared.as_ref()),
-                Operation::LumaClusters(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "blue cluster extent does not match its input",
-                    )?;
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::luma_cluster::apply(
-                                gpu, source, prepared, profile,
-                            )
-                        },
-                    )?)
-                }
+                Operation::LumaClusters(prepared) => run_node!(prepared),
                 Operation::MaskImage { params, .. } => {
                     check_extent(params.extent(), "mask inspection extent mismatch")?;
                     Some(crate::nodes::finish::mask_image::apply(
@@ -1439,19 +1439,9 @@ impl Traversal {
                         prepared.extent(),
                         "RGB cluster extent does not match its input",
                     )?;
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::chroma_clusters::apply(
-                                gpu, source, prepared, profile,
-                            )
-                        },
+                    let source = take_for_rewrite(0, 0, values);
+                    Some(crate::nodes::sensor::chroma_clusters::apply(
+                        gpu, source, prepared, profile,
                     )?)
                 }
                 Operation::ChromaRepair { prepared, stage } => {
@@ -1459,19 +1449,9 @@ impl Traversal {
                         prepared.extent(),
                         "chroma repair extent does not match its input",
                     )?;
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            crate::nodes::sensor::chroma_repair::apply(
-                                gpu, source, prepared, *stage, profile,
-                            )
-                        },
+                    let source = take_for_rewrite(0, 0, values);
+                    Some(crate::nodes::sensor::chroma_repair::apply(
+                        gpu, source, prepared, *stage, profile,
                     )?)
                 }
                 Operation::SparseRepair(prepared) => {
@@ -1960,21 +1940,7 @@ impl Traversal {
                     prepared,
                     profile,
                 )?),
-                Operation::Repair(prepared) => {
-                    let original = input(1).buffer.clone();
-                    Some(rewrite_input(
-                        values,
-                        consumers,
-                        targets,
-                        execution,
-                        profile,
-                        node.operation.label(),
-                        node.inputs[0],
-                        |source, profile| {
-                            camera_repair::apply(gpu, &original, source, prepared, profile)
-                        },
-                    )?)
-                }
+                Operation::Repair(prepared) => run_node!(prepared),
                 Operation::Color {
                     params, rectangle, ..
                 } => {
@@ -2349,6 +2315,14 @@ impl Traversal {
                     if !cached[id] {
                         node_gpu.returned(slot, &value.buffer);
                     }
+                }
+            }
+            if let Some((id, allocation, event)) = copy {
+                if values[id]
+                    .as_ref()
+                    .is_some_and(|value| value.buffer.identity().0 != allocation)
+                {
+                    profile.copies.push(event);
                 }
             }
             execution.store_checkpoints(graph, &node.outputs, values);
@@ -2782,6 +2756,138 @@ mod observation_tests {
         let partial = plan(&[calibrated, histogram], Some(&mut cache));
         assert_eq!(partial[black].allocation.output_bytes, 49_152);
         assert_eq!(partial[calibration].released_bytes, 0);
+    }
+
+    fn blue_repair(extent: [u32; 2], active: bool) -> Operation {
+        use crate::nodes::sensor::luma_cluster::{Cluster, Prepared};
+        let clusters = if active {
+            vec![Cluster {
+                origin: [16, 16],
+                extent: [1, 1],
+                margin: 5,
+                points: vec![[0, 0]],
+            }]
+        } else {
+            vec![]
+        };
+        Operation::LumaClusters(Prepared::new(extent, clusters, 8).unwrap().into())
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn rewrite_charges_owned_capacity_and_copies_only_logical_bytes() {
+        const MIB: u64 = 1 << 20;
+        let engine = Engine::new().unwrap();
+        let _reuse = engine.gpu.reuse_scope();
+        let extent = [1024, 512];
+        let mut image = rendered(&engine, extent, Space::CorrectedSensorRgb, &[4., 5., 6.]);
+        let mut samples = [4_f32, 5., 6.].repeat(1024 * 512);
+        samples[(16 * 1024 + 16) * 3 + 2] = 100.;
+        image.buffer = engine
+            .gpu
+            .test_context()
+            .upload("blue defect", &samples)
+            .unwrap();
+        let mut planes = Vec::new();
+        for (active, keep) in [(false, false), (true, false), (true, true)] {
+            engine.gpu.drop_spare();
+            drop(engine.gpu.test_context().storage("spare", 3 * MIB).unwrap());
+            let mut graph = Graph::default();
+            let rgb = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let blue = graph.add(Operation::ExtractBlue(extent), &[rgb]).unwrap();
+            let repair = graph.add(blue_repair(extent, active), &[blue]).unwrap();
+            let targets = if keep {
+                vec![repair, blue]
+            } else {
+                vec![repair]
+            };
+            let mut profile = Profile::new(Mode::Wall);
+            let before = engine.gpu_activity();
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &targets,
+                    &mut profile,
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let output = &results[0].buffer;
+            assert_eq!(output.size(), 2 * MIB);
+            let copied = engine.gpu_activity().since(before).device_copy_bytes;
+            assert_eq!(copied, if keep { output.size() } else { 0 });
+            let pixels = engine.gpu.readback(output).unwrap();
+            let learned = engine.gpu.learned("LumaClusters");
+            if keep {
+                let original = &results[1].buffer;
+                assert_eq!(engine.gpu.readback(original).unwrap(), planes[0]);
+                assert_eq!(pixels, planes[1]);
+                assert_ne!(planes[0], planes[1]);
+                assert_eq!(original.capacity(), 3 * MIB);
+                assert!(!output.shares_storage(original));
+                assert_eq!(profile.copies.len(), 1);
+                assert_eq!(profile.copies[0].bytes, output.size());
+                assert_eq!(
+                    profile.copies[0].reason,
+                    crate::profile::CopyReason::Requested
+                );
+            } else {
+                planes.push(pixels);
+                assert!(profile.copies.is_empty());
+                assert_eq!(output.capacity(), 3 * MIB);
+                assert_eq!(
+                    learned.and_then(|m| m.output.at(output.size())),
+                    active.then_some(output.capacity())
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn forwarding_and_rewriting_require_matching_grid_and_length() {
+        let engine = Engine::test_executor();
+        let extent = [128, 64];
+        let mut image = rendered(&engine, extent, Space::CorrectedSensorBlue, &[0.]);
+        for (grid, expected) in [([64, 128], "extent"), (extent, "length")] {
+            if grid == extent {
+                image.buffer = engine
+                    .gpu
+                    .test_context()
+                    .upload("extra sample", &vec![0_f32; 128 * 64 + 1])
+                    .unwrap();
+            }
+            for active in [false, true] {
+                let mut graph = Graph::default();
+                let blue = graph
+                    .add(
+                        Operation::RenderedInput {
+                            data: DataType::CorrectedSensorBlue,
+                        },
+                        &[],
+                    )
+                    .unwrap();
+                let repair = graph.add(blue_repair(grid, active), &[blue]).unwrap();
+                let err = engine
+                    .run_graph(
+                        Input::Rendered(&image),
+                        &graph,
+                        &[repair],
+                        &mut Profile::default(),
+                        &mut Execution::default(),
+                    )
+                    .err()
+                    .unwrap();
+                assert!(err.to_string().contains(expected), "{err}");
+            }
+        }
     }
 
     #[test]

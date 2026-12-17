@@ -253,12 +253,7 @@ impl RenderNode for Operation {
                 CorrectedSensorBlue,
                 Inherited,
             ),
-            Self::LumaClusters(p) => Ports::new(
-                vec![CorrectedSensorBlue],
-                "luma-clusters.blue",
-                CorrectedSensorBlue,
-                Fixed(p.extent()),
-            ),
+            Self::LumaClusters(p) => p.ports(),
             Self::PhaseGain(_) => Ports::new(
                 vec![CorrectedSensorBlue],
                 "phase-gain.blue",
@@ -460,12 +455,7 @@ impl RenderNode for Operation {
                     Fixed([r.saturating_sub(l), b.saturating_sub(t)])
                 }),
             ),
-            Self::Repair(_) => Ports::new(
-                vec![CalibratedLayers, SensorLayers],
-                "repair.layers",
-                CalibratedLayers,
-                Inherited,
-            ),
+            Self::Repair(p) => p.ports(),
             Self::Despeckle(p) => {
                 let inputs = if p.needs_sensor_codes() {
                     vec![CalibratedLayers, SensorLayers]

@@ -1107,3 +1107,15 @@ impl From<banding::Description> for Operation {
         Self::Banding(value)
     }
 }
+
+impl From<std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>> for Operation {
+    fn from(prepared: std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>) -> Self {
+        Self::LumaClusters(prepared)
+    }
+}
+
+impl From<std::sync::Arc<crate::nodes::sensor::camera_repair::Prepared>> for Operation {
+    fn from(prepared: std::sync::Arc<crate::nodes::sensor::camera_repair::Prepared>) -> Self {
+        Self::Repair(prepared)
+    }
+}

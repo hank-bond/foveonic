@@ -1,11 +1,11 @@
 //! Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+    gpu::{Binding::Read, Kernel},
+    graph::{
+        contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run},
+        SupportRule, Window,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -215,54 +215,70 @@ impl Prepared {
         self.candidates.account(retained);
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    if input.size() != u64::from(width) * u64::from(height) * 4 {
-        return Err("luma cluster input does not match its extent".into());
-    }
-    if prepared.is_identity() {
-        return Ok(input);
-    }
-    let mut output = gpu.own_or_copy(input, "Cluster-repaired blue")?;
-    let points = gpu.upload("Luma cluster points", &prepared.points)?;
-    let candidates = gpu.upload("Luma cluster candidates", &prepared.candidates)?;
-    let jobs = gpu.upload("Luma cluster jobs", &prepared.jobs)?;
-    let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-    let dispatch_count = prepared
-        .batches
-        .iter()
-        .map(|b| b[1].div_ceil(maximum_groups))
-        .sum();
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
-    for &[start, count] in prepared.batches.iter() {
-        for offset in (0..count).step_by(maximum_groups as usize) {
-            let uniform = gpu.uniform(&Batch {
-                width,
-                first_job: start + offset,
-                _padding: [0; 2],
-            })?;
-            gpu.dispatch(
-                Kernel::LumaCluster,
-                &mut [
-                    (0, Read(&uniform)),
-                    (1, Read(&points)),
-                    (2, Read(&candidates)),
-                    (3, Write(output.write())),
-                    (4, Read(&jobs)),
-                ],
-                [(count - offset).min(maximum_groups), 1],
-                &mut trace,
-            );
+
+pub(crate) struct Ports {
+    pub blue: Rewrite<Self, CorrectedSensorBlue>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        Ports {
+            blue: builder.rewrite(
+                "luma-clusters.blue",
+                CorrectedSensorBlue,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+                SupportRule::Global,
+                Window::Whole,
+            ),
         }
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
+        if self.is_identity() {
+            return ctx.forward(ports.blue);
+        }
+        let mut output = ctx.rewrite(ports.blue)?;
+        let [width, _] = self.extent();
+        let gpu = ctx.gpu;
+        let points = gpu.upload("Luma cluster points", &self.points)?;
+        let candidates = gpu.upload("Luma cluster candidates", &self.candidates)?;
+        let jobs = gpu.upload("Luma cluster jobs", &self.jobs)?;
+        let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
+        let dispatch_count = self
+            .batches
+            .iter()
+            .map(|b| b[1].div_ceil(maximum_groups))
+            .sum();
+        let mut trace = gpu.trace(ctx.profile.mode.gpu(), dispatch_count);
+        for &[start, count] in self.batches.iter() {
+            for offset in (0..count).step_by(maximum_groups as usize) {
+                let uniform = gpu.uniform(&Batch {
+                    width,
+                    first_job: start + offset,
+                    _padding: [0; 2],
+                })?;
+                gpu.dispatch(
+                    Kernel::LumaCluster,
+                    &mut [
+                        (0, Read(&uniform)),
+                        (1, Read(&points)),
+                        (2, Read(&candidates)),
+                        (3, output.binding().into()),
+                        (4, Read(&jobs)),
+                    ],
+                    [(count - offset).min(maximum_groups), 1],
+                    &mut trace,
+                );
+            }
+        }
+        gpu.finish_trace(&trace, ctx.profile)?;
+        Ok(output)
+    }
 }
+
 #[cfg(test)]
 #[path = "luma_cluster_test.rs"]
 mod tests;

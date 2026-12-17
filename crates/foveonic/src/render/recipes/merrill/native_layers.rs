@@ -332,7 +332,10 @@ pub(super) fn build(
                 crate::nodes::sensor::camera_repair::prepare(metadata, threshold)
             })
         })?;
-        calibrated = graph.add(Operation::Repair(prepared), &[calibrated, input])?;
+        let repair = graph.connect(prepared, "", |p| {
+            Ok([p.layers.input().from(calibrated), p.original.from(input)])
+        })?;
+        calibrated = repair.id(repair.ports.layers.output())?.index();
         finish!();
     }
     let highlights = if settings.highlight_restoration

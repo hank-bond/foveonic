@@ -586,15 +586,11 @@ fn compose(
             &[repaired],
         )?;
         finish!(filtered);
-        let clusters = graph.add(
-            Operation::LumaClusters(engine.prepared(
-                metadata,
-                Key::default(),
-                Keep::ForPhoto,
-                || luma_repair::prepare_clusters(metadata),
-            )?),
-            &[filtered],
-        )?;
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            luma_repair::prepare_clusters(metadata)
+        })?;
+        let repair = graph.connect(prepared, "", |p| Ok([p.blue.input().from(filtered)]))?;
+        let clusters = repair.id(repair.ports.blue.output())?.index();
         finish!(clusters);
         if !is_tiger && (calibration::normalization(metadata)? - 1.).abs() < f32::EPSILON {
             graph.add(

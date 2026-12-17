@@ -4,9 +4,9 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — Review the [empty repair implementation](#prepared-empty-repairs) and its Inspect checkpoint cost with the owner. Keep active writes separate. Revisit [how hosts select the photograph](#selecting-the-photograph-after-node-migration) after node migration.
+**Next** — Preserve [static checkpoint preferences](#static-checkpoint-preferences) through migration. Track the [loss of edit inputs across comparisons](#editing-after-a-comparison) separately. Review [active writes](#active-writes) with the owner. Then finish the remaining node declarations and registration, and rehearse migration. Revisit [how hosts select the photograph](#selecting-the-photograph-after-node-migration) after node migration.
 
-**Progress** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts), [typed output IDs](#typed-output-ids), the [Merrill identity pilot](#merrill-identity-pilot) and [peer ports](#peer-ports) landed in `ff3d4292`, `aa00eda4`, `f1c2cbe8` and `0f0e0921` respectively. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
+**Progress** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts), [typed output IDs](#typed-output-ids), the [Merrill identity pilot](#merrill-identity-pilot) and [peer ports](#peer-ports) landed in `ff3d4292`, `aa00eda4`, `f1c2cbe8` and `0f0e0921` respectively. The [empty repair implementation](#prepared-empty-repairs) landed in `e4c2eb33`. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
@@ -1137,7 +1137,149 @@ The pilot covers single-output operations that forward their first input. All su
 
 **Mac verification.** All 62 change-gate jobs passed on snapshot `6326cd69`. The only subsequent Rust change isolated the blue-plane test above. Workspace formatting, Clippy and the documentation index passed. The coordinator compared snapshot `44bf5df1` against main `5d1f44bf` on M1 Pro with six trials and separate memory runs. Opening one photo, one-photo Quality editing, the two-photo Fit and zoom workflow, eight-photo warm editing and eight-photo memory pressure were all within noise. The Quality workflow used a cached baseline. Eight-photo warm edits went from 33.2 to 33.3 ms. Peak changes across workflows ranged from −6.4 to +18.6 MiB. None of these workflows forces empty repairs in Inspect.
 
-**Open decision.** Investigate the initial checkpoint choice separately before extending passthrough further. Compare the same surviving outputs requested directly, under forwarded names and in different orders. Check retained bytes and repeated work as well as returned pixels. Keep the choice of the photograph’s name deferred until after migration.
+### Initial checkpoints
+
+**Tick on `e4c2eb33`.** On the first request the cache predicts where an edit will restart. If the graph needs Texture layers or BlueGuidedReconstruct it uses that stage. Otherwise it takes the producer of the first resolved output and protects the inputs needed to run it again. Reversing the order of the same outputs can change that guess. Subsequent edits use the dependencies that changed. The trials varied only the first guess when neither camera stage applied.
+
+**Order experiment.** On a DP2 Quattro original with active repairs, request `chroma-repair.single`, `chroma-repair.rgb`, `chroma-despeckle.rgb` and `chroma-clusters.rgb` together. Repeat in reverse order. Start a fresh session with the orders swapped. Do the same for two independent branches, `luma-clusters.blue` and `chroma-clusters.rgb`. Cold renders took 10 and 16 operations respectively. The table counts operations on the repeat and capacity held by the cache alone for the four outputs.
+
+| Initial fallback | Four stages | Two branches | Four-stage cache (MiB) |
+| --- | ---: | ---: | ---: |
+| First requested producer (current) | 4 or 9 | 11 or 13 | 82.5 |
+| Earliest requested producer in graph order | 4 | 13 | 82.5 |
+| Latest requested producer in graph order | 9 | 11 | 82.5 |
+| Protect inputs for all requested producers together | 4 | 2 | 82.5 |
+| Existing recipe and tone hints alone | 10 | 16 | 0 |
+| Keep all requested results as optional entries | 0 | 0 | 288.7 |
+| Keep only the highest output ID as an optional entry | 9 | 10 | 61.9 |
+
+**What the GUI requests.** In comparison mode Inspect asks for a stage followed by its comparison input. Test five pairs using the camera defaults and `comparison_input` for both chroma repairs, chroma clusters, luma clusters and highlight repair. The current order took one operation to repeat each pair. Reversing it took two. Choosing the latest producer kept the one-operation repeat and the usual capacity in either order. Protecting inputs for all producers took two operations and added 82.5–165 MiB of combined cache and delivered capacity over the usual order. On the independent branches that policy also raised cold combined capacity from 226.8 to 350.5 MiB.
+
+**Which outputs count?** Independent review identified a hidden request. Automatic Dehaze adds an analysis result to the graph roots. Choosing the latest producer across all roots protected DehazeEstimate instead of Tone in both monochrome trials. A follow-up chose the latest producer among the host’s resolved targets alone and kept all roots for rendering. All 60 images matched. In both orders the five pairs matched the usual GUI order on operation counts, retained names and capacity across all 40 steps. Automatic Dehaze kept the original checkpoints. The 11 cache tests and both retained-input checks passed.
+
+**Pressure.** Using camera defaults, protect a single edit, trim all optional entries and raise exposure by 0.4. Using hints alone or keeping all requested results as optional entries raised the edit from one operation to seven for SD9 color, four for SD9 monochrome and fifteen for DP3 Merrill monochrome. Merrill color and DP2 Quattro kept their camera checkpoints. The hints-only and both optional-result policies failed the sibling eviction test. Both optional-result policies also failed the retained-grid test after sensor release.
+
+**Two separate gaps.** Choosing a different producer cannot help a single forwarded result. Keeping the result itself cut combined capacity for the injected empty `chroma-repair.single` case from 226.8 to 82.5 MiB, with the tradeoffs above. Also, switching Inspect targets alone need not change any dependency. After requesting both branches and then blue alone, two consecutive requests for `chroma-repair.single` each ran all seven operations. The current policy and the three alternatives tested on this sequence all missed twice.
+
+**Checks.** Disposable release builds on M1 Pro Metal. Each of the seven policies passed 11 cache tests and matched the control on 179 original and injected repair results, 78 direct or forwarded Merrill results and 84 results under simulated cache pressure, including held images after session teardown. The four policies tested on comparison pairs matched all 60 results each. Combined capacity counts shared buffers once, excludes previously displayed images and does not measure peak usage. The pressure test uses the cache’s edit protection and trim operations directly. These trials measure work and storage without establishing scheduler behavior or latency.
+
+**Follow-up.** The host-only trial removes the order effect for the comparison pairs, but graph order still arbitrarily favors one independent branch. It does nothing for the single forwarded result. Investigate which facts should drive retention before adopting another rule.
+
+### Checkpoint ownership
+
+**Tick on `e4c2eb33`.** Distinguish what to keep before the first edit, which inputs a real edit can reuse, and what might help a repeated inspection. Test each choice against the same images, work after switching targets and retained capacity. The [scheduler](../docs/specs/render-scheduling.md) already distinguishes whole and detail images, and edits and other uses. The GUI submits comparison Inspect as a view and single Inspect as an edit. The GUI can also recompose a retained pair without asking the engine again. Repeats below measure engine work.
+
+**Initial choice.** All four alternatives kept the existing camera preference and used the requested photograph when present. For the remaining cases they used only host targets. Each tried replanning when the set of resolved targets changed. The DP2 Quattro original, orders and five comparison pairs are the ones in [initial checkpoints](#initial-checkpoints).
+
+| What to keep | Finding |
+| --- | --- |
+| Inputs of each requested stage that feeds no other requested stage, chosen before pruning | Repeated all five comparisons in one operation in both orders. The forwarded single repair shared its output allocation, but the four requested stages with injected empty repairs repeated six operations versus one when choosing after pruning. Required remapping an extra list of inputs through identity removal. This goes against planning checkpoints after identity resolution. |
+| Those same inputs chosen after pruning | Matched the comparison work without remapping. Both input policies repeated the four-stage chain in nine operations and the two branches in two. |
+| All delivered results as optional entries | Repeated the four stages without running any operations. After switching to the photo, cache and current delivery together held 1,345 MiB versus 995–1,016 MiB on the control. |
+| Only delivered results with no other requested upstream result, as optional entries | Repeated the four stages in three operations and independent branches in zero. Repeating `hlp-repair.rgb` with `hlp.rgb` took six operations versus one in normal order. SparseRepair also needs blue. An upstream result can cover just one branch. |
+
+**Switching.** Replanning on every target change overrode actual dependency changes. Inspecting a single repair twice and then rendering the photo held 1,139 MiB versus 995 MiB with the original rule. Checking whether any previously selected output still contributes also failed. The session hint for `sensor.phase-cells` survived a switch from the photo to the repair, yet the repair still ran six operations twice.
+
+**Declarations.** A follow-up marked the existing reconstruction outputs in the Merrill and Quattro recipes. When neither applied, the cache used the existing preference for response inputs expressed through the operation interface. This removed the need for the photograph’s name in that fallback. The six camera-default exposure edits after trimming matched the original work counts. Automatic Dehaze kept the same restart inputs. This is evidence for declaring a preference, with the cache retaining authority over protection and eviction. The trial still used a legacy operation match to express response preference. It did not establish a new node requirement or test every appended branch.
+
+**Repair check.** Switching the input of a cached preparation constructor did not actually reactivate repair. Instead clear the prepared batches only for the first two requests, then supply the real batches. Verify that the stage returns, executes and changes the digest. Keeping the forwarded result in the follow-up took 82.5 MiB combined versus 226.8 MiB, then ran one operation versus two on reactivation. This does not resolve the missing blue input above.
+
+#### Editing after a comparison
+
+**Reproduction.** Submit the DP2 Quattro photograph at camera defaults to the scheduler. Set exposure to 0.4, request `chroma-repair.single` and its comparison input as a view, trim all optional checkpoints of the protected photo, request the unchanged photograph as an edit, trim again and set exposure to 0.8. The scheduler ran 33 operations on the final edit. It ran one when skipping the comparison or leaving optional checkpoints alone.
+
+**Why.** The first exposure edit protected `crop.rgb`. Returning from the view took one operation using that crop. The planner compared the photograph against the last planned inspection graph. It chose `chroma-repair.single` and `hlp-repair.blue` as restart inputs, even though the cache hit meant neither buffer had to be produced. The next trim removed the crop. The cache already records the generations of each completed image separately at commit.
+
+**Scheduler alternatives.** Hold the opening policy fixed. Request the comparison twice, trimming before the repeat and before each subsequent edit. Vary only which input versions the edit keeps across the view. The whole-set equality trial ran only with two visits.
+
+| Trial | Final exposure work | Cost or limitation |
+| --- | ---: | --- |
+| Current behavior | 33 operations | The previous plan belongs to a different use. |
+| Restore the earlier restart inputs when all version numbers match | 33 | The cache can discard an unretained downstream version and assign a new number on return. |
+| On commit, keep the previous inputs when all are still held and in the current graph and the new set is incomplete | 1 | Small local change. The planned and committed sets can disagree. A version’s presence in the graph alone does not establish its relevance. |
+| Compare each resolved version with the last committed set for this image | 1 | Reuses records the cache already owns. Requires passing the edit or view distinction to planning. This trial covered the scheduler path only. |
+
+**Direct return.** Skip the unchanged render. After one comparison, trim and set exposure to 0.8. Trim again and raise exposure to 1.2. The first edit took one operation on all three builds. The second took 33 on the control and one on both alternatives. With saturation also set to 0.4 on the first edit and held there, the second took 34 versus two. All ten additional submissions matched the control’s named images on both trials.
+
+**Limits.** The last two alternatives matched all 39 image hashes and names across 32 scheduler submissions each, including one or two visits to the comparison. Neither helped single Inspect. The GUI treats it as another edit, which replaces the previous edit record. After trimming, returning to the photo ran 33 operations and the next exposure edit ran 15. Neither trial changes how sensor protection follows the current plan. A native working photo still owns the decoded source.
+
+**Review.** Independent review identified the second input to SparseRepair, the role of the GUI’s retained comparison and the gap between a bare graph and scheduler requests. The direct sibling eviction and source-release checks exercised the original fallback. Five pressure and failure checks passed with each scheduler variant enabled. Only the failed edit and two jobs taking turns exercised the per-image comparison in those checks. A plan with no changed dependencies can still inherit a previous request’s selection. No guard triggered the commit fallback.
+
+**Evidence.** Disposable release builds on M1 Pro Metal. Each of the four initial alternatives matched the control on active and injected empty Quattro repairs, all 60 comparison results, 44 edit and view results, 24 camera-default results and 52 direct and forwarded Merrill results. The follow-up declaration trial also passed two regional checks and five pressure and failure checks. The scheduler reproduction used one native photo with ample GPU room and forced optional trimming. Counts are executed operations. Capacity counts the cache and current results once per buffer. These trials establish neither peak memory nor GUI latency.
+
+**Proposed boundary.** Hosts declare what result they want and how the job counts, as today. The recipe identifies unusually valuable opening inputs through its selected outputs. The graph resolves identity and dependencies. The cache chooses actual restart inputs and optional retention using the versions available for this image. No new checkpoint tuning for ordinary node authors. Defer general Inspect retention changes. Discuss the scheduler case before implementing. Favor comparing with the same committed image. Before adopting that approach, test the unchanged subset, cancellation, eviction, repeated planning, reduced photos after releasing the source and switching between whole photos and regions. Carry the opening preference into the relevant node migrations.
+
+### Sliding and switching controls
+
+**Goal.** Keep dragging fast. The owner usually adjusts detail in one pass, then moves between tone and color. Keep Before images available for toggling while space allows. Their retention and the comparison problem above remain separate.
+
+**Workload.** Simulate seven tone drags (four exposure, two contrast, one shadows), three consecutive detail drags (Fine, Coarse, sharpening) after the first exposure and two color drags. Try two saturation drags, then replace the second with red saturation in Color Editor. Leave ColorDQ on automatic. It uses camera calibration and noise settings. Exclude the early experiment that varied its gain from workflow timings. Frequencies are assumptions.
+
+**Exploration.** Compare restarting at changed inputs, moving upstream within a GPU time allowance, ranking saved GPU time per logical byte and adding one optional checkpoint to the bounded walk. A 2 ms allowance reached back to texture tiles and turned two operations per exposure update into twelve. Ranking chose a nearby buffer but missed the return to exposure. Trimming removed the hybrid’s extra buffer. These trials also changed opening preferences. Discard unstable timing runs with multi-second stalls.
+
+**Isolated trial.** Keep opening policy unchanged. When the sole restart input has one parent already held for the previous whole edit, try protecting that parent, protecting both or protecting the parent and keeping the immediate input only while space allows. Only Tone followed by Saturation exercised this rule here. With the last option, the input to Tone survives a trim. Saturation can still reuse Tone’s output until then.
+
+| Alternating exposure and saturation at 1200 × 800 | Current | Protect Tone input, keep output opportunistically |
+| --- | ---: | ---: |
+| First exposure update after saturation, trimmed | 23.25 ms (19 operations) | 1.47 ms (2) |
+| Repeated saturation update, trimmed | 0.91 ms | 1.47 ms |
+| First exposure update after saturation, ample room | 1.46 ms | 1.47 ms |
+| Repeated saturation update, ample room | 0.90 ms | 0.90 ms |
+
+Both retained 24.5 MiB during saturation after trimming. Protecting both buffers kept both updates fast at 36.8 MiB. With 48 updates per drag the time saved on return roughly paid for replaying Tone. At native size repeated saturation after trimming rose from 3.92 to 19.58 ms in two short runs. One upstream operation can be expensive.
+
+**Session results.** With optional inputs trimmed after each update, median totals over four runs of 12 drags × 6 updates went from about 382 to 332 ms with two saturation drags. With Color Editor they went from 433 to 423 ms, within run variation. Color Editor itself still ran 30 operations then 14. With room that mixed session took about 346 ms either way.
+
+**Evidence and limits.** Disposable release builds at `e4c2eb33` on M1 Pro Metal with `blue-parking-sign.x3f`. Time scheduler submission through GPU completion per update, excluding opening, trims, readback and GUI. Table shows medians across six runs. Memory counts cached buffer capacity. Separate checks matched pixels and view descriptions for 111 results per alternative, 20 more with scheduler release after saturation and 28 for the proposed option across four copies. Forced release exercises eviction without establishing admission under real pressure.
+
+**Review and next decision.** Independent review flagged the ColorDQ assumption, unstable timings and eviction of the hybrid’s optional buffer. Keep the exact restart as the baseline. Before generalizing, test realistic partial eviction, expensive producers and branched inputs. The measurements support trying a change in eviction priority for short switches. They do not justify predicting control frequency in recipes or always moving one operation upstream.
+
+### Static checkpoint preferences
+
+**Direction.** Keep current sliding performance through migration. Protect required sensor storage and the unchanged inputs feeding the changed part of the graph for the active edit. These may be several inputs. Separately, let the cache use ordered preferences for optional outputs. Supply them statically for now. Keep one place to change how the order is chosen. An output preference must neither demand otherwise unused work nor guarantee retention.
+
+**Current behavior.** In the Merrill trial the opening protects the three inputs to Texture and also retains the linear RGB entering Tone (`linear.edits`). This includes earlier edits. Exposure protects that linear image. Saturation protects `tone.rgb` and can still reuse the earlier image on return to exposure until it is evicted. The cache recognizes certain operations directly and the graph already carries ordered session outputs from recipes. On a protected photo, stale and ordinary optional entries can go before preferred ones. The planner currently also treats session outputs as live for the allocation estimate. Check this when changing selection. Keep special handling of opening, image comparison and overlapping storage explicit in tests.
+
+**Latest inputs alone.** Disable the opening preference and extra checkpoint selection. Retain only sensor data on opening and shed optional inputs after each completed edit. Compare with unchanged behavior at `e4c2eb33` using the previous trial’s mixed sequence with Color Editor. Median time for the first exposure update after saturation, with room for all checkpoints, on M1 Pro Metal follows.
+
+| Work per update | Current | Latest inputs only |
+| --- | ---: | ---: |
+| 1200 × 800 | 1.8 ms | 40 ms |
+| 2400 × 1600 | 4.4 ms | 116 ms |
+| Eight previews at one eighth scale | 17 ms | 179 ms |
+| 4800 × 3200 whole image | 22 ms | 505 ms |
+
+Six runs at quarter scale and four elsewhere. Native used exposure, contrast, saturation and exposure only. Each update waited for the whole batch. All photos were copies of one Merrill source. These are scheduler and GPU times, excluding presentation. At quarter scale the mixed session took 357 vs 486 ms with median cached capacity of 70 vs 25 MiB. Within the initial exposure drag, updates after the second took about 1.4 ms on either policy. Forcing all optional entries out after each update made both returns about 38 ms. This test isolates retention under ample admission headroom. It does not measure peak memory.
+
+**Review.** All 116 paired deliveries matched in pixels and image metadata. Independent review identified a second expensive update when Color Editor first changes the graph. Count its first two updates separately from steady dragging. The trial also computes eviction bounds when discarding optional versions. No production change.
+
+**Low-memory hosts after migration.** Implement the [checkpoint retention requirement](../docs/specs/render-scheduling.md#checkpoint-retention) in the existing planner and trim path. The owner agreed to automatic reduction under pressure plus an optional host ceiling. Today eviction-protected photos keep the latest edit’s inputs. Keep that behavior during migration. Later test sensor-only, restart-input and optional retention with single and multiple photos, regions and released decoded sources. Compare each with a cold render, verify held bytes and admission on a constrained device, and check recovery when room returns. Keep recycler policy, displayed results and execution peaks separate. No new user-facing setting is required for the migration.
+
+**After migration.** Replay observed session edits to estimate how much time retaining each eligible output would have saved given the other retained inputs. Compare with static preferences before using that history to reorder them. Avoid baked-in control frequencies or latency budgets. Measure the gap between pressing a handle and the first value change separately before considering GUI preparation on press.
+
+### Active writes
+
+**Tick at `e4c2eb33`.** A Quattro LumaClusters repair can change a blue plane. The Merrill Repair operation updates calibrated layers while reading immutable sensor samples from a second input. Compare both against the existing last-reader transfer and GPU ownership check. Keep budgeting for a possible copy. Extra graph readers, retained checkpoints and external owners can prevent reuse even at the final read of one name.
+
+**Trials.** Pair a typed input with its output. Attaching a guard to the pair worked but made the handle own storage, violating the [node contract](../docs/specs/render-nodes.md#ports-and-outputs). Keeping the guard in the execution context allowed the same operation to borrow another input normally. Both first attempts discarded the declared output slot on return. The revised context trial preserves it through ordinary publication and checks the declared output length before taking ownership or copying.
+
+**Reproduction from independent review.** Supply a 128 × 128 imported blue plane with 16,385 floats. The importer accepts the larger buffer. The initial port trial silently returned 65,540 bytes for a 65,536-byte output in active and empty repairs. The old helper rejected the mismatch. The revised trial rejects it in both cases. The 16,384-float control succeeds. Keep the geometry check as equal byte lengths alone cannot distinguish different grids.
+
+**Metal evidence.** Both initial trials and the revised context matched the baseline on 30 synthetic cases and 17 photographic outputs from DP2 Quattro, SD Quattro H and a Merrill photo. The comparisons include pixel hashes, transfer or copy decisions, copy reasons, and synthetic estimates and release credits. The Merrill repair reused 193,019,904 bytes when exclusive. Requesting calibrated layers too forced a copy and left both originals unchanged. The repair’s result was identical.
+
+**Capacity and validation.** All ten expanded Metal checks passed. They included ordered repair fixtures routed through the new invocation and two equal-byte, different-grid failures. A recycled 3 MiB allocation held a valid 2 MiB blue plane. An exclusive repair reused it and recorded 3 MiB for the estimator. Forwarding an unchanged input taught nothing. Holding the original forced exactly 2 MiB to be copied. Preserve these checks in the implementation.
+
+**Timing screen.** Four paired M1 Pro Metal runs alternating the order of instrumented release builds gave median totals of 3,365 ms on the branch and 3,448 ms on the checked trial for twelve requests. Timed calls included wall profiling and excluded pixel readback. The largest difference was the final Merrill render (630 vs 709 ms). In five more paired runs of the Merrill sequence alone the final medians were 696 vs 705 ms, with ranges of 669–729 and 520–738 ms. The initial gap did not repeat at that size. Recheck in uninstrumented application workflows against main before landing.
+
+**Implementation.** LumaClusters and Merrill Repair declare one rewrite pair each through the [port builder](../crates/foveonic/src/graph/contract.rs). The normal invocation moves or shares the input guard according to graph readership. The runner checks the declared grids and the context checks logical length. For an active write it also checks actual ownership and supplies a copy when needed. An unchanged input keeps its owner. Both routes use normal output publication. The code leaves checkpoint preferences, admission estimates, shader work and ResidualRgb’s separate output kernel unchanged.
+
+**Review.** The first version discarded the typed input handle after recording its slot. Both recipes still depended on positions. Each pair now exposes borrowed handles for recipe wiring and output selection. The capacity test measures actual device copy bytes and checks unchanged originals and identical repaired pixels. Independent re-review found no blocker. Merrill inherits its calibrated grid, so grid equality does not independently check the preparation’s source dimensions. The recipe gets both from the same photo. Revisit this assumption if the inputs can come from different sources.
+
+**Checks.** The final implementation reproduced all 116 observations from the branch, including the 30 synthetic cases and 17 photographic outputs above. All 13 focused Metal checks and 831 processor unit tests passed. The two new GPU checks preserve the size, capacity, ownership and grid cases. Formatting and native workspace Clippy passed.
+
+**Application checks.** All 62 macOS change-gate jobs passed. Six trials per build on M1 Pro against main `5d1f44bf` put latency and peak memory within the comparison thresholds for initial selection, quality edits, the two-photo cache workflow, eight-photo edits and eight-photo memory pressure. Eight-photo warm edits measured 33.2 ms on main and 33.3 ms on the working tree. Under pressure both measured 74.9 ms. Peak memory differences ranged from −21.2 to +17.6 MiB. This compares the entire branch with main.
+
+**Owner check.** On `blue-parking-sign.x3f`, inspect `repair.layers` alone and alongside `calibration.layers`. The repair should match and the calibration should stay unchanged. On `sd-quattro-h.x3f`, compare `luma-clusters.blue` alone and alongside `luma-despeckle.blue`.
 
 ## Allocation coverage
 
@@ -1252,7 +1394,7 @@ Each is settled with the owner before the step that needs it.
 - [x] Compare [exact output layouts](#exact-output-layouts) on the seven typed nodes.
 - [x] Require exact layouts for migrated outputs. Allow estimated inputs from older producers during migration.
 - [x] Compare [node-owned identity and input rewriting](#identity-resolution-and-rewriting-trials) on single-input and mixed-input nodes, including cached edits.
-- [ ] Prove input ownership and last-reader credit on a real rewrite, including retained and shared storage.
+- [x] Prove [input ownership and last-reader credit](#active-writes) on a real rewrite, including retained and shared storage.
 - [ ] The identity graph pass, its cache identity forwarding and the structure-not-value gates, with the neutral-controls conformance test.
 - [ ] Several-tick execution, with ColorField as the first user and an old-versus-new byte comparison.
 - [ ] Move BlueDespeckle's Reject mode into the tests.

@@ -6,8 +6,13 @@
 use crate::gpu::Binding::{Read, Write};
 use crate::{
     gpu::{Context, Kernel},
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, PreparedNode, Rewrite, Run, SensorLayers,
+        },
+        SupportRule, Window,
+    },
     nodes::sensor::repair::Threshold,
-    profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
 
@@ -428,7 +433,7 @@ fn select_bad_reds(
 fn correct_lists(
     gpu: &Context,
     records: &crate::gpu::ReadGuard,
-    output: &mut crate::gpu::ReadGuard,
+    output: &mut Image<CalibratedLayers>,
     uniform: &crate::gpu::ReadGuard,
     p: &Prepared,
     trace: &mut crate::gpu::GpuTrace,
@@ -442,7 +447,7 @@ fn correct_lists(
                 &mut [
                     (1, Read(records)),
                     (2, Read(uniform)),
-                    (3, Write(output.write())),
+                    (3, output.binding().into()),
                     (6, Read(&order)),
                     (7, Read(&batch)),
                 ],
@@ -457,7 +462,7 @@ fn correct_lists(
         &mut [
             (1, Read(records)),
             (2, Read(uniform)),
-            (3, Write(output.write())),
+            (3, output.binding().into()),
         ],
         [1, 1],
         trace,
@@ -465,45 +470,71 @@ fn correct_lists(
     Ok(())
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    original: &crate::gpu::ReadGuard,
-    input: crate::gpu::ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    // The repairs are sparse, so the rest of the image is the input unchanged.
-    let mut output = gpu.own_or_copy(input, "Complete camera repaired layers")?;
-    let mut records = gpu.upload("Main JPEG and detected repair records", &p.records)?;
-    let uniform = gpu.uniform(&p.params)?;
-    let mut trace = gpu.trace(
-        profile.mode.gpu(),
-        (p.phases.len() + p.cluster_batches.len()) as u32 + 6,
-    );
-    select_bad_reds(gpu, original, &mut records, &uniform, p.params, &mut trace)?;
-    correct_lists(gpu, &records, &mut output, &uniform, p, &mut trace)?;
-    if !p.clusters.is_empty() {
-        let clusters = gpu.upload("Camera cluster descriptors", &p.clusters)?;
-        let members = gpu.upload("Stable quality ordered cluster members", &p.members)?;
-        let mut masks = gpu.upload("Cluster known and channel masks", &p.masks)?;
-        for &[first, count] in &p.cluster_batches {
-            let uniform = gpu.uniform(&[p.params.source[0], p.params.source[1], first, 0])?;
-            gpu.dispatch(
-                Kernel::ClusterRepair,
-                &mut [
-                    (0, Write(output.write())),
-                    (1, Read(&clusters)),
-                    (2, Read(&members)),
-                    (3, Write(masks.write())),
-                    (4, Read(&uniform)),
-                ],
-                [count, 1],
-                &mut trace,
-            );
+pub(crate) struct Ports {
+    pub layers: Rewrite<Self, CalibratedLayers>,
+    pub original: In<Self, SensorLayers>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        Ports {
+            layers: builder.rewrite(
+                "repair.layers",
+                CalibratedLayers,
+                foveonic_engine::Geometry::Inherited,
+                SupportRule::Global,
+                Window::Whole,
+            ),
+            original: builder.input(SensorLayers, SupportRule::Global, Window::Whole),
         }
     }
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
+        let original = ctx.read(ports.original);
+        let mut output = ctx.rewrite(ports.layers)?;
+        let gpu = ctx.gpu;
+        let mut records = gpu.upload("Main JPEG and detected repair records", &self.records)?;
+        let uniform = gpu.uniform(&self.params)?;
+        let mut trace = gpu.trace(
+            ctx.profile.mode.gpu(),
+            (self.phases.len() + self.cluster_batches.len()) as u32 + 6,
+        );
+        select_bad_reds(
+            gpu,
+            original.buffer(),
+            &mut records,
+            &uniform,
+            self.params,
+            &mut trace,
+        )?;
+        correct_lists(gpu, &records, &mut output, &uniform, self, &mut trace)?;
+        if !self.clusters.is_empty() {
+            let clusters = gpu.upload("Camera cluster descriptors", &self.clusters)?;
+            let members = gpu.upload("Stable quality ordered cluster members", &self.members)?;
+            let mut masks = gpu.upload("Cluster known and channel masks", &self.masks)?;
+            for &[first, count] in &self.cluster_batches {
+                let uniform =
+                    gpu.uniform(&[self.params.source[0], self.params.source[1], first, 0])?;
+                gpu.dispatch(
+                    Kernel::ClusterRepair,
+                    &mut [
+                        (0, output.binding().into()),
+                        (1, Read(&clusters)),
+                        (2, Read(&members)),
+                        (3, Write(masks.write())),
+                        (4, Read(&uniform)),
+                    ],
+                    [count, 1],
+                    &mut trace,
+                );
+            }
+        }
+        gpu.finish_trace(&trace, ctx.profile)?;
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

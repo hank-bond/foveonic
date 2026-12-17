@@ -336,7 +336,6 @@ impl Operation {
 
             // Whole-image statistics, ordered or recursive scans, fits and tables.
             Self::BluePattern(_)
-            | Self::LumaClusters(_)
             | Self::FixedPointCalibration(_)
             | Self::SignedRepair(_)
             | Self::SignedDespeckle(_)
@@ -346,9 +345,9 @@ impl Operation {
             | Self::ChromaClusters(_)
             | Self::ChromaRepair { .. }
             | Self::DehazeEstimate { .. } => reads(global(1)),
-            Self::LogReconstruct(_) | Self::Repair(_) | Self::AdaptiveToneFit { .. } => {
-                reads(global(2))
-            }
+            Self::LumaClusters(p) => p.regions(),
+            Self::Repair(p) => p.regions(),
+            Self::LogReconstruct(_) | Self::AdaptiveToneFit { .. } => reads(global(2)),
             Self::ColorField(_) => reads(global(5)),
 
             // Sources have no inputs.
