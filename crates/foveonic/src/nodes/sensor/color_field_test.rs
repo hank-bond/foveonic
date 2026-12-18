@@ -272,16 +272,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
         let source = Source::open(directory.join(name)).unwrap();
         let settings = Settings::new("Sunlight", "Standard");
         let metadata = &source.metadata;
-        let calibration =
-            super::super::calibration::prepare(metadata, &settings.white_balance).unwrap();
-        let mut prepared = prepare(
-            metadata,
-            &settings.white_balance,
-            calibration.params,
-            true,
-            Controls::default(),
-        )
-        .unwrap();
+        let mut prepared = crate::render::test_color_field(metadata, &settings);
         let artifacts = engine
             .render_artifacts(
                 &source,
@@ -1304,20 +1295,20 @@ fn color_field_defaults_and_bounds() {
 #[test]
 fn working_grid_maps_repair_sites_and_retains_complete_donor_cells() {
     use crate::render::{Scale, WorkingGrid};
-    let mut params: Params = bytemuck::Zeroable::zeroed();
-    params.size = [65, 49, 65 * 49, 4];
-    params.crop = [0, 0, 65, 49];
-    params.grid = [9, 7, 63, 8];
-    let native = Prepared {
-        grid: None,
-        params,
-        repairs: vec![0, 1, 64, 65 * 48 + 64],
-    };
+    let color = Color::new([1., 0., 0., 0., 1., 0., 0., 0., 1.], [1.; 3]).unwrap();
     let grid = WorkingGrid::new([65, 49], Scale::new(8).unwrap(), 8)
         .unwrap()
         .with_halo(16)
         .unwrap();
-    let reduced = native.on_grid(Some(grid));
+    let reduced = prepare(
+        color,
+        [4095.; 3],
+        [65, 49],
+        Some(grid),
+        Some([0, 1, 64, 65 * 48 + 64].into_iter()),
+        Controls::default(),
+    )
+    .unwrap();
     assert_eq!(reduced.params.crop, [16, 16, 25, 23]);
     assert_eq!(reduced.params.grid, [2, 1, 2, 8]);
     assert_eq!(reduced.params.options[3], 1);

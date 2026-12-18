@@ -887,10 +887,7 @@ fn texture_edits_reuse_filtering_and_match_fresh_images() {
 #[test]
 #[ignore = "gpu originals"]
 fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
-    use crate::{
-        nodes::sensor::{camera_repair, repair::Threshold},
-        render::Keep,
-    };
+    use crate::{nodes::sensor::camera_repair, render::Keep, render::RepairThreshold as Threshold};
     let dir = crate::test_originals();
     let source = Arc::new(Source::open(dir.join("blue-parking-sign.x3f")).unwrap());
     let engine = Engine::test_executor();
@@ -913,7 +910,7 @@ fn repair_preparation_is_shared_from_the_engine_store_and_matches_fresh() {
     engine
         .prepared::<camera_repair::Prepared>(
             &source.metadata,
-            camera_repair::key(Threshold::Camera),
+            crate::render::recipes::merrill::repair::key(Threshold::Camera),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )

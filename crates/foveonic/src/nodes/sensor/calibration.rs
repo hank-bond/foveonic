@@ -1,6 +1,6 @@
 //! Resolves metadata-derived calibration, white balance, camera color, and image geometry.
 //!
-//! Gain factors, spatial-table selection, shading geometry, and ISO scaling follow Foveonic's metadata preparation.
+//! Spatial-table selection, shading geometry, and ISO scaling follow Foveonic's metadata preparation.
 
 use super::areas::rectangle;
 use crate::{
@@ -79,23 +79,6 @@ pub struct EncodeParams {
     pub output: [u32; 4],
 }
 
-/// Original sensor code saturation shared by working-grid clipping classifiers.
-pub(crate) fn raw_white(metadata: &Metadata) -> Result<[f32; 3]> {
-    let white = if metadata.matrix("ImageDepth").is_some() {
-        let depth = metadata.fixed::<1>("ImageDepth")?[0];
-        if depth.fract() != 0. || !(1. ..=16.).contains(&depth) {
-            return Err("invalid sensor image depth".into());
-        }
-        [((1_u32 << depth as u32) - 1) as f32; 3]
-    } else {
-        metadata.fixed::<3>("RawSaturationLevel")?.map(|v| v as f32)
-    };
-    if white.iter().any(|v| !v.is_finite() || *v <= 0.) {
-        return Err("invalid sensor raw white levels".into());
-    }
-    Ok(white)
-}
-
 pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
     let dark = rectangle(metadata, metadata.record.extent.stored, "DarkShieldTop")?;
     let dark_count = (dark[2] - dark[0]) * (dark[3] - dark[1]);
@@ -118,12 +101,12 @@ pub fn black(metadata: &Metadata) -> Result<CalibrationParams> {
     })
 }
 
-/// Names the one input of `prepare` besides the photograph.
+/// The recipe derives the gains entirely from this white balance and the photograph.
 pub(crate) fn key(white_balance: &str) -> crate::recipe::Key {
     crate::recipe::Key::default().slice(white_balance.as_bytes())
 }
 
-pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
+pub fn prepare(metadata: &Metadata, wb: &str, gains: [f32; 3]) -> Result<Calibration> {
     let aperture: f32 = metadata
         .record
         .properties
@@ -131,30 +114,6 @@ pub fn prepare(metadata: &Metadata, wb: &str) -> Result<Calibration> {
         .ok_or("missing aperture")?
         .parse()?;
     let tables = super::spatial_tables::prepare(metadata, aperture)?;
-    let key = metadata
-        .lists
-        .get("WhiteBalanceGains")
-        .and_then(|list| list.get(wb))
-        .ok_or_else(|| format!("unavailable white balance {wb}"))?;
-    let raw = metadata.fixed::<3>(key)?;
-    let optional = |name: &str| -> Result<[f64; 3]> {
-        if metadata.matrix(name).is_some() {
-            metadata.fixed(name)
-        } else {
-            Ok([1.; 3])
-        }
-    };
-    let fnumber = optional("FnumberGainFact")?;
-    let mut temperature = optional("TempGainFact")?;
-    if temperature.iter().any(|v| !(0.5..=1.5).contains(v)) {
-        temperature = [1.; 3];
-    }
-    let sensor = optional("SensorAdjustmentGainFact")?;
-    let gains: [f32; 3] =
-        std::array::from_fn(|c| (2. * raw[c] * fnumber[c] * temperature[c] * sensor[c]) as f32);
-    if gains.iter().any(|v| !v.is_finite() || *v <= 0.) {
-        return Err("invalid white-balance factors".into());
-    }
     let shading = metadata
         .lists
         .get("WhiteBalanceColorShadingFactor")

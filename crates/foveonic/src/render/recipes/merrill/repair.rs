@@ -3,7 +3,10 @@
 //! Record decoding and single-exposure cutoff selection follow Foveonic repair_setup.rs at e47af35,
 //! adapted with owner permission. GPU arithmetic follows its repair.rs, including prior-write reads.
 
-use crate::source::{MatrixEncoding, Metadata, Result};
+use crate::{
+    nodes::sensor::camera_repair,
+    source::{MatrixEncoding, Metadata, Result},
+};
 
 #[cfg(test)]
 #[path = "repair_test.rs"]
@@ -27,13 +30,30 @@ impl Threshold {
     /// A manual cutoff needs no threshold table. Resolve camera metadata only
     /// for automatic selection.
     pub fn resolve(self, metadata: &Metadata) -> Result<u32> {
+        Ok(self.selection(metadata)?.0)
+    }
+
+    // The same camera class selects clusters with a different offset.
+    fn selection(self, metadata: &Metadata) -> Result<(u32, Option<u32>)> {
         self.validate()?;
         match self {
-            Self::Manual(value) => Ok(value),
-            Self::Camera => camera_cutoff(metadata),
+            Self::Manual(value) => Ok((value, None)),
+            Self::Camera => {
+                let class = camera_class(metadata)?;
+                let offset = camera_integer(metadata, "BPBadnessOffset", 1)?;
+                let cutoff = if class == 0 {
+                    0
+                } else {
+                    class
+                        .checked_sub(offset)
+                        .ok_or("invalid camera repair cutoff")?
+                };
+                Ok((cutoff, Some(class)))
+            }
         }
     }
 }
+
 fn camera_float(metadata: &Metadata, name: &str) -> Result<f32> {
     let Some(m) = metadata
         .matrix(name)
@@ -46,7 +66,7 @@ fn camera_float(metadata: &Metadata, name: &str) -> Result<f32> {
     }
     Ok(m.values[0] as f32)
 }
-pub(crate) fn camera_class(metadata: &Metadata) -> Result<u32> {
+fn camera_class(metadata: &Metadata) -> Result<u32> {
     let m = metadata
         .matrix("BadnessTable")
         .ok_or("missing repair badness table")?;
@@ -87,7 +107,7 @@ pub(crate) fn camera_class(metadata: &Metadata) -> Result<u32> {
     Ok(table[index][2] as u32)
 }
 
-pub(crate) fn camera_integer(metadata: &Metadata, name: &str, default: u32) -> Result<u32> {
+fn camera_integer(metadata: &Metadata, name: &str, default: u32) -> Result<u32> {
     match metadata
         .matrix(name)
         .filter(|m| m.encoding != MatrixEncoding::Int16 && m.dimensions == [1])
@@ -105,42 +125,13 @@ pub(crate) fn camera_integer(metadata: &Metadata, name: &str, default: u32) -> R
     }
 }
 
-fn camera_cutoff(metadata: &Metadata) -> Result<u32> {
-    let class = camera_class(metadata)?;
-    let offset = camera_integer(metadata, "BPBadnessOffset", 1)?;
-    if class == 0 {
-        Ok(0)
-    } else {
-        class
-            .checked_sub(offset)
-            .ok_or_else(|| "invalid camera repair cutoff".into())
-    }
-}
-
-pub struct Prepared {
-    pub params: [u32; 4],
-    /// Linear sensor index and unmerged camera flags, in original metadata order.
-    pub records: Vec<[u32; 2]>,
-}
-
-pub fn prepare(metadata: &Metadata, minimum_badness: u32) -> Result<Prepared> {
-    prepare_list(metadata, "BadPixelsF20", minimum_badness)
-}
-
-pub(crate) fn prepare_list(
-    metadata: &Metadata,
-    name: &str,
-    minimum_badness: u32,
-) -> Result<Prepared> {
-    if minimum_badness > 15 {
-        return Err("repair badness must be in 0..15".into());
-    }
+fn append_records(metadata: &Metadata, name: &str, records: &mut Vec<[u32; 2]>) -> Result<()> {
     let matrix = metadata
         .matrix(name)
         .ok_or_else(|| format!("missing {name} metadata"))?;
     if matrix.dimensions.len() != 2
         || matrix.dimensions[0] != 3
-        || matrix.values.len() != matrix.dimensions[1] * 3
+        || matrix.dimensions[1].checked_mul(3) != Some(matrix.values.len())
     {
         return Err("invalid BadPixelsF20 records".into());
     }
@@ -151,7 +142,7 @@ pub(crate) fn prepare_list(
     if metadata.width() < 3 || metadata.height() < 3 || pixels > u32::MAX as usize / 3 {
         return Err("unsupported repair geometry".into());
     }
-    let mut records = Vec::new();
+    records.reserve(matrix.dimensions[1]);
     for record in matrix.values.as_chunks::<3>().0 {
         if record
             .iter()
@@ -163,13 +154,138 @@ pub(crate) fn prepare_list(
         if x >= metadata.width() as u32 || y >= metadata.height() as u32 {
             return Err("bad-pixel record outside sensor".into());
         }
-        if ((bits >> 8) & 15) >= minimum_badness {
-            records.push([y * metadata.width() as u32 + x, bits]);
-        }
+        records.push([y * metadata.width() as u32 + x, bits]);
     }
-    let count = u32::try_from(records.len()).map_err(|_| "too many repair records")?;
-    Ok(Prepared {
-        params: [metadata.width() as u32, metadata.height() as u32, count, 0],
+    Ok(())
+}
+
+/// Names the one input of `prepare` besides the photograph.
+pub(in crate::render) fn key(threshold: Threshold) -> crate::recipe::Key {
+    match threshold {
+        Threshold::Camera => crate::recipe::Key::pod(&[0_u32, 0]),
+        Threshold::Manual(value) => crate::recipe::Key::pod(&[1, value]),
+    }
+}
+
+pub(crate) fn prepare(
+    metadata: &Metadata,
+    threshold: Threshold,
+) -> Result<camera_repair::Prepared> {
+    let (cutoff, class) = threshold.selection(metadata)?;
+    let extent = metadata.record.extent.stored;
+    let mut records = Vec::new();
+    append_records(metadata, "BadPixelsF20", &mut records)?;
+    let main_count = u32::try_from(records.len()).map_err(|_| "too many repair records")?;
+    if metadata.matrix("Jpeg_BadClusters").is_some() {
+        append_records(metadata, "Jpeg_BadClusters", &mut records)?;
+    }
+    let model = metadata
+        .matrix("ColorNoiseModel")
+        .ok_or("missing bad-red noise model")?;
+    if model.encoding != MatrixEncoding::Float32
+        || model.dimensions != [3, 3]
+        || model.values.len() != 9
+        || model.values.iter().any(|v| !v.is_finite())
+    {
+        return Err("invalid bad-red noise model".into());
+    }
+    if metadata.width() > u16::MAX as usize
+        || metadata.height() > u16::MAX as usize
+        || model.values.iter().any(|v| !(*v as f32).is_finite())
+    {
+        return Err("unsupported bad-red geometry or noise model".into());
+    }
+    let cluster_class = match class {
+        None => cutoff,
+        Some(0) => 0,
+        Some(class) => class
+            .checked_sub(camera_integer(metadata, "BCBadnessOffset", 1)?)
+            .ok_or("invalid cluster repair cutoff")?,
+    };
+    let margin = camera_integer(metadata, "BadClusterMargin", 25)?;
+    let mut clusters = camera_repair::PackedClusters::default();
+    if let Some(matrix) = metadata.matrix("BadClustersF20") {
+        read_clusters(&mut clusters, extent, &matrix.values, cluster_class, margin)?;
+    }
+    camera_repair::prepare(camera_repair::Input {
+        extent,
+        records,
+        main_count,
+        cutoff,
+        model: std::array::from_fn(|i| model.values[i] as f32),
+        clusters,
+    })
+}
+
+fn read_clusters(
+    clusters: &mut camera_repair::PackedClusters,
+    [w, h]: [u32; 2],
+    values: &[f64],
+    badness: u32,
+    maximum_margin: u32,
+) -> Result<()> {
+    if values
+        .iter()
+        .any(|v| !v.is_finite() || v.fract() != 0. || !(0. ..=65535.).contains(v))
+    {
+        return Err("invalid packed camera clusters".into());
+    }
+    let mut remaining = values;
+    while !remaining.is_empty() {
+        let (header, rest) = remaining
+            .split_first_chunk::<4>()
+            .ok_or("truncated camera cluster header")?;
+        let header = header.map(|v| v as u16);
+        let count = usize::from(header[3] & 255);
+        let (members, rest) = rest
+            .split_at_checked(count)
+            .ok_or("truncated camera cluster members")?;
+        remaining = rest;
+        if u32::from(header[0] >> 14) != badness {
+            continue;
+        }
+        let columns = u32::from(header[0] & 127);
+        let rows = u32::from((header[0] >> 7) & 127);
+        let y = u32::from(header[1]);
+        let x = u32::from(header[2]);
+        if columns > 25 || rows > 25 {
+            return Err("unsupported camera cluster extent".into());
+        }
+        if y >= h || x >= w {
+            break;
+        }
+        if count == 0 {
+            continue;
+        }
+        let margin = u32::from(header[3] >> 8).min(maximum_margin);
+        let points = members.iter().map(|&member| {
+            let member = member as u16;
+            let dx = u32::from((member >> 4) & 63);
+            let dy = u32::from(member >> 10);
+            let layers = u32::from(member & 15);
+            [dx, dy, layers]
+        });
+        clusters.append([w, h], [x, y, columns, rows], margin, points)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+struct SelectedRecords {
+    params: [u32; 4],
+    records: Vec<[u32; 2]>,
+}
+
+// The ordered repair shader fixture uses a prefiltered main list.
+#[cfg(test)]
+fn selected_records(metadata: &Metadata, minimum_badness: u32) -> Result<SelectedRecords> {
+    Threshold::Manual(minimum_badness).validate()?;
+    let mut records = Vec::new();
+    append_records(metadata, "BadPixelsF20", &mut records)?;
+    records.retain(|[_, bits]| ((bits >> 8) & 15) >= minimum_badness);
+    let [w, h] = metadata.record.extent.stored;
+    Ok(SelectedRecords {
+        params: [w, h, records.len() as u32, 0],
         records,
     })
 }
@@ -178,6 +294,14 @@ pub(crate) fn prepare_list(
 mod tests {
     use super::*;
     use crate::source::{Matrix, MatrixEncoding};
+    #[test]
+    fn invalid_member_is_reported_before_a_truncated_next_cluster() {
+        let mut clusters = camera_repair::PackedClusters::default();
+        let words = [32897., 20., 20., 2., 1., 1., 7.];
+        let err = read_clusters(&mut clusters, [64, 64], &words, 2, 25).unwrap_err();
+        assert_eq!(err.to_string(), "invalid camera cluster member or context");
+    }
+
     #[test]
     fn camera_cutoff_tracks_source_and_manual_selection_bypasses_camera_tables() {
         let mut metadata = Metadata::synthetic(
@@ -240,7 +364,7 @@ mod tests {
             if file == "blue-parking-sign" {
                 assert_eq!(cutoff, 2);
             }
-            assert!(!prepare(&source.metadata, cutoff)
+            assert!(!selected_records(&source.metadata, cutoff)
                 .unwrap()
                 .records
                 .is_empty());
@@ -259,7 +383,7 @@ mod tests {
         ];
         let samples = source.samples();
         for cutoff in 0..=3 {
-            let selected = prepare(&source.metadata, cutoff).unwrap();
+            let selected = selected_records(&source.metadata, cutoff).unwrap();
             for ([x, y], layers) in points {
                 let pixel = y * source.metadata.width() + x;
                 assert!(!selected.records.iter().any(|r| r[0] == pixel as u32));
@@ -288,9 +412,9 @@ mod tests {
             .into(),
             ..Default::default()
         });
-        let prepared = prepare(&metadata, 3).unwrap();
+        let prepared = selected_records(&metadata, 3).unwrap();
         assert_eq!(prepared.records, [[4, 0x43ff]]);
         assert_eq!(prepared.params, [3, 3, 1, 0]);
-        assert!(prepare(&metadata, 16).is_err());
+        assert!(selected_records(&metadata, 16).is_err());
     }
 }

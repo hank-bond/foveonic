@@ -127,8 +127,7 @@ fn original_presets_share_calibration_factors_with_despeckle_thresholds() {
         let mut previous = None;
         let mut changed = false;
         for wb in metadata.lists["WhiteBalanceGains"].names() {
-            let calibration = crate::nodes::sensor::calibration::prepare(metadata, wb).unwrap();
-            let gains = std::array::from_fn(|c| calibration.params.gains[c]);
+            let gains = crate::render::merrill_gains(metadata, wb).unwrap();
             let prepared = prepare(metadata, gains, 1.).unwrap();
             assert_eq!(
                 prepared.tables,
@@ -318,10 +317,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
     let after = bytemuck::cast_slice::<u8, f32>(&after);
     // Protect the graph's parameter handoff, not just the preparation helper:
     // the rendered stage must use the actual calibration factors on its input.
-    let calibration =
-        crate::nodes::sensor::calibration::prepare(&source.metadata, &settings.white_balance)
-            .unwrap();
-    let factors = std::array::from_fn(|c| calibration.params.gains[c]);
+    let factors = crate::render::merrill_gains(&source.metadata, &settings.white_balance).unwrap();
     let prepared = prepare(&source.metadata, factors, 1.).unwrap();
     let expected = apply(
         &gpu,
@@ -896,8 +892,7 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
         let Content::Image(input) = artifacts.remove(0).content else {
             panic!("expected native layers");
         };
-        let calibration = super::super::calibration::prepare(&source.metadata, "Sunlight").unwrap();
-        let gains = std::array::from_fn(|c| calibration.params.gains[c]);
+        let gains = crate::render::merrill_gains(&source.metadata, "Sunlight").unwrap();
         let couplings = crate::noise::couplings(
             &source.metadata,
             "Sunlight",

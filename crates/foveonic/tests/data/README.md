@@ -9,7 +9,7 @@ Each fixture holds output Foveonic produced, mostly for a small synthetic input 
 
 ## Sensor stages
 
-- `ordered-repair.json`: camera repair records over a 24×20 signed and headroom source, in list and reversed order. [Repair tests](../../src/nodes/sensor/repair_test.rs) check every sample at gains 0, 1 and 1.3. The records cover all seven layer combinations, partial masks, duplicate and adjacent records, borders and zero extremes.
+- `ordered-repair.json`: camera repair records over a 24×20 signed and headroom source, in list and reversed order. [Repair tests](../../src/render/recipes/merrill/repair_test.rs) check every sample at gains 0, 1 and 1.3. The records cover all seven layer combinations, partial masks, duplicate and adjacent records, borders and zero extremes.
 - `complete-camera-repair.json`: raw and calibrated 64×64 samples, main and JPEG lists, noise model and packed clusters, with the repaired image, runtime overrides and detected records. [Camera repair tests](../../src/nodes/sensor/camera_repair_test.rs) check them at gains 0, 1 and 1.3.
 - `dark-defect.json`: a 9×9 block around a dark defect and its eleven JPEG repair records, with the repaired block. Checked by [camera repair tests](../../src/nodes/sensor/camera_repair_test.rs).
 - `despeckle.json`: a 64×64 source with speckles in every layer combination and its despeckled output, plus selected entries of the metadata threshold tables for gains `[2.3, 1.1, 0.8]` and adjustment `[15, 15, 5]`. Checked by [despeckle tests](../../src/nodes/sensor/despeckle_test.rs).

@@ -1,11 +1,11 @@
 //! Composes Merrill native layer corrections before Color and Monochrome diverge.
 
 use super::super::{requested, BuiltRecipe};
-use super::{layer_noise, preview};
+use super::{layer_color, layer_noise, preview, repair};
 use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
-    nodes::sensor::{banding, calibrated_defects, calibration, color_field, despeckle, highlight},
+    nodes::sensor::{banding, calibrated_defects, calibration, despeckle, highlight},
     profile::Profile,
     recipe::Key,
     render::{HighlightMode, Keep, MerrillNoiseMethod, ProcessingQuality, Settings},
@@ -121,17 +121,6 @@ pub(super) fn build(
     let black_params = profile.measure("prepare black", || calibration::black(metadata))?;
     let black = graph.add(Operation::Black(black_params), &[input])?;
     finish!();
-    let calibration = engine.prepared(
-        metadata,
-        calibration::key(&settings.white_balance),
-        Keep::Recent,
-        || {
-            profile.measure("prepare calibration", || {
-                calibration::prepare(metadata, &settings.white_balance)
-            })
-        },
-    )?;
-    let calibration_gains = std::array::from_fn(|c| calibration.params.gains[c]);
     let defects = match engine
         .noise_calibration
         .as_ref()
@@ -165,6 +154,7 @@ pub(super) fn build(
     } else {
         input
     };
+    let calibration_gains = layer_color::gains(metadata, &settings.white_balance)?;
     let prepare_rows = |profile: &mut Profile, model| {
         profile.measure("prepare guarded native rows", || {
             layer_noise::prepare_row_guard(metadata, model)
@@ -228,6 +218,16 @@ pub(super) fn build(
         )?;
         finish!();
     }
+    let calibration = engine.prepared(
+        metadata,
+        calibration::key(&settings.white_balance),
+        Keep::Recent,
+        || {
+            profile.measure("prepare calibration", || {
+                calibration::prepare(metadata, &settings.white_balance, calibration_gains)
+            })
+        },
+    )?;
     // The grid is shared, so this copy is small.
     let mut calibrated = graph.add(
         Operation::Calibrate((*calibration).clone()),
@@ -235,20 +235,23 @@ pub(super) fn build(
     )?;
     finish!();
     let unrepaired = calibrated;
-    if let Some(threshold) = settings.repair {
+    let repair_records = if let Some(threshold) = settings.repair {
         execution.check()?;
-        let key = crate::nodes::sensor::camera_repair::key(threshold);
+        let key = repair::key(threshold);
         let prepared = engine.prepared(metadata, key, Keep::Recent, || {
             profile.measure("prepare repair records", || {
-                crate::nodes::sensor::camera_repair::prepare(metadata, threshold)
+                repair::prepare(metadata, threshold)
             })
         })?;
-        let repair = graph.connect(prepared, "", |p| {
+        let repair = graph.connect(prepared.clone(), "", |p| {
             Ok([p.layers.input().from(calibrated), p.original.from(input)])
         })?;
         calibrated = repair.id(repair.ports.layers.output())?.index();
         finish!();
-    }
+        Some(prepared)
+    } else {
+        None
+    };
     let repaired = calibrated;
     // A preview can be the last requested output. Register Black for reuse
     // before stopping at the input of Row Guard or Color Field.
@@ -285,11 +288,14 @@ pub(super) fn build(
     if settings.highlight_restoration {
         calibrated = if color_field {
             let prepared = profile.measure("prepare color-field highlights", || {
-                color_field::prepare(
+                layer_color::prepare_color_field(
                     metadata,
                     &settings.white_balance,
-                    calibration.params,
-                    settings.repair.is_some(),
+                    calibration_gains,
+                    grid,
+                    repair_records
+                        .as_ref()
+                        .map(|repair| repair.recorded_pixels()),
                     settings.color_field,
                 )
             })?;
@@ -303,7 +309,7 @@ pub(super) fn build(
                 (input, unrepaired, repaired)
             };
             graph.add(
-                Operation::ColorField(prepared.on_grid(grid)),
+                Operation::ColorField(prepared),
                 &[calibrated, original, black, unrepaired, repaired],
             )?
         } else {
@@ -467,16 +473,100 @@ mod tests {
         engine: &Engine,
         source: &Source,
         settings: &Settings,
-        name: &str,
+        names: &[&str],
     ) -> Result<Graph> {
         let (recipe, _) = engine.prepare_recipe(
             RecipeInput::Original(source),
             settings,
-            Recipe::Photographic(&[name]),
+            Recipe::Photographic(names),
             &mut Profile::default(),
             &mut Execution::default(),
         )?;
         Ok(recipe.built.graph)
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn only_calibrated_samples_need_aperture() {
+        let (engine, mut source, mut settings) = inspection_fixture();
+        Arc::make_mut(&mut source.metadata)
+            .record
+            .properties
+            .remove("APERTURE")
+            .unwrap();
+        for scale in [Scale::NATIVE, Scale::new(4).unwrap()] {
+            settings.parameters.working_scale = scale;
+            let build = |names: &[&str]| prepare_inspection(&engine, &source, &settings, names);
+            build(&["shield-noise.layers"]).unwrap();
+            for name in ["row-guard.layers", "multiscale.layers"] {
+                if scale.is_reduced() {
+                    assert_rejected(build(&[name]), "missing aperture");
+                } else {
+                    build(&[name]).unwrap();
+                }
+            }
+            assert_rejected(build(&["calibration.layers"]), "missing aperture");
+            assert_rejected(
+                build(&["shield-noise.layers", "calibration.layers"]),
+                "missing aperture",
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn learned_defects_precede_white_balance() {
+        let (mut engine, mut source, mut settings) = inspection_fixture();
+        let mut calibration = crate::noise_calibration::test_profile();
+        let map = &mut calibration.defects[0];
+        let metadata = Arc::make_mut(&mut source.metadata);
+        map.extent = metadata.record.extent.stored;
+        metadata
+            .record
+            .properties
+            .insert("CAMMODEL".into(), map.camera_model.clone());
+        metadata
+            .record
+            .properties
+            .insert("CAMSERIAL".into(), map.serial.clone());
+        metadata
+            .calibration
+            .lists
+            .remove("WhiteBalanceGains")
+            .unwrap();
+        engine.set_noise_calibration(Some(Arc::new(calibration)));
+        settings.despeckle = true;
+        prepare_inspection(&engine, &source, &settings, &["sensor.calibrated-defects"]).unwrap();
+        assert_rejected(
+            prepare_inspection(&engine, &source, &settings, &["shield-noise.layers"]),
+            "unavailable white balance",
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn color_field_distinguishes_empty_repair_from_disabled_repair() {
+        let (engine, mut source, mut settings) = inspection_fixture();
+        let matrices = &mut Arc::make_mut(&mut source.metadata).calibration.matrices;
+        matrices.remove("Jpeg_BadClusters");
+        let main = matrices.get_mut("BadPixelsF20").unwrap();
+        main.dimensions[1] = 0;
+        main.values.clear();
+        for repair in [Some(crate::render::RepairThreshold::Camera), None] {
+            settings.repair = repair;
+            let graph =
+                prepare_inspection(&engine, &source, &settings, &["highlight.layers"]).unwrap();
+            let field = graph
+                .nodes
+                .iter()
+                .find_map(|node| match &node.operation {
+                    Operation::ColorField(field) => Some(field),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(field.params.options[2], u32::from(repair.is_some()));
+            assert!(field.repairs.is_empty());
+        }
     }
 
     #[test]
@@ -496,7 +586,7 @@ mod tests {
                 "row-guard.layers",
                 "multiscale.layers",
             ] {
-                let result = prepare_inspection(&engine, &source, &settings, name);
+                let result = prepare_inspection(&engine, &source, &settings, &[name]);
                 if scale.is_reduced() && matches!(name, "calibration.layers" | "repair.layers") {
                     result.unwrap();
                 } else {
@@ -519,7 +609,7 @@ mod tests {
         settings.merrill_banding.enabled = false;
         for scale in [Scale::NATIVE, Scale::new(4).unwrap()] {
             settings.parameters.working_scale = scale;
-            let build = |name| prepare_inspection(&engine, &source, &settings, name);
+            let build = |name| prepare_inspection(&engine, &source, &settings, &[name]);
             build("shield-noise.layers").unwrap();
             if scale.is_reduced() {
                 build("calibration.layers").unwrap();
@@ -545,7 +635,8 @@ mod tests {
             settings.merrill_banding.enabled = rows;
             settings.merrill_noise_method = method;
             settings.highlight_restoration = recovery;
-            let graph = prepare_inspection(&engine, &source, &settings, "preview.layers").unwrap();
+            let graph =
+                prepare_inspection(&engine, &source, &settings, &["preview.layers"]).unwrap();
             assert!(!graph.nodes.iter().any(|n| matches!(
                 n.operation,
                 Operation::RowGuard(_) | Operation::Multiscale(_) | Operation::ColorField(_)

@@ -289,3 +289,6 @@ pub(crate) use training::train;
 #[cfg(test)]
 #[path = "profile_test.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::profile as test_profile;

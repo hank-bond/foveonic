@@ -4,6 +4,7 @@ mod appearance;
 mod controls;
 mod dng_base;
 mod inspection;
+pub(in crate::render) mod layer_color;
 mod layer_noise;
 mod monochrome;
 mod native_layers;
@@ -11,6 +12,7 @@ mod photographic;
 mod preview;
 mod reconstruction;
 mod region;
+pub(in crate::render) mod repair;
 mod technical;
 
 #[cfg(test)]

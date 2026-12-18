@@ -1,5 +1,6 @@
 //! Defines shared photographic settings and validates their values.
 
+pub use super::recipes::merrill::repair::Threshold as RepairThreshold;
 use super::{MerrillBandingControls, Scale};
 pub use crate::color_space::TiffColorSpace;
 pub use crate::nodes::finish::color_editor::Controls as ColorEditorControls;
@@ -9,14 +10,12 @@ pub use crate::nodes::finish::photographic::{
     Controls as PhotographicControls, Method as PhotographicMethod,
     Sharpening as UniversalSharpening,
 };
+pub use crate::nodes::finish::tone::Controls as ToneControls;
 pub use crate::nodes::finish::tone_equalizer::Controls as TonalRanges;
 pub use crate::nodes::finish::white_balance::Controls as WhiteBalanceBias;
 pub use crate::nodes::monochrome::Controls as MonochromeControls;
 pub use crate::nodes::sensor::color_field::{
     Approach as ColorFieldApproach, Controls as ColorFieldControls, HighlightMode,
-};
-pub use crate::nodes::{
-    finish::tone::Controls as ToneControls, sensor::repair::Threshold as RepairThreshold,
 };
 pub use crate::source::AutoExposureCompensation;
 use crate::source::Result;

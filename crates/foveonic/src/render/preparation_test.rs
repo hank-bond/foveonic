@@ -695,7 +695,7 @@ fn gpu_preparation_invalidation_and_native_release_match_fresh_pixels() {
     let repair = engine
         .prepared::<camera_repair::Prepared>(
             &first.metadata,
-            camera_repair::key(settings.repair.unwrap()),
+            crate::render::recipes::merrill::repair::key(settings.repair.unwrap()),
             Keep::Recent,
             || panic!("the render stored its repair"),
         )

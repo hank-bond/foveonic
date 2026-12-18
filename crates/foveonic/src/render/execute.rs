@@ -2711,7 +2711,14 @@ mod observation_tests {
         let histogram = graph.named_output(levels, "black.histogram").unwrap();
         let calibrated = graph
             .add(
-                Operation::Calibrate(calibration::prepare(&source.metadata, "Sunlight").unwrap()),
+                Operation::Calibrate(
+                    calibration::prepare(
+                        &source.metadata,
+                        "Sunlight",
+                        crate::render::merrill_gains(&source.metadata, "Sunlight").unwrap(),
+                    )
+                    .unwrap(),
+                ),
                 &[sensor, levels],
             )
             .unwrap();

@@ -9,7 +9,7 @@ pub(super) fn condition() -> Condition {
         shutter_micros: 15630,
     }
 }
-fn profile() -> Calibration {
+pub(crate) fn profile() -> Calibration {
     let c = condition();
     Calibration {
         version: FORMAT_VERSION,

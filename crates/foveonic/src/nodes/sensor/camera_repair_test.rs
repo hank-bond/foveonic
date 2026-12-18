@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::gpu::Binding::{Read, Write};
-use crate::source::{Matrix, Metadata};
+use crate::render::{prepare_merrill_repair as prepare, RepairThreshold as Threshold};
+use crate::source::{Matrix, MatrixEncoding, Metadata};
 use crate::test_fixtures::{self, fixture};
 use crate::{graph::contract::run_for_test, profile::Profile};
 fn matrix(dimensions: Vec<usize>, values: Vec<f64>, encoding: MatrixEncoding) -> Matrix {
@@ -264,6 +265,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
     assert_eq!(p.params.source, [64, 64, 6, 5]);
     assert_eq!(p.params.selection, [2, 999, 11, 0]);
+    assert!(p.recorded_pixels().eq(p.records[..11].iter().map(|r| r[0])));
     assert_eq!(p.records[1], p.records[2]);
     assert_eq!(p.records[1][1], 0x40df);
     assert_eq!(p.clusters.len(), 2);
@@ -664,13 +666,9 @@ fn independent_cluster_batches_match_ordered_dispatches() {
     let gpu = Context::test();
     let width = 160usize;
     let height = 96usize;
-    let params = Params {
-        source: [width as u32, height as u32, 0, 0],
-        ..Default::default()
-    };
-    let mut words = Vec::new();
+    let mut packed = PackedClusters::default();
     for (x, y) in [
-        (16u16, 16u16),
+        (16, 16),
         (64, 16),
         (112, 16),
         (20, 18),
@@ -680,16 +678,15 @@ fn independent_cluster_batches_match_ordered_dispatches() {
         (88, 64),
         (136, 64),
     ] {
-        words.extend([
-            2u16 << 14 | 2 << 7 | 2,
-            y,
-            x,
-            8 << 8 | 2,
-            7,
-            1 << 10 | 1 << 4 | 2,
-        ]);
+        packed
+            .append(
+                [width as u32, height as u32],
+                [x, y, 2, 2],
+                8,
+                [[0, 0, 7], [1, 1, 2]].into_iter(),
+            )
+            .unwrap();
     }
-    let packed = prepare_clusters(&params, &words, 2, 8).unwrap();
     let (clusters, batches) = prepare_cluster_batches(&packed.clusters);
     assert!(batches.iter().any(|b| b[1] > 1));
     assert!(batches.len() > 1);

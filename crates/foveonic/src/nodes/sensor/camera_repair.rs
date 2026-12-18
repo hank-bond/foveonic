@@ -12,9 +12,8 @@ use crate::{
         },
         SupportRule, Window,
     },
-    nodes::sensor::repair::Threshold,
     recipe::{NodeParameters, Shared},
-    source::{MatrixEncoding, Metadata, Result},
+    source::Result,
 };
 
 #[repr(C)]
@@ -52,91 +51,41 @@ pub(crate) struct Prepared {
     masks: Shared<u32>,
 }
 
-/// Names the one input of `prepare` besides the photograph.
-pub(crate) fn key(threshold: Threshold) -> crate::recipe::Key {
-    match threshold {
-        Threshold::Camera => crate::recipe::Key::pod(&[0_u32, 0]),
-        Threshold::Manual(value) => crate::recipe::Key::pod(&[1, value]),
+impl Prepared {
+    /// Original locations in sensor coordinates, excluding the GPU detection slots.
+    pub(crate) fn recorded_pixels(&self) -> impl Iterator<Item = u32> + '_ {
+        self.records[..self.params.selection[2] as usize]
+            .iter()
+            .map(|record| record[0])
     }
 }
 
-pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepared> {
-    let cutoff = threshold.resolve(metadata)?;
-    let main = super::repair::prepare(metadata, 0)?;
-    let jpeg = if metadata.matrix("Jpeg_BadClusters").is_some() {
-        super::repair::prepare_list(metadata, "Jpeg_BadClusters", 0)?.records
-    } else {
-        Vec::new()
-    };
-    let model = metadata
-        .matrix("ColorNoiseModel")
-        .ok_or("missing bad-red noise model")?;
-    if model.encoding != MatrixEncoding::Float32
-        || model.dimensions != [3, 3]
-        || model.values.len() != 9
-        || model.values.iter().any(|v| !v.is_finite())
-    {
-        return Err("invalid bad-red noise model".into());
-    }
-    if metadata.width() > u16::MAX as usize
-        || metadata.height() > u16::MAX as usize
-        || model.values.iter().any(|v| !(*v as f32).is_finite())
-    {
-        return Err("unsupported bad-red geometry or noise model".into());
-    }
+pub(crate) struct Input {
+    pub extent: [u32; 2],
+    /// Linear sensor indices and flags in original order, main list followed by JPEG.
+    pub records: Vec<[u32; 2]>,
+    pub main_count: u32,
+    pub cutoff: u32,
+    pub model: [f32; 9],
+    pub clusters: PackedClusters,
+}
+
+pub(crate) fn prepare(input: Input) -> Result<Prepared> {
+    let Input {
+        extent: [w, h],
+        mut records,
+        main_count,
+        cutoff,
+        model,
+        clusters: packed,
+    } = input;
     const DETECTION_CAPACITY: u32 = 999;
-    let dynamic_base = u32::try_from(main.records.len() + jpeg.len())
-        .map_err(|_| "too many camera repair records")?;
+    let dynamic_base =
+        u32::try_from(records.len()).map_err(|_| "too many camera repair records")?;
     let params = Params {
-        source: [
-            main.params[0],
-            main.params[1],
-            main.params[2],
-            jpeg.len() as u32,
-        ],
+        source: [w, h, main_count, dynamic_base - main_count],
         selection: [cutoff, DETECTION_CAPACITY, dynamic_base, 0],
-        model: std::array::from_fn(|r| {
-            std::array::from_fn(|c| {
-                if c < 3 {
-                    model.values[r * 3 + c] as f32
-                } else {
-                    0.
-                }
-            })
-        }),
-    };
-    let mut records = main.records;
-    records.extend(jpeg);
-    let cluster_class = match threshold {
-        Threshold::Manual(value) => value,
-        Threshold::Camera => {
-            let class = super::repair::camera_class(metadata)?;
-            if class == 0 {
-                0
-            } else {
-                class
-                    .checked_sub(super::repair::camera_integer(
-                        metadata,
-                        "BCBadnessOffset",
-                        1,
-                    )?)
-                    .ok_or("invalid cluster repair cutoff")?
-            }
-        }
-    };
-    let margin = super::repair::camera_integer(metadata, "BadClusterMargin", 25)?;
-    let packed = if let Some(matrix) = metadata.matrix("BadClustersF20") {
-        if matrix
-            .values
-            .iter()
-            .any(|v| !v.is_finite() || v.fract() != 0. || !(0. ..=65535.).contains(v))
-        {
-            return Err("invalid packed camera clusters".into());
-        }
-        let words: Vec<_> = matrix.values.iter().map(|v| *v as u16).collect();
-        prepare_clusters(&params, &words, cluster_class, margin)?
-    } else {
-        PackedClusters::default()
+        model: std::array::from_fn(|r| [model[r * 3], model[r * 3 + 1], model[r * 3 + 2], 0.]),
     };
     let (clusters, cluster_batches) = prepare_cluster_batches(&packed.clusters);
     let (repair_order, phases) = prepare_phases(&params, &records);
@@ -255,48 +204,21 @@ fn prepare_phases(params: &Params, records: &[[u32; 2]]) -> (Vec<u32>, Vec<[u32;
 }
 
 #[derive(Default)]
-struct PackedClusters {
+pub(crate) struct PackedClusters {
     clusters: Vec<Cluster>,
     members: Vec<[u32; 4]>,
     masks: Vec<u32>,
 }
 
-fn prepare_clusters(
-    params: &Params,
-    words: &[u16],
-    badness: u32,
-    maximum_margin: u32,
-) -> Result<PackedClusters> {
-    let mut packed = PackedClusters::default();
-    let w = params.source[0];
-    let h = params.source[1];
-    let mut offset = 0;
-    while offset < words.len() {
-        let header = words
-            .get(offset..offset + 4)
-            .ok_or("truncated camera cluster header")?;
-        let count = u32::from(header[3] & 255);
-        let members = words
-            .get(offset + 4..offset + 4 + count as usize)
-            .ok_or("truncated camera cluster members")?;
-        offset += 4 + count as usize;
-        if u32::from(header[0] >> 14) != badness {
-            continue;
-        }
-        let columns = u32::from(header[0] & 127);
-        let rows = u32::from((header[0] >> 7) & 127);
-        let y = u32::from(header[1]);
-        let x = u32::from(header[2]);
-        if columns > 25 || rows > 25 {
-            return Err("unsupported camera cluster extent".into());
-        }
-        if y >= h || x >= w {
-            break;
-        }
-        if count == 0 {
-            continue;
-        }
-        let margin = u32::from(header[3] >> 8).min(maximum_margin).max(5);
+impl PackedClusters {
+    pub(crate) fn append(
+        &mut self,
+        [w, h]: [u32; 2],
+        [x, y, columns, rows]: [u32; 4],
+        margin: u32,
+        members: impl Iterator<Item = [u32; 3]>,
+    ) -> Result<()> {
+        let margin = margin.max(5);
         let left = x.saturating_sub(margin);
         let top = y.saturating_sub(margin);
         let pw = (x + columns + margin).min(w - 1) - left + 1;
@@ -306,10 +228,7 @@ fn prepare_clusters(
         }
         let mut mask = vec![7_u32; (pw * ph) as usize];
         let mut occupied = std::collections::BTreeSet::new();
-        for &member in members {
-            let dx = u32::from((member >> 4) & 63);
-            let dy = u32::from(member >> 10);
-            let layers = u32::from(member & 15);
+        for [dx, dy, layers] in members {
             if dx > columns
                 || dy > rows
                 || layers == 0
@@ -343,21 +262,20 @@ fn prepare_clusters(
             }
         }
         ordered.sort_by_key(|m| std::cmp::Reverse(m[2]));
-        packed.clusters.push(Cluster {
+        self.clusters.push(Cluster {
             rect: [left, top, pw, ph],
             indices: [
-                packed.members.len() as u32,
+                self.members.len() as u32,
                 ordered.len() as u32,
-                packed.masks.len() as u32,
+                self.masks.len() as u32,
                 0,
             ],
         });
-        packed.members.extend(ordered);
-        packed
-            .masks
+        self.members.extend(ordered);
+        self.masks
             .extend(mask.into_iter().map(|m| m | if m == 7 { 256 } else { 0 }));
+        Ok(())
     }
-    Ok(packed)
 }
 
 fn select_bad_reds(

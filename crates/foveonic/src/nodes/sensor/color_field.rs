@@ -3,12 +3,12 @@
 //! N2 equations are adapted from the pinned CPU recovery implementation at 2b0dd443.
 //! Copyright 2026 Sang Lee and contributors. Apache-2.0. See color_field/NOTICE.
 
-use super::calibration::CalibrationParams;
+use crate::render::WorkingGrid;
 use crate::{
     gpu::{Context, GpuTrace, Kernel, ReadGuard},
     interactive::Execution,
     profile::Profile,
-    source::{Metadata, Result},
+    source::Result,
 };
 
 #[cfg(test)]
@@ -100,39 +100,9 @@ pub(crate) struct Params {
 pub(crate) struct Prepared {
     pub params: Params,
     pub repairs: Vec<u32>,
-    pub grid: Option<crate::render::WorkingGrid>,
+    pub grid: Option<WorkingGrid>,
 }
 impl Prepared {
-    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
-        self.grid = grid;
-        if let Some(grid) = grid {
-            self.params.white[3] = 1.;
-            let width = self.params.size[0];
-            for point in &mut self.repairs {
-                let x = *point % width;
-                let y = *point / width;
-                *point = (y / grid.scale.divisor() + grid.origin[1]) * grid.extent[0]
-                    + x / grid.scale.divisor()
-                    + grid.origin[0];
-            }
-            self.repairs.sort_unstable();
-            self.repairs.dedup();
-            self.params.size = [
-                grid.extent[0],
-                grid.extent[1],
-                grid.extent[0] * grid.extent[1],
-                self.repairs.len() as u32,
-            ];
-            self.params.crop = grid.bounds(self.params.crop);
-            // Solver cells retain enough working samples to classify donors.
-            let step = self.params.grid[3];
-            let cols = (self.params.crop[2] - self.params.crop[0]).div_ceil(step);
-            let rows = (self.params.crop[3] - self.params.crop[1]).div_ceil(step);
-            self.params.grid = [cols, rows, cols * rows, step];
-            self.params.options[3] = (4. * grid.scale.factor()).round().max(1.) as u32;
-        }
-        self
-    }
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params)
             .slice(&self.repairs)
@@ -187,92 +157,109 @@ fn color_metric(p: [f64; 3], m: [f64; 9]) -> Result<[f32; 4]> {
     ])
 }
 
+pub(crate) struct Color {
+    gains: [f32; 3],
+    matrix: [f64; 9],
+    neutral: [f64; 3],
+    luminance: [f32; 4],
+}
+
+impl Color {
+    pub(crate) fn new(cc: [f64; 9], gains: [f32; 3]) -> Result<Self> {
+        let gain = gains.map(|v| f64::from(v) * 0.5);
+        let matrix = std::array::from_fn(|i| cc[i] * gain[i % 3]);
+        let p = neutral(matrix)?;
+        // Match the reference's DNG luminance derivation, including its 1e-4 tag rounding.
+        let xyz = multiply(
+            [
+                0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339,
+                0.1191920, 0.9503041,
+            ],
+            cc,
+        );
+        let forward = multiply(
+            [
+                1.0478112, 0.0228866, -0.0501270, 0.0295424, 0.9904844, -0.0170491, -0.0092345,
+                0.0150436, 0.7521316,
+            ],
+            xyz,
+        );
+        let row: [f64; 3] =
+            std::array::from_fn(|c| ((forward[3 + c] as f32 as f64) * 10000.).round() / 10000.);
+        let tags: [f64; 3] = std::array::from_fn(|c| (10000. / gain[c]).round().max(1.) / 10000.);
+        let maximum = tags.into_iter().fold(0_f64, f64::max);
+        let sum: f64 = row.iter().sum();
+        let y: [f32; 4] = std::array::from_fn(|c| {
+            if c < 3 {
+                (row[c] / sum / (tags[c] / maximum)) as f32
+            } else {
+                0.
+            }
+        });
+        if y.iter().any(|v| !v.is_finite()) {
+            return Err("invalid color-field luminance".into());
+        }
+        Ok(Self {
+            gains,
+            matrix,
+            neutral: p,
+            luminance: y,
+        })
+    }
+}
+
 pub(crate) fn prepare(
-    metadata: &Metadata,
-    wb: &str,
-    calibration: CalibrationParams,
-    repair: bool,
+    color: Color,
+    white: [f32; 3],
+    native: [u32; 2],
+    grid: Option<WorkingGrid>,
+    recorded_pixels: Option<impl Iterator<Item = u32>>,
     controls: Controls,
 ) -> Result<Prepared> {
-    controls.validate()?;
-    let matrix_key = metadata
-        .lists
-        .get("WhiteBalanceColorCorrections")
-        .and_then(|v| v.get(wb))
-        .ok_or("missing color-field camera matrix")?;
-    let cc = metadata.fixed::<9>(matrix_key)?;
-    let gain = calibration.gains.map(|v| f64::from(v) * 0.5);
-    let matrix = std::array::from_fn(|i| cc[i] * gain[i % 3]);
-    let p = neutral(matrix)?;
-    // Match the reference's DNG luminance derivation, including its 1e-4 tag rounding.
-    let xyz = multiply(
-        [
-            0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339, 0.1191920,
-            0.9503041,
-        ],
-        cc,
-    );
-    let forward = multiply(
-        [
-            1.0478112, 0.0228866, -0.0501270, 0.0295424, 0.9904844, -0.0170491, -0.0092345,
-            0.0150436, 0.7521316,
-        ],
-        xyz,
-    );
-    let row: [f64; 3] =
-        std::array::from_fn(|c| ((forward[3 + c] as f32 as f64) * 10000.).round() / 10000.);
-    let tags: [f64; 3] = std::array::from_fn(|c| (10000. / gain[c]).round().max(1.) / 10000.);
-    let maximum = tags.into_iter().fold(0_f64, f64::max);
-    let sum: f64 = row.iter().sum();
-    let y: [f32; 4] = std::array::from_fn(|c| {
-        if c < 3 {
-            (row[c] / sum / (tags[c] / maximum)) as f32
-        } else {
-            0.
-        }
-    });
-    if y.iter().any(|v| !v.is_finite()) {
-        return Err("invalid color-field luminance".into());
-    }
-    // Recover before the active-area crop, preserving the sensor grid and neighbors.
-    let crop = [0, 0, metadata.width() as u32, metadata.height() as u32];
-    let white = super::calibration::raw_white(metadata)?;
+    let Color {
+        gains,
+        matrix,
+        neutral: p,
+        luminance,
+    } = color;
+    // Recovery uses the full sensor before the active-area crop.
+    let native_bounds = [0, 0, native[0], native[1]];
+    let [width, height] = grid.map_or(native, |g| g.extent);
+    let crop = grid.map_or(native_bounds, |g| g.bounds(native_bounds));
+    let repair = recorded_pixels.is_some();
     let mut repairs = Vec::new();
-    if repair {
-        for key in ["BadPixelsF20", "Jpeg_BadClusters"] {
-            if let Some(m) = metadata.matrix(key) {
-                if m.values.len() % 3 != 0 {
-                    return Err("invalid color-field repair list".into());
-                }
-                for record in m.values.as_chunks::<3>().0 {
-                    let yy = record[0] as u32;
-                    let xx = record[1] as u32;
-                    if xx < metadata.width() as u32 && yy < metadata.height() as u32 {
-                        repairs.push(yy * metadata.width() as u32 + xx);
-                    }
-                }
-            }
+    if let Some(pixels) = recorded_pixels {
+        if let Some(g) = grid {
+            let divisor = g.scale.divisor();
+            repairs.extend(pixels.map(|pixel| {
+                let x = pixel % native[0] / divisor + g.origin[0];
+                let y = pixel / native[0] / divisor + g.origin[1];
+                y * width + x
+            }));
+        } else {
+            repairs.extend(pixels);
         }
+        repairs.sort_unstable();
+        repairs.dedup();
     }
-    repairs.sort_unstable();
-    repairs.dedup();
+    // Solver cells retain enough working samples to classify donors.
     let step = 8;
     let cols = (crop[2] - crop[0]).div_ceil(step);
     let rows = (crop[3] - crop[1]).div_ceil(step);
     Ok(Prepared {
         params: Params {
-            size: [
-                metadata.width() as u32,
-                metadata.height() as u32,
-                (metadata.width() * metadata.height()) as u32,
-                repairs.len() as u32,
-            ],
+            size: [width, height, width * height, repairs.len() as u32],
             grid: [cols, rows, cols * rows, step],
             crop,
-            gain: calibration.gains,
-            white: [white[0], white[1], white[2], 0.],
+            gain: [gains[0], gains[1], gains[2], 0.],
+            white: [
+                white[0],
+                white[1],
+                white[2],
+                if grid.is_some() { 1. } else { 0. },
+            ],
             neutral: [p[0] as f32, p[1] as f32, p[2] as f32, controls.cutoff()],
-            luminance: y,
+            luminance,
             metric: color_metric(p, matrix)?,
             tuning: [0.035, 0.75, 1., 1.],
             options: [
@@ -282,11 +269,11 @@ pub(crate) fn prepare(
                 },
                 1,
                 u32::from(repair),
-                0,
+                grid.map_or(0, |g| (4. * g.scale.factor()).round().max(1.) as u32),
             ],
         },
         repairs,
-        grid: None,
+        grid,
     })
 }
 

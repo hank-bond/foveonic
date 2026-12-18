@@ -39,7 +39,7 @@ fn preparation_preserves_duplicate_order_masks_and_validates_records() {
             vec![4., 4., 0x41ff as f64],
         ],
     );
-    let p = super::prepare(&m, 2).unwrap();
+    let p = super::selected_records(&m, 2).unwrap();
     assert_eq!(p.records, [[27, 0x43ff], [28, 0x4397], [27, 0x13a0]]);
     assert_eq!(p.params, [8, 8, 3, 0]);
     m.calibration
@@ -47,15 +47,15 @@ fn preparation_preserves_duplicate_order_masks_and_validates_records() {
         .get_mut("BadPixelsF20")
         .unwrap()
         .values[1] = 8.;
-    assert!(super::prepare(&m, 2).is_err());
+    assert!(super::selected_records(&m, 2).is_err());
     m.calibration
         .matrices
         .get_mut("BadPixelsF20")
         .unwrap()
         .values[1] = 3.5;
-    assert!(super::prepare(&m, 2).is_err());
-    assert!(super::prepare(&metadata(2, 8, &[]), 0).is_err());
-    assert!(super::prepare(&metadata(8, 8, &[]), 0)
+    assert!(super::selected_records(&m, 2).is_err());
+    assert!(super::selected_records(&metadata(2, 8, &[]), 0).is_err());
+    assert!(super::selected_records(&metadata(8, 8, &[]), 0)
         .unwrap()
         .records
         .is_empty());
@@ -92,7 +92,7 @@ fn gpu_camera_repair_keeps_masks_order_borders_and_sentinels() {
         if reverse {
             selected.reverse();
         }
-        let p = super::prepare(&metadata(w, h, &selected), 2).unwrap();
+        let p = super::selected_records(&metadata(w, h, &selected), 2).unwrap();
         // The gain 1 output is recorded; other gains must scale it.
         for gain in [1., 0., 1.3] {
             let values: Vec<_> = input.iter().map(|v| v * gain).collect();

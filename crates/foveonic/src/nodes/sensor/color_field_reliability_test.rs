@@ -121,16 +121,7 @@ fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     let Content::Table { values: black, .. } = &values[0].content else {
         panic!("black table")
     };
-    let calibration =
-        super::super::calibration::prepare(&source.metadata, &settings.white_balance).unwrap();
-    let prepared = prepare(
-        &source.metadata,
-        &settings.white_balance,
-        calibration.params,
-        true,
-        Controls::default(),
-    )
-    .unwrap();
+    let prepared = crate::render::test_color_field(&source.metadata, &settings);
     let original = (0..4096).flat_map(|i| [i as f32; 3]).collect::<Vec<_>>();
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     let actual = masks(&gpu, &prepared.params, &original, black);

@@ -32,6 +32,12 @@ pub(crate) use preparation::{Keep, Preparation};
 mod quality;
 mod queue;
 mod recipes;
+#[cfg(test)]
+pub(crate) use recipes::merrill::{
+    layer_color::{gains as merrill_gains, test_color_field},
+    repair::prepare as prepare_merrill_repair,
+};
+
 pub(crate) use recipes::quattro::mark_monochrome_capture as mark_quattro_monochrome_capture;
 mod reduced;
 mod scale;
