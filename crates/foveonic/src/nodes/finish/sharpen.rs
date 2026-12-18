@@ -39,7 +39,16 @@ pub(crate) struct SignalPorts {
     pub output: Out<Self, Detail>,
 }
 
+impl crate::recipe::NodeParameters for SharpSignal {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.scale);
+    }
+}
+
 impl PreparedNode for SharpSignal {
+    fn node_label(&self) -> &'static str {
+        "submit native high-pass"
+    }
     type Ports = SignalPorts;
     type Output = Image<Detail>;
 

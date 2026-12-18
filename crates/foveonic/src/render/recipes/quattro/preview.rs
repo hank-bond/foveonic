@@ -49,15 +49,16 @@ pub(super) fn build(
         )?;
     }
     let pool = |signal| {
-        pool::Prepared::new(geometry.native, geometry.scale.divisor(), signal)?
+        pool::Prepared::new(geometry.native, geometry.scale.divisor(), scale, signal)?
             .with_extent(geometry.extent)
-            .map(|p| p.with_origin(geometry.origin).with_working_scale(scale))
+            .map(|p| p.with_origin(geometry.origin))
     };
-    let rgb = graph.add_scoped(
-        Operation::PoolSignal(pool(pool::Signal::Rgb)?),
-        &[repaired],
+    let pooled = graph.connect(
+        pool(pool::Signal::Rgb)?.corrected(),
         "sensor-rgb-grid",
+        |p| Ok([p.input().from(repaired)]),
     )?;
+    let rgb = pooled.id(pooled.ports.output())?.index();
     let restoration = native.restoration;
     let evidence = graph.add_scoped(
         Operation::HighlightEvidence(restoration.evidence(pool(pool::Signal::Rgb)?)?),
@@ -109,7 +110,12 @@ pub(super) fn build(
     } else {
         restored
     };
-    let blue = graph.add(Operation::ExtractBlue(geometry.extent), &[rgb])?;
+    let node = graph.connect(
+        crate::nodes::color::extract_blue::Prepared(geometry.extent),
+        "",
+        |p| Ok([p.input.from(rgb)]),
+    )?;
+    let blue = node.id(&node.ports.output)?.index();
     for input in [rgb, blue, highlight_mask].into_iter().chain(recovery_mask) {
         graph.retain_for_session(input);
         graph.retain_as_sensor_data(input);

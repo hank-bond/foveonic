@@ -434,8 +434,7 @@ fn multiscale_uses_resized_layers_and_preserves_native_export_preparation() {
                 reduced.rendering = rendering;
                 let recipe = photographic(&engine, &source, &reduced);
                 let filter = position(&recipe, |op| matches!(op, Operation::Multiscale(_)));
-                let reduction =
-                    position(&recipe, |op| matches!(op, Operation::ReduceLayers { .. }));
+                let reduction = position(&recipe, |op| matches!(op, Operation::ReduceLayers(_)));
                 assert!(reduction < filter, "filter must follow sensor reduction");
                 assert_eq!(recipe.graph.nodes[filter].inputs.len(), 1);
                 let Operation::Multiscale(p) = &recipe.graph.nodes[filter].operation else {
@@ -499,7 +498,7 @@ fn directional_banding_controls_share_native_exports_and_cached_results() {
             for &input in &node.inputs[..3] {
                 assert!(matches!(
                     reduced.graph.nodes[reduced.graph.outputs[input].producer].operation,
-                    Operation::ReduceLayers { .. }
+                    Operation::ReduceLayers(_)
                 ));
             }
             let Operation::RowGuard(prepared) = &node.operation else {

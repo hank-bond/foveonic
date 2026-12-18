@@ -36,6 +36,7 @@ Before splitting, check whether a named output is enough. A named output lets th
 - Each domain **must** declare its shader modules and name their shared helpers. The build **must** discover compute functions from the same assembled WGSL used for device compilation. A module path and local function name **must** identify each kernel independently of registration order. Nodes **must** choose their dispatches and supply the resources each call needs.
 - Adding a node **should** need only its module and one line registering it.
 - Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
+- Recipes **must** supply the output working scale when preparing a pooling grid, including when it forwards the input. The pooling divisor describes input samples per cell along each axis. The working scale describes native pixels per pixel of the photograph’s working grid along each axis. These can differ for a component sampled at lower resolution.
 
 ### Camera metadata
 

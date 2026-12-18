@@ -216,7 +216,7 @@ fn generate_bindings(
         let ty = &module.types[var.ty];
         if var.space == AddressSpace::Uniform {
             uniforms += 1;
-            check_uniform(module, ty, out);
+            check_record(module, ty, out);
         }
         if call.is_none() {
             continue;
@@ -238,7 +238,24 @@ fn generate_bindings(
                 format!("&'a $crate::graph::contract::Table<{element}>")
             }
             AddressSpace::Storage { .. } => {
-                let element = array_element(module, ty);
+                let element = match ty.inner {
+                    TypeInner::Array {
+                        base,
+                        stride,
+                        size: ArraySize::Dynamic,
+                    } if matches!(module.types[base].inner, TypeInner::Struct { .. }) => {
+                        let item = &module.types[base];
+                        let name = item.name.as_deref().expect("named shader record");
+                        check_record(module, item, out);
+                        writeln!(
+                            out,
+                            "const _: () = assert!(std::mem::size_of::<{name}>() == {stride});"
+                        )
+                        .unwrap();
+                        name
+                    }
+                    _ => array_element(module, ty),
+                };
                 if write {
                     format!("$crate::graph::contract::WriteBinding<'a, {element}>")
                 } else {
@@ -259,8 +276,9 @@ fn generate_bindings(
         "
         pub(super) struct {name}<'a> {{ {fields} }}
         impl<'a> {name}<'a> {{
+            pub(super) const WORKGROUP: [u32; 2] = [{x}, {y}];
             pub(super) fn dispatch<P>(self, ctx: &mut $crate::graph::contract::Run<P>) {{
-                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], [{x}, {y}]);
+                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], Self::WORKGROUP);
             }}
         }}"
     )
@@ -292,10 +310,10 @@ fn scalar(element: Scalar) -> &'static str {
     }
 }
 
-fn check_uniform(module: &Shader, ty: &Type, out: &mut String) {
-    let host = ty.name.as_deref().expect("named uniform");
+fn check_record(module: &Shader, ty: &Type, out: &mut String) {
+    let host = ty.name.as_deref().expect("named shader record");
     let TypeInner::Struct { members, span } = &ty.inner else {
-        panic!("expected uniform struct")
+        panic!("expected shader record")
     };
     writeln!(
         out,
@@ -310,7 +328,7 @@ fn check_uniform(module: &Shader, ty: &Type, out: &mut String) {
             scalar: element,
         } = module.types[field.ty].inner
         else {
-            panic!("unsupported uniform field {host}.{name}")
+            panic!("unsupported shader field {host}.{name}")
         };
         let element = scalar(element);
         let width = size as u8;

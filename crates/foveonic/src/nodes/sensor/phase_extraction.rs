@@ -129,10 +129,6 @@ impl Params {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
-
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(self)
-    }
 }
 
 pub(crate) struct Cells {
@@ -186,7 +182,16 @@ pub(crate) struct Ports {
     pub blue: Out<Self, Blue>,
 }
 
+impl crate::recipe::NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
 impl PreparedNode for Params {
+    fn node_label(&self) -> &'static str {
+        "extract sensor phases"
+    }
     type Ports = Ports;
     type Output = (Image<Rgb>, Image<Blue>);
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);

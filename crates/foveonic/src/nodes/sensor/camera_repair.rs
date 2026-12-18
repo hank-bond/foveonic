@@ -391,6 +391,9 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    fn node_label(&self) -> &'static str {
+        "submit repair"
+    }
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
 

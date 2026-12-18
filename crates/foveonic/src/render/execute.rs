@@ -787,26 +787,15 @@ impl Traversal {
                 .iter()
                 .find_map(|id| values[*id].as_ref().map(|value| value.working_scale))
                 .unwrap_or(super::Scale::NATIVE);
-            let coarser = || -> Result<super::Scale> {
-                super::Scale::new(
-                    inherited_scale
-                        .divisor()
-                        .checked_mul(2)
-                        .ok_or("working scale overflow")?,
-                )
-            };
             let working_scale = match &node.operation {
-                Operation::HighlightEvidence(prepared) => {
-                    prepared.grid().working_scale().map_or_else(coarser, Ok)?
-                }
+                Operation::HighlightEvidence(prepared) => prepared.grid().working_scale(),
                 Operation::Source | Operation::SourcePhaseCells { .. } => super::Scale::NATIVE,
                 Operation::RenderedInput { .. } => match &context {
                     Input::Rendered(image) => image.settings.parameters.working_scale,
                     _ => super::Scale::NATIVE,
                 },
-                Operation::PoolSignal(prepared) | Operation::ReduceLayers { prepared, .. } => {
-                    prepared.working_scale().map_or_else(coarser, Ok)?
-                }
+                Operation::PoolSignal(pool) => pool.grid().working_scale(),
+                Operation::ReduceLayers(pool) => pool.grid().working_scale(),
                 _ => inherited_scale,
             };
             let extent = extents[index];
@@ -859,11 +848,11 @@ impl Traversal {
                 Operation::HighlightEvidence(prepared) => {
                     inherited_view.map(|view| prepared.grid().map_view(view))
                 }
-                Operation::ReduceLayers { prepared, .. } => {
-                    inherited_view.map(|view| prepared.map_view(view))
+                Operation::PoolSignal(pool) => {
+                    inherited_view.map(|view| pool.grid().map_view(view))
                 }
-                Operation::PoolSignal(prepared) => {
-                    inherited_view.map(|view| prepared.map_view(view))
+                Operation::ReduceLayers(pool) => {
+                    inherited_view.map(|view| pool.grid().map_view(view))
                 }
                 Operation::CodeCrop(_) | Operation::Encode { .. } | Operation::NoiseContext(_) => {
                     Some(crate::image::View {
@@ -1000,1255 +989,957 @@ impl Traversal {
                     None
                 }};
             }
-            let output = match &node.operation {
-                Operation::CodeCrop(prepared) => {
-                    check_extent(prepared.input_extent(), "code crop input extent mismatch")?;
-                    Some(crate::nodes::finish::code_crop::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ResampleRgb { params, .. } => Some(
-                    crate::nodes::finish::resize::apply(gpu, &input(0).buffer, params, profile)?.0,
-                ),
-                Operation::HighlightEvidence(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::PoolSignal(prepared) | Operation::ReduceLayers { prepared, .. } => {
-                    if prepared.extent() != inherited {
-                        return Err("pool input extent mismatch".into());
+            let output = crate::graph::on_nodes!(
+                |p, _k| run_node!(p),
+                match (&node.operation) {
+                    Operation::CodeCrop(prepared) => {
+                        check_extent(prepared.input_extent(), "code crop input extent mismatch")?;
+                        Some(crate::nodes::finish::code_crop::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
                     }
-                    Some(crate::nodes::sensor::pool::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ImageRegion { prepared, .. } => Some(
-                    crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
-                ),
-                Operation::Source | Operation::SourcePhaseCells { .. } => {
-                    let Input::Source(source) = &context else {
-                        return Err("sensor input context required".into());
-                    };
-                    let expected = if matches!(node.operation, Operation::SourcePhaseCells { .. }) {
-                        crate::source::SourceStorage::PackedRgbBluePhases
-                    } else {
-                        crate::source::SourceStorage::InterleavedRgb
-                    };
-                    if source.storage() != expected || extent != context.extent() {
-                        return Err("source storage does not match graph input".into());
+                    Operation::ResampleRgb { params, .. } => Some(
+                        crate::nodes::finish::resize::apply(
+                            gpu,
+                            &input(0).buffer,
+                            params,
+                            profile
+                        )?
+                        .0,
+                    ),
+                    Operation::HighlightEvidence(prepared) => {
+                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                     }
-                    Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
-                }
-                Operation::BlueRefresh(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited.map(|v| v * 2))
-                    {
-                        return Err(
-                            "blue refresh requires RGB cells and a doubled blue plane".into()
-                        );
+                    Operation::ImageRegion { prepared, .. } => Some(
+                        crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
+                    ),
+                    Operation::Source | Operation::SourcePhaseCells { .. } => {
+                        let Input::Source(source) = &context else {
+                            return Err("sensor input context required".into());
+                        };
+                        let expected =
+                            if matches!(node.operation, Operation::SourcePhaseCells { .. }) {
+                                crate::source::SourceStorage::PackedRgbBluePhases
+                            } else {
+                                crate::source::SourceStorage::InterleavedRgb
+                            };
+                        if source.storage() != expected || extent != context.extent() {
+                            return Err("source storage does not match graph input".into());
+                        }
+                        Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
                     }
-                    Some(crate::nodes::sensor::blue_refresh::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::DirectionalBlueRepair(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "ordered blue repair extent does not match its input",
-                    )?;
-                    let output = crate::nodes::sensor::ordered_blue_repair::directional(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, output.map, values);
-                    required[index].then_some(output.blue)
-                }
-                Operation::DarkOffsetBlueRepair(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "ordered blue repair extent does not match its input",
-                    )?;
-                    Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::GeneralBlueRepair(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "ordered blue repair extent does not match its input",
-                    )?;
-                    let map = last_read_or_share(values, consumers, node.inputs[1]);
-                    let blue = &values[node.inputs[0]]
-                        .as_ref()
-                        .expect("validated input is live")
-                        .buffer;
-                    Some(crate::nodes::sensor::ordered_blue_repair::general(
-                        gpu, blue, map, prepared, profile,
-                    )?)
-                }
-                Operation::BlueDespeckle(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "blue despeckle extent does not match its input",
-                    )?;
-                    Some(crate::nodes::sensor::blue_despeckle::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PackedLab(prepared) => {
-                    let source = last_read_or_share(values, consumers, node.inputs[0]);
-                    Some(crate::nodes::color::packed_lab::apply(
-                        gpu, source, prepared, profile,
-                    )?)
-                }
-                Operation::WaveletContrast(prepared) => {
-                    Some(crate::nodes::finish::wavelet_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeChannelMap(p) => {
-                    Some(crate::nodes::finish::code_channel_map::apply(
-                        gpu,
-                        &input(0).buffer,
-                        p,
-                        profile,
-                    )?)
-                }
-                Operation::ColorSharpen(params) => {
-                    Some(crate::nodes::finish::color_sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
+                    Operation::BlueRefresh(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent)
+                                != Some(inherited.map(|v| v * 2))
+                        {
+                            return Err(
+                                "blue refresh requires RGB cells and a doubled blue plane".into()
+                            );
+                        }
+                        Some(crate::nodes::sensor::blue_refresh::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::DirectionalBlueRepair(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "ordered blue repair extent does not match its input",
+                        )?;
+                        let output = crate::nodes::sensor::ordered_blue_repair::directional(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, output.map, values);
+                        required[index].then_some(output.blue)
+                    }
+                    Operation::DarkOffsetBlueRepair(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "ordered blue repair extent does not match its input",
+                        )?;
+                        Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::GeneralBlueRepair(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "ordered blue repair extent does not match its input",
+                        )?;
+                        let map = last_read_or_share(values, consumers, node.inputs[1]);
+                        let blue = &values[node.inputs[0]]
+                            .as_ref()
+                            .expect("validated input is live")
+                            .buffer;
+                        Some(crate::nodes::sensor::ordered_blue_repair::general(
+                            gpu, blue, map, prepared, profile,
+                        )?)
+                    }
+                    Operation::BlueDespeckle(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "blue despeckle extent does not match its input",
+                        )?;
+                        Some(crate::nodes::sensor::blue_despeckle::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::PackedLab(prepared) => {
+                        let source = last_read_or_share(values, consumers, node.inputs[0]);
+                        Some(crate::nodes::color::packed_lab::apply(
+                            gpu, source, prepared, profile,
+                        )?)
+                    }
+                    Operation::WaveletContrast(prepared) => {
+                        Some(crate::nodes::finish::wavelet_contrast::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::CodeChannelMap(p) => {
+                        Some(crate::nodes::finish::code_channel_map::apply(
+                            gpu,
+                            &input(0).buffer,
+                            p,
+                            profile,
+                        )?)
+                    }
+                    Operation::ColorSharpen(params) => {
+                        Some(crate::nodes::finish::color_sharpen::apply(
+                            gpu,
+                            &input(0).buffer,
+                            params,
+                            profile,
+                        )?)
+                    }
+                    Operation::ProportionalSharpen(prepared) => {
+                        Some(crate::nodes::finish::proportional_sharpen::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::BlueMismatch(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "blue mismatch extent does not match its input",
+                        )?;
+                        Some(crate::nodes::sensor::blue_mismatch::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::CellGain(prepared) => {
+                        check_extent(prepared.extent(), "phase-cell gain extent mismatch")?;
+                        Some(crate::nodes::color::cell_gain::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::SpatialColorGain { prepared, .. } => {
+                        check_extent(prepared.extent(), "spatial color-gain extent mismatch")?;
+                        Some(crate::nodes::color::spatial_color_gain::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::BoxContrast(prepared) => {
+                        check_extent(prepared.extent(), "box contrast extent mismatch")?;
+                        Some(crate::nodes::finish::box_contrast::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::ColumnGain(prepared) => {
+                        check_extent(prepared.extent(), "column-gain extent mismatch")?;
+                        Some(crate::nodes::sensor::column_gain::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::BluePattern(prepared) => {
+                        check_extent(prepared.extent(), "blue-pattern extent mismatch")?;
+                        Some(crate::nodes::sensor::blue_pattern::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::CalibratedDefects(prepared) => {
+                        check_extent(prepared.extent(), "calibrated defect extent mismatch")?;
+                        Some(crate::nodes::sensor::calibrated_defects::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                        )?)
+                    }
+                    Operation::Multiscale(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "multiscale sensor filter extent mismatch",
+                        )?;
+                        use crate::nodes::sensor::multiscale::Evidence;
+                        let flags = prepared
+                            .grid()
+                            .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
+                            .transpose()?;
+                        let clipping = flags
+                            .as_ref()
+                            .map(|flags| gpu.upload("Multiscale clipping evidence", flags))
+                            .transpose()?;
+                        let evidence = if let Some(clipping) = &clipping {
+                            Evidence::Calibrated { clipping }
+                        } else {
+                            if input(1).description.map(|d| d.extent) != Some(inherited) {
+                                return Err("multiscale original extent mismatch".into());
+                            }
+                            Evidence::Native {
+                                original: &input(1).buffer,
+                                black: &input(2).buffer,
+                            }
+                        };
+                        Some(crate::nodes::sensor::multiscale::apply(
+                            gpu,
+                            &input(0).buffer,
+                            evidence,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::RowGuard(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent) != Some(inherited)
+                        {
+                            return Err("guarded row extent mismatch".into());
+                        }
+                        use crate::nodes::sensor::row_guard::Inputs;
+                        let flags = prepared
+                            .grid()
+                            .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
+                            .transpose()?;
+                        let clipping = flags
+                            .as_ref()
+                            .map(|flags| gpu.upload("Row guard clipping evidence", flags))
+                            .transpose()?;
+                        let inputs = if let Some(clipping) = &clipping {
+                            if input(2).description.map(|d| d.extent) != Some(inherited) {
+                                return Err("guarded row shield evidence extent mismatch".into());
+                            }
+                            Inputs::Calibrated {
+                                input: &input(0).buffer,
+                                original: &input(1).buffer,
+                                shield_corrected: &input(2).buffer,
+                                black: &input(3).buffer,
+                                clipping,
+                            }
+                        } else {
+                            Inputs::Native {
+                                original: &input(0).buffer,
+                                shield_corrected: &input(1).buffer,
+                                black: &input(2).buffer,
+                            }
+                        };
+                        Some(crate::nodes::sensor::row_guard::apply(
+                            gpu, inputs, prepared, profile,
+                        )?)
+                    }
+                    Operation::ShieldNoise(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent) != Some(inherited)
+                        {
+                            return Err("shield-noise extent mismatch".into());
+                        }
+                        Some(crate::nodes::sensor::shield_noise::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            &input(2).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
+                        check_extent(prepared.extent(), "phase-detection extent mismatch")?;
+                        Some(crate::nodes::sensor::fppd::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::PurpleFringe(prepared) => {
+                        check_extent(prepared.extent(), "purple-fringe extent mismatch")?;
+                        Some(crate::nodes::color::purple_fringe::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::SectorColor(prepared) => {
+                        check_extent(prepared.extent(), "chroma-sector extent mismatch")?;
+                        Some(crate::nodes::color::sector_color::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::RawColorBlend(prepared) => {
+                        check_extent(prepared.extent(), "raw-color extent mismatch")?;
+                        Some(crate::nodes::color::raw_color_blend::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared.requires_highlight_mask().then(|| &input(1).buffer),
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::ChannelNoise(prepared) => {
+                        check_extent(prepared.extent(), "channel noise filter extent mismatch")?;
+                        let output = crate::nodes::color::channel_noise::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, output.source_after, values);
+                        Some(output.rgb)
+                    }
+                    Operation::TwoScaleNoise(prepared) => {
+                        check_extent(prepared.extent(), "two-scale RGB filter extent mismatch")?;
+                        let output = crate::nodes::color::two_scale_noise::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, output.source_after, values);
+                        Some(output.rgb)
+                    }
+                    Operation::MaskImage { params, .. } => {
+                        check_extent(params.extent(), "mask inspection extent mismatch")?;
+                        Some(crate::nodes::finish::mask_image::apply(
+                            gpu,
+                            &input(0).buffer,
+                            params,
+                            profile,
+                        )?)
+                    }
+                    Operation::BlueGuidedReconstruct(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent) != Some(inherited)
+                            || input(2).description.map(|d| d.extent) != Some(inherited)
+                            || input(3).description.map(|d| d.extent)
+                                != Some(prepared.blue_extent())
+                        {
+                            return Err("blue-guided reconstruction input extents do not match its sampling grid".into());
+                        }
+                        let output = crate::nodes::color::blue_guided_reconstruct::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            &input(2).buffer,
+                            &input(3).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, output.residual, values);
+                        required[index].then_some(output.rgb)
+                    }
+                    Operation::ResidualRgb {
                         params,
-                        profile,
-                    )?)
-                }
-                Operation::ProportionalSharpen(prepared) => {
-                    Some(crate::nodes::finish::proportional_sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BlueMismatch(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "blue mismatch extent does not match its input",
-                    )?;
-                    Some(crate::nodes::sensor::blue_mismatch::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CellGain(prepared) => {
-                    check_extent(prepared.extent(), "phase-cell gain extent mismatch")?;
-                    Some(crate::nodes::color::cell_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SpatialColorGain { prepared, .. } => {
-                    check_extent(prepared.extent(), "spatial color-gain extent mismatch")?;
-                    Some(crate::nodes::color::spatial_color_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BoxContrast(prepared) => {
-                    check_extent(prepared.extent(), "box contrast extent mismatch")?;
-                    Some(crate::nodes::finish::box_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ColumnGain(prepared) => {
-                    check_extent(prepared.extent(), "column-gain extent mismatch")?;
-                    Some(crate::nodes::sensor::column_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::BluePattern(prepared) => {
-                    check_extent(prepared.extent(), "blue-pattern extent mismatch")?;
-                    Some(crate::nodes::sensor::blue_pattern::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CalibratedDefects(prepared) => {
-                    check_extent(prepared.extent(), "calibrated defect extent mismatch")?;
-                    Some(crate::nodes::sensor::calibrated_defects::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                    )?)
-                }
-                Operation::Multiscale(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "multiscale sensor filter extent mismatch",
-                    )?;
-                    use crate::nodes::sensor::multiscale::Evidence;
-                    let flags = prepared
-                        .grid()
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    let clipping = flags
-                        .as_ref()
-                        .map(|flags| gpu.upload("Multiscale clipping evidence", flags))
-                        .transpose()?;
-                    let evidence = if let Some(clipping) = &clipping {
-                        Evidence::Calibrated { clipping }
-                    } else {
-                        if input(1).description.map(|d| d.extent) != Some(inherited) {
-                            return Err("multiscale original extent mismatch".into());
+                        wait_for_reconstruction,
+                    } => {
+                        check_residual_extents(params, inherited, input(1))?;
+                        // The native lookahead can leave reconstruction scratch in flight.
+                        if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
+                            if let Some(last) = engine.gpu.last_submission() {
+                                engine.gpu.wait_until(last, "reconstruction-scratch")?;
+                            }
+                            execution.check()?;
                         }
-                        Evidence::Native {
-                            original: &input(1).buffer,
-                            black: &input(2).buffer,
+                        let source = last_read_or_share(values, consumers, node.inputs[0]);
+                        let gain = &values[node.inputs[1]].as_ref().unwrap().buffer;
+                        Some(crate::nodes::color::residual_finish::rgb(
+                            gpu, source, gain, params, profile,
+                        )?)
+                    }
+                    Operation::ResidualDetail(params) => {
+                        check_residual_extents(params, inherited, input(1))?;
+                        Some(crate::nodes::color::residual_finish::detail(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            &input(2).buffer,
+                            params,
+                            profile,
+                        )?)
+                    }
+                    Operation::RgbDespeckle(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "RGB despeckle extent does not match its input",
+                        )?;
+                        Some(crate::nodes::sensor::rgb_despeckle::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::ChromaClusters(prepared) => {
+                        check_extent(
+                            prepared.extent(),
+                            "RGB cluster extent does not match its input",
+                        )?;
+                        let source = take_for_rewrite(0, 0, values);
+                        Some(crate::nodes::sensor::chroma_clusters::apply(
+                            gpu, source, prepared, profile,
+                        )?)
+                    }
+                    Operation::ChromaRepair { prepared, stage } => {
+                        check_extent(
+                            prepared.extent(),
+                            "chroma repair extent does not match its input",
+                        )?;
+                        let source = take_for_rewrite(0, 0, values);
+                        Some(crate::nodes::sensor::chroma_repair::apply(
+                            gpu, source, prepared, *stage, profile,
+                        )?)
+                    }
+                    Operation::SparseRepair(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent)
+                                != Some(prepared.blue_extent())
+                        {
+                            return Err(
+                                "sparse repair input extents do not match its sampling grid".into(),
+                            );
                         }
-                    };
-                    Some(crate::nodes::sensor::multiscale::apply(
-                        gpu,
-                        &input(0).buffer,
-                        evidence,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RowGuard(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                    {
-                        return Err("guarded row extent mismatch".into());
-                    }
-                    use crate::nodes::sensor::row_guard::Inputs;
-                    let flags = prepared
-                        .grid()
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    let clipping = flags
-                        .as_ref()
-                        .map(|flags| gpu.upload("Row guard clipping evidence", flags))
-                        .transpose()?;
-                    let inputs = if let Some(clipping) = &clipping {
-                        if input(2).description.map(|d| d.extent) != Some(inherited) {
-                            return Err("guarded row shield evidence extent mismatch".into());
+                        let side = node.outputs[1];
+                        let output = crate::nodes::sensor::sparse_repair::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            prepared,
+                            required[side],
+                            profile,
+                        )?;
+                        if let Some(blue) = output.blue {
+                            publish(1, blue, values);
                         }
-                        Inputs::Calibrated {
-                            input: &input(0).buffer,
-                            original: &input(1).buffer,
-                            shield_corrected: &input(2).buffer,
-                            black: &input(3).buffer,
-                            clipping,
+                        required[index].then_some(output.rgb)
+                    }
+                    Operation::HlpCalibration(prepared) => {
+                        if inherited != prepared.extent()
+                            || input(1).description.map(|d| d.extent)
+                                != Some(prepared.blue_extent())
+                        {
+                            return Err(
+                                "sparse calibration input extents do not match its sampling grid"
+                                    .into(),
+                            );
                         }
-                    } else {
-                        Inputs::Native {
-                            original: &input(0).buffer,
-                            shield_corrected: &input(1).buffer,
-                            black: &input(2).buffer,
+                        let output = crate::nodes::sensor::hlp_calibration::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, output.blue, values);
+                        publish(2, output.scratch, values);
+                        required[index].then_some(output.rgb)
+                    }
+                    Operation::RenderedInput { data } => {
+                        let Input::Rendered(image) = &context else {
+                            return Err("rendered input context required".into());
+                        };
+                        if data
+                            .image_description(image.description.extent)
+                            .map(|mut d| {
+                                d.view_baked = image.description.view_baked;
+                                d.linear_white = image.description.linear_white;
+                                d
+                            })
+                            != Some(image.description)
+                            || image.buffer.size() < image.description.byte_len()
+                        {
+                            return Err(
+                                "imported image representation does not match graph input".into()
+                            );
                         }
-                    };
-                    Some(crate::nodes::sensor::row_guard::apply(
-                        gpu, inputs, prepared, profile,
-                    )?)
-                }
-                Operation::ShieldNoise(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                    {
-                        return Err("shield-noise extent mismatch".into());
+                        Some(image.buffer.clone())
                     }
-                    Some(crate::nodes::sensor::shield_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
-                    check_extent(prepared.extent(), "phase-detection extent mismatch")?;
-                    Some(crate::nodes::sensor::fppd::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PurpleFringe(prepared) => {
-                    check_extent(prepared.extent(), "purple-fringe extent mismatch")?;
-                    Some(crate::nodes::color::purple_fringe::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SectorColor(prepared) => {
-                    check_extent(prepared.extent(), "chroma-sector extent mismatch")?;
-                    Some(crate::nodes::color::sector_color::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RawColorBlend(prepared) => {
-                    check_extent(prepared.extent(), "raw-color extent mismatch")?;
-                    Some(crate::nodes::color::raw_color_blend::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared.requires_highlight_mask().then(|| &input(1).buffer),
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ChannelNoise(prepared) => {
-                    check_extent(prepared.extent(), "channel noise filter extent mismatch")?;
-                    let output = crate::nodes::color::channel_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, output.source_after, values);
-                    Some(output.rgb)
-                }
-                Operation::TwoScaleNoise(prepared) => {
-                    check_extent(prepared.extent(), "two-scale RGB filter extent mismatch")?;
-                    let output = crate::nodes::color::two_scale_noise::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, output.source_after, values);
-                    Some(output.rgb)
-                }
-                Operation::HighlightRestoration(prepared) => run_node!(prepared.as_ref()),
-                Operation::LumaClusters(prepared) => run_node!(prepared),
-                Operation::MaskImage { params, .. } => {
-                    check_extent(params.extent(), "mask inspection extent mismatch")?;
-                    Some(crate::nodes::finish::mask_image::apply(
-                        gpu,
-                        &input(0).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
-                Operation::BlueGuidedReconstruct(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(inherited)
-                        || input(2).description.map(|d| d.extent) != Some(inherited)
-                        || input(3).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err("blue-guided reconstruction input extents do not match its sampling grid".into());
+                    Operation::FixedPointCalibration(prepared) => {
+                        Some(crate::nodes::sensor::fixed_point::apply_correction(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
                     }
-                    let output = crate::nodes::color::blue_guided_reconstruct::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        &input(3).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, output.residual, values);
-                    required[index].then_some(output.rgb)
-                }
-                Operation::ResidualRgb {
-                    params,
-                    wait_for_reconstruction,
-                } => {
-                    check_residual_extents(params, inherited, input(1))?;
-                    // The native lookahead can leave reconstruction scratch in flight.
-                    if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
-                        if let Some(last) = engine.gpu.last_submission() {
-                            engine.gpu.wait_until(last, "reconstruction-scratch")?;
-                        }
-                        execution.check()?;
+                    Operation::FixedPointColor(prepared) => {
+                        let (rgb, layers) = crate::nodes::sensor::fixed_point::apply_transform(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?;
+                        publish(1, layers, values);
+                        required[index].then_some(rgb)
                     }
-                    let source = last_read_or_share(values, consumers, node.inputs[0]);
-                    let gain = &values[node.inputs[1]].as_ref().unwrap().buffer;
-                    Some(crate::nodes::color::residual_finish::rgb(
-                        gpu, source, gain, params, profile,
-                    )?)
-                }
-                Operation::ResidualDetail(params) => {
-                    check_residual_extents(params, inherited, input(1))?;
-                    Some(crate::nodes::color::residual_finish::detail(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        params,
-                        profile,
-                    )?)
-                }
-                Operation::RgbDespeckle(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "RGB despeckle extent does not match its input",
-                    )?;
-                    Some(crate::nodes::sensor::rgb_despeckle::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::ChromaClusters(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "RGB cluster extent does not match its input",
-                    )?;
-                    let source = take_for_rewrite(0, 0, values);
-                    Some(crate::nodes::sensor::chroma_clusters::apply(
-                        gpu, source, prepared, profile,
-                    )?)
-                }
-                Operation::ChromaRepair { prepared, stage } => {
-                    check_extent(
-                        prepared.extent(),
-                        "chroma repair extent does not match its input",
-                    )?;
-                    let source = take_for_rewrite(0, 0, values);
-                    Some(crate::nodes::sensor::chroma_repair::apply(
-                        gpu, source, prepared, *stage, profile,
-                    )?)
-                }
-                Operation::SparseRepair(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err(
-                            "sparse repair input extents do not match its sampling grid".into()
-                        );
+                    Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) =>
+                        Some(crate::nodes::color::chroma::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile
+                        )?,),
+                    Operation::SignedRepair(prepared) => {
+                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                     }
-                    let side = node.outputs[1];
-                    let output = crate::nodes::sensor::sparse_repair::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        required[side],
-                        profile,
-                    )?;
-                    if let Some(blue) = output.blue {
-                        publish(1, blue, values);
+                    Operation::SignedDespeckle(prepared) => {
+                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                     }
-                    required[index].then_some(output.rgb)
-                }
-                Operation::HlpCalibration(prepared) => {
-                    if inherited != prepared.extent()
-                        || input(1).description.map(|d| d.extent) != Some(prepared.blue_extent())
-                    {
-                        return Err(
-                            "sparse calibration input extents do not match its sampling grid"
-                                .into(),
-                        );
+                    Operation::RedDetail(prepared) =>
+                        Some(crate::nodes::sensor::red_detail::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?),
+                    Operation::HighlightStream(prepared) => {
+                        Some(crate::nodes::color::highlight_stream::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
                     }
-                    let output = crate::nodes::sensor::hlp_calibration::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, output.blue, values);
-                    publish(2, output.scratch, values);
-                    required[index].then_some(output.rgb)
-                }
-                Operation::PhaseGain(prepared) => {
-                    check_extent(
-                        prepared.extent(),
-                        "phase gain extent does not match its input",
-                    )?;
-                    Some(crate::nodes::sensor::phase_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::PhaseExtraction(prepared) => run_node!(prepared),
-                Operation::ExtractBlue(extent) => {
-                    check_extent(*extent, "blue-channel extraction extent mismatch")?;
-                    Some(crate::nodes::color::extract_blue::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *extent,
-                        profile,
-                    )?)
-                }
-                Operation::RenderedInput { data } => {
-                    let Input::Rendered(image) = &context else {
-                        return Err("rendered input context required".into());
-                    };
-                    if data
-                        .image_description(image.description.extent)
-                        .map(|mut d| {
-                            d.view_baked = image.description.view_baked;
-                            d.linear_white = image.description.linear_white;
-                            d
-                        })
-                        != Some(image.description)
-                        || image.buffer.size() < image.description.byte_len()
-                    {
-                        return Err(
-                            "imported image representation does not match graph input".into()
-                        );
+                    Operation::LogReconstruct(prepared) => {
+                        Some(crate::nodes::color::log_reconstruction::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            prepared,
+                            profile,
+                        )?)
                     }
-                    Some(image.buffer.clone())
-                }
-                Operation::FixedPointCalibration(prepared) => {
-                    Some(crate::nodes::sensor::fixed_point::apply_correction(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::FixedPointColor(prepared) => {
-                    let (rgb, layers) = crate::nodes::sensor::fixed_point::apply_transform(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?;
-                    publish(1, layers, values);
-                    required[index].then_some(rgb)
-                }
-                Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) => Some(
-                    crate::nodes::color::chroma::apply(gpu, &input(0).buffer, prepared, profile)?,
-                ),
-                Operation::SignedRepair(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::SignedDespeckle(prepared) => {
-                    Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                }
-                Operation::RedDetail(prepared) => Some(crate::nodes::sensor::red_detail::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared,
-                    profile,
-                )?),
-                Operation::HighlightStream(prepared) => {
-                    Some(crate::nodes::color::highlight_stream::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeGain(prepared) => run_node!(prepared),
-                Operation::LogReconstruct(prepared) => {
-                    Some(crate::nodes::color::log_reconstruction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RangeReconstruct(prepared) => {
-                    Some(crate::nodes::color::range_reconstruction::apply(
-                        gpu,
-                        &input(0).buffer,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::RootDetail(prepared) => run_node!(prepared),
-                Operation::SignedLinearDetail(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply_linear_detail(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
-                    Some(input(0).buffer.clone())
-                }
-                Operation::LinearSignedResponse(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply_linear(
-                        gpu,
-                        &input(0).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::CodeResponse { prepared, .. }
-                | Operation::LinearCodeResponse { prepared, .. } => {
-                    Some(crate::nodes::finish::code_response::apply(
-                        gpu,
-                        &input(0).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::SignedPhotographic(prepared) => {
-                    Some(crate::nodes::finish::signed_response::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        prepared,
-                        profile,
-                    )?)
-                }
-                Operation::Black(params) => {
-                    let mut histogram = gpu.zeroed_output(1, "Dark-shield histogram")?;
-                    let uniform = gpu.uniform(params)?;
-                    dispatch(
-                        shader::sensor::black::HISTOGRAM_PASS,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Write(histogram.write())),
-                            (2, Read(&uniform)),
-                        ],
-                        [params.source[2].div_ceil(64), 1],
-                    );
-                    let black = if required[index] {
-                        let mut black = gpu.output(0)?;
+                    Operation::RangeReconstruct(prepared) => {
+                        Some(crate::nodes::color::range_reconstruction::apply(
+                            gpu,
+                            &input(0).buffer,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
+                        Some(input(0).buffer.clone())
+                    }
+                    Operation::CodeResponse { prepared, .. }
+                    | Operation::LinearCodeResponse { prepared, .. } => {
+                        Some(crate::nodes::finish::code_response::apply(
+                            gpu,
+                            &input(0).buffer,
+                            inherited,
+                            prepared,
+                            profile,
+                        )?)
+                    }
+                    Operation::Black(params) => {
+                        let mut histogram = gpu.zeroed_output(1, "Dark-shield histogram")?;
+                        let uniform = gpu.uniform(params)?;
                         dispatch(
-                            shader::sensor::black::MEAN_PASS,
+                            shader::sensor::black::HISTOGRAM_PASS,
                             &mut [
-                                (1, Read(&histogram)),
+                                (0, Read(&input(0).buffer)),
+                                (1, Write(histogram.write())),
                                 (2, Read(&uniform)),
-                                (3, Write(black.write())),
                             ],
-                            [crate::nodes::sensor::calibration::BLACK_CHANNELS, 1],
+                            [params.source[2].div_ceil(64), 1],
                         );
-                        Some(black)
-                    } else {
-                        None
-                    };
-                    publish(1, histogram, values);
-                    black
-                }
-                Operation::Calibrate(calibration) => {
-                    let metadata = context.metadata();
-                    check_extent(
-                        metadata.record.extent.stored,
-                        "calibration requires original sensor coordinates",
-                    )?;
-                    let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
-                    let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
-                    let uniform = gpu.uniform(&calibration.params)?;
-                    dispatch(
-                        shader::sensor::calibrate::MAIN,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&input(1).buffer)),
-                            (2, Read(&grid)),
-                            (3, Read(&uniform)),
-                            (4, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::Monochrome {
-                    stage, prepared, ..
-                } => {
-                    let inputs: Vec<_> = (0..node.inputs.len()).map(|i| &input(i).buffer).collect();
-                    Some(crate::nodes::monochrome::apply(
-                        gpu, *stage, &inputs, prepared, profile,
-                    )?)
-                }
-                Operation::NoiseContext(params) => {
-                    let context =
-                        reconstruction::global_context(gpu, &input(0).buffer, *params, profile)?;
-                    publish(1, context.edges, values);
-                    Some(context.layers)
-                }
-                Operation::NoiseBase(params) => {
-                    let projected = node.outputs[1];
-                    let edge_id = node.outputs[2];
-                    let base = if params.uses_global_context() {
-                        reconstruction::base_from_context(
+                        let black = if required[index] {
+                            let mut black = gpu.output(0)?;
+                            dispatch(
+                                shader::sensor::black::MEAN_PASS,
+                                &mut [
+                                    (1, Read(&histogram)),
+                                    (2, Read(&uniform)),
+                                    (3, Write(black.write())),
+                                ],
+                                [crate::nodes::sensor::calibration::BLACK_CHANNELS, 1],
+                            );
+                            Some(black)
+                        } else {
+                            None
+                        };
+                        publish(1, histogram, values);
+                        black
+                    }
+                    Operation::Calibrate(calibration) => {
+                        let metadata = context.metadata();
+                        check_extent(
+                            metadata.record.extent.stored,
+                            "calibration requires original sensor coordinates",
+                        )?;
+                        let mut output = gpu.storage(IMAGE_LABEL, bytes)?;
+                        let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
+                        let uniform = gpu.uniform(&calibration.params)?;
+                        dispatch(
+                            shader::sensor::calibrate::MAIN,
+                            &mut [
+                                (0, Read(&input(0).buffer)),
+                                (1, Read(&input(1).buffer)),
+                                (2, Read(&grid)),
+                                (3, Read(&uniform)),
+                                (4, Write(output.write())),
+                            ],
+                            groups,
+                        );
+                        Some(output)
+                    }
+                    Operation::Monochrome {
+                        stage, prepared, ..
+                    } => {
+                        let inputs: Vec<_> =
+                            (0..node.inputs.len()).map(|i| &input(i).buffer).collect();
+                        Some(crate::nodes::monochrome::apply(
+                            gpu, *stage, &inputs, prepared, profile,
+                        )?)
+                    }
+                    Operation::NoiseContext(params) => {
+                        let context = reconstruction::global_context(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            profile,
+                        )?;
+                        publish(1, context.edges, values);
+                        Some(context.layers)
+                    }
+                    Operation::NoiseBase(params) => {
+                        let projected = node.outputs[1];
+                        let edge_id = node.outputs[2];
+                        let base = if params.uses_global_context() {
+                            reconstruction::base_from_context(
+                                gpu,
+                                &input(0).buffer,
+                                &input(1).buffer,
+                                *params,
+                                required[edge_id],
+                                required[index] || required[projected],
+                                required[node.outputs[3]],
+                                profile,
+                            )?
+                        } else {
+                            reconstruction::base(
+                                gpu,
+                                &input(0).buffer,
+                                *params,
+                                required[edge_id],
+                                required[index] || required[projected],
+                                required[node.outputs[3]],
+                                profile,
+                            )?
+                        };
+                        if required[projected] {
+                            values[projected] = Some(output_value(
+                                projected,
+                                reconstruction::project(
+                                    gpu,
+                                    base.tiles.as_ref().unwrap(),
+                                    *params,
+                                    3,
+                                    profile,
+                                )?,
+                            ));
+                        }
+                        if required[edge_id] {
+                            values[edge_id] = Some(output_value(
+                                edge_id,
+                                reconstruction::project(
+                                    gpu,
+                                    base.edges.as_ref().unwrap(),
+                                    *params,
+                                    1,
+                                    profile,
+                                )?,
+                            ));
+                        }
+                        if required[node.outputs[3]] {
+                            values[node.outputs[3]] =
+                                Some(output_value(node.outputs[3], base.seed.unwrap()));
+                        }
+                        if required[index] {
+                            base.tiles
+                        } else {
+                            None
+                        }
+                    }
+                    Operation::DirectionalBanding { stage, prepared } => {
+                        let params = prepared.params();
+                        let estimates = node.inputs.get(1).map(|_| &input(1).buffer);
+                        let tiles = crate::nodes::color::directional_banding::apply_stage(
+                            gpu,
+                            &input(0).buffer,
+                            estimates,
+                            prepared,
+                            *stage,
+                            profile,
+                        )?;
+                        if let Some(&projected) = node.outputs.get(1).filter(|id| required[**id]) {
+                            values[projected] = Some(output_value(
+                                projected,
+                                reconstruction::project(gpu, &tiles, params, 3, profile)?,
+                            ));
+                        }
+                        required[index].then_some(tiles)
+                    }
+                    Operation::Column { params, enabled } => {
+                        let tiles = if *enabled {
+                            reconstruction::column(gpu, &input(0).buffer, *params, profile)?
+                        } else {
+                            reconstruction::raw_tiles(gpu, &input(0).buffer, *params, profile)?
+                        };
+                        let projected = node.outputs[1];
+                        if required[projected] {
+                            values[projected] = Some(output_value(
+                                projected,
+                                reconstruction::project(gpu, &tiles, *params, 3, profile)?,
+                            ));
+                        }
+                        required[index].then_some(tiles)
+                    }
+                    Operation::Ratio(params) => {
+                        let ratio = reconstruction::ratio(
                             gpu,
                             &input(0).buffer,
                             &input(1).buffer,
                             *params,
-                            required[edge_id],
-                            required[index] || required[projected],
-                            required[node.outputs[3]],
                             profile,
-                        )?
-                    } else {
-                        reconstruction::base(
+                        )?;
+                        let projected = node.outputs[1];
+                        if required[projected] {
+                            values[projected] = Some(output_value(
+                                projected,
+                                reconstruction::project(gpu, &ratio, *params, 1, profile)?,
+                            ));
+                        }
+                        required[index].then_some(ratio)
+                    }
+                    Operation::Pattern { params, prepared } => {
+                        let projected = node.outputs[1];
+                        let mask = node.outputs[2];
+                        let result = pattern::apply(
                             gpu,
                             &input(0).buffer,
-                            *params,
-                            required[edge_id],
+                            &input(1).buffer,
+                            prepared,
                             required[index] || required[projected],
-                            required[node.outputs[3]],
+                            required[mask],
                             profile,
-                        )?
-                    };
-                    if required[projected] {
-                        values[projected] = Some(output_value(
-                            projected,
-                            reconstruction::project(
-                                gpu,
-                                base.tiles.as_ref().unwrap(),
-                                *params,
-                                3,
-                                profile,
-                            )?,
-                        ));
+                        )?;
+                        if required[projected] {
+                            values[projected] = Some(output_value(
+                                projected,
+                                reconstruction::project(
+                                    gpu,
+                                    result.ratio.as_ref().unwrap(),
+                                    *params,
+                                    1,
+                                    profile,
+                                )?,
+                            ));
+                        }
+                        if required[mask] {
+                            values[mask] = Some(output_value(
+                                mask,
+                                reconstruction::project(
+                                    gpu,
+                                    result.mask.as_ref().unwrap(),
+                                    *params,
+                                    1,
+                                    profile,
+                                )?,
+                            ));
+                        }
+                        if required[index] {
+                            result.ratio
+                        } else {
+                            None
+                        }
                     }
-                    if required[edge_id] {
-                        values[edge_id] = Some(output_value(
-                            edge_id,
-                            reconstruction::project(
-                                gpu,
-                                base.edges.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                        ));
-                    }
-                    if required[node.outputs[3]] {
-                        values[node.outputs[3]] =
-                            Some(output_value(node.outputs[3], base.seed.unwrap()));
-                    }
-                    if required[index] {
-                        base.tiles
-                    } else {
-                        None
-                    }
-                }
-                Operation::DirectionalBanding { stage, prepared } => {
-                    let params = prepared.params();
-                    let estimates = node.inputs.get(1).map(|_| &input(1).buffer);
-                    let tiles = crate::nodes::color::directional_banding::apply_stage(
-                        gpu,
-                        &input(0).buffer,
-                        estimates,
-                        prepared,
-                        *stage,
-                        profile,
-                    )?;
-                    if let Some(&projected) = node.outputs.get(1).filter(|id| required[**id]) {
-                        values[projected] = Some(output_value(
-                            projected,
-                            reconstruction::project(gpu, &tiles, params, 3, profile)?,
-                        ));
-                    }
-                    required[index].then_some(tiles)
-                }
-                Operation::Column { params, enabled } => {
-                    let tiles = if *enabled {
-                        reconstruction::column(gpu, &input(0).buffer, *params, profile)?
-                    } else {
-                        reconstruction::raw_tiles(gpu, &input(0).buffer, *params, profile)?
-                    };
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(output_value(
-                            projected,
-                            reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                        ));
-                    }
-                    required[index].then_some(tiles)
-                }
-                Operation::Ratio(params) => {
-                    let ratio = reconstruction::ratio(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        profile,
-                    )?;
-                    let projected = node.outputs[1];
-                    if required[projected] {
-                        values[projected] = Some(output_value(
-                            projected,
-                            reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                        ));
-                    }
-                    required[index].then_some(ratio)
-                }
-                Operation::Pattern { params, prepared } => {
-                    let projected = node.outputs[1];
-                    let mask = node.outputs[2];
-                    let result = pattern::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        prepared,
-                        required[index] || required[projected],
-                        required[mask],
-                        profile,
-                    )?;
-                    if required[projected] {
-                        values[projected] = Some(output_value(
-                            projected,
-                            reconstruction::project(
-                                gpu,
-                                result.ratio.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                        ));
-                    }
-                    if required[mask] {
-                        values[mask] = Some(output_value(
-                            mask,
-                            reconstruction::project(
-                                gpu,
-                                result.mask.as_ref().unwrap(),
-                                *params,
-                                1,
-                                profile,
-                            )?,
-                        ));
-                    }
-                    if required[index] {
-                        result.ratio
-                    } else {
-                        None
-                    }
-                }
-                Operation::StitchLayers { params } => Some(reconstruction::project(
-                    gpu,
-                    &input(0).buffer,
-                    *params,
-                    3,
-                    profile,
-                )?),
-                Operation::Texture { params, prepared } => {
-                    use crate::nodes::color::texture;
-                    let result = texture::apply(
-                        gpu,
-                        texture::Inputs {
-                            raw: &input(0).buffer,
-                            base: (node.inputs.len() > 1).then(|| &input(1).buffer),
-                            ratio: (node.inputs.len() > 2).then(|| &input(2).buffer),
-                        },
-                        *params,
-                        *prepared,
-                        texture::Requested {
-                            layers: required[node.outputs[texture::LAYERS]],
-                            change: required[node.outputs[texture::CHANGE]],
-                        },
-                        profile,
-                    )?;
-                    if let Some(buffer) = result.change {
-                        publish(texture::CHANGE, buffer, values);
-                    }
-                    if let Some(buffer) = result.layers {
-                        publish(texture::LAYERS, buffer, values);
-                    }
-                    None
-                }
-                Operation::Banding(description) => run_node!(description),
-                Operation::Highlights(prepared) => {
-                    let materialized;
-                    let prepared = if prepared.flags.is_none() {
-                        materialized =
-                            engine.materialize_highlights(context.metadata(), prepared)?;
-                        &materialized
-                    } else {
-                        prepared
-                    };
-                    highlight::apply(gpu, Some(&input(0).buffer), prepared, false, profile)?.pixels
-                }
-                Operation::ColorField(prepared) => {
-                    let clipping = prepared
-                        .grid
-                        .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
-                        .transpose()?;
-                    Some(color_field::apply(
-                        gpu,
-                        color_field::Inputs {
-                            input: &input(0).buffer,
-                            original: &input(1).buffer,
-                            black: &input(2).buffer,
-                            unrepaired: &input(3).buffer,
-                            repaired: &input(4).buffer,
-                            clipping: clipping.as_ref(),
-                        },
-                        prepared,
-                        profile,
-                        execution,
-                    )?)
-                }
-                Operation::HighlightDensity(prepared) => {
-                    let materialized;
-                    let prepared = if prepared.flags.is_none() {
-                        materialized =
-                            engine.materialize_highlights(context.metadata(), prepared)?;
-                        &materialized
-                    } else {
-                        prepared
-                    };
-                    highlight::apply(gpu, None, prepared, true, profile)?.density
-                }
-                Operation::Despeckle(prepared) => Some(despeckle::apply(
-                    gpu,
-                    &input(0).buffer,
-                    prepared.needs_sensor_codes().then(|| &input(1).buffer),
-                    prepared,
-                    profile,
-                )?),
-                Operation::Repair(prepared) => run_node!(prepared),
-                Operation::Color {
-                    params, rectangle, ..
-                } => {
-                    let [left, top, right, bottom] =
-                        rectangle.unwrap_or([0, 0, inherited[0], inherited[1]]);
-                    if left >= right
-                        || top >= bottom
-                        || right > inherited[0]
-                        || bottom > inherited[1]
-                    {
-                        return Err("color conversion rectangle lies outside its input".into());
-                    }
-                    let mut output = gpu.output(0)?;
-                    let uniform =
-                        gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
-                            source: [extent[0], extent[1], inherited[0], 0],
-                            origin: [left, top, 0, 0],
-                            matrix: params.matrix,
-                        })?;
-                    dispatch(
-                        shader::color::matrix::MAIN,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                        ],
-                        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                    );
-                    Some(output)
-                }
-                Operation::Saturation { params, .. } => {
-                    let mut output = gpu.output(0)?;
-                    let mut params = *params;
-                    params.source[..2].copy_from_slice(&inherited);
-                    let uniform = gpu.uniform(&params)?;
-                    dispatch(
-                        shader::finish::reference_saturation::MAIN,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::ColorDq { table, .. } => {
-                    let mut output = gpu.output(0)?;
-                    let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
-                    let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
-                    dispatch(
-                        shader::color::color_dq::MAIN,
-                        &mut [
-                            (0, Read(&input(0).buffer)),
-                            (1, Read(&lookup)),
-                            (2, Read(&uniform)),
-                            (3, Write(output.write())),
-                        ],
-                        groups,
-                    );
-                    Some(output)
-                }
-                Operation::ShadowNeutralGuide { params, .. } => {
-                    Some(crate::nodes::finish::shadow_neutralize::prepare_guide(
+                    Operation::StitchLayers { params } => Some(reconstruction::project(
                         gpu,
                         &input(0).buffer,
                         *params,
-                        inherited,
+                        3,
                         profile,
-                    )?)
-                }
-                Operation::ShadowNeutralize { params, .. } => {
-                    Some(crate::nodes::finish::shadow_neutralize::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearColorEditor { params, .. } => {
-                    Some(crate::nodes::finish::color_editor::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::PerceptualGrade { params, .. } => {
-                    Some(crate::nodes::finish::perceptual_grade::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::AdvancedColor { params, .. } => {
-                    Some(crate::nodes::finish::advanced_color::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        **params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::DehazeEstimate { params, .. } => {
-                    Some(crate::nodes::finish::dehaze::estimate(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        profile,
-                    )?)
-                }
-                Operation::Dehaze { params, .. } => Some(crate::nodes::finish::dehaze::apply(
-                    gpu,
-                    &input(0).buffer,
-                    &input(1).buffer,
-                    *params,
-                    inherited,
-                    profile,
-                )?),
-                Operation::MonoTexture { controls, scale } => {
-                    Some(crate::nodes::monochrome::texture::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *controls,
-                        *scale,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearBasis { rows, .. } => {
-                    Some(crate::nodes::finish::linear_basis::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *rows,
-                        inherited,
-                        input(0).description.unwrap().linear_white,
-                        profile,
-                    )?)
-                }
-                Operation::LinearWhiteBalance { rows, .. } => {
-                    Some(crate::nodes::finish::linear_basis::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *rows,
-                        inherited,
-                        1,
-                        profile,
-                    )?)
-                }
-                Operation::TransferLinearGain { .. } => {
-                    Some(crate::nodes::finish::linear_gain::apply(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        &input(2).buffer,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
-                Operation::PhotographicTone { params, .. } => {
-                    Some(crate::nodes::finish::photographic::tone::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearUniversalSharpen { params, .. } => {
-                    Some(crate::nodes::finish::photographic::sharpen::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearBrightness { params, .. } => {
-                    Some(crate::nodes::finish::photographic::tone::brightness(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::LinearLocalContrast { params, .. } => {
-                    Some(crate::nodes::finish::photographic::local_contrast::apply(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        inherited,
-                        profile,
-                    )?)
-                }
-                Operation::ToneMask { guide, .. } | Operation::AdaptiveToneGuide { guide, .. } => {
-                    Some(crate::nodes::finish::tone_equalizer::build_guide(
-                        gpu,
-                        &input(0).buffer,
-                        *guide,
-                        profile,
-                    )?)
-                }
-                Operation::ExpandBrightnessGuide { guide, .. } => {
-                    Some(crate::nodes::finish::tone_equalizer::expand_mask(
-                        gpu,
-                        &input(0).buffer,
-                        *guide,
-                        profile,
-                    )?)
-                }
-                Operation::AdaptiveToneFit {
-                    analysis, curve, ..
-                } => {
-                    use crate::nodes::finish::adaptive_tone::{fit_scene, Samples};
-                    Some(fit_scene(
-                        gpu,
-                        Samples {
-                            rgb: &input(0).buffer,
-                            mask: &input(1).buffer,
-                        },
-                        curve,
-                        *analysis,
-                        profile,
-                    )?)
-                }
-                Operation::AdaptiveTone {
-                    window,
-                    params,
-                    curve,
-                    ..
-                } => {
-                    use crate::nodes::finish::adaptive_tone::{apply_response, Samples};
-                    let result = apply_response(
-                        gpu,
-                        Samples {
-                            rgb: &input(0).buffer,
-                            mask: &input(1).buffer,
-                        },
-                        &input(2).buffer,
-                        curve,
-                        *params,
-                        profile,
-                    )?;
-                    Some(if let Some(prepared) = window.crop(inherited)? {
-                        crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
-                    } else {
-                        result
-                    })
-                }
-                Operation::TonalRanges {
-                    sampling,
-                    window,
-                    white,
-                    controls,
-                    pivot,
-                    space,
-                } => {
-                    let result = crate::nodes::finish::tone_equalizer::apply_with_white(
-                        gpu,
-                        &input(0).buffer,
-                        &input(1).buffer,
-                        inherited,
-                        crate::nodes::finish::tone_equalizer::Response {
-                            sampling: *sampling,
-                            controls: *controls,
-                            pivot: *pivot,
-                            space: *space,
-                        },
-                        *white,
-                        profile,
-                    )?;
-                    Some(if let Some(prepared) = window.crop(inherited)? {
-                        crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
-                    } else {
-                        result
-                    })
-                }
-                Operation::Tone(prepared) => run_node!(prepared),
-                Operation::SharpSignal(prepared) => run_node!(prepared),
-                Operation::Sharpen { amount, .. } | Operation::MonoSharpen { amount, .. } => {
-                    if input(0).description.unwrap().extent != input(1).description.unwrap().extent
-                    {
-                        return Err("sharpen inputs have different image extents".into());
-                    }
-                    if node.operation.passes_through() {
-                        Some(input(0).buffer.clone())
-                    } else {
-                        let mut output = gpu.output(0)?;
-                        let uniform = gpu.uniform(&ScalarParams {
-                            source: dimensions,
-                            value: [*amount, 0., 0., 0.],
-                        })?;
-                        dispatch(
-                            if matches!(node.operation, Operation::MonoSharpen { .. }) {
-                                shader::finish::sharpen::MONOCHROME
-                            } else {
-                                shader::finish::sharpen::MAIN
+                    )?),
+                    Operation::Texture { params, prepared } => {
+                        use crate::nodes::color::texture;
+                        let result = texture::apply(
+                            gpu,
+                            texture::Inputs {
+                                raw: &input(0).buffer,
+                                base: (node.inputs.len() > 1).then(|| &input(1).buffer),
+                                ratio: (node.inputs.len() > 2).then(|| &input(2).buffer),
                             },
+                            *params,
+                            *prepared,
+                            texture::Requested {
+                                layers: required[node.outputs[texture::LAYERS]],
+                                change: required[node.outputs[texture::CHANGE]],
+                            },
+                            profile,
+                        )?;
+                        if let Some(buffer) = result.change {
+                            publish(texture::CHANGE, buffer, values);
+                        }
+                        if let Some(buffer) = result.layers {
+                            publish(texture::LAYERS, buffer, values);
+                        }
+                        None
+                    }
+                    Operation::Highlights(prepared) => {
+                        let materialized;
+                        let prepared = if prepared.flags.is_none() {
+                            materialized =
+                                engine.materialize_highlights(context.metadata(), prepared)?;
+                            &materialized
+                        } else {
+                            prepared
+                        };
+                        highlight::apply(gpu, Some(&input(0).buffer), prepared, false, profile)?
+                            .pixels
+                    }
+                    Operation::ColorField(prepared) => {
+                        let clipping = prepared
+                            .grid
+                            .map(|grid| engine.clipping_flags(context.metadata(), Some(grid)))
+                            .transpose()?;
+                        Some(color_field::apply(
+                            gpu,
+                            color_field::Inputs {
+                                input: &input(0).buffer,
+                                original: &input(1).buffer,
+                                black: &input(2).buffer,
+                                unrepaired: &input(3).buffer,
+                                repaired: &input(4).buffer,
+                                clipping: clipping.as_ref(),
+                            },
+                            prepared,
+                            profile,
+                            execution,
+                        )?)
+                    }
+                    Operation::HighlightDensity(prepared) => {
+                        let materialized;
+                        let prepared = if prepared.flags.is_none() {
+                            materialized =
+                                engine.materialize_highlights(context.metadata(), prepared)?;
+                            &materialized
+                        } else {
+                            prepared
+                        };
+                        highlight::apply(gpu, None, prepared, true, profile)?.density
+                    }
+                    Operation::Despeckle(prepared) => Some(despeckle::apply(
+                        gpu,
+                        &input(0).buffer,
+                        prepared.needs_sensor_codes().then(|| &input(1).buffer),
+                        prepared,
+                        profile,
+                    )?),
+                    Operation::Color {
+                        params, rectangle, ..
+                    } => {
+                        let [left, top, right, bottom] =
+                            rectangle.unwrap_or([0, 0, inherited[0], inherited[1]]);
+                        if left >= right
+                            || top >= bottom
+                            || right > inherited[0]
+                            || bottom > inherited[1]
+                        {
+                            return Err("color conversion rectangle lies outside its input".into());
+                        }
+                        let mut output = gpu.output(0)?;
+                        let uniform =
+                            gpu.uniform(&crate::nodes::sensor::calibration::ColorUniform {
+                                source: [extent[0], extent[1], inherited[0], 0],
+                                origin: [left, top, 0, 0],
+                                matrix: params.matrix,
+                            })?;
+                        dispatch(
+                            shader::color::matrix::MAIN,
                             &mut [
                                 (0, Read(&input(0).buffer)),
-                                (1, Read(&input(1).buffer)),
+                                (1, Read(&uniform)),
+                                (2, Write(output.write())),
+                            ],
+                            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+                        );
+                        Some(output)
+                    }
+                    Operation::Saturation { params, .. } => {
+                        let mut output = gpu.output(0)?;
+                        let mut params = *params;
+                        params.source[..2].copy_from_slice(&inherited);
+                        let uniform = gpu.uniform(&params)?;
+                        dispatch(
+                            shader::finish::reference_saturation::MAIN,
+                            &mut [
+                                (0, Read(&input(0).buffer)),
+                                (1, Read(&uniform)),
+                                (2, Write(output.write())),
+                            ],
+                            groups,
+                        );
+                        Some(output)
+                    }
+                    Operation::ColorDq { table, .. } => {
+                        let mut output = gpu.output(0)?;
+                        let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
+                        let uniform =
+                            gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
+                        dispatch(
+                            shader::color::color_dq::MAIN,
+                            &mut [
+                                (0, Read(&input(0).buffer)),
+                                (1, Read(&lookup)),
                                 (2, Read(&uniform)),
                                 (3, Write(output.write())),
                             ],
@@ -2256,37 +1947,293 @@ impl Traversal {
                         );
                         Some(output)
                     }
-                }
-                Operation::Encode {
-                    params,
-                    space,
-                    destination,
-                } => {
-                    let (resized, encoded_params) = crate::nodes::finish::resize::apply(
+                    Operation::ShadowNeutralGuide { params, .. } => {
+                        Some(crate::nodes::finish::shadow_neutralize::prepare_guide(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::ShadowNeutralize { params, .. } => {
+                        Some(crate::nodes::finish::shadow_neutralize::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearColorEditor { params, .. } => {
+                        Some(crate::nodes::finish::color_editor::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::PerceptualGrade { params, .. } => {
+                        Some(crate::nodes::finish::perceptual_grade::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::AdvancedColor { params, .. } => {
+                        Some(crate::nodes::finish::advanced_color::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            **params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::DehazeEstimate { params, .. } => {
+                        Some(crate::nodes::finish::dehaze::estimate(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            profile,
+                        )?)
+                    }
+                    Operation::Dehaze { params, .. } => Some(crate::nodes::finish::dehaze::apply(
                         gpu,
                         &input(0).buffer,
-                        params,
+                        &input(1).buffer,
+                        *params,
+                        inherited,
                         profile,
-                    )?;
-                    let transform = gpu.uniform(&destination.transform(*space))?;
-                    let mut output = gpu.storage(
-                        "Encoded packed RGB16",
-                        describe(index).expect("encoded description").byte_len(),
-                    )?;
-                    let uniform = gpu.uniform(&encoded_params)?;
-                    dispatch(
-                        shader::finish::encode::MAIN,
-                        &mut [
-                            (0, Read(&resized)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                            (3, Read(&transform)),
-                        ],
-                        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                    );
-                    Some(output)
+                    )?),
+                    Operation::MonoTexture { controls, scale } => {
+                        Some(crate::nodes::monochrome::texture::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *controls,
+                            *scale,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearBasis { rows, .. } => {
+                        Some(crate::nodes::finish::linear_basis::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *rows,
+                            inherited,
+                            input(0).description.unwrap().linear_white,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearWhiteBalance { rows, .. } => {
+                        Some(crate::nodes::finish::linear_basis::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *rows,
+                            inherited,
+                            1,
+                            profile,
+                        )?)
+                    }
+                    Operation::TransferLinearGain { .. } => {
+                        Some(crate::nodes::finish::linear_gain::apply(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            &input(2).buffer,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
+                    Operation::PhotographicTone { params, .. } => {
+                        Some(crate::nodes::finish::photographic::tone::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearUniversalSharpen { params, .. } => {
+                        Some(crate::nodes::finish::photographic::sharpen::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearBrightness { params, .. } => {
+                        Some(crate::nodes::finish::photographic::tone::brightness(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::LinearLocalContrast { params, .. } => {
+                        Some(crate::nodes::finish::photographic::local_contrast::apply(
+                            gpu,
+                            &input(0).buffer,
+                            *params,
+                            inherited,
+                            profile,
+                        )?)
+                    }
+                    Operation::ToneMask { guide, .. }
+                    | Operation::AdaptiveToneGuide { guide, .. } => {
+                        Some(crate::nodes::finish::tone_equalizer::build_guide(
+                            gpu,
+                            &input(0).buffer,
+                            *guide,
+                            profile,
+                        )?)
+                    }
+                    Operation::ExpandBrightnessGuide { guide, .. } => {
+                        Some(crate::nodes::finish::tone_equalizer::expand_mask(
+                            gpu,
+                            &input(0).buffer,
+                            *guide,
+                            profile,
+                        )?)
+                    }
+                    Operation::AdaptiveToneFit {
+                        analysis, curve, ..
+                    } => {
+                        use crate::nodes::finish::adaptive_tone::{fit_scene, Samples};
+                        Some(fit_scene(
+                            gpu,
+                            Samples {
+                                rgb: &input(0).buffer,
+                                mask: &input(1).buffer,
+                            },
+                            curve,
+                            *analysis,
+                            profile,
+                        )?)
+                    }
+                    Operation::AdaptiveTone {
+                        window,
+                        params,
+                        curve,
+                        ..
+                    } => {
+                        use crate::nodes::finish::adaptive_tone::{apply_response, Samples};
+                        let result = apply_response(
+                            gpu,
+                            Samples {
+                                rgb: &input(0).buffer,
+                                mask: &input(1).buffer,
+                            },
+                            &input(2).buffer,
+                            curve,
+                            *params,
+                            profile,
+                        )?;
+                        Some(if let Some(prepared) = window.crop(inherited)? {
+                            crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
+                        } else {
+                            result
+                        })
+                    }
+                    Operation::TonalRanges {
+                        sampling,
+                        window,
+                        white,
+                        controls,
+                        pivot,
+                        space,
+                    } => {
+                        let result = crate::nodes::finish::tone_equalizer::apply_with_white(
+                            gpu,
+                            &input(0).buffer,
+                            &input(1).buffer,
+                            inherited,
+                            crate::nodes::finish::tone_equalizer::Response {
+                                sampling: *sampling,
+                                controls: *controls,
+                                pivot: *pivot,
+                                space: *space,
+                            },
+                            *white,
+                            profile,
+                        )?;
+                        Some(if let Some(prepared) = window.crop(inherited)? {
+                            crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
+                        } else {
+                            result
+                        })
+                    }
+                    Operation::Sharpen { amount, .. } | Operation::MonoSharpen { amount, .. } => {
+                        if input(0).description.unwrap().extent
+                            != input(1).description.unwrap().extent
+                        {
+                            return Err("sharpen inputs have different image extents".into());
+                        }
+                        if node.operation.passes_through() {
+                            Some(input(0).buffer.clone())
+                        } else {
+                            let mut output = gpu.output(0)?;
+                            let uniform = gpu.uniform(&ScalarParams {
+                                source: dimensions,
+                                value: [*amount, 0., 0., 0.],
+                            })?;
+                            dispatch(
+                                if matches!(node.operation, Operation::MonoSharpen { .. }) {
+                                    shader::finish::sharpen::MONOCHROME
+                                } else {
+                                    shader::finish::sharpen::MAIN
+                                },
+                                &mut [
+                                    (0, Read(&input(0).buffer)),
+                                    (1, Read(&input(1).buffer)),
+                                    (2, Read(&uniform)),
+                                    (3, Write(output.write())),
+                                ],
+                                groups,
+                            );
+                            Some(output)
+                        }
+                    }
+                    Operation::Encode {
+                        params,
+                        space,
+                        destination,
+                    } => {
+                        let (resized, encoded_params) = crate::nodes::finish::resize::apply(
+                            gpu,
+                            &input(0).buffer,
+                            params,
+                            profile,
+                        )?;
+                        let transform = gpu.uniform(&destination.transform(*space))?;
+                        let mut output = gpu.storage(
+                            "Encoded packed RGB16",
+                            describe(index).expect("encoded description").byte_len(),
+                        )?;
+                        let uniform = gpu.uniform(&encoded_params)?;
+                        dispatch(
+                            shader::finish::encode::MAIN,
+                            &mut [
+                                (0, Read(&resized)),
+                                (1, Read(&uniform)),
+                                (2, Write(output.write())),
+                                (3, Read(&transform)),
+                            ],
+                            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+                        );
+                        Some(output)
+                    }
                 }
-            };
+            );
             let mut diagnostic =
                 diagnostic.map(|(mut observation, started, before, shared_start)| {
                     observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
@@ -2515,7 +2462,7 @@ mod observation_tests {
         interactive::Cache,
         nodes::finish::root_detail,
         profile::Mode,
-        render::Settings,
+        render::{Scale, Settings},
     };
     use std::sync::Arc;
 
@@ -2587,6 +2534,92 @@ mod observation_tests {
             owner: engine.owner.clone(),
             regional: None,
             dehaze_basis: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn pooling_tracks_identity_window_and_padding_in_a_retained_graph() {
+        use crate::nodes::sensor::pool::{Prepared, Signal};
+        let engine = Engine::test_executor();
+        let extent = [9, 7];
+        let image = rendered(&engine, extent, Space::CorrectedSensorRgb, &[1., 2., 3.]);
+        let unit = Prepared::new(extent, 1, Scale::NATIVE, Signal::Rgb).unwrap();
+        let padded = unit.with_extent([17, 15]).unwrap().with_origin([4, 4]);
+        let window = Prepared::window(extent, [1, 2, 7, 6], 1, Scale::NATIVE, Signal::Rgb).unwrap();
+        for (grid, dispatches, crop, scale) in [
+            (padded, 1, [4, 4, 13, 11], 1),
+            (window, 1, [0, 0, 6, 4], 1),
+            (unit, 0, [0, 0, 9, 7], 1),
+            (
+                Prepared::new(extent, 2, Scale::new(4).unwrap(), Signal::Rgb).unwrap(),
+                1,
+                [0, 0, 5, 4],
+                4,
+            ),
+            (
+                Prepared::new(extent, 1, Scale::new(2).unwrap(), Signal::Rgb).unwrap(),
+                0,
+                [0, 0, 9, 7],
+                2,
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let input = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    },
+                    &[],
+                )
+                .unwrap();
+            graph.retain_for_session(input);
+            let pool = graph
+                .connect(grid.corrected(), "", |p| Ok([p.input().from(input)]))
+                .unwrap();
+            let output = pool.id(pool.ports.output()).unwrap().index();
+            let before = engine.gpu.activity();
+            let result = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    &graph,
+                    &[output],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let delta = engine.gpu.activity().since(before);
+            assert_eq!(delta.dispatches, dispatches);
+            assert_eq!(
+                result[0].buffer.identity() == image.buffer.identity(),
+                dispatches == 0
+            );
+            assert_eq!(result[0].working_scale.divisor(), scale);
+            assert_eq!(result[0].view.unwrap().crop, crop);
+            assert_eq!(result[0].description.unwrap().extent, grid.output_extent());
+            let [w, h] = grid.output_extent();
+            assert_eq!(result[0].buffer.size(), u64::from(w * h) * 12);
+        }
+        // A previous run that wrote a buffer must not charge for a forwarded input.
+        let learned = engine.gpu.learned("PoolSignal").unwrap();
+        for op in [
+            Operation::from(unit.corrected()),
+            Operation::from(unit.layers(DataType::SensorLayers).unwrap()),
+        ] {
+            for history in [None, Some(learned)] {
+                let (allocation, _) = crate::render::allocation::node_allocation(
+                    history,
+                    &op,
+                    &[true],
+                    extent,
+                    image.buffer.size(),
+                )
+                .unwrap();
+                assert_eq!(
+                    allocation,
+                    crate::render::allocation::GpuAllocation::default()
+                );
+            }
         }
     }
 
@@ -2806,7 +2839,12 @@ mod observation_tests {
                     &[],
                 )
                 .unwrap();
-            let blue = graph.add(Operation::ExtractBlue(extent), &[rgb]).unwrap();
+            let blue = graph
+                .add(
+                    crate::nodes::color::extract_blue::Prepared(extent).into(),
+                    &[rgb],
+                )
+                .unwrap();
             let repair = graph.add(blue_repair(extent, active), &[blue]).unwrap();
             let targets = if keep {
                 vec![repair, blue]
@@ -3018,7 +3056,7 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn neutral_texture_extends_its_input_through_stitching() {
-        use crate::render::{recipes, Scale};
+        use crate::render::recipes;
 
         let engine = Engine::test_executor();
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
@@ -3089,7 +3127,7 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn adaptive_fit_keeps_its_size_across_scales_and_releases_it_only_once() {
-        use crate::render::{allocation::Basis, recipes, BaseResponse, PhotographicMethod, Scale};
+        use crate::render::{allocation::Basis, recipes, BaseResponse, PhotographicMethod};
 
         let engine = Engine::new().unwrap();
         let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
@@ -3216,8 +3254,8 @@ mod observation_tests {
             .named_output(restored, "highlight-restoration.mask")
             .unwrap();
         // Both widths occupy twelve bytes per row.
-        let pool = Prepared::new([11, 6], 2, Signal::Mask).unwrap();
-        let half = graph.add(Operation::PoolSignal(pool), &[mask]).unwrap();
+        let pool = Prepared::new([11, 6], 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
+        let half = graph.add(pool.corrected().into(), &[mask]).unwrap();
         let result = engine.run_graph(
             Input::Rendered(&image),
             &graph,
@@ -3253,8 +3291,8 @@ mod observation_tests {
         let mask = graph
             .named_output(restored, "highlight-restoration.mask")
             .unwrap();
-        let pool = Prepared::new(extent, 2, Signal::Mask).unwrap();
-        let half = graph.add(Operation::PoolSignal(pool), &[mask]).unwrap();
+        let pool = Prepared::new(extent, 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
+        let half = graph.add(pool.corrected().into(), &[mask]).unwrap();
         let inspect = graph
             .add(
                 Operation::MaskImage {
@@ -3342,8 +3380,8 @@ mod observation_tests {
         ] {
             let (mut graph, restored) = highlight_graph(extent, mode);
             let input = graph.named_output(restored, name).unwrap();
-            let pool = Prepared::new(extent, 2, signal).unwrap();
-            let pooled = graph.add(Operation::PoolSignal(pool), &[input]).unwrap();
+            let pool = Prepared::new(extent, 2, Scale::new(2).unwrap(), signal).unwrap();
+            let pooled = graph.add(pool.corrected().into(), &[input]).unwrap();
             let result = engine
                 .run_graph(
                     Input::Rendered(&image),
@@ -4101,7 +4139,7 @@ mod observation_tests {
         let (image, mut graph, targets) = root_pair(&engine);
         let detail = crate::nodes::finish::signed_response::prepare_linear_detail(0.5).unwrap();
         let end = graph
-            .add(Operation::SignedLinearDetail(Arc::new(detail)), &targets)
+            .add(Operation::SignedLinearDetail(detail), &targets)
             .unwrap();
         let mut cache = Cache::default();
         let mut execution = Execution {

@@ -1,7 +1,7 @@
 //! Pools the photograph's corrected signed sensor codes into whole cells for reduced Classic renders.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::Graph,
     nodes::sensor::{calibration::EncodeParams, pool},
     render::{Scale, WorkingGrid},
     source::Result,
@@ -67,20 +67,18 @@ impl Grid {
             [self.native.source[0], self.native.source[1]],
             self.window,
             self.divisor,
+            self.grid.scale,
             pool::Signal::Rgb,
         )?
         .with_signed_codes()
         .with_extent(self.grid.extent)?
-        .with_origin(self.grid.origin)
-        .with_working_scale(self.grid.scale);
-        input = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared,
-                data: crate::graph::DataType::CalibratedLayers,
-            },
-            &[input],
+        .with_origin(self.grid.origin);
+        let pooled = graph.connect(
+            prepared.layers(crate::graph::DataType::CalibratedLayers)?,
             &format!("sensor-grid/{scope}/{}", self.divisor),
+            |p| Ok([p.input().from(input)]),
         )?;
+        input = pooled.id(pooled.ports.output())?.index();
         graph.retain_as_sensor_data(input);
         Ok(input)
     }

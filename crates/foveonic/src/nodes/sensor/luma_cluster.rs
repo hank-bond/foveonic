@@ -209,6 +209,9 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    fn node_label(&self) -> &'static str {
+        "repair ordered blue defect clusters"
+    }
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
 

@@ -23,8 +23,8 @@ fn lookup(prepared: &Prepared, table: usize, code: i32) -> i32 {
     prepared.tables[table * LUT_LEN + (code as u16) as usize]
 }
 
-fn scalar_tone(prepared: &Prepared, root: [i32; 3], detail: i32) -> [i32; 3] {
-    let addition = (i64::from(detail) * i64::from(prepared.detail_q14)) >> 14;
+fn scalar_tone(prepared: &Prepared, strength: i32, root: [i32; 3], detail: i32) -> [i32; 3] {
+    let addition = (i64::from(detail) * i64::from(strength)) >> 14;
     std::array::from_fn(|channel| {
         let code = i64::from(root[channel]) + addition;
         let linear = lookup(prepared, 0, code as i32).min(32767);
@@ -111,7 +111,6 @@ fn gpu_signed_response_matches_scalar_with_adjusted_tone_saturation_and_detail()
             contrast: 0.3,
             highlights: -0.2,
             saturation: 0.8,
-            detail: 0.5,
         },
         Controls {
             exposure: -0.8,
@@ -119,12 +118,12 @@ fn gpu_signed_response_matches_scalar_with_adjusted_tone_saturation_and_detail()
             contrast: -0.5,
             highlights: 0.4,
             saturation: -0.65,
-            detail: -1.,
         },
     ];
     let mut ordering_discriminators = 0;
     let mut control_outputs = Vec::new();
-    for c in controls {
+    for (c, amount) in controls.into_iter().zip([0., 0.5, -1.]) {
+        let strength = ((amount + 1.) * DETAIL_Q14_UNIT) as i32;
         let prepared = prepare(
             c,
             [0.9, 1.1, 0.8],
@@ -137,19 +136,19 @@ fn gpu_signed_response_matches_scalar_with_adjusted_tone_saturation_and_detail()
             TransferFunction::Power(461. / 256.),
         )
         .unwrap();
-        let output = apply(
-            &gpu,
-            &source_gpu,
-            &detail_gpu,
+        let output = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "SignedPhotographic",
+            &Photographic::new(Arc::new(prepared.clone()), amount).unwrap(),
             [ROOT_SAMPLES.len() as u32, 1],
-            &prepared,
+            &[&source_gpu, &detail_gpu],
             &mut Profile::default(),
         )
         .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         for (pixel, root) in ROOT_SAMPLES.into_iter().enumerate() {
-            let toned = scalar_tone(&prepared, root, detail[pixel] as i32);
+            let toned = scalar_tone(&prepared, strength, root, detail[pixel] as i32);
             let expected = scalar_response(&prepared, scalar_saturate(&prepared, toned));
             for channel in 0..3 {
                 assert_eq!(
@@ -162,6 +161,7 @@ fn gpu_signed_response_matches_scalar_with_adjusted_tone_saturation_and_detail()
             // must produce a detectably different result for these colors.
             let reordered = scalar_tone(
                 &prepared,
+                strength,
                 scalar_saturate(&prepared, root),
                 detail[pixel] as i32,
             );
@@ -210,15 +210,16 @@ fn protected_classic_saturation_matches_profile_sampling_and_preserves_neutral_r
         )
         .unwrap()
         .with_clipping_protection(protect);
-        let output = apply_linear(
-            &gpu,
-            &input,
+        let output = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "LinearSignedResponse",
+            &Arc::new(prepared.clone()),
             [samples.len() as u32, 1],
-            &prepared,
+            &[&input],
             &mut Profile::default(),
         )
         .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         for (i, sample) in values.as_chunks::<3>().0.iter().enumerate() {
             let expected = prepared.evaluate_linear(std::array::from_fn(|c| {
@@ -232,4 +233,22 @@ fn protected_classic_saturation_matches_profile_sampling_and_preserves_neutral_r
     }
     assert_ne!(variants[0][..6], variants[1][..6]);
     assert_eq!(variants[0][6..9], variants[1][6..9]);
+}
+
+#[test]
+fn fused_detail_saturates_where_standalone_detail_rejects_overflow() {
+    let response = Arc::new(
+        prepare(
+            Controls::default(),
+            [1.; 3],
+            ToneAdjustments::default(),
+            TransferFunction::Power(461. / 256.),
+        )
+        .unwrap(),
+    );
+    for (detail, expected) in [(131071., i32::MAX), (-131074., i32::MIN)] {
+        let fused = Photographic::new(response.clone(), detail).unwrap();
+        assert_eq!(fused.detail.detail_q14, expected);
+        assert!(prepare_linear_detail(detail).is_err());
+    }
 }

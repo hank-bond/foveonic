@@ -3,6 +3,7 @@
 use super::super::super::BuiltRecipe;
 use super::*;
 use crate::color_space::ColorSpace;
+use crate::graph::Operation;
 
 fn native(rotation: u32) -> EncodeParams {
     EncodeParams {
@@ -49,12 +50,12 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
                 )
                 .unwrap();
             let pooled = grid.append(&mut graph, layers).unwrap();
-            let Operation::ReduceLayers { prepared, .. } =
+            let Operation::ReduceLayers(pool) =
                 &graph.nodes[graph.outputs[pooled].producer].operation
             else {
                 panic!("missing pooling")
             };
-            assert_eq!(prepared.logical_extent(), cells);
+            assert_eq!(pool.grid().logical_extent(), cells);
             let rgb = graph
                 .add(
                     Operation::RenderedInput {
@@ -191,7 +192,7 @@ fn classic_small_preview_originals_keep_controls_and_match_fresh_sessions() {
                 .graph
                 .nodes
                 .iter()
-                .position(|node| matches!(node.operation, Operation::ReduceLayers { .. }))
+                .position(|node| matches!(node.operation, Operation::ReduceLayers(_)))
                 .unwrap();
             let calibration = recipe
                 .graph

@@ -1,10 +1,10 @@
 ---
-summary: "The NodeParameters derive enumerates every field of a parameter struct."
+summary: "NodeParameters visits struct fields and Operations forwards calls to marked enum variants."
 ---
 
-# Node parameters
+# Processor derives
 
-Keep the generated code independent of field names and types.
+Keep field visits independent of field names and types. Generate conversions and match arms from each marked tuple variant. Keep legacy arms in the processor so the compiler checks that each match covers the entire enum.
 
 <!-- INDEX:START -->
 
@@ -12,6 +12,6 @@ Keep the generated code independent of field names and types.
 
 ### Source files
 
-- **[lib.rs](./lib.rs)** Generates a visit to every parameter field so new fields participate in keys and storage accounting.
+- **[lib.rs](./lib.rs)** Enumerates parameter fields and registered operation variants for the processor.
 
 <!-- INDEX:END -->

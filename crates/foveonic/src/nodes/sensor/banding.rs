@@ -341,7 +341,19 @@ pub(crate) struct Ports {
     rows: Out<Self, RowOffsets>,
 }
 
+impl crate::graph::contract::NodeIdentity for Description {
+    fn node_key(&self) -> crate::recipe::Key {
+        self.key()
+    }
+    fn account_node(&self, _bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
 impl PreparedNode for Description {
+    fn node_label(&self) -> &'static str {
+        "submit row banding correction"
+    }
     type Ports = Ports;
     type Output = (Option<Image<CalibratedLayers>>, Image<RowOffsets>);
 

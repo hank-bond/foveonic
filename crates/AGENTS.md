@@ -14,7 +14,7 @@ Read a crate's local instructions before changing it. Follow [`contributing.md`]
 
 - **[docs-index/](./docs-index/AGENTS.md)** The Rust documentation tool generates directory indexes and checks document fields, titles, and relative links.
 - **[foveonic/](./foveonic/AGENTS.md)** The processor crate decodes X3F sensor layouts and shares a GPU graph for inspection, photographs and editable DNGs.
-- **[foveonic-derive/](./foveonic-derive/AGENTS.md)** The derive crate generates field visits for node parameters in the processor.
+- **[foveonic-derive/](./foveonic-derive/AGENTS.md)** Processor derives enumerate parameter fields and registered operation variants.
 - **[foveonic-engine/](./foveonic-engine/AGENTS.md)** The engine crate validates graph connections and propagates sizes and demand across outputs.
 - **[foveonic-gui/](./foveonic-gui/AGENTS.md)** The egui desktop app browses embedded previews and inspects named outputs of the shared GPU engine.
 - **[foveonic-quicklook/](./foveonic-quicklook/AGENTS.md)** The Quick Look crate renders X3F previews and thumbnails and reports capture details for the macOS extensions and Spotlight importer through a C interface.

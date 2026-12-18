@@ -1,5 +1,6 @@
 //! Checks pooled signal extents, exact block means and immutable clipping coverage.
 use super::*;
+use crate::graph::Operation;
 use crate::nodes::sensor::byte_mask;
 
 /// Masks and flags travel as byte masks, means as float words.
@@ -24,26 +25,29 @@ fn read(gpu: &Context, buffer: &ReadGuard, signal: Signal, extent: [u32; 2]) -> 
 #[test]
 fn pooling_covers_partial_cells_at_every_power_of_two() {
     for divisor in [1, 2, 4, 8, 16, 64, 1 << 31] {
-        let prepared = Prepared::new([65, 49], divisor, Signal::Rgb).unwrap();
+        let prepared =
+            Prepared::new([65, 49], divisor, Scale::new(divisor).unwrap(), Signal::Rgb).unwrap();
         assert_eq!(
             prepared.output_extent(),
             [65_u32.div_ceil(divisor), 49_u32.div_ceil(divisor)]
         );
     }
-    assert!(Prepared::new([64, 48], 3, Signal::Rgb).is_err());
-    assert!(Prepared::new([0, 48], 2, Signal::Rgb).is_err());
+    assert!(Prepared::new([64, 48], 3, Scale::NATIVE, Signal::Rgb).is_err());
+    assert!(Prepared::new([0, 48], 2, Scale::new(2).unwrap(), Signal::Rgb).is_err());
 }
 
 #[test]
 fn a_windowed_pool_keeps_whole_cells_from_the_windows_first_sample() {
-    let pool = Prepared::window([64, 48], [5, 3, 60, 44], 8, Signal::Rgb).unwrap();
-    // 55 by 41 samples hold 6 by 5 whole cells; the rest is left out.
+    let scale = Scale::new(8).unwrap();
+    let prepare = |window| Prepared::window([64, 48], window, 8, scale, Signal::Rgb);
+    let pool = prepare([5, 3, 60, 44]).unwrap();
+    // 55 by 41 samples hold 6 by 5 whole cells. The rest are left out.
     assert_eq!(pool.logical_extent(), [6, 5]);
     assert_eq!(pool.output_extent(), [6, 5]);
     assert_eq!(pool.start[..2], [5, 3]);
-    assert!(Prepared::window([64, 48], [5, 3, 12, 44], 8, Signal::Rgb).is_err());
-    assert!(Prepared::window([64, 48], [5, 3, 65, 44], 8, Signal::Rgb).is_err());
-    assert!(Prepared::window([64, 48], [5, 3, 5, 44], 8, Signal::Rgb).is_err());
+    assert!(prepare([5, 3, 12, 44]).is_err());
+    assert!(prepare([5, 3, 65, 44]).is_err());
+    assert!(prepare([5, 3, 5, 44]).is_err());
 }
 
 #[test]
@@ -60,11 +64,17 @@ fn a_windowed_pool_reads_no_sample_outside_its_window() {
         })
         .collect();
     let input = gpu.upload("Pool source", &values).unwrap();
-    let pool = Prepared::window([width, height], window, divisor, Signal::Blue)
-        .unwrap()
-        .with_extent([8, 8])
-        .unwrap()
-        .with_origin([2, 2]);
+    let pool = Prepared::window(
+        [width, height],
+        window,
+        divisor,
+        Scale::new(divisor).unwrap(),
+        Signal::Blue,
+    )
+    .unwrap()
+    .with_extent([8, 8])
+    .unwrap()
+    .with_origin([2, 2]);
     let output = apply(&gpu, &input, &pool, &mut Profile::default()).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     // Two by two cells, and the halo around them repeats them.
@@ -79,7 +89,7 @@ fn pooling_preserves_means_coverage_and_source() {
     let gpu = Context::test();
     for divisor in [2, 4, 8] {
         for signal in [Signal::Rgb, Signal::Blue, Signal::Mask, Signal::Flags] {
-            let p = Prepared::new([16, 16], divisor, signal).unwrap();
+            let p = Prepared::new([16, 16], divisor, Scale::new(divisor).unwrap(), signal).unwrap();
             let components = p.controls[1] as usize;
             let mask = matches!(signal, Signal::Mask | Signal::Flags);
             let flags = matches!(signal, Signal::Flags);
@@ -139,7 +149,8 @@ fn partial_cells_and_halos_replicate_completed_means_and_flag_unions() {
     for extent in [[1, 1], [17, 13]] {
         for divisor in [1, 2, 4, 16, 64, 1 << 31] {
             for signal in [Signal::Rgb, Signal::Blue, Signal::Mask, Signal::Flags] {
-                let p = Prepared::new(extent, divisor, signal).unwrap();
+                let p =
+                    Prepared::new(extent, divisor, Scale::new(divisor).unwrap(), signal).unwrap();
                 let components = p.controls[1] as usize;
                 let values: Vec<u32> = (0..extent[0] as usize * extent[1] as usize * components)
                     .map(|i| match signal {
@@ -250,7 +261,8 @@ fn full_quattro_extreme_partial_cell_is_replicated_into_halo() {
             })
             .collect();
         let input = gpu.upload("Extreme partial-cell source", &source).unwrap();
-        let prepared = Prepared::new(extent, 1 << 31, Signal::Blue).unwrap();
+        let prepared =
+            Prepared::new(extent, 1 << 31, Scale::new(1 << 31).unwrap(), Signal::Blue).unwrap();
         let plain = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
         let plain_bytes = gpu.readback(&plain).unwrap();
         let plain_value = bytemuck::cast_slice::<u8, f32>(&plain_bytes)[0];
@@ -284,7 +296,7 @@ fn full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo() {
         })
         .collect();
     let input = gpu.upload("Extreme RGB pooling source", &source).unwrap();
-    let prepared = Prepared::new(extent, 1 << 31, Signal::Rgb)
+    let prepared = Prepared::new(extent, 1 << 31, Scale::new(1 << 31).unwrap(), Signal::Rgb)
         .unwrap()
         .with_extent([136, 136])
         .unwrap()
@@ -305,7 +317,7 @@ fn full_quattro_rgb_extreme_cell_preserves_balanced_mean_and_halo() {
 }
 #[test]
 fn pooling_maps_each_component_frame_with_its_own_origin() {
-    let prepared = Prepared::new([33, 35], 4, Signal::Rgb)
+    let prepared = Prepared::new([33, 35], 4, Scale::new(4).unwrap(), Signal::Rgb)
         .unwrap()
         .with_extent([16, 16])
         .unwrap()
@@ -329,14 +341,13 @@ fn pooling_maps_each_component_frame_with_its_own_origin() {
 
 #[test]
 fn area_noise_and_signed_rounding_follow_the_working_grid() {
-    use crate::render::Scale;
     for divisor in [1, 2, 4, 8, 16, 64, 1 << 31] {
         assert_eq!(
             independent_noise_std(Scale::new(divisor).unwrap()),
             1. / divisor as f32
         );
     }
-    let float = Prepared::new([8, 8], 2, Signal::Rgb).unwrap();
+    let float = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Rgb).unwrap();
     let signed = float.with_signed_codes();
     assert_ne!(float.key(), signed.key());
     assert_eq!(float.output_extent(), signed.output_extent());
@@ -356,7 +367,7 @@ fn signed_area_means_round_once_without_negative_bias() {
             })
             .collect();
         let input = gpu.upload("Signed area fixture", &pixels).unwrap();
-        let prepared = Prepared::new(extent, 2, Signal::Rgb)
+        let prepared = Prepared::new(extent, 2, Scale::new(2).unwrap(), Signal::Rgb)
             .unwrap()
             .with_signed_codes();
         let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
@@ -384,7 +395,8 @@ fn a_sensor_spike_reaches_one_logical_cell_with_one_dispatch() {
         pixels[((point[1] * extent[0] + point[0]) * 3) as usize] += 4000.;
         let input = gpu.upload("Localized sensor spike", &pixels).unwrap();
         for divisor in [2, 4, 8, 64] {
-            let base = Prepared::new(extent, divisor, Signal::Rgb).unwrap();
+            let base =
+                Prepared::new(extent, divisor, Scale::new(divisor).unwrap(), Signal::Rgb).unwrap();
             let logical = base.logical_extent();
             let p = base
                 .with_extent(logical.map(|v| v + 6))
@@ -437,4 +449,102 @@ fn a_sensor_spike_reaches_one_logical_cell_with_one_dispatch() {
             bytemuck::cast_slice::<f32, u8>(&pixels)
         );
     }
+}
+
+#[test]
+fn pooling_declares_exact_odd_rows_and_global_support() {
+    use crate::graph::RenderNode;
+
+    let input = [17, 10];
+    let rgb = Prepared::new(input, 4, Scale::new(4).unwrap(), Signal::Rgb).unwrap();
+    for (op, name, bytes) in [
+        (Operation::from(rgb.corrected()), "preview.corrected", 180),
+        (
+            Prepared::new(input, 4, Scale::new(4).unwrap(), Signal::Blue)
+                .unwrap()
+                .corrected()
+                .into(),
+            "preview.corrected",
+            60,
+        ),
+        (
+            Prepared::new(input, 4, Scale::new(4).unwrap(), Signal::Mask)
+                .unwrap()
+                .corrected()
+                .into(),
+            "preview.corrected",
+            24,
+        ),
+        (
+            Prepared::new(input, 4, Scale::new(4).unwrap(), Signal::Flags)
+                .unwrap()
+                .corrected()
+                .into(),
+            "preview.corrected",
+            24,
+        ),
+        (
+            rgb.layers(DataType::SensorLayers).unwrap().into(),
+            "preview.layers",
+            180,
+        ),
+        (
+            rgb.layers(DataType::CalibratedLayers).unwrap().into(),
+            "preview.layers",
+            180,
+        ),
+        (
+            rgb.layers(DataType::LinearRgb(
+                crate::color_space::ColorSpace::ProPhotoRgb,
+            ))
+            .unwrap()
+            .into(),
+            "preview.layers",
+            180,
+        ),
+    ] {
+        let schema = op.ports();
+        let port = &schema.outputs[0];
+        let extent = port.geometry.resolve(input);
+        assert_eq!(extent, [5, 3]);
+        assert_eq!(port.name, name);
+        assert_eq!(port.data, schema.inputs[0]);
+        assert_eq!(port.data.byte_len(extent).unwrap().exact(), Some(bytes));
+        let regions = op.region_requirements();
+        assert_eq!(regions.inputs[0].support_rule, SupportRule::Global);
+        assert_eq!(regions.inputs[0].window, Window::Whole);
+    }
+}
+
+#[test]
+fn pooling_keeps_the_declared_sample_kind_when_connected() {
+    use crate::graph::{Graph, RenderNode};
+    let mut graph = Graph::default();
+    let input = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::CorrectedSensorBlue,
+            },
+            &[],
+        )
+        .unwrap();
+    let prepared = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Blue).unwrap();
+    let expected = prepared.corrected().ports().outputs[0].data;
+    let link = graph
+        .connect(prepared.corrected(), "", |p| Ok([p.input().from(input)]))
+        .unwrap();
+    let output = link.id(link.ports.output()).unwrap();
+    assert_eq!(graph.outputs[output.index()].data, expected);
+    let mask = Prepared::new([4, 4], 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
+    assert!(graph
+        .connect(mask.corrected(), "", |p| Ok([p.input().bind(output)]))
+        .is_err());
+}
+
+#[test]
+fn layer_pooling_rejects_incompatible_grids_and_layouts_before_insertion() {
+    let blue = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Blue).unwrap();
+    assert!(blue.layers(DataType::SensorLayers).is_err());
+    let rgb = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Rgb).unwrap();
+    assert!(rgb.layers(DataType::FilteredTiles).is_err());
 }

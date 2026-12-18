@@ -1078,3 +1078,172 @@ fn nonempty_luma_repair_charges_each_owner_once_and_shares_tables_with_keys() {
     first.account(&mut combined).unwrap();
     assert_eq!(combined.bytes() - before, size_of::<Prepared>());
 }
+
+#[test]
+fn signed_response_profiles_share_tables_and_keep_distinct_ports() {
+    use crate::{
+        nodes::finish::signed_response::{self, Prepared},
+        recipe::RetainedBytes,
+    };
+    let shared = std::sync::Arc::new(
+        signed_response::prepare(
+            Default::default(),
+            [1.; 3],
+            Default::default(),
+            crate::color_space::TransferFunction::Power(461. / 256.),
+        )
+        .unwrap(),
+    );
+    let fused = Operation::from(signed_response::Photographic::new(shared.clone(), 0.).unwrap());
+    let split = Operation::from(shared.clone());
+    assert_ne!(fused.key("tone.rgb"), split.key("tone.rgb"));
+    let mut retained = RetainedBytes::default();
+    retained.account_owner(&shared, Prepared::account);
+    let bytes = size_of::<Prepared>() + 6 * 65536 * size_of::<i32>();
+    assert_eq!(retained.bytes(), bytes);
+    assert_eq!(
+        fused.ports().inputs,
+        [DataType::SignedCodeRgb, DataType::SignedDetail]
+    );
+    assert_eq!(
+        split.ports().inputs,
+        [DataType::LinearRgb(ColorSpace::ProPhotoRgb)]
+    );
+    for operation in [fused, split] {
+        let ports = operation.ports();
+        let [port] = ports.outputs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(port.name, "tone.rgb");
+        assert_eq!(port.data, DataType::ToneMappedRgb(ColorSpace::ProPhotoRgb));
+        assert_eq!(
+            port.data
+                .byte_len(port.geometry.resolve([5, 3]))
+                .unwrap()
+                .exact(),
+            Some(180)
+        );
+        operation.account(&mut retained).unwrap();
+        assert_eq!(retained.bytes(), bytes);
+        let key = operation.key("tone.rgb");
+        let mut keyed = RetainedBytes::default();
+        key.account(&mut keyed);
+        let before = keyed.bytes();
+        operation.account(&mut keyed).unwrap();
+        assert_eq!(keyed.bytes() - before, size_of::<Prepared>());
+    }
+}
+
+#[test]
+fn split_response_follows_upstream_detail_and_fused_response_follows_its_own_strength() {
+    use crate::{
+        interactive::{Cache, Execution},
+        nodes::finish::{root_detail, signed_response},
+    };
+    let mut cache = Cache::default();
+    let mut versions = |upstream, detail, exposure| {
+        let mut g = Graph::default();
+        let id = g
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::LinearCodeRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        let root = root_detail::Prepared::new([5, 3], [0, 0, 5, 3], 0.5, 200, 1.).unwrap();
+        let pair = g.connect(root, "", |p| Ok([p.input.from(id)])).unwrap();
+        let rgb = pair.id(&pair.ports.rgb).unwrap();
+        let signal = pair.id(&pair.ports.detail).unwrap();
+        let linear = signed_response::prepare_linear_detail(upstream).unwrap();
+        let linear = g
+            .connect(linear, "", |p| Ok([p.rgb.bind(rgb), p.detail.bind(signal)]))
+            .unwrap();
+        let input = linear.id(&linear.ports.output).unwrap().index();
+        let input = g
+            .add(
+                Operation::LinearCodeRgb {
+                    space: ColorSpace::ProPhotoRgb,
+                    white: 4096,
+                },
+                &[input],
+            )
+            .unwrap();
+        let shared = std::sync::Arc::new(
+            signed_response::prepare(
+                signed_response::Controls {
+                    exposure,
+                    ..Default::default()
+                },
+                [1.; 3],
+                Default::default(),
+                crate::color_space::TransferFunction::Power(461. / 256.),
+            )
+            .unwrap(),
+        );
+        let split = g
+            .connect(shared.clone(), "", |p| Ok([p.input.from(input)]))
+            .unwrap();
+        let split = split.id(&split.ports.output).unwrap().index();
+        let fused = g
+            .connect(
+                signed_response::Photographic::new(shared, detail).unwrap(),
+                "fused",
+                |p| Ok([p.rgb.bind(rgb), p.detail.bind(signal)]),
+            )
+            .unwrap();
+        let fused = fused.id(&fused.ports.output).unwrap().index();
+        Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        }
+        .plan(&g, &[split, fused])
+        .unwrap();
+        [input, split, fused].map(|id| {
+            cache
+                .diagnostic_version(&g.outputs[id].cache_name())
+                .unwrap()
+        })
+    };
+    let initial = versions(0., 0., 0.);
+    assert_eq!(versions(0., 0., 0.), initial);
+    let detail = versions(0., 0.5, 0.);
+    let upstream = versions(0.5, 0.5, 0.);
+    let both = versions(1., 1., 0.);
+    let tone = versions(1., 1., 0.3);
+    assert_eq!(initial[0], detail[0]);
+    assert_eq!(initial[1], detail[1]);
+    assert_ne!(initial[2], detail[2]);
+    assert_ne!(detail[0], upstream[0]);
+    assert_ne!(detail[1], upstream[1]);
+    assert_eq!(detail[2], upstream[2]);
+    assert_ne!(upstream[0], both[0]);
+    assert_ne!(upstream[1], both[1]);
+    assert_ne!(upstream[2], both[2]);
+    assert_eq!(tone[0], both[0]);
+    assert_ne!(tone[1], both[1]);
+    assert_ne!(tone[2], both[2]);
+}
+
+#[test]
+fn phase_gain_graph_and_key_share_the_prepared_map_and_axes() {
+    use crate::{
+        nodes::sensor::phase_gain,
+        recipe::{NodeParameters, RetainedBytes},
+    };
+    use std::sync::Arc;
+    let gain = Arc::new(phase_gain::Prepared::new([12, 8], [4, 4], vec![1.; 16], 2.).unwrap());
+    let mut retained = RetainedBytes::default();
+    retained.account_owner(&gain, NodeParameters::visit);
+    let prepared = retained.bytes();
+    let operation = Operation::from(gain);
+    operation.account(&mut retained).unwrap();
+    assert_eq!(retained.bytes(), prepared);
+    let key = operation.key("phase-gain.blue");
+    let mut key_only = RetainedBytes::default();
+    key.account(&mut key_only);
+    key.account(&mut retained);
+    // 4 × 4 gains and one pair of indices and weights per half-resolution axis entry.
+    let shared = 16 * size_of::<f32>() + (6 + 4) * size_of::<[u32; 4]>();
+    assert_eq!(retained.bytes(), prepared + key_only.bytes() - shared);
+}

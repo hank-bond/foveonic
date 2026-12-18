@@ -29,22 +29,20 @@ impl Grid {
     pub fn append(&self, graph: &mut Graph, mut input: usize) -> Result<usize> {
         // Recovery and Compact despeckle share the same pooled sensor codes.
         if let Some(node) = graph.nodes.iter().find(|node| {
-            matches!(&node.operation, Operation::ReduceLayers { prepared, .. }
-                if prepared.key() == self.reduction.key())
+            matches!(&node.operation, Operation::ReduceLayers(pool)
+                if pool.grid().key() == self.reduction.key())
                 && node.inputs == [input]
         }) {
             return Ok(node.outputs[0]);
         }
         let scope = graph.outputs[input].cache_name();
         let data = graph.outputs[input].data;
-        input = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared: self.reduction,
-                data,
-            },
-            &[input],
+        let pooled = graph.connect(
+            self.reduction.layers(data)?,
             &format!("sensor-grid/{scope}/{}", self.grid.scale.divisor()),
+            |p| Ok([p.input().from(input)]),
         )?;
+        input = pooled.id(pooled.ports.output())?.index();
         graph.retain_as_sensor_data(input);
         Ok(input)
     }
@@ -113,9 +111,8 @@ impl Grid {
         if quality.is_native() {
             return Err("sensor reduction requires a reduced working scale".into());
         }
-        let reduction = pool::Prepared::new(grid.native, divisor, pool::Signal::Rgb)?
+        let reduction = pool::Prepared::new(grid.native, divisor, quality, pool::Signal::Rgb)?
             .with_extent(grid.extent)?
-            .with_working_scale(quality)
             .with_origin(grid.origin);
         let extent = reduction.output_extent();
         encode.source[..2].copy_from_slice(&extent);

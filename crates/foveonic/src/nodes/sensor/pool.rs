@@ -1,12 +1,26 @@
 //! Pools corrected numerical signals with complete edge cells and categorical provenance.
 
 use crate::gpu::shader::sensor::{pool, pool_mask};
+#[cfg(test)]
 use crate::{
     gpu::{Context, ReadGuard},
     profile::Profile,
+};
+use crate::{
+    graph::{
+        contract::{Builder, Image, In, Kind, Out, PreparedNode, Rewrite, Run},
+        DataType, SupportRule, Window,
+    },
     recipe::Key,
+    render::Scale,
     source::Result,
 };
+
+mod layout {
+    use super::Prepared as Params;
+    crate::gpu::bindings!(sensor::pool);
+    crate::gpu::bindings!(sensor::pool_mask);
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Signal {
@@ -24,7 +38,7 @@ impl Signal {
 
 /// Independent-noise sigma after a complete d×d area mean. Edge cells can
 /// contain fewer native samples. Native correction correlations are excluded.
-pub(crate) fn independent_noise_std(scale: crate::render::Scale) -> f32 {
+pub(crate) fn independent_noise_std(scale: Scale) -> f32 {
     scale.factor()
 }
 
@@ -39,28 +53,17 @@ pub struct Prepared {
     start: [u32; 4],
 }
 
-impl crate::graph::RenderNode for Prepared {
-    fn ports(&self) -> crate::graph::Ports {
-        use crate::graph::{DataType::*, Ports};
-        use foveonic_engine::Geometry;
-        let data = match self.signal() {
-            Signal::Rgb => CorrectedSensorRgb,
-            Signal::Blue => CorrectedSensorBlue,
-            Signal::Mask | Signal::Flags => HighlightMask,
-        };
-        Ports::new(
-            vec![data],
-            "preview.corrected",
-            data,
-            Geometry::Fixed(self.output_extent()),
-        )
-    }
-}
-
 impl Prepared {
     /// Means use only samples covered by the final partial cell. Mask coverage
     /// uses maximum and categorical flags use bitwise union.
-    pub(crate) fn new(extent: [u32; 2], divisor: u32, signal: Signal) -> Result<Self> {
+    /// The divisor counts input samples per cell along each axis. Working scale
+    /// belongs to the photograph, whose components can differ in resolution.
+    pub(crate) fn new(
+        extent: [u32; 2],
+        divisor: u32,
+        working_scale: Scale,
+        signal: Signal,
+    ) -> Result<Self> {
         if !divisor.is_power_of_two()
             || extent.contains(&0)
             || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
@@ -78,7 +81,7 @@ impl Prepared {
                     Signal::Flags => 2,
                     _ => 0,
                 },
-                0,
+                working_scale.divisor(),
             ],
             origin: [0, 0, logical[0], logical[1]],
             start: [0; 4],
@@ -91,9 +94,10 @@ impl Prepared {
         extent: [u32; 2],
         window: [u32; 4],
         divisor: u32,
+        working_scale: Scale,
         signal: Signal,
     ) -> Result<Self> {
-        let mut pool = Self::new(extent, divisor, signal)?;
+        let mut pool = Self::new(extent, divisor, working_scale, signal)?;
         let [left, top, right, bottom] = window;
         if left >= right || top >= bottom || right > extent[0] || bottom > extent[1] {
             return Err("pooling window lies outside its input".into());
@@ -132,12 +136,8 @@ impl Prepared {
         self.origin[..2].copy_from_slice(&origin);
         self
     }
-    pub(crate) fn with_working_scale(mut self, scale: crate::render::Scale) -> Self {
-        self.controls[3] = scale.divisor();
-        self
-    }
-    pub(crate) fn working_scale(&self) -> Option<crate::render::Scale> {
-        crate::render::Scale::new(self.controls[3]).ok()
+    pub(crate) fn working_scale(&self) -> Scale {
+        Scale::new(self.controls[3]).expect("validated working scale")
     }
     pub(crate) fn logical_extent(&self) -> [u32; 2] {
         [self.origin[2], self.origin[3]]
@@ -161,7 +161,7 @@ impl Prepared {
             })
     }
     pub(crate) fn map_view(&self, mut view: crate::image::View) -> crate::image::View {
-        let scale = crate::render::Scale::new(self.controls[0]).expect("validated pooling divisor");
+        let scale = Scale::new(self.controls[0]).expect("validated pooling divisor");
         if self.start[2] != 0 {
             // A windowed pool holds the photograph's whole cells and nothing else.
             let [width, height] = self.logical_extent();
@@ -189,57 +189,189 @@ impl Prepared {
             _ => Signal::Blue,
         }
     }
-    /// Bytes in an input or output buffer of `extent` for this signal.
-    fn buffer_bytes(&self, extent: [u32; 2]) -> u64 {
-        if self.signal().is_byte_mask() {
-            super::byte_mask::bytes(extent)
-        } else {
-            u64::from(extent[0])
-                * u64::from(extent[1])
-                * u64::from(self.controls[1])
-                * size_of::<f32>() as u64
-        }
-    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(self)
     }
+    pub(crate) fn passes_through(self) -> bool {
+        self.controls[0] == 1
+            && self.output_extent() == self.extent()
+            && self.origin[..2] == [0, 0]
+            && self.start == [0; 4]
+    }
+
+    pub(crate) fn corrected(self) -> Corrected {
+        let data = match self.signal() {
+            Signal::Rgb => DataType::CorrectedSensorRgb,
+            Signal::Blue => DataType::CorrectedSensorBlue,
+            Signal::Mask | Signal::Flags => DataType::HighlightMask,
+        };
+        Pool {
+            grid: self,
+            samples: Samples(data),
+        }
+    }
+
+    pub(crate) fn layers(self, data: DataType) -> Result<Layers> {
+        if !matches!(self.signal(), Signal::Rgb)
+            || !matches!(
+                data,
+                DataType::SensorLayers | DataType::CalibratedLayers | DataType::LinearRgb(_)
+            )
+        {
+            return Err("pool requires triplet layers".into());
+        }
+        Ok(Pool {
+            grid: self,
+            samples: Samples(data),
+        })
+    }
 }
+
+// These share a dispatch but have different output names and cache identities.
+pub type Corrected = Pool<false>;
+pub type Layers = Pool<true>;
+
+pub struct Pool<const LAYERS: bool> {
+    grid: Prepared,
+    samples: Samples,
+}
+
+impl<const LAYERS: bool> Pool<LAYERS> {
+    pub(crate) fn grid(&self) -> &Prepared {
+        &self.grid
+    }
+}
+
+impl<const LAYERS: bool> crate::graph::contract::NodeIdentity for Pool<LAYERS> {
+    fn node_key(&self) -> Key {
+        let key = self.grid.key();
+        if LAYERS {
+            key.slice(format!("{:?}", self.samples.0).as_bytes())
+        } else {
+            key
+        }
+    }
+
+    fn account_node(&self, _: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Samples(DataType);
+
+impl Kind for Samples {
+    type Element = u32;
+    fn data(self) -> DataType {
+        self.0
+    }
+}
+
+pub(crate) enum Ports {
+    Pass(Rewrite<Self, Samples>),
+    Compute {
+        input: In<Self, Samples>,
+        output: Out<Self, Samples>,
+    },
+}
+
+impl Ports {
+    pub(crate) fn input(&self) -> &In<Self, Samples> {
+        match self {
+            Self::Pass(pair) => pair.input(),
+            Self::Compute { input, .. } => input,
+        }
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, Samples> {
+        match self {
+            Self::Pass(pair) => pair.output(),
+            Self::Compute { output, .. } => output,
+        }
+    }
+}
+
+impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
+    fn node_label(&self) -> &'static str {
+        if LAYERS {
+            "reduce preview layers"
+        } else {
+            "pool corrected preview signals"
+        }
+    }
+    type Ports = Ports;
+    type Output = Image<Samples>;
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let samples = self.samples;
+        let name = if LAYERS {
+            "preview.layers"
+        } else {
+            "preview.corrected"
+        };
+        let geometry = foveonic_engine::Geometry::Fixed(self.grid.output_extent());
+        if self.grid.passes_through() {
+            Ports::Pass(b.rewrite(name, samples, geometry, SupportRule::Global, Window::Whole))
+        } else {
+            Ports::Compute {
+                input: b.input(samples, SupportRule::Global, Window::Whole),
+                output: b.output(name, samples, geometry),
+            }
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let grid = &self.grid;
+        if grid.extent() != ctx.extent {
+            return Err("pool input extent mismatch".into());
+        }
+        let (input, output) = match ports {
+            Ports::Pass(pair) => return ctx.forward(pair),
+            Ports::Compute { input, output } => (ctx.read(input), output),
+        };
+        let bytes = self
+            .samples
+            .data()
+            .byte_len(ctx.extent)
+            .and_then(crate::graph::OutputBytes::exact);
+        if bytes != Some(input.buffer().size()) || !grid.valid_output_geometry() {
+            return Err("corrected-signal pooling input or origin geometry mismatch".into());
+        }
+        let uniform = ctx.gpu.uniform(grid)?;
+        let mut output = ctx.zeroed(output, "Pooled working signal")?;
+        // Each edge cell fills its halo, so dispatch over logical cells.
+        ctx.gpu.dispatch_unary_image(
+            if grid.signal().is_byte_mask() {
+                pool_mask::POOL_MASK
+            } else {
+                pool::POOL_SIGNAL
+            },
+            input.buffer(),
+            &uniform,
+            output.write(),
+            grid.logical_extent(),
+            ctx.profile,
+        )?;
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn apply(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let [out_width, out_height] = prepared.output_extent();
-    if input.size() != prepared.buffer_bytes([width, height]) || !prepared.valid_output_geometry() {
-        return Err("corrected-signal pooling input or origin geometry mismatch".into());
-    }
-    if prepared.controls[0] == 1
-        && [out_width, out_height] == [width, height]
-        && prepared.origin[..2] == [0, 0]
-        && prepared.start == [0; 4]
-    {
-        return Ok(input.clone());
-    }
-    let uniform = gpu.uniform(prepared)?;
-    let mut output = gpu.storage(
-        "Pooled working signal",
-        prepared.buffer_bytes([out_width, out_height]),
-    )?;
-    gpu.dispatch_unary_image(
-        if prepared.signal().is_byte_mask() {
-            pool_mask::POOL_MASK
-        } else {
-            pool::POOL_SIGNAL
-        },
-        input,
-        &uniform,
-        output.write(),
-        prepared.logical_extent(),
+    let result = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "PoolSignal",
+        &prepared.corrected(),
+        prepared.extent(),
+        &[input],
         profile,
     )?;
-    Ok(output)
+    Ok(result.buffer().clone())
 }
 
 #[cfg(test)]

@@ -145,6 +145,21 @@ fn synthetic_low_grid_renders_without_high_blue_storage() {
     let mut controls = controls::default_noise_controls();
     controls.luminance = 2;
     settings.reconstruction = Some(controls);
+    let blue = Quattro
+        .build(
+            &engine,
+            super::super::RecipeInput::Original(&source),
+            &settings,
+            &["blue-channel.codes"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+    assert_eq!(blue.graph.outputs[blue.final_id].name, "blue-channel.codes");
+    assert!(matches!(
+        blue.graph.nodes.last().unwrap().operation,
+        Operation::ExtractBlue(_)
+    ));
     for rendering in [Rendering::Color, Rendering::Monochrome] {
         settings.rendering = rendering;
         settings.monochrome.noise = 2;
@@ -434,7 +449,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .iter()
             .filter_map(|node| {
                 if let Operation::PoolSignal(p) = &node.operation {
-                    Some(p)
+                    Some(p.grid())
                 } else {
                     None
                 }
@@ -459,9 +474,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             assert_eq!(pools[1].output_extent(), blue_extent);
             assert_eq!(pools[2].output_extent(), extent);
         }
-        assert!(pools
-            .iter()
-            .all(|pool| pool.working_scale() == Some(quality)));
+        assert!(pools.iter().all(|pool| pool.working_scale() == quality));
         for node in &recipe.graph.nodes {
             match &node.operation {
                 Operation::TwoScaleNoise(p) => assert_eq!(p.extent(), extent),
@@ -863,4 +876,42 @@ fn component_grids_keep_native_metadata_and_cover_every_sensor_scale() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn tiger_half_scale_pools_coverage_and_recovery_flags_by_their_own_rules() {
+    use crate::nodes::sensor::pool::Signal;
+    let source = Source::open(crate::test_originals().join("sd-quattro-h.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Auto", "Standard");
+    settings.parameters.working_scale = Scale::new(2).unwrap();
+    settings.reconstruction = Some(controls::default_noise_controls());
+    let recipe = Quattro
+        .build(
+            &engine,
+            super::super::RecipeInput::Original(&source),
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+    let graph = &recipe.graph;
+    let reduction = |input: &str| {
+        graph.nodes.iter().find_map(|node| match &node.operation {
+            Operation::PoolSignal(p) if graph.outputs[node.inputs[0]].name == input => {
+                Some(p.grid().signal())
+            }
+            _ => None,
+        })
+    };
+    assert!(matches!(
+        reduction("highlight-restoration.mask"),
+        Some(Signal::Mask)
+    ));
+    assert!(matches!(
+        reduction("highlight-restoration.recovery-flags"),
+        Some(Signal::Flags)
+    ));
 }

@@ -235,7 +235,7 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
                 (window[3] - window[1]) / divisor
             ]
         );
-        assert_eq!(grid.reduction.working_scale(), Some(scale));
+        assert_eq!(grid.reduction.working_scale(), scale);
         for reduction in [0.375, 0.5, 0.625, 0.75, 0.875, 1.] {
             let mut params = crate::noise::Parameters::zeroed();
             params.source = [grid.grid.native[0], grid.grid.native[1], 4, 4];
@@ -494,7 +494,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             assert_eq!(
                 matches!(
                     recipe.graph.nodes[before].operation,
-                    Operation::ReduceLayers { .. }
+                    Operation::ReduceLayers(_)
                 ),
                 divisor > 1
             );
@@ -564,14 +564,10 @@ fn speckle_inputs_share_the_requested_working_grid() {
                 let output = &recipe.graph.outputs[input];
                 assert_eq!(output.data, data);
                 match &recipe.graph.nodes[output.producer].operation {
-                    Operation::ReduceLayers {
-                        prepared: reduced, ..
-                    } => {
+                    Operation::ReduceLayers(pool) => {
+                        let reduced = pool.grid();
                         assert!(divisor > 1);
-                        assert_eq!(
-                            reduced.working_scale(),
-                            Some(settings.parameters.working_scale)
-                        );
+                        assert_eq!(reduced.working_scale(), settings.parameters.working_scale);
                         assert_eq!(reduced.output_extent(), prepared.params.source[..2]);
                     }
                     Operation::Highlights(highlights) => {
@@ -958,7 +954,7 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
         let grid = Grid::new(native, None, quality).unwrap();
         let divisor = quality.divisor();
-        assert_eq!(grid.reduction.working_scale(), Some(quality));
+        assert_eq!(grid.reduction.working_scale(), quality);
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
         // Its whole cells are shown, turned as the camera was held.
         let window = quality.snap(native.crop);
@@ -1059,12 +1055,10 @@ fn color_field_recovery_inputs_share_the_sensor_working_grid() {
                 for index in [0, 1, 3, 4] {
                     let output = &recipe.graph.outputs[node.inputs[index]];
                     match &recipe.graph.nodes[output.producer].operation {
-                        Operation::ReduceLayers { prepared, .. } => {
+                        Operation::ReduceLayers(pool) => {
+                            let prepared = pool.grid();
                             assert!(divisor > 1);
-                            assert_eq!(
-                                prepared.working_scale(),
-                                Some(settings.parameters.working_scale)
-                            );
+                            assert_eq!(prepared.working_scale(), settings.parameters.working_scale);
                             assert_eq!(prepared.output_extent(), p.params.size[..2]);
                             assert!(matches!(prepared.signal(), pool::Signal::Rgb));
                         }

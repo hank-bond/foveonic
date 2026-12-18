@@ -105,6 +105,9 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for Prepared {
+    fn node_label(&self) -> &'static str {
+        "submit root-space detail"
+    }
     type Ports = Ports;
     type Output = (Image<SignedCodeRgb>, Image<Detail>);
     const LOCAL_TRACE_PASSES: Option<u32> = Some(3);

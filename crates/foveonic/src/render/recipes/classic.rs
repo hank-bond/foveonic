@@ -393,16 +393,19 @@ fn compose(
             None => p.input.from(final_id),
         }])
     })?;
-    final_id = connected.id(&connected.ports.rgb)?.index();
-    let detail = connected.id(&connected.ports.detail)?.index();
+    let rgb = connected.id(&connected.ports.rgb)?;
+    let detail = connected.id(&connected.ports.detail)?;
+    final_id = rgb.index();
     finish!();
+    let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
+    let connect_detail = |graph: &mut Graph| -> Result<usize> {
+        let linear = signed_response::prepare_linear_detail(detail_amount)?;
+        let connected =
+            graph.connect(linear, "", |p| Ok([p.rgb.bind(rgb), p.detail.bind(detail)]))?;
+        Ok(connected.id(&connected.ports.output)?.index())
+    };
     if dng {
-        let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
-        let linear = crate::nodes::finish::signed_response::prepare_linear_detail(detail_amount)?;
-        final_id = graph.add(
-            Operation::SignedLinearDetail(Arc::new(linear)),
-            &[final_id, detail],
-        )?;
+        final_id = connect_detail(&mut graph)?;
         let mut recipe = BuiltRecipe {
             sampling: None,
             graph,
@@ -424,17 +427,13 @@ fn compose(
             .iter()
             .any(|n| super::linear_edits::requested_output(n))
     {
-        let detail_amount = f64::from(settings.effective_sharpen_amount(metadata)?) - 1.;
-        let linear = crate::nodes::finish::signed_response::prepare_linear_detail(detail_amount)?;
-        final_id = graph.add(
-            Operation::SignedLinearDetail(Arc::new(linear)),
-            &[final_id, detail],
-        )?;
+        final_id = connect_detail(&mut graph)?;
         let space = crate::color_space::ColorSpace::ProPhotoRgb;
+        let white = signed_response::SIGNAL_CODE_UNIT;
         final_id = graph.add(
             Operation::LinearCodeRgb {
                 space,
-                white: crate::nodes::finish::signed_response::SIGNAL_CODE_UNIT as u32,
+                white: white as u32,
             },
             &[final_id],
         )?;
@@ -450,7 +449,7 @@ fn compose(
             rgb_bounds: params.crop,
         };
         recipe.cut(params.crop)?;
-        let white = signed_response::SIGNAL_CODE_UNIT as f32;
+        let white = white as f32;
         let handover = super::handover::Handover {
             recipe,
             space,
@@ -473,7 +472,12 @@ fn compose(
         );
     }
     let finish = prepare::cached_photographic(engine, metadata, settings)?;
-    final_id = graph.add(Operation::SignedPhotographic(finish), &[final_id, detail])?;
+    let connected = graph.connect(
+        signed_response::Photographic::new(finish, detail_amount)?,
+        "",
+        |p| Ok([p.rgb.bind(rgb), p.detail.bind(detail)]),
+    )?;
+    final_id = connected.id(&connected.ports.output)?.index();
     Ok(BuiltRecipe {
         sampling: None,
         graph,
@@ -519,10 +523,10 @@ impl super::handover::Response for SignedResponse<'_> {
     ) -> Result<()> {
         // The store returns the response `pivot` prepared.
         let prepared = prepare::cached_photographic(self.engine, self.metadata, self.settings)?;
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearSignedResponse(prepared),
-            &[recipe.final_id],
-        )?;
+        let connected = recipe
+            .graph
+            .connect(prepared, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = connected.id(&connected.ports.output)?.index();
         Ok(())
     }
 }

@@ -7,14 +7,44 @@ use crate::{
         DataType, Graph, Ports, Storage,
     },
     profile::Profile,
+    recipe::{Key, NodeParameters, RetainedBytes},
     source::Result,
 };
 use foveonic_engine::{Geometry, OutputPort};
 use std::marker::PhantomData;
 
+/// Most nodes use the same parameter visit for cache identity and retained storage.
+/// A shared preparation also charges its owner once, even across multiple operations.
+pub(crate) trait NodeIdentity {
+    fn node_key(&self) -> Key;
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()>;
+}
+
+impl<N: NodeParameters> NodeIdentity for N {
+    fn node_key(&self) -> Key {
+        self.parameter_key()
+    }
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        self.visit(bytes);
+        Some(())
+    }
+}
+
+impl<N: NodeParameters + Send + Sync + 'static> NodeIdentity for std::sync::Arc<N> {
+    fn node_key(&self) -> Key {
+        self.as_ref().parameter_key()
+    }
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, NodeParameters::visit);
+        Some(())
+    }
+}
+
 /// The same declaration supplies handles to recipes and execution, and
 /// describes the layout and spatial reads the graph needs before execution.
 pub(crate) trait PreparedNode {
+    fn node_label(&self) -> &'static str;
+
     type Ports;
     type Output: Returned;
     /// Some nodes profile a group of passes separately from the enclosing trace.
@@ -340,7 +370,7 @@ impl<'a, T: Kind> Read<'a, T> {
         self.0
     }
 
-    pub(crate) fn binding(self) -> ReadBinding<'a, T::Element> {
+    pub(crate) fn binding(&self) -> ReadBinding<'a, T::Element> {
         ReadBinding(self.0, PhantomData)
     }
 }
@@ -419,6 +449,12 @@ pub(crate) struct ScalarParams {
 }
 
 pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
+
+impl<T> Table<T> {
+    pub(crate) fn binding(&self) -> ReadBinding<'_, T> {
+        ReadBinding(&self.0, PhantomData)
+    }
+}
 pub(crate) struct Uniform<T>(ReadGuard, PhantomData<T>);
 
 // Only the generated shader call needs to erase the element types.

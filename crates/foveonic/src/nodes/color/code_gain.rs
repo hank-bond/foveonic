@@ -42,10 +42,6 @@ impl Prepared {
         self.shape[..2].copy_from_slice(&extent);
         Ok(self)
     }
-
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(self)
-    }
 }
 
 pub(crate) struct Ports {
@@ -53,7 +49,16 @@ pub(crate) struct Ports {
     pub output: Out<Self, LinearCodeRgb>,
 }
 
+impl crate::recipe::NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
 impl PreparedNode for Prepared {
+    fn node_label(&self) -> &'static str {
+        "submit signed code gain"
+    }
     type Ports = Ports;
     type Output = Image<LinearCodeRgb>;
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);

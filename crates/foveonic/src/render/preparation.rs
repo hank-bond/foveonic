@@ -8,7 +8,6 @@ use crate::{
         sensor::{
             calibration, camera_repair, chroma_clusters, chroma_repair, column_gain,
             defect_set::DefectSet, fppd, highlight, hlp_calibration, ordered_blue_repair,
-            phase_gain,
         },
     },
     recipe::{Key, NodeParameters, RetainedBytes, Shared},
@@ -88,11 +87,6 @@ impl Preparation for weighted_white_balance::Prepared {}
 impl Preparation for column_gain::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         column_gain::Prepared::account(self, retained);
-    }
-}
-impl Preparation for phase_gain::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        phase_gain::Prepared::account(self, retained);
     }
 }
 impl Preparation for calibration::Calibration {

@@ -432,7 +432,8 @@ fn compose(
             let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
                 calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
             })?;
-            let corrected_blue = graph.add(Operation::PhaseGain(gain), &[blue])?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.from(blue)]))?;
+            let corrected_blue = node.id(&node.ports.output)?.index();
             finish!(corrected_blue);
 
             let refreshed = graph.add(
@@ -614,7 +615,8 @@ fn compose(
     let restoration = highlights::prepare_restoration(metadata)?;
     let preview_restoration = early_reduction.then(|| restoration.clone());
     let node = graph.connect(restoration, "", |p| Ok([p.input.from(chroma)]))?;
-    let restored = node.id(&node.ports.rgb)?.index();
+    let restored_id = node.id(&node.ports.rgb)?;
+    let restored = restored_id.index();
     let native_highlight_mask = node.id(&node.ports.mask)?.index();
     let native_recovery_mask = node
         .ports
@@ -636,7 +638,14 @@ fn compose(
     }
     finish!(restored);
     let mismatch = if low {
-        graph.add(Operation::ExtractBlue([width, height]), &[restored])?
+        let node = graph.connect(
+            crate::nodes::color::extract_blue::Prepared([width, height]),
+            "",
+            |p| Ok([p.input.bind(restored_id)]),
+        )?;
+        let blue = node.id(&node.ports.output)?.index();
+        finish!(blue);
+        blue
     } else {
         mismatch
     };
@@ -701,11 +710,12 @@ fn compose(
         )?;
         let mut pool =
             |input, native, geometry: crate::render::WorkingGrid, signal, scope| -> Result<usize> {
-                let prepared = Prepared::new(native, geometry.scale.divisor(), signal)?
+                let prepared = Prepared::new(native, geometry.scale.divisor(), grid, signal)?
                     .with_extent(geometry.extent)?
-                    .with_origin(geometry.origin)
-                    .with_working_scale(grid);
-                let output = graph.add_scoped(Operation::PoolSignal(prepared), &[input], scope)?;
+                    .with_origin(geometry.origin);
+                let pooled =
+                    graph.connect(prepared.corrected(), scope, |p| Ok([p.input().from(input)]))?;
+                let output = pooled.id(pooled.ports.output())?.index();
                 graph.retain_for_session(output);
                 graph.retain_as_sensor_data(output);
                 Ok(output)

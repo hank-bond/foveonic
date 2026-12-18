@@ -601,7 +601,7 @@ fn preview_original_clipping_survives_averaging() {
             .unwrap()
             .with_halo(4)
             .unwrap();
-        let pooling = pool::Prepared::new(extent, divisor, pool::Signal::Rgb)
+        let pooling = pool::Prepared::new(extent, divisor, grid.scale, pool::Signal::Rgb)
             .unwrap()
             .with_extent(grid.extent)
             .unwrap()

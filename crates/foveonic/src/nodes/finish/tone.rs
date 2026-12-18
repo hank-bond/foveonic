@@ -349,6 +349,9 @@ pub(crate) struct TonePorts {
 }
 
 impl PreparedNode for Tone {
+    fn node_label(&self) -> &'static str {
+        "submit tone"
+    }
     type Ports = TonePorts;
     type Output = Image<Mapped>;
 

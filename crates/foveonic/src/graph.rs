@@ -4,6 +4,7 @@ use crate::{color_space::ColorSpace, source::Result};
 use foveonic_engine::Geometry;
 pub(crate) mod contract;
 mod operation;
+pub(crate) use operation::on_nodes;
 mod ports;
 pub(crate) use ports::{Ports, RenderNode};
 mod reach;

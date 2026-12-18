@@ -2,23 +2,24 @@
 
 use super::DataType;
 use crate::color_space::ColorSpace;
+use crate::graph::contract::{NodeIdentity as _, PreparedNode as _};
 use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
+use crate::nodes::sensor::pool;
 use crate::nodes::{
     color::{color_dq, pattern},
     monochrome::{Prepared as MonoPrepared, Stage as MonoStage},
     sensor::{banding, calibration, camera_repair, color_field, despeckle, highlight},
 };
-use crate::recipe::NodeParameters;
 use crate::render::TiffColorSpace;
 
+#[derive(foveonic_derive::Operations)]
 pub enum Operation {
     HighlightEvidence(crate::nodes::sensor::highlight_restoration::Evidence),
-    PoolSignal(crate::nodes::sensor::pool::Prepared),
+    #[node]
+    PoolSignal(pool::Corrected),
     /// Average disjoint sensor blocks onto an explicit working grid.
-    ReduceLayers {
-        prepared: crate::nodes::sensor::pool::Prepared,
-        data: DataType,
-    },
+    #[node]
+    ReduceLayers(pool::Layers),
     ResampleRgb {
         params: EncodeParams,
         space: ColorSpace,
@@ -37,7 +38,8 @@ pub enum Operation {
     },
     CodeChannelMap(std::sync::Arc<crate::nodes::finish::code_channel_map::Prepared>),
     ChannelNoise(std::sync::Arc<crate::nodes::color::channel_noise::Prepared>),
-    ExtractBlue([u32; 2]),
+    #[node]
+    ExtractBlue(crate::nodes::color::extract_blue::Prepared),
     BoxContrast(std::sync::Arc<crate::nodes::finish::box_contrast::Prepared>),
     ColumnGain(std::sync::Arc<crate::nodes::sensor::column_gain::Prepared>),
     CalibratedDefects(std::sync::Arc<crate::nodes::sensor::calibrated_defects::Prepared>),
@@ -81,7 +83,9 @@ pub enum Operation {
     },
     CodeCrop(std::sync::Arc<crate::nodes::finish::code_crop::Prepared>),
     TwoScaleNoise(std::sync::Arc<crate::nodes::color::two_scale_noise::Prepared>),
+    #[node]
     PhaseExtraction(crate::nodes::sensor::phase_extraction::Params),
+    #[node]
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
@@ -92,8 +96,10 @@ pub enum Operation {
     /// General blue repair, continuing the directional defect map.
     GeneralBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
     BlueMismatch(std::sync::Arc<crate::nodes::sensor::blue_mismatch::Prepared>),
-    HighlightRestoration(std::sync::Arc<crate::nodes::sensor::highlight_restoration::Prepared>),
+    #[node]
+    HighlightRestoration(crate::nodes::sensor::highlight_restoration::Prepared),
     BlueDespeckle(std::sync::Arc<crate::nodes::sensor::blue_despeckle::Prepared>),
+    #[node]
     LumaClusters(std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>),
     SparseRepair(std::sync::Arc<crate::nodes::sensor::sparse_repair::Prepared>),
     RgbDespeckle(std::sync::Arc<crate::nodes::sensor::rgb_despeckle::Prepared>),
@@ -114,11 +120,16 @@ pub enum Operation {
     RedDetail(crate::nodes::sensor::red_detail::Params),
     HighlightStream(crate::nodes::color::highlight_stream::Prepared),
     LogReconstruct(crate::nodes::color::log_reconstruction::Prepared),
+    #[node]
     CodeGain(crate::nodes::color::code_gain::Prepared),
     RangeReconstruct(std::sync::Arc<crate::nodes::color::range_reconstruction::Prepared>),
+    #[node]
     RootDetail(crate::nodes::finish::root_detail::Prepared),
-    SignedLinearDetail(std::sync::Arc<crate::nodes::finish::signed_response::LinearDetail>),
-    SignedPhotographic(std::sync::Arc<crate::nodes::finish::signed_response::Prepared>),
+    #[node]
+    SignedLinearDetail(crate::nodes::finish::signed_response::LinearDetail),
+    #[node]
+    SignedPhotographic(crate::nodes::finish::signed_response::Photographic),
+    #[node]
     LinearSignedResponse(std::sync::Arc<crate::nodes::finish::signed_response::Prepared>),
     LinearCodeResponse {
         prepared: std::sync::Arc<crate::nodes::finish::code_response::Prepared>,
@@ -136,11 +147,13 @@ pub enum Operation {
         rectangle: Option<[u32; 4]>,
         space: ColorSpace,
     },
+    #[node]
     Repair(std::sync::Arc<camera_repair::Prepared>),
     Despeckle(despeckle::Prepared),
     Highlights(std::sync::Arc<highlight::Prepared>),
     HighlightDensity(std::sync::Arc<highlight::Prepared>),
     ColorField(color_field::Prepared),
+    #[node]
     Banding(banding::Description),
     Monochrome {
         stage: MonoStage,
@@ -182,6 +195,7 @@ pub enum Operation {
         params: ColorParams,
         space: ColorSpace,
     },
+    #[node]
     SharpSignal(crate::nodes::finish::sharpen::SharpSignal),
     Sharpen {
         amount: f32,
@@ -282,6 +296,7 @@ pub enum Operation {
         pivot: f32,
         space: ColorSpace,
     },
+    #[node]
     Tone(crate::nodes::finish::tone::Tone),
     Encode {
         params: EncodeParams,
@@ -324,6 +339,8 @@ impl Operation {
     pub(crate) fn first_input_alias(&self) -> Option<usize> {
         match self {
             Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => Some(0),
+            Self::PoolSignal(p) if p.grid().passes_through() => Some(0),
+            Self::ReduceLayers(p) if p.grid().passes_through() => Some(0),
             Self::Texture { prepared, .. } if prepared.returns_raw_layers() => {
                 Some(crate::nodes::color::texture::LAYERS)
             }
@@ -355,80 +372,76 @@ impl Operation {
     /// Accounts owned parameter storage for the initial Merrill admission scope.
     /// Other prepared owners remain unestimated even when their nodes are cached.
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
-        match self {
-            Self::Calibrate(prepared) => {
-                prepared.grid_values.account(retained);
-            }
-            Self::Repair(p) => retained.account_owner(p, NodeParameters::visit),
-            Self::LumaClusters(p) => retained.account_owner(p, NodeParameters::visit),
-            Self::RootDetail(p) => p.visit(retained),
-            Self::Tone(p) => p.visit(retained),
-            Self::Highlights(prepared) | Self::HighlightDensity(prepared) => {
-                if retained.owner(prepared.clone(), std::mem::size_of::<highlight::Prepared>()) {
-                    if let Some(flags) = &prepared.flags {
-                        flags.account(retained);
+        crate::graph::on_nodes!(
+            |p, _k| return p.account_node(retained),
+            match (self) {
+                Self::Calibrate(prepared) => {
+                    prepared.grid_values.account(retained);
+                }
+                Self::Highlights(prepared) | Self::HighlightDensity(prepared) => {
+                    if retained.owner(prepared.clone(), std::mem::size_of::<highlight::Prepared>())
+                    {
+                        if let Some(flags) = &prepared.flags {
+                            flags.account(retained);
+                        }
                     }
                 }
+                Self::Despeckle(prepared) => {
+                    retained.add_bytes(prepared.tables.capacity() * std::mem::size_of::<f32>());
+                }
+                Self::ColorField(prepared) => {
+                    retained.add_bytes(prepared.repairs.capacity() * std::mem::size_of::<u32>());
+                }
+                Self::Pattern { prepared, .. } => {
+                    retained.add_bytes(prepared.offsets.capacity() * std::mem::size_of::<u32>());
+                }
+                Self::ColorDq { table, .. } => {
+                    retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
+                }
+                Self::AdaptiveToneFit { curve, .. } | Self::AdaptiveTone { curve, .. } => {
+                    curve.account(retained);
+                }
+                Self::AdvancedColor { params, .. } => {
+                    retained.add_bytes(std::mem::size_of_val(params.as_ref()));
+                }
+                Self::Source
+                | Self::RenderedInput { .. }
+                | Self::Black(_)
+                | Self::ResampleRgb { .. }
+                | Self::ImageRegion { .. }
+                | Self::LinearCodeBase
+                | Self::LinearCodeRgb { .. }
+                | Self::Color { .. }
+                | Self::NoiseContext(_)
+                | Self::NoiseBase(_)
+                | Self::Column { .. }
+                | Self::Ratio(_)
+                | Self::Texture { .. }
+                | Self::StitchLayers { .. }
+                | Self::Saturation { .. }
+                | Self::Sharpen { .. }
+                | Self::ImageAlias { .. }
+                | Self::PhotographicTone { .. }
+                | Self::LinearUniversalSharpen { .. }
+                | Self::ShadowNeutralGuide { .. }
+                | Self::ShadowNeutralize { .. }
+                | Self::LinearColorEditor { .. }
+                | Self::PerceptualGrade { .. }
+                | Self::DehazeEstimate { .. }
+                | Self::Dehaze { .. }
+                | Self::LinearBasis { .. }
+                | Self::LinearWhiteBalance { .. }
+                | Self::TransferLinearGain { .. }
+                | Self::LinearBrightness { .. }
+                | Self::LinearLocalContrast { .. }
+                | Self::AdaptiveToneGuide { .. }
+                | Self::ExpandBrightnessGuide { .. }
+                | Self::ToneMask { .. }
+                | Self::TonalRanges { .. }
+                | Self::Encode { .. } => {}
+                _ => return None,
             }
-            Self::Despeckle(prepared) => {
-                retained.add_bytes(prepared.tables.capacity() * std::mem::size_of::<f32>());
-            }
-            Self::ColorField(prepared) => {
-                retained.add_bytes(prepared.repairs.capacity() * std::mem::size_of::<u32>());
-            }
-            Self::Pattern { prepared, .. } => {
-                retained.add_bytes(prepared.offsets.capacity() * std::mem::size_of::<u32>());
-            }
-            Self::ColorDq { table, .. } => {
-                retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
-            }
-            Self::AdaptiveToneFit { curve, .. } | Self::AdaptiveTone { curve, .. } => {
-                curve.account(retained);
-            }
-            Self::AdvancedColor { params, .. } => {
-                retained.add_bytes(std::mem::size_of_val(params.as_ref()));
-            }
-            Self::Source
-            | Self::RenderedInput { .. }
-            | Self::Black(_)
-            | Self::PoolSignal(_)
-            | Self::ReduceLayers { .. }
-            | Self::ResampleRgb { .. }
-            | Self::ImageRegion { .. }
-            | Self::LinearCodeBase
-            | Self::LinearCodeRgb { .. }
-            | Self::Color { .. }
-            | Self::Banding(_)
-            | Self::NoiseContext(_)
-            | Self::NoiseBase(_)
-            | Self::Column { .. }
-            | Self::Ratio(_)
-            | Self::Texture { .. }
-            | Self::StitchLayers { .. }
-            | Self::Saturation { .. }
-            | Self::SharpSignal(_)
-            | Self::Sharpen { .. }
-            | Self::ImageAlias { .. }
-            | Self::PhotographicTone { .. }
-            | Self::LinearUniversalSharpen { .. }
-            | Self::ShadowNeutralGuide { .. }
-            | Self::ShadowNeutralize { .. }
-            | Self::LinearColorEditor { .. }
-            | Self::PerceptualGrade { .. }
-            | Self::DehazeEstimate { .. }
-            | Self::Dehaze { .. }
-            | Self::LinearBasis { .. }
-            | Self::LinearWhiteBalance { .. }
-            | Self::TransferLinearGain { .. }
-            | Self::LinearBrightness { .. }
-            | Self::LinearLocalContrast { .. }
-            | Self::AdaptiveToneGuide { .. }
-            | Self::ExpandBrightnessGuide { .. }
-            | Self::ToneMask { .. }
-            | Self::TonalRanges { .. }
-            | Self::Encode { .. } => {}
-            _ => return None,
-        }
+        );
         Some(())
     }
 
@@ -507,7 +520,7 @@ impl Operation {
             }
             | Self::HighlightEvidence(_)
             | Self::PoolSignal(_)
-            | Self::ReduceLayers { .. }
+            | Self::ReduceLayers(_)
             | Self::ResampleRgb { .. }
             | Self::LinearCodeBase
             | Self::LinearCodeRgb { .. }
@@ -622,174 +635,161 @@ impl Operation {
     /// Outputs can depend on different settings even when they share inputs.
     pub(crate) fn key(&self, output: &str) -> crate::recipe::Key {
         use crate::{noise::RecipeStage as N, recipe::Key};
-        let key = match self {
-            Self::HighlightEvidence(p) => p.key(),
-            Self::PoolSignal(p) => p.key(),
-            Self::ReduceLayers { prepared, data } => {
-                prepared.key().slice(format!("{data:?}").as_bytes())
+        let key = crate::graph::on_nodes!(
+            |p, _k| p.node_key(),
+            match (self) {
+                Self::HighlightEvidence(p) => p.key(),
+                Self::ResampleRgb { params, space } => Key::pod(params).with(&(*space as u32)),
+                Self::ImageRegion {
+                    prepared,
+                    data,
+                    output,
+                } => prepared
+                    .key()
+                    .slice(format!("{data:?}").as_bytes())
+                    .slice(output.as_bytes()),
+                Self::LinearBasis { rows, .. } => Key::pod(rows),
+                Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
+                Self::LinearCodeBase => Key::default(),
+                Self::LinearCodeRgb { white, .. } => Key::default().with(white),
+                Self::BoxContrast(p) => p.key(),
+                Self::ColumnGain(p) => p.key(),
+                Self::BluePattern(p) => p.key(),
+                Self::CalibratedDefects(p) => p.key(),
+                Self::Multiscale(p) => p.key(),
+                Self::ShieldNoise(p) => p.key(),
+                Self::RowGuard(p) => p.key(),
+                Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
+                Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
+                Self::PurpleFringe(p) => p.key(),
+                Self::PackedLab(p) => p.key(),
+                Self::WaveletContrast(p) => p.key(),
+                Self::CodeChannelMap(p) => p.key(),
+                Self::ChannelNoise(p) => p.key(),
+                Self::ColorSharpen(p) => p.key(),
+                Self::ProportionalSharpen(p) => p.key(),
+                Self::CellGain(prepared) => prepared.key(),
+                Self::CodeCrop(p) => p.key(),
+                Self::SpatialColorGain { prepared, .. } => prepared.key(),
+                Self::RawColorBlend(prepared) => prepared.key(),
+                Self::SectorColor(prepared) => prepared.key(),
+                Self::Source | Self::RenderedInput { .. } => Key::default(),
+                Self::SourcePhaseCells { extent } => Key::pod(extent),
+                Self::MaskImage { params, .. } => params.key(),
+                Self::BlueGuidedReconstruct(p) => p.key(),
+                Self::ResidualRgb { params, .. } => params.rgb_key(),
+                Self::ResidualDetail(p) => p.detail_key(),
+                Self::BlueRefresh(p) => p.key(),
+                Self::HlpCalibration(p) => p.key(),
+                Self::DirectionalBlueRepair(p)
+                | Self::DarkOffsetBlueRepair(p)
+                | Self::GeneralBlueRepair(p) => p.key(),
+                Self::BlueMismatch(p) => p.key(),
+                Self::TwoScaleNoise(p) => p.key(),
+                Self::BlueDespeckle(p) => p.key(),
+                Self::SparseRepair(p) => p.key(),
+                Self::RgbDespeckle(p) => p.key(),
+                Self::ChromaClusters(p) => p.key(),
+                Self::ChromaRepair { prepared, stage } => {
+                    let stage = match stage {
+                        crate::nodes::sensor::chroma_repair::Stage::Single => 0_u32,
+                        crate::nodes::sensor::chroma_repair::Stage::General => 1_u32,
+                    };
+                    prepared.key().join(Key::pod(&stage))
+                }
+                Self::FixedPointCalibration(p) => p.key(),
+                Self::FixedPointColor(p) => p.key(),
+                Self::RangeReconstruct(p) => p.key(),
+                Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => p.key(),
+                Self::LogReconstruct(p) => p.key(),
+                Self::HighlightStream(p) => Key::default()
+                    .with(&p.extent)
+                    .with(&p.fix)
+                    .with(&p.apriori)
+                    .with(&p.scaled)
+                    .with(&(p.bulb as u32)),
+                Self::SignedRepair(p) => p.key(),
+                Self::SignedDespeckle(p) => p.key(),
+                Self::RedDetail(p) => Key::pod(p),
+                Self::LinearCodeResponse { prepared, .. } => prepared.key(),
+                Self::CodeResponse { prepared, space } => prepared.key().with(&(*space as u32)),
+                Self::Black(p) => Key::pod(p),
+                Self::Calibrate(p) => p.key(),
+                Self::Color {
+                    params,
+                    rectangle: Some(rectangle),
+                    ..
+                } => Key::pod(params).with(rectangle),
+                Self::Color { params, .. } | Self::Saturation { params, .. } => Key::pod(params),
+                Self::Despeckle(p) => p.key(),
+                Self::Highlights(p) | Self::HighlightDensity(p) => p.key(),
+                Self::ColorField(p) => p.key(),
+                Self::Monochrome {
+                    stage, prepared, ..
+                } => prepared.key(*stage),
+                Self::MonoSharpen { amount, .. } => Key::pod(amount),
+                Self::NoiseContext(p) => p.full_frame().key(N::Base),
+                Self::NoiseBase(p) => p.key(N::Base),
+                Self::Column { params, enabled } =>
+                    params.key(N::Column).with(&u32::from(*enabled)),
+                Self::Ratio(p) => p.key(N::Ratio),
+                Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
+                Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
+                Self::StitchLayers { params } => params.key(N::Geometry).with(&params.region),
+                Self::ColorDq { table, .. } => table.key(),
+                Self::Sharpen { amount, .. } => Key::pod(amount),
+                Self::LinearColorEditor { params, .. } => params.key(),
+                Self::ShadowNeutralize { params, .. } => params.key(),
+                Self::ShadowNeutralGuide { params, .. } => params.guide_key(),
+                Self::PerceptualGrade { params, .. } => params.key(),
+                Self::AdvancedColor { params, .. } => params.key(),
+                Self::DehazeEstimate { params, .. } => params.key(),
+                Self::Dehaze { params, .. } => params.key(),
+                Self::MonoTexture { controls: c, scale } => {
+                    Key::pod(&[c.fine, c.coarse, c.fine_size, c.coarse_size, *scale])
+                }
+                Self::ImageAlias { dehaze_basis, .. } => {
+                    dehaze_basis.map_or_else(Key::default, |b| b.key())
+                }
+                Self::TransferLinearGain { .. } => Key::default(),
+                Self::PhotographicTone { params, .. }
+                | Self::LinearBrightness { params, .. }
+                | Self::LinearLocalContrast { params, .. }
+                | Self::LinearUniversalSharpen { params, .. } => params.key(),
+                Self::AdaptiveToneGuide { guide, .. }
+                | Self::ToneMask { guide, .. }
+                | Self::ExpandBrightnessGuide { guide, .. } => guide.key(),
+                Self::AdaptiveToneFit {
+                    analysis, curve, ..
+                } => analysis.key().join(curve.key()),
+                Self::AdaptiveTone {
+                    window,
+                    params,
+                    curve,
+                    ..
+                } => window.key(params.key().join(curve.key())),
+                Self::TonalRanges {
+                    sampling,
+                    window,
+                    controls,
+                    pivot,
+                    white,
+                    ..
+                } => {
+                    let key = Key::pod(&controls.amounts()).with(pivot).with(white);
+                    window.key(if let Some(sampling) = sampling {
+                        key.join(sampling.key())
+                    } else {
+                        key
+                    })
+                }
+                Self::Encode {
+                    params,
+                    destination,
+                    ..
+                } => Key::pod(params).with(&(*destination as u32)),
             }
-            Self::ResampleRgb { params, space } => Key::pod(params).with(&(*space as u32)),
-            Self::ImageRegion {
-                prepared,
-                data,
-                output,
-            } => prepared
-                .key()
-                .slice(format!("{data:?}").as_bytes())
-                .slice(output.as_bytes()),
-            Self::LinearBasis { rows, .. } => Key::pod(rows),
-            Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
-            Self::LinearCodeBase => Key::default(),
-            Self::LinearCodeRgb { white, .. } => Key::default().with(white),
-            Self::BoxContrast(p) => p.key(),
-            Self::ColumnGain(p) => p.key(),
-            Self::BluePattern(p) => p.key(),
-            Self::CalibratedDefects(p) => p.key(),
-            Self::Multiscale(p) => p.key(),
-            Self::ShieldNoise(p) => p.key(),
-            Self::RowGuard(p) => p.key(),
-            Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
-            Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
-            Self::PurpleFringe(p) => p.key(),
-            Self::PackedLab(p) => p.key(),
-            Self::WaveletContrast(p) => p.key(),
-            Self::CodeChannelMap(p) => p.key(),
-            Self::ChannelNoise(p) => p.key(),
-            Self::ExtractBlue(extent) => Key::pod(extent),
-            Self::ColorSharpen(p) => p.key(),
-            Self::ProportionalSharpen(p) => p.key(),
-            Self::CellGain(prepared) => prepared.key(),
-            Self::CodeCrop(p) => p.key(),
-            Self::SpatialColorGain { prepared, .. } => prepared.key(),
-            Self::RawColorBlend(prepared) => prepared.key(),
-            Self::SectorColor(prepared) => prepared.key(),
-            Self::Source | Self::RenderedInput { .. } => Key::default(),
-            Self::SourcePhaseCells { extent } => Key::pod(extent),
-            Self::SharpSignal(signal) => Key::pod(&signal.scale),
-            Self::MaskImage { params, .. } => params.key(),
-            Self::BlueGuidedReconstruct(p) => p.key(),
-            Self::ResidualRgb { params, .. } => params.rgb_key(),
-            Self::ResidualDetail(p) => p.detail_key(),
-            Self::PhaseExtraction(p) => p.key(),
-            Self::PhaseGain(p) => p.key(),
-            Self::BlueRefresh(p) => p.key(),
-            Self::HlpCalibration(p) => p.key(),
-            Self::DirectionalBlueRepair(p)
-            | Self::DarkOffsetBlueRepair(p)
-            | Self::GeneralBlueRepair(p) => p.key(),
-            Self::BlueMismatch(p) => p.key(),
-            Self::HighlightRestoration(p) => p.key(),
-            Self::TwoScaleNoise(p) => p.key(),
-            Self::BlueDespeckle(p) => p.key(),
-            Self::LumaClusters(p) => p.parameter_key(),
-            Self::SparseRepair(p) => p.key(),
-            Self::RgbDespeckle(p) => p.key(),
-            Self::ChromaClusters(p) => p.key(),
-            Self::ChromaRepair { prepared, stage } => {
-                let stage = match stage {
-                    crate::nodes::sensor::chroma_repair::Stage::Single => 0_u32,
-                    crate::nodes::sensor::chroma_repair::Stage::General => 1_u32,
-                };
-                prepared.key().join(Key::pod(&stage))
-            }
-            Self::FixedPointCalibration(p) => p.key(),
-            Self::FixedPointColor(p) => p.key(),
-            Self::RangeReconstruct(p) => p.key(),
-            Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => p.key(),
-            Self::RootDetail(p) => p.parameter_key(),
-            Self::LogReconstruct(p) => p.key(),
-            Self::CodeGain(p) => p.key(),
-            Self::HighlightStream(p) => Key::default()
-                .with(&p.extent)
-                .with(&p.fix)
-                .with(&p.apriori)
-                .with(&p.scaled)
-                .with(&(p.bulb as u32)),
-            Self::SignedRepair(p) => p.key(),
-            Self::SignedDespeckle(p) => p.key(),
-            Self::RedDetail(p) => Key::pod(p),
-            Self::SignedLinearDetail(p) => p.key(),
-            Self::SignedPhotographic(p) | Self::LinearSignedResponse(p) => p.key(),
-            Self::LinearCodeResponse { prepared, .. } => prepared.key(),
-            Self::CodeResponse { prepared, space } => prepared.key().with(&(*space as u32)),
-            Self::Black(p) => Key::pod(p),
-            Self::Calibrate(p) => p.key(),
-            Self::Color {
-                params,
-                rectangle: Some(rectangle),
-                ..
-            } => Key::pod(params).with(rectangle),
-            Self::Color { params, .. } | Self::Saturation { params, .. } => Key::pod(params),
-            Self::Repair(p) => p.parameter_key(),
-            Self::Despeckle(p) => p.key(),
-            Self::Highlights(p) | Self::HighlightDensity(p) => p.key(),
-            Self::ColorField(p) => p.key(),
-            Self::Banding(p) => p.key(),
-            Self::Monochrome {
-                stage, prepared, ..
-            } => prepared.key(*stage),
-            Self::MonoSharpen { amount, .. } => Key::pod(amount),
-            Self::NoiseContext(p) => p.full_frame().key(N::Base),
-            Self::NoiseBase(p) => p.key(N::Base),
-            Self::Column { params, enabled } => params.key(N::Column).with(&u32::from(*enabled)),
-            Self::Ratio(p) => p.key(N::Ratio),
-            Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
-            Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
-            Self::StitchLayers { params } => params.key(N::Geometry).with(&params.region),
-            Self::ColorDq { table, .. } => table.key(),
-            Self::Sharpen { amount, .. } => Key::pod(amount),
-            Self::LinearColorEditor { params, .. } => params.key(),
-            Self::ShadowNeutralize { params, .. } => params.key(),
-            Self::ShadowNeutralGuide { params, .. } => params.guide_key(),
-            Self::PerceptualGrade { params, .. } => params.key(),
-            Self::AdvancedColor { params, .. } => params.key(),
-            Self::DehazeEstimate { params, .. } => params.key(),
-            Self::Dehaze { params, .. } => params.key(),
-            Self::MonoTexture { controls: c, scale } => {
-                Key::pod(&[c.fine, c.coarse, c.fine_size, c.coarse_size, *scale])
-            }
-            Self::ImageAlias { dehaze_basis, .. } => {
-                dehaze_basis.map_or_else(Key::default, |b| b.key())
-            }
-            Self::TransferLinearGain { .. } => Key::default(),
-            Self::PhotographicTone { params, .. }
-            | Self::LinearBrightness { params, .. }
-            | Self::LinearLocalContrast { params, .. }
-            | Self::LinearUniversalSharpen { params, .. } => params.key(),
-            Self::AdaptiveToneGuide { guide, .. }
-            | Self::ToneMask { guide, .. }
-            | Self::ExpandBrightnessGuide { guide, .. } => guide.key(),
-            Self::AdaptiveToneFit {
-                analysis, curve, ..
-            } => analysis.key().join(curve.key()),
-            Self::AdaptiveTone {
-                window,
-                params,
-                curve,
-                ..
-            } => window.key(params.key().join(curve.key())),
-            Self::TonalRanges {
-                sampling,
-                window,
-                controls,
-                pivot,
-                white,
-                ..
-            } => {
-                let key = Key::pod(&controls.amounts()).with(pivot).with(white);
-                window.key(if let Some(sampling) = sampling {
-                    key.join(sampling.key())
-                } else {
-                    key
-                })
-            }
-            Self::Tone(p) => p.parameter_key(),
-            Self::Encode {
-                params,
-                destination,
-                ..
-            } => Key::pod(params).with(&(*destination as u32)),
-        };
+        );
         // Compact tile buffers depend on their window. Only projected images
         // also depend on the physical output rectangle within those tiles.
         match self {
@@ -810,307 +810,232 @@ impl Operation {
     }
     /// Stable exhaustive operation identity for diagnostic attribution.
     pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Self::HighlightEvidence(_) => "HighlightEvidence",
-            Self::PoolSignal(_) => "PoolSignal",
-            Self::ReduceLayers { .. } => "ReduceLayers",
-            Self::ResampleRgb { .. } => "ResampleRgb",
-            Self::ImageRegion { .. } => "ImageRegion",
-            Self::LinearCodeBase => "LinearCodeBase",
-            Self::LinearCodeRgb { .. } => "LinearCodeRgb",
-            Self::CodeChannelMap(_) => "CodeChannelMap",
-            Self::ChannelNoise(_) => "ChannelNoise",
-            Self::ExtractBlue(_) => "ExtractBlue",
-            Self::BoxContrast(_) => "BoxContrast",
-            Self::ColumnGain(_) => "ColumnGain",
-            Self::CalibratedDefects(_) => "CalibratedDefects",
-            Self::Multiscale(_) => "Multiscale",
-            Self::ShieldNoise(_) => "ShieldNoise",
-            Self::RowGuard(_) => "RowGuard",
-            Self::DirectionalBanding { .. } => "DirectionalBanding",
-            Self::BluePattern(_) => "BluePattern",
-            Self::FppdMono(_) => "FppdMono",
-            Self::FppdColor(_) => "FppdColor",
-            Self::PurpleFringe(_) => "PurpleFringe",
-            Self::PackedLab(_) => "PackedLab",
-            Self::WaveletContrast(_) => "WaveletContrast",
-            Self::ColorSharpen(_) => "ColorSharpen",
-            Self::ProportionalSharpen(_) => "ProportionalSharpen",
-            Self::CellGain(_) => "CellGain",
-            Self::SpatialColorGain { .. } => "SpatialColorGain",
-            Self::RawColorBlend(_) => "RawColorBlend",
-            Self::SectorColor(_) => "SectorColor",
-            Self::MaskImage { .. } => "MaskImage",
-            Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
-            Self::ResidualRgb { .. } => "ResidualRgb",
-            Self::ResidualDetail(_) => "ResidualDetail",
-            Self::Source => "Source",
-            Self::SourcePhaseCells { .. } => "SourcePhaseCells",
-            Self::CodeCrop(_) => "CodeCrop",
-            Self::TwoScaleNoise(_) => "TwoScaleNoise",
-            Self::PhaseExtraction(_) => "PhaseExtraction",
-            Self::PhaseGain(_) => "PhaseGain",
-            Self::BlueRefresh(_) => "BlueRefresh",
-            Self::HlpCalibration(_) => "HlpCalibration",
-            Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
-            Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
-            Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
-            Self::BlueMismatch(_) => "BlueMismatch",
-            Self::HighlightRestoration(_) => "HighlightRestoration",
-            Self::BlueDespeckle(_) => "BlueDespeckle",
-            Self::LumaClusters(_) => "LumaClusters",
-            Self::SparseRepair(_) => "SparseRepair",
-            Self::RgbDespeckle(_) => "RgbDespeckle",
-            Self::ChromaClusters(_) => "ChromaClusters",
-            Self::ChromaRepair { .. } => "ChromaRepair",
-            Self::RenderedInput { .. } => "RenderedInput",
-            Self::FixedPointCalibration(_) => "FixedPointCalibration",
-            Self::FixedPointColor(_) => "FixedPointColor",
-            Self::ChromaSmooth(_) => "ChromaSmooth",
-            Self::CodeChromaSmooth(_) => "CodeChromaSmooth",
-            Self::SignedRepair(_) => "SignedRepair",
-            Self::SignedDespeckle(_) => "SignedDespeckle",
-            Self::RedDetail(_) => "RedDetail",
-            Self::HighlightStream(_) => "HighlightStream",
-            Self::LogReconstruct(_) => "LogReconstruct",
-            Self::CodeGain(_) => "CodeGain",
-            Self::RangeReconstruct(_) => "RangeReconstruct",
-            Self::RootDetail(_) => "RootDetail",
-            Self::SignedLinearDetail(_) => "SignedLinearDetail",
-            Self::SignedPhotographic(_) => "SignedPhotographic",
-            Self::LinearSignedResponse(_) => "LinearSignedResponse",
-            Self::LinearCodeResponse { .. } => "LinearCodeResponse",
-            Self::CodeResponse { .. } => "CodeResponse",
-            Self::Black(_) => "Black",
-            Self::Calibrate(_) => "Calibrate",
-            Self::Color { .. } => "Color",
-            Self::Repair(_) => "Repair",
-            Self::Despeckle(_) => "Despeckle",
-            Self::Highlights(_) => "Highlights",
-            Self::HighlightDensity(_) => "HighlightDensity",
-            Self::ColorField(_) => "ColorField",
-            Self::Banding(_) => "Banding",
-            Self::Monochrome { .. } => "Monochrome",
-            Self::MonoTexture { .. } => "MonoTexture",
-            Self::MonoSharpen { .. } => "MonoSharpen",
-            Self::NoiseContext(_) => "NoiseContext",
-            Self::NoiseBase(_) => "NoiseBase",
-            Self::Column { .. } => "Column",
-            Self::Ratio(_) => "Ratio",
-            Self::Pattern { .. } => "Pattern",
-            Self::Texture { .. } => "Texture",
-            Self::StitchLayers { .. } => "StitchLayers",
-            Self::ColorDq { .. } => "ColorDq",
-            Self::Saturation { .. } => "Saturation",
-            Self::SharpSignal(_) => "SharpSignal",
-            Self::Sharpen { .. } => "Sharpen",
-            Self::ImageAlias { .. } => "ImageAlias",
-            Self::PhotographicTone { .. } => "PhotographicTone",
-            Self::LinearUniversalSharpen { .. } => "LinearUniversalSharpen",
-            Self::ShadowNeutralGuide { .. } => "ShadowNeutralGuide",
-            Self::ShadowNeutralize { .. } => "ShadowNeutralize",
-            Self::LinearColorEditor { .. } => "LinearColorEditor",
-            Self::PerceptualGrade { .. } => "PerceptualGrade",
-            Self::AdvancedColor { .. } => "AdvancedColor",
-            Self::DehazeEstimate { .. } => "DehazeEstimate",
-            Self::Dehaze { .. } => "Dehaze",
-            Self::LinearBasis { .. } => "LinearBasis",
-            Self::LinearWhiteBalance { .. } => "LinearWhiteBalance",
-            Self::TransferLinearGain { .. } => "TransferLinearGain",
-            Self::LinearBrightness { .. } => "LinearBrightness",
-            Self::LinearLocalContrast { .. } => "LinearLocalContrast",
-            Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
-            Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
-            Self::AdaptiveTone { .. } => "AdaptiveTone",
-            Self::ToneMask { .. } => "ToneMask",
-            Self::ExpandBrightnessGuide { .. } => "ExpandBrightnessGuide",
-            Self::TonalRanges { .. } => "TonalRanges",
-            Self::Tone(_) => "Tone",
-            Self::Encode { .. } => "Encode",
-        }
+        crate::graph::on_nodes!(
+            |_p, k| k,
+            match (self) {
+                Self::HighlightEvidence(_) => "HighlightEvidence",
+                Self::ResampleRgb { .. } => "ResampleRgb",
+                Self::ImageRegion { .. } => "ImageRegion",
+                Self::LinearCodeBase => "LinearCodeBase",
+                Self::LinearCodeRgb { .. } => "LinearCodeRgb",
+                Self::CodeChannelMap(_) => "CodeChannelMap",
+                Self::ChannelNoise(_) => "ChannelNoise",
+                Self::BoxContrast(_) => "BoxContrast",
+                Self::ColumnGain(_) => "ColumnGain",
+                Self::CalibratedDefects(_) => "CalibratedDefects",
+                Self::Multiscale(_) => "Multiscale",
+                Self::ShieldNoise(_) => "ShieldNoise",
+                Self::RowGuard(_) => "RowGuard",
+                Self::DirectionalBanding { .. } => "DirectionalBanding",
+                Self::BluePattern(_) => "BluePattern",
+                Self::FppdMono(_) => "FppdMono",
+                Self::FppdColor(_) => "FppdColor",
+                Self::PurpleFringe(_) => "PurpleFringe",
+                Self::PackedLab(_) => "PackedLab",
+                Self::WaveletContrast(_) => "WaveletContrast",
+                Self::ColorSharpen(_) => "ColorSharpen",
+                Self::ProportionalSharpen(_) => "ProportionalSharpen",
+                Self::CellGain(_) => "CellGain",
+                Self::SpatialColorGain { .. } => "SpatialColorGain",
+                Self::RawColorBlend(_) => "RawColorBlend",
+                Self::SectorColor(_) => "SectorColor",
+                Self::MaskImage { .. } => "MaskImage",
+                Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
+                Self::ResidualRgb { .. } => "ResidualRgb",
+                Self::ResidualDetail(_) => "ResidualDetail",
+                Self::Source => "Source",
+                Self::SourcePhaseCells { .. } => "SourcePhaseCells",
+                Self::CodeCrop(_) => "CodeCrop",
+                Self::TwoScaleNoise(_) => "TwoScaleNoise",
+                Self::BlueRefresh(_) => "BlueRefresh",
+                Self::HlpCalibration(_) => "HlpCalibration",
+                Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
+                Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
+                Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
+                Self::BlueMismatch(_) => "BlueMismatch",
+                Self::BlueDespeckle(_) => "BlueDespeckle",
+                Self::SparseRepair(_) => "SparseRepair",
+                Self::RgbDespeckle(_) => "RgbDespeckle",
+                Self::ChromaClusters(_) => "ChromaClusters",
+                Self::ChromaRepair { .. } => "ChromaRepair",
+                Self::RenderedInput { .. } => "RenderedInput",
+                Self::FixedPointCalibration(_) => "FixedPointCalibration",
+                Self::FixedPointColor(_) => "FixedPointColor",
+                Self::ChromaSmooth(_) => "ChromaSmooth",
+                Self::CodeChromaSmooth(_) => "CodeChromaSmooth",
+                Self::SignedRepair(_) => "SignedRepair",
+                Self::SignedDespeckle(_) => "SignedDespeckle",
+                Self::RedDetail(_) => "RedDetail",
+                Self::HighlightStream(_) => "HighlightStream",
+                Self::LogReconstruct(_) => "LogReconstruct",
+                Self::RangeReconstruct(_) => "RangeReconstruct",
+                Self::LinearCodeResponse { .. } => "LinearCodeResponse",
+                Self::CodeResponse { .. } => "CodeResponse",
+                Self::Black(_) => "Black",
+                Self::Calibrate(_) => "Calibrate",
+                Self::Color { .. } => "Color",
+                Self::Despeckle(_) => "Despeckle",
+                Self::Highlights(_) => "Highlights",
+                Self::HighlightDensity(_) => "HighlightDensity",
+                Self::ColorField(_) => "ColorField",
+                Self::Monochrome { .. } => "Monochrome",
+                Self::MonoTexture { .. } => "MonoTexture",
+                Self::MonoSharpen { .. } => "MonoSharpen",
+                Self::NoiseContext(_) => "NoiseContext",
+                Self::NoiseBase(_) => "NoiseBase",
+                Self::Column { .. } => "Column",
+                Self::Ratio(_) => "Ratio",
+                Self::Pattern { .. } => "Pattern",
+                Self::Texture { .. } => "Texture",
+                Self::StitchLayers { .. } => "StitchLayers",
+                Self::ColorDq { .. } => "ColorDq",
+                Self::Saturation { .. } => "Saturation",
+                Self::Sharpen { .. } => "Sharpen",
+                Self::ImageAlias { .. } => "ImageAlias",
+                Self::PhotographicTone { .. } => "PhotographicTone",
+                Self::LinearUniversalSharpen { .. } => "LinearUniversalSharpen",
+                Self::ShadowNeutralGuide { .. } => "ShadowNeutralGuide",
+                Self::ShadowNeutralize { .. } => "ShadowNeutralize",
+                Self::LinearColorEditor { .. } => "LinearColorEditor",
+                Self::PerceptualGrade { .. } => "PerceptualGrade",
+                Self::AdvancedColor { .. } => "AdvancedColor",
+                Self::DehazeEstimate { .. } => "DehazeEstimate",
+                Self::Dehaze { .. } => "Dehaze",
+                Self::LinearBasis { .. } => "LinearBasis",
+                Self::LinearWhiteBalance { .. } => "LinearWhiteBalance",
+                Self::TransferLinearGain { .. } => "TransferLinearGain",
+                Self::LinearBrightness { .. } => "LinearBrightness",
+                Self::LinearLocalContrast { .. } => "LinearLocalContrast",
+                Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
+                Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
+                Self::AdaptiveTone { .. } => "AdaptiveTone",
+                Self::ToneMask { .. } => "ToneMask",
+                Self::ExpandBrightnessGuide { .. } => "ExpandBrightnessGuide",
+                Self::TonalRanges { .. } => "TonalRanges",
+                Self::Encode { .. } => "Encode",
+            }
+        )
     }
 
     pub fn label(&self) -> &'static str {
-        match self {
-            Self::HighlightEvidence(_) => "pool original highlight evidence",
-            Self::PoolSignal(_) => "pool corrected preview signals",
-            Self::ReduceLayers { .. } => "reduce preview layers",
-            Self::ResampleRgb { .. } => "frame linear photograph preview",
-            Self::LinearCodeBase => "retain linear RGB code base",
-            Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
-            Self::LinearSignedResponse(_) => "linear signed photographic response",
-            Self::LinearCodeResponse { .. } => "linear code photographic response",
-            Self::LinearUniversalSharpen { .. } => "linear.sharpen",
-            Self::PackedLab(p) => match p.direction() {
-                crate::nodes::color::packed_lab::Direction::Forward => {
-                    "convert RGB codes to packed Lab"
+        crate::graph::on_nodes!(
+            |p, _k| p.node_label(),
+            match (self) {
+                Self::HighlightEvidence(_) => "pool original highlight evidence",
+                Self::ResampleRgb { .. } => "frame linear photograph preview",
+                Self::LinearCodeBase => "retain linear RGB code base",
+                Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
+                Self::LinearCodeResponse { .. } => "linear code photographic response",
+                Self::LinearUniversalSharpen { .. } => "linear.sharpen",
+                Self::PackedLab(p) => match p.direction() {
+                    crate::nodes::color::packed_lab::Direction::Forward => {
+                        "convert RGB codes to packed Lab"
+                    }
+                    crate::nodes::color::packed_lab::Direction::Inverse => {
+                        "convert packed Lab to RGB codes"
+                    }
+                },
+                Self::WaveletContrast(_) => "apply wavelet local contrast",
+                Self::CodeChannelMap(_) => "map integral color channels",
+                Self::ChannelNoise(_) => "filter channel noise",
+                Self::ColorSharpen(_) => "sharpen individual RGB channels",
+                Self::ProportionalSharpen(_) => "apply adaptive proportional sharpening",
+                Self::BoxContrast(_) => "apply averaged local contrast",
+                Self::ColumnGain(_) => "correct packed sensor columns",
+                Self::BluePattern(_) => "correct directional blue patterns",
+                Self::CalibratedDefects(_) => "repair calibrated sensor defects",
+                Self::Multiscale(_) => "filter layer color at physical scales",
+                Self::ShieldNoise(_) => "correct shield-predicted native color errors",
+                Self::RowGuard(_) => "estimate guarded fine native row errors",
+                Self::DirectionalBanding { stage, .. } => stage.label(),
+                Self::FppdMono(_) => "repair paired mono phase-detection pixels",
+                Self::FppdColor(_) => "correct sparse phase gains",
+                Self::PurpleFringe(_) => "correct spatial purple fringes",
+                Self::CellGain(_) => "apply gain to phase cells",
+                Self::SpatialColorGain { .. } => "apply spatial color gain",
+                Self::RawColorBlend(_) => "apply adaptive raw color",
+                Self::SectorColor(_) => "apply chroma-sector matrices",
+                Self::Source => "upload sensor",
+                Self::SourcePhaseCells { .. } => "upload sensor phase cells",
+                Self::ImageRegion { .. } => "copy numerical viewport region",
+                Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
+                Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
+                Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
+                Self::MaskImage { .. } => "display byte mask",
+                Self::BlueGuidedReconstruct(p) => {
+                    if p.output_extent() == p.extent() {
+                        "reconstruct same-resolution color"
+                    } else {
+                        "reconstruct full-resolution color"
+                    }
                 }
-                crate::nodes::color::packed_lab::Direction::Inverse => {
-                    "convert packed Lab to RGB codes"
-                }
-            },
-            Self::WaveletContrast(_) => "apply wavelet local contrast",
-            Self::CodeChannelMap(_) => "map integral color channels",
-            Self::ChannelNoise(_) => "filter channel noise",
-            Self::ExtractBlue(_) => "extract blue channel",
-            Self::ColorSharpen(_) => "sharpen individual RGB channels",
-            Self::ProportionalSharpen(_) => "apply adaptive proportional sharpening",
-            Self::BoxContrast(_) => "apply averaged local contrast",
-            Self::ColumnGain(_) => "correct packed sensor columns",
-            Self::BluePattern(_) => "correct directional blue patterns",
-            Self::CalibratedDefects(_) => "repair calibrated sensor defects",
-            Self::Multiscale(_) => "filter layer color at physical scales",
-            Self::ShieldNoise(_) => "correct shield-predicted native color errors",
-            Self::RowGuard(_) => "estimate guarded fine native row errors",
-            Self::DirectionalBanding { stage, .. } => stage.label(),
-            Self::FppdMono(_) => "repair paired mono phase-detection pixels",
-            Self::FppdColor(_) => "correct sparse phase gains",
-            Self::PurpleFringe(_) => "correct spatial purple fringes",
-            Self::CellGain(_) => "apply gain to phase cells",
-            Self::SpatialColorGain { .. } => "apply spatial color gain",
-            Self::RawColorBlend(_) => "apply adaptive raw color",
-            Self::SectorColor(_) => "apply chroma-sector matrices",
-            Self::Source => "upload sensor",
-            Self::SourcePhaseCells { .. } => "upload sensor phase cells",
-            Self::ImageRegion { .. } => "copy numerical viewport region",
-            Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
-            Self::PhaseExtraction(_) => "extract sensor phases",
-            Self::PhaseGain(_) => "apply sensor phase gain maps",
-            Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
-            Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-            Self::MaskImage { .. } => "display byte mask",
-            Self::BlueGuidedReconstruct(p) => {
-                if p.output_extent() == p.extent() {
-                    "reconstruct same-resolution color"
-                } else {
-                    "reconstruct full-resolution color"
-                }
+                Self::ResidualRgb { .. } => "finish reconstruction residual",
+                Self::ResidualDetail(_) => "derive signed residual detail",
+                Self::DirectionalBlueRepair(_) => "repair directional blue defects",
+                Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
+                Self::GeneralBlueRepair(_) => "repair general blue defects",
+                Self::BlueMismatch(_) => "repair highlight blue mismatch",
+                Self::TwoScaleNoise(_) => "filter RGB at two scales",
+                Self::BlueDespeckle(_) => "filter blue speckles",
+                Self::SparseRepair(_) => "repair sparse highlight samples",
+                Self::ChromaRepair { .. } => "repair ordered RGB defects",
+                Self::RgbDespeckle(_) => "filter camera RGB speckles",
+                Self::ChromaClusters(_) => "repair ordered RGB defect clusters",
+                Self::RenderedInput { .. } => "import rendered image",
+                Self::FixedPointCalibration(_) => "submit fixed-point calibration",
+                Self::FixedPointColor(_) => "submit fixed-point color",
+                Self::RangeReconstruct(_) => "submit range reconstruction",
+                Self::ChromaSmooth(_) | Self::CodeChromaSmooth(_) =>
+                    "submit signed chroma smoothing",
+                Self::LogReconstruct(_) => "submit logarithmic guided reconstruction",
+                Self::HighlightStream(_) => "submit streaming signed highlight neutralization",
+                Self::SignedRepair(_) => "submit ordered signed defect repair",
+                Self::SignedDespeckle(_) => "submit ordered signed despeckle",
+                Self::RedDetail(_) => "submit red-layer detail",
+                Self::CodeResponse { .. } => "submit unsigned photographic response",
+                Self::Black(_) => "submit black",
+                Self::Calibrate(_) => "submit calibration",
+                Self::Color { .. } => "submit color",
+                Self::Despeckle(_) => "submit despeckle",
+                Self::Highlights(_) => "submit highlight restoration",
+                Self::HighlightDensity(_) => "submit original saturation density",
+                Self::ColorField(_) => "complete color-field highlights",
+                Self::Monochrome { stage, .. } => stage.label(),
+                Self::MonoSharpen { .. } => "submit monochrome sharpening",
+                Self::NoiseContext(_) => "prepare reduced whole-image noise context",
+                Self::NoiseBase(_) => "submit reference noise base",
+                Self::Column { enabled: true, .. } => "submit reference column conditioning",
+                Self::Column { enabled: false, .. } => "pack sensor tiles",
+                Self::Ratio(_) => "submit reference luminance ratio",
+                Self::Pattern { .. } => "submit reference pattern conditioning",
+                Self::Texture { .. } => "submit texture restoration",
+                Self::StitchLayers { .. } => "submit layer tile stitch",
+                Self::ColorDq { .. } => "submit ColorDQ",
+                Self::Saturation { .. } => "submit saturation",
+                Self::Sharpen { .. } => "submit sharpen",
+                Self::LinearColorEditor { .. } => "submit linear Color Editor",
+                Self::ShadowNeutralize { .. } => "neutralize green and magenta shadows",
+                Self::ShadowNeutralGuide { .. } => "prepare regional shadow color",
+                Self::PerceptualGrade { .. } => "submit perceptual grading",
+                Self::AdvancedColor { .. } => "Advanced Color Range",
+                Self::DehazeEstimate { .. } => "estimate haze color",
+                Self::Dehaze { .. } => "Dehaze",
+                Self::MonoTexture { .. } => "submit monochrome texture",
+                Self::ImageAlias { .. } => "retain image alias",
+                Self::LinearBasis { .. } => "bake linear color edits",
+                Self::LinearWhiteBalance { .. } => "white balance bias",
+                Self::TransferLinearGain { .. } => "bake linear brightness edits",
+                Self::PhotographicTone { .. } => "finish.tone",
+                Self::LinearBrightness { .. } => "linear.brightness",
+                Self::LinearLocalContrast { .. } => "linear.local-contrast",
+                Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
+                Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
+                Self::AdaptiveTone { .. } => "apply regional base response",
+                Self::ToneMask { .. } => "submit tonal brightness mask",
+                Self::ExpandBrightnessGuide { .. } => "expand brightness guide for inspection",
+                Self::TonalRanges { .. } => "submit tonal range exposure",
+                Self::Encode { .. } => "submit encode",
             }
-            Self::ResidualRgb { .. } => "finish reconstruction residual",
-            Self::ResidualDetail(_) => "derive signed residual detail",
-            Self::DirectionalBlueRepair(_) => "repair directional blue defects",
-            Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
-            Self::GeneralBlueRepair(_) => "repair general blue defects",
-            Self::BlueMismatch(_) => "repair highlight blue mismatch",
-            Self::HighlightRestoration(_) => "restore directional highlights",
-            Self::TwoScaleNoise(_) => "filter RGB at two scales",
-            Self::BlueDespeckle(_) => "filter blue speckles",
-            Self::LumaClusters(_) => "repair ordered blue defect clusters",
-            Self::SparseRepair(_) => "repair sparse highlight samples",
-            Self::ChromaRepair { .. } => "repair ordered RGB defects",
-            Self::RgbDespeckle(_) => "filter camera RGB speckles",
-            Self::ChromaClusters(_) => "repair ordered RGB defect clusters",
-            Self::RenderedInput { .. } => "import rendered image",
-            Self::FixedPointCalibration(_) => "submit fixed-point calibration",
-            Self::FixedPointColor(_) => "submit fixed-point color",
-            Self::RangeReconstruct(_) => "submit range reconstruction",
-            Self::ChromaSmooth(_) | Self::CodeChromaSmooth(_) => "submit signed chroma smoothing",
-            Self::RootDetail(_) => "submit root-space detail",
-            Self::LogReconstruct(_) => "submit logarithmic guided reconstruction",
-            Self::CodeGain(_) => "submit signed code gain",
-            Self::HighlightStream(_) => "submit streaming signed highlight neutralization",
-            Self::SignedRepair(_) => "submit ordered signed defect repair",
-            Self::SignedDespeckle(_) => "submit ordered signed despeckle",
-            Self::RedDetail(_) => "submit red-layer detail",
-            Self::SignedLinearDetail(_) => "submit signed linear detail",
-            Self::SignedPhotographic(_) => "submit signed photographic response",
-            Self::CodeResponse { .. } => "submit unsigned photographic response",
-            Self::Black(_) => "submit black",
-            Self::Calibrate(_) => "submit calibration",
-            Self::Color { .. } => "submit color",
-            Self::Repair(_) => "submit repair",
-            Self::Despeckle(_) => "submit despeckle",
-            Self::Highlights(_) => "submit highlight restoration",
-            Self::HighlightDensity(_) => "submit original saturation density",
-            Self::ColorField(_) => "complete color-field highlights",
-            Self::Banding(_) => "submit row banding correction",
-            Self::Monochrome { stage, .. } => stage.label(),
-            Self::MonoSharpen { .. } => "submit monochrome sharpening",
-            Self::NoiseContext(_) => "prepare reduced whole-image noise context",
-            Self::NoiseBase(_) => "submit reference noise base",
-            Self::Column { enabled: true, .. } => "submit reference column conditioning",
-            Self::Column { enabled: false, .. } => "pack sensor tiles",
-            Self::Ratio(_) => "submit reference luminance ratio",
-            Self::Pattern { .. } => "submit reference pattern conditioning",
-            Self::Texture { .. } => "submit texture restoration",
-            Self::StitchLayers { .. } => "submit layer tile stitch",
-            Self::ColorDq { .. } => "submit ColorDQ",
-            Self::Saturation { .. } => "submit saturation",
-            Self::SharpSignal(_) => "submit native high-pass",
-            Self::Sharpen { .. } => "submit sharpen",
-            Self::LinearColorEditor { .. } => "submit linear Color Editor",
-            Self::ShadowNeutralize { .. } => "neutralize green and magenta shadows",
-            Self::ShadowNeutralGuide { .. } => "prepare regional shadow color",
-            Self::PerceptualGrade { .. } => "submit perceptual grading",
-            Self::AdvancedColor { .. } => "Advanced Color Range",
-            Self::DehazeEstimate { .. } => "estimate haze color",
-            Self::Dehaze { .. } => "Dehaze",
-            Self::MonoTexture { .. } => "submit monochrome texture",
-            Self::ImageAlias { .. } => "retain image alias",
-            Self::LinearBasis { .. } => "bake linear color edits",
-            Self::LinearWhiteBalance { .. } => "white balance bias",
-            Self::TransferLinearGain { .. } => "bake linear brightness edits",
-            Self::PhotographicTone { .. } => "finish.tone",
-            Self::LinearBrightness { .. } => "linear.brightness",
-            Self::LinearLocalContrast { .. } => "linear.local-contrast",
-            Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
-            Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
-            Self::AdaptiveTone { .. } => "apply regional base response",
-            Self::ToneMask { .. } => "submit tonal brightness mask",
-            Self::ExpandBrightnessGuide { .. } => "expand brightness guide for inspection",
-            Self::TonalRanges { .. } => "submit tonal range exposure",
-            Self::Tone(_) => "submit tone",
-            Self::Encode { .. } => "submit encode",
-        }
-    }
-}
-
-impl From<crate::nodes::finish::tone::Tone> for Operation {
-    fn from(n: crate::nodes::finish::tone::Tone) -> Self {
-        Self::Tone(n)
-    }
-}
-impl From<crate::nodes::finish::sharpen::SharpSignal> for Operation {
-    fn from(n: crate::nodes::finish::sharpen::SharpSignal) -> Self {
-        Self::SharpSignal(n)
-    }
-}
-impl From<crate::nodes::sensor::highlight_restoration::Prepared> for Operation {
-    fn from(n: crate::nodes::sensor::highlight_restoration::Prepared) -> Self {
-        Self::HighlightRestoration(std::sync::Arc::new(n))
-    }
-}
-impl From<crate::nodes::finish::root_detail::Prepared> for Operation {
-    fn from(p: crate::nodes::finish::root_detail::Prepared) -> Self {
-        Self::RootDetail(p)
-    }
-}
-impl From<crate::nodes::sensor::phase_extraction::Params> for Operation {
-    fn from(p: crate::nodes::sensor::phase_extraction::Params) -> Self {
-        Self::PhaseExtraction(p)
-    }
-}
-
-impl From<crate::nodes::color::code_gain::Prepared> for Operation {
-    fn from(gain: crate::nodes::color::code_gain::Prepared) -> Self {
-        Self::CodeGain(gain)
-    }
-}
-
-impl From<banding::Description> for Operation {
-    fn from(value: banding::Description) -> Self {
-        Self::Banding(value)
-    }
-}
-
-impl From<std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>> for Operation {
-    fn from(prepared: std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>) -> Self {
-        Self::LumaClusters(prepared)
-    }
-}
-
-impl From<std::sync::Arc<crate::nodes::sensor::camera_repair::Prepared>> for Operation {
-    fn from(prepared: std::sync::Arc<crate::nodes::sensor::camera_repair::Prepared>) -> Self {
-        Self::Repair(prepared)
+        )
     }
 }

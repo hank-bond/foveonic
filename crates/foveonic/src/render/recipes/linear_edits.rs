@@ -817,17 +817,13 @@ impl WholePhoto {
         let pool = crate::nodes::sensor::pool::Prepared::new(
             self.extent,
             divisor,
+            scale,
             crate::nodes::sensor::pool::Signal::Rgb,
-        )?
-        .with_working_scale(scale);
-        let rgb = graph.add_scoped(
-            Operation::ReduceLayers {
-                prepared: pool,
-                data: DataType::LinearRgb(space),
-            },
-            &[self.rgb],
-            scope,
         )?;
+        let pooled = graph.connect(pool.layers(DataType::LinearRgb(space))?, scope, |p| {
+            Ok([p.input().from(self.rgb)])
+        })?;
+        let rgb = pooled.id(pooled.ports.output())?.index();
         let (bounds, to_native) = pooled_frame(self.bounds, self.to_native, divisor);
         Ok(Self {
             rgb,

@@ -1,10 +1,10 @@
 ---
-summary: "The derive crate generates field visits for node parameters in the processor."
+summary: "Processor derives enumerate parameter fields and registered operation variants."
 ---
 
 # Processor derives
 
-Keep cache identity and storage rules in the processor. The derive only enumerates fields.
+Keep cache identity and storage rules in the processor. Keep the derives mechanical. Enumerate the fields or marked variants and leave their meaning to the caller.
 
 <!-- INDEX:START -->
 
@@ -12,6 +12,6 @@ Keep cache identity and storage rules in the processor. The derive only enumerat
 
 ### Directories
 
-- **[src/](./src/AGENTS.md)** The NodeParameters derive enumerates every field of a parameter struct.
+- **[src/](./src/AGENTS.md)** NodeParameters visits struct fields and Operations forwards calls to marked enum variants.
 
 <!-- INDEX:END -->

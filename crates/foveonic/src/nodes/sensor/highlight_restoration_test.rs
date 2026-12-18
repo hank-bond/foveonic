@@ -4,6 +4,7 @@ use crate::gpu::shader::sensor::{
     highlight_evidence as evidence, highlight_restoration as restoration,
 };
 use crate::nodes::sensor::byte_mask;
+use crate::render::Scale;
 #[test]
 fn singular_source_inverse_is_rejected() {
     assert!(reference_inverse([0.; 9]).is_err());
@@ -68,6 +69,7 @@ fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
     let grid = crate::nodes::sensor::pool::Prepared::new(
         extent,
         1 << 31,
+        Scale::new(1 << 31).unwrap(),
         crate::nodes::sensor::pool::Signal::Rgb,
     )
     .unwrap()
@@ -119,7 +121,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
     )
     .unwrap();
     for divisor in [256, 512] {
-        let base = Grid::new(extent, divisor, Signal::Rgb).unwrap();
+        let base = Grid::new(extent, divisor, Scale::new(divisor).unwrap(), Signal::Rgb).unwrap();
         let logical = base.logical_extent();
         let grid = base
             .with_extent(logical.map(|side| side + 6))
@@ -183,7 +185,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
 #[ignore = "gpu"]
 fn repaired_speckles_do_not_regain_original_highlight_damage() {
     let gpu = Context::test();
-    let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
+    let grid = crate::render::WorkingGrid::new([64, 64], Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
         .unwrap();
@@ -305,6 +307,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         let grid = crate::nodes::sensor::pool::Prepared::new(
             extent,
             divisor,
+            Scale::new(divisor).unwrap(),
             crate::nodes::sensor::pool::Signal::Rgb,
         )
         .unwrap()
@@ -361,7 +364,7 @@ fn evidence_rejects_grid_origins_outside_output() {
         [2., 0., 0., 0., 2., 0., 0., 0., 2.],
     )
     .unwrap();
-    let grid = Grid::new(extent, 4, Signal::Rgb).unwrap();
+    let grid = Grid::new(extent, 4, Scale::new(4).unwrap(), Signal::Rgb).unwrap();
     assert!(prepared.evidence(grid).is_ok());
     assert!(prepared.evidence(grid.with_origin([1, 0])).is_err());
     assert!(prepared.evidence(grid.with_origin([0, u32::MAX])).is_err());
@@ -393,6 +396,7 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
         let grid = crate::nodes::sensor::pool::Prepared::new(
             extent,
             divisor,
+            Scale::new(divisor).unwrap(),
             crate::nodes::sensor::pool::Signal::Rgb,
         )
         .unwrap()
@@ -464,7 +468,7 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
 #[ignore = "gpu"]
 fn reduced_recovery_uses_original_clipping_below_the_averaged_threshold() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let grid = crate::render::WorkingGrid::new([64, 64], crate::render::Scale::new(4).unwrap(), 8)
+    let grid = crate::render::WorkingGrid::new([64, 64], Scale::new(4).unwrap(), 8)
         .unwrap()
         .with_halo(4)
         .unwrap();
