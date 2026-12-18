@@ -1,9 +1,10 @@
 //! Repairs ordered RGB defect records with directional and masked-neighborhood passes.
 
+use crate::gpu::shader::sensor::chroma_repair as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -272,8 +273,8 @@ pub(crate) fn apply(
         }
         gpu.dispatch(
             match stage {
-                Stage::Single => Kernel::ChromaSingle,
-                Stage::General => Kernel::ChromaGeneral,
+                Stage::Single => shader::CHROMA_SINGLE,
+                Stage::General => shader::CHROMA_GENERAL,
             },
             &mut bindings,
             [groups_x, groups.div_ceil(groups_x)],

@@ -4,11 +4,14 @@ use super::{
     base_response::{BaseResponse, Tuning},
     photographic, tone_equalizer,
 };
+use crate::gpu::shader::finish::{
+    adaptive_gain, adaptive_gain_same_grid, adaptive_tone, tone_equalizer as equalizer,
+};
 use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -250,7 +253,7 @@ pub(crate) fn fit_scene(
     let groups = [ANALYSIS_LATTICE.div_ceil(8); 2];
     let mut trace = gpu.trace(profile.mode.gpu(), 32);
     gpu.dispatch(
-        Kernel::AdaptiveToneHistogram,
+        adaptive_tone::HISTOGRAM,
         &mut [
             (0, Read(analysis.rgb)),
             (1, Read(analysis.mask)),
@@ -261,7 +264,7 @@ pub(crate) fn fit_scene(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::AdaptiveToneSampleRegions,
+        adaptive_tone::SAMPLE_REGIONS,
         &mut [
             (0, Read(analysis.rgb)),
             (1, Read(analysis.mask)),
@@ -272,7 +275,7 @@ pub(crate) fn fit_scene(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::AdaptiveToneRegionSummary,
+        adaptive_tone::SUMMARIZE_REGIONS,
         &mut [
             (2, Read(&buffers.curve)),
             (3, Read(&context)),
@@ -350,9 +353,9 @@ pub(crate) fn apply_response(
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         if params.sampling[3] != 0 {
-            Kernel::AdaptiveToneGainSameGrid
+            adaptive_gain_same_grid::MAIN
         } else {
-            Kernel::AdaptiveToneGain
+            adaptive_gain::MAIN
         },
         &mut [
             (0, Read(input)),
@@ -380,7 +383,7 @@ pub(crate) fn apply_response(
         pivot: [params.values[1], step as f32, 0., 0.],
     })?;
     gpu.dispatch(
-        Kernel::ToneEqualizerApply,
+        equalizer::APPLY_RANGES,
         &mut [
             (0, Read(input)),
             (6, Read(&adjustment)),
@@ -432,18 +435,18 @@ fn search(
         }
         gpu.dispatch(
             if step > 0. {
-                Kernel::AdaptiveToneRefine
+                adaptive_tone::REFINE
             } else if regional {
-                Kernel::AdaptiveToneRegionFit
+                adaptive_tone::FIT_REGIONS
             } else {
-                Kernel::AdaptiveToneGlobalFit
+                adaptive_tone::FIT
             },
             &mut bindings,
             [if step > 0. { REFINE_TRIALS } else { CANDIDATES }, 1],
             trace,
         );
         gpu.dispatch(
-            Kernel::AdaptiveToneSelect,
+            adaptive_tone::SELECT_FIT,
             &mut [
                 (3, Read(&context)),
                 (5, Read(&buffers.candidates)),

@@ -1,11 +1,12 @@
 //! Applies bounded soft color selections and perceptual edits from an independent clean guide.
 
 use super::color_editor::Adjustment;
+use crate::gpu::shader::finish::advanced_color as shader;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -229,7 +230,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Advanced Color Range", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::AdvancedColor,
+        shader::ADVANCED_COLOR,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

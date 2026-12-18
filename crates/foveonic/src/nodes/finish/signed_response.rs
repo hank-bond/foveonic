@@ -3,6 +3,7 @@
 //! Equations are independently recovered in the reference implementation research.
 //! The operation contract uses signed 16-bit code values, not normalized linear RGB.
 
+use crate::gpu::shader::finish::signed_response as shader;
 use crate::recipe::{RetainedBytes, Shared};
 
 // Signed codes address tables through their low 16 bits, including negatives.
@@ -467,10 +468,7 @@ fn dispatch_response(
     mode: ResponseMode,
     profile: &mut crate::profile::Profile,
 ) -> crate::source::Result<crate::gpu::ReadGuard> {
-    use crate::gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    };
+    use crate::gpu::Binding::{Read, Write};
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
     struct Params {
@@ -513,7 +511,7 @@ fn dispatch_response(
     let uniform = gpu.uniform(&params)?;
     let tables = gpu.upload("Signed response tables", tables)?;
     gpu.dispatch_profiled(
-        Kernel::SignedPhotographic,
+        shader::MAIN,
         &mut [
             (0, Read(&uniform)),
             (1, Read(source)),

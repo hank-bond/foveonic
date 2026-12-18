@@ -1,8 +1,9 @@
 //! Crops, rotates and resizes integral RGB codes with fixed-point mapping and source-derived interpolation phases.
+use crate::gpu::shader::finish::code_crop as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -256,7 +257,7 @@ pub(crate) fn apply(
         u64::from(ow) * u64::from(oh) * 12,
     )?;
     gpu.dispatch_profiled(
-        Kernel::CodeCrop,
+        shader::CODE_CROP,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

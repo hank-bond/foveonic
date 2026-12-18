@@ -1,10 +1,13 @@
 //! Composes white balance, UV classification and fixed-radius range filtering in camera RGB codes.
 
 use super::uv_repair;
+use crate::gpu::shader::color::{
+    rgb_prefilter_blend as blend, rgb_prefilter_gain as gain, rgb_prefilter_range as range,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -137,7 +140,7 @@ fn gain(
     params.shape[3] = u32::from(inverse);
     let uniform = gpu.uniform(&params)?;
     gpu.dispatch_unary_image(
-        Kernel::RgbPrefilterGain,
+        gain::RGB_PREFILTER_GAIN,
         input,
         &uniform,
         output.write(),
@@ -169,7 +172,7 @@ pub(crate) fn apply(
     // The wrapper blends into the converted/repaired image; its separate
     // original WB image supplies the complementary contribution.
     gpu.dispatch(
-        Kernel::RgbPrefilterBlend,
+        blend::RGB_PREFILTER_BLEND,
         &mut [
             (0, Read(&restored)),
             (1, Read(&balanced)),
@@ -189,7 +192,7 @@ pub(crate) fn apply(
     let range = gpu.upload("Range weights", &prepared.range)?;
     let mut filtered = classified.yuv;
     gpu.dispatch(
-        Kernel::RgbPrefilterRange,
+        range::RGB_PREFILTER_RANGE,
         &mut [
             (0, Read(&repaired)),
             (1, Read(&classified.mask)),
@@ -305,7 +308,7 @@ pub(crate) fn apply_range(
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
     gpu.dispatch_profiled(
-        Kernel::RgbPrefilterRange,
+        range::RGB_PREFILTER_RANGE,
         &mut [
             (0, Read(input)),
             (1, Read(input)),

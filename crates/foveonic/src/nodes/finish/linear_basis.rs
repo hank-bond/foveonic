@@ -1,6 +1,7 @@
 //! Maps declared linear RGB codes into another linear sample basis without tone or clipping.
+use crate::gpu::shader::finish::linear_basis as shader;
 use crate::{
-    gpu::{Context, Kernel, ReadGuard},
+    gpu::{Context, ReadGuard},
     profile::Profile,
     source::Result,
 };
@@ -37,7 +38,7 @@ pub(crate) fn apply(
     })?;
     let mut output = gpu.storage("Mapped linear RGB basis", bytes)?;
     gpu.dispatch_unary_image(
-        Kernel::LinearBasis,
+        shader::LINEAR_BASIS,
         input,
         &parameters,
         output.write(),

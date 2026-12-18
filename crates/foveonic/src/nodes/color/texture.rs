@@ -1,10 +1,11 @@
 //! Restores independently cleaned brightness and chroma in sensor tiles before color conversion.
 
+use crate::gpu::shader::color::texture as shader;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     noise::{Controls, Parameters},
     profile::Profile,
@@ -246,7 +247,7 @@ pub(crate) fn apply(
     if !steps.is_empty() {
         let mut log = gpu.storage("Texture luminance residual", bytes)?;
         gpu.dispatch(
-            Kernel::TextureExtract,
+            shader::EXTRACT,
             &mut [
                 (0, Read(raw)),
                 (1, Read(&uniform)),
@@ -267,7 +268,7 @@ pub(crate) fn apply(
                 })?;
                 let mut output = gpu.storage("Texture binomial scale", bytes)?;
                 gpu.dispatch(
-                    Kernel::TextureBlur,
+                    shader::BLUR,
                     &mut [
                         (0, Read(&current)),
                         (1, Read(&uniform)),
@@ -288,7 +289,7 @@ pub(crate) fn apply(
     if restore {
         let mut layers = gpu.storage("Restored sensor texture", bytes * 3)?;
         gpu.dispatch(
-            Kernel::TextureMix,
+            shader::MIX_TEXTURE,
             &mut [
                 (0, Read(raw)),
                 (1, Read(&uniform)),
@@ -307,7 +308,7 @@ pub(crate) fn apply(
     let change_tiles = if requested.change {
         let mut change = gpu.storage("Texture luminance change", bytes)?;
         gpu.dispatch(
-            Kernel::TextureInspect,
+            shader::INSPECT_TEXTURE,
             &mut [
                 (0, Read(raw)),
                 (1, Read(&uniform)),

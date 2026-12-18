@@ -11,7 +11,7 @@ use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params;
-    include!(concat!(env!("OUT_DIR"), "/phase_extraction.rs"));
+    crate::gpu::bindings!(sensor::phase_extraction);
 }
 
 #[repr(C)]

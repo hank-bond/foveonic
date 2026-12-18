@@ -1,9 +1,10 @@
 //! Repairs immutable blue planes with paired dark-speckle, general-neighborhood, or neighbor-range equations.
 
+use crate::gpu::shader::sensor::blue_despeckle as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -122,7 +123,7 @@ pub(crate) fn apply(
     params.shape[3] = u32::try_from(input.size() / 4)?;
     let uniform = gpu.uniform(&params)?;
     gpu.dispatch_profiled(
-        Kernel::BlueDespeckle,
+        shader::BLUE_DESPECKLE,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

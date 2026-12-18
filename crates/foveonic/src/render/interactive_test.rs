@@ -1,6 +1,7 @@
 //! Verifies exact interactive checkpoint reuse, invalidation, retained ownership and safe cancellation.
 
 use super::*;
+use crate::gpu::shader;
 use std::{cell::Cell, path::PathBuf};
 
 // Exact assertions deliberately summarize failures instead of dumping full
@@ -1045,10 +1046,10 @@ const MOST_INVOCATIONS_PER_STORED_SAMPLE_IN_ONE_SUBMISSION: u64 = 4;
 /// Kernels an edited render of any family dispatches. Seeing them shows the
 /// observation recorded the render.
 const EXPECTED_KERNELS: [&str; 4] = [
-    "widen sensor codes",
-    "photographic tone",
-    "apply Dehaze",
-    "local apply",
+    shader::sensor::sensor_widen::SENSOR_WIDEN.label(),
+    shader::finish::photographic::tone::PHOTOGRAPHIC_TONE.label(),
+    shader::finish::dehaze::DEHAZE_APPLY.label(),
+    shader::finish::photographic::local_contrast::LOCAL_APPLY.label(),
 ];
 
 #[test]

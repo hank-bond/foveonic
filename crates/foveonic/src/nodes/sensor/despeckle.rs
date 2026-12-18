@@ -4,9 +4,10 @@
 //! Tables and detector rules adapted from the reference implementation's
 //! `despeckle.rs` and `repair.rs`, audited source snapshot based on e47af35.
 
+use crate::gpu::shader::sensor::despeckle as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
@@ -220,7 +221,7 @@ pub(crate) fn apply(
         let uniform = gpu.uniform(&p)?;
         let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
         gpu.dispatch_profiled(
-            Kernel::SpeckleCompact,
+            shader::COMPACT,
             &mut [
                 (0, Read(input)),
                 (1, Read(&lookup)),
@@ -250,7 +251,7 @@ pub(crate) fn apply(
     let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 7 + 2 * PARALLEL_ROUNDS);
     gpu.dispatch(
-        Kernel::SpeckleDetect,
+        shader::DETECT,
         &mut [
             (0, Read(input)),
             (1, Read(&lookup)),
@@ -263,13 +264,13 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpecklePrefix,
+        shader::PREFIX,
         &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
         [BANKS, 1],
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpeckleScatter,
+        shader::SCATTER,
         &mut [
             (2, Read(&uniform)),
             (4, Write(marks.write())),
@@ -283,7 +284,7 @@ pub(crate) fn apply(
     // spare record bit, and each dependency round gets a dispatch boundary.
     for _ in 0..PARALLEL_ROUNDS {
         gpu.dispatch(
-            Kernel::SpeckleClassifyReady,
+            shader::CLASSIFY_READY,
             &mut [
                 (2, Read(&uniform)),
                 (4, Read(&marks)),
@@ -294,7 +295,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::SpeckleRepairReady,
+            shader::REPAIR_READY,
             &mut [
                 (2, Read(&uniform)),
                 (3, Write(output.write())),
@@ -308,19 +309,19 @@ pub(crate) fn apply(
     }
     // Compact unfinished records so the ordered pass visits only the remainder.
     gpu.dispatch(
-        Kernel::SpeckleRemaining,
+        shader::REMAINING,
         &mut [(4, Write(marks.write())), (5, Write(counts.write()))],
         [p.source[2], 1],
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpecklePrefix,
+        shader::PREFIX,
         &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
         [BANKS, 1],
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpeckleScatter,
+        shader::SCATTER,
         &mut [
             (2, Read(&uniform)),
             (4, Write(marks.write())),
@@ -331,7 +332,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpeckleRepair,
+        shader::REPAIR,
         &mut [
             (2, Read(&uniform)),
             (3, Write(output.write())),

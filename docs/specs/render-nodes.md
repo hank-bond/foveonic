@@ -11,7 +11,7 @@ Agreed with the owner on 2026-12-04. The terms pipeline, step, method, node and 
 
 ## Why
 
-Facts about each node are spread across many matches over several files, one central execution match and one ordered central kernel list. Some outputs still inherit an estimated storage size while the node calculates the allocation independently. Adding a node means touching all of them. The aim is that adding a node, eventually including one a user contributes, means writing one module.
+Many nodes still rely on a central execution match and shared registration code. Some outputs still inherit an estimated storage size while the node calculates the allocation independently. The aim is that adding a node, eventually including one a user contributes, means writing one module.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Before splitting, check whether a named output is enough. A named output lets th
 
 - Nodes **must** be organised by domain. Each node **must** live in one module beside its shaders, holding its parameters, its declarations and its execution.
 - Each prepared node **must** implement a common Rust trait. Nodes are registered in one enum that forwards to each node. A trait object **may** replace it if nodes are ever added outside the crate.
-- A node **must** declare its own shaders. Shared shader code **must** be included by name.
+- Each domain **must** declare its shader modules and name their shared helpers. The build **must** discover compute functions from the same assembled WGSL used for device compilation. A module path and local function name **must** identify each kernel independently of registration order. Nodes **must** choose their dispatches and supply the resources each call needs.
 - Adding a node **should** need only its module and one line registering it.
 - Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
 

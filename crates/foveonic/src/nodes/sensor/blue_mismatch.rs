@@ -1,8 +1,9 @@
 //! Repairs odd-phase blue runs, counting each column's run from zero.
+use crate::gpu::shader::sensor::blue_mismatch as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -76,7 +77,7 @@ pub(crate) fn apply(
     gpu.copy(input, output.write(), input.size());
     let params = gpu.uniform(&prepared.params)?;
     gpu.dispatch_profiled(
-        Kernel::BlueMismatch,
+        shader::BLUE_MISMATCH,
         &mut [
             (0, Read(input)),
             (1, Read(&params)),

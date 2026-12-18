@@ -1,8 +1,9 @@
 //! Builds histograms and smooth waveform traces from GPU image regions.
 
+use crate::gpu::shader::display::scopes as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     image::{RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -126,7 +127,7 @@ pub(crate) fn analyze(
     let mut counts = gpu.storage("Scope counts", COUNT as u64 * 4)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     gpu.dispatch(
-        Kernel::Scopes,
+        shader::MAIN,
         &mut [
             (0, Read(image.buffer())),
             (1, Read(&uniform)),

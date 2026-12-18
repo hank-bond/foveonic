@@ -4,9 +4,10 @@
 //! Adapted with owner permission from Foveonic source.rs, gains.rs, highlight.rs,
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
 use super::clipping_layout::{CLIPPED_CHANNELS, CLIPPING_BITS, CLIPPING_PIXELS_PER_WORD};
+use crate::gpu::shader::sensor::highlight as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
@@ -402,7 +403,7 @@ pub(crate) fn apply(
     let groups = [width.div_ceil(8), height.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 12);
     gpu.dispatch(
-        Kernel::HighlightFlags,
+        shader::CONNECTED_FLAGS,
         &mut [
             (0, Read(&original)),
             (1, Write(flags.write())),
@@ -413,7 +414,7 @@ pub(crate) fn apply(
     );
     let mut map = gpu.storage("Multi-layer clipped neighborhood map", size)?;
     gpu.dispatch(
-        Kernel::HighlightMap,
+        shader::NEIGHBORHOOD_MAP,
         &mut [
             (1, Read(&flags)),
             (2, Read(&uniform)),
@@ -425,7 +426,7 @@ pub(crate) fn apply(
     let density = if want_density {
         let mut output = gpu.storage("Highlight neighborhood density", size)?;
         gpu.dispatch(
-            Kernel::HighlightDensity,
+            shader::DENSITY_FIELD,
             &mut [
                 (2, Read(&uniform)),
                 (3, Read(&map)),
@@ -453,7 +454,7 @@ pub(crate) fn apply(
         let mut starts = gpu.storage("Highlight bin start offsets", 257 * 4)?;
         let mut lookup = gpu.storage("Highlight blue correction table and counts", 512 * 4)?;
         gpu.dispatch(
-            Kernel::HighlightDonors,
+            shader::DONOR_MARKS,
             &mut [
                 (1, Read(&flags)),
                 (2, Read(&uniform)),
@@ -465,13 +466,13 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightPrefix,
+            shader::DONOR_PREFIX,
             &mut [(7, Write(counts.write()))],
             [1, 1],
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightScatter,
+            shader::DONOR_SCATTER,
             &mut [
                 (2, Read(&uniform)),
                 (6, Read(&marks)),
@@ -482,7 +483,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightBinHistogram,
+            shader::BIN_HISTOGRAM,
             &mut [
                 (5, Read(input)),
                 (6, Write(marks.write())),
@@ -494,7 +495,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightBinPrefix,
+            shader::BIN_PREFIX,
             &mut [
                 (7, Read(&counts)),
                 (11, Write(histogram.write())),
@@ -504,7 +505,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightBinScatter,
+            shader::BIN_SCATTER,
             &mut [
                 (6, Read(&marks)),
                 (7, Read(&counts)),
@@ -517,7 +518,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightTable,
+            shader::CORRECTION_TABLE,
             &mut [
                 (5, Read(input)),
                 (9, Write(lookup.write())),
@@ -528,7 +529,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightInterpolation,
+            shader::TABLE_INTERPOLATION,
             &mut [(9, Write(lookup.write()))],
             [1, 1],
             &mut trace,
@@ -538,7 +539,7 @@ pub(crate) fn apply(
         // Keep the donor map unchanged during correction. Reading earlier output
         // writes would make later pixels depend on the order they were processed.
         gpu.dispatch(
-            Kernel::HighlightApply,
+            shader::RESTORE,
             &mut [
                 (1, Read(&flags)),
                 (2, Read(&uniform)),

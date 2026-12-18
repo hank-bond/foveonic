@@ -8,6 +8,7 @@ use super::{
     attribution::Owner, Binding, Gpu, GpuTrace, Kernel, ReadGuard, WriteGuard, PACKED_SENSOR_LABEL,
     SENSOR_WIDEN_ROW_GROUPS, SENSOR_WIDEN_WORKGROUP, STORAGE_USAGE,
 };
+use crate::gpu::shader::sensor::sensor_widen as shader;
 use crate::{profile::Profile, source::Result};
 
 const UNIFORM_LABEL: &str = "Node parameters";
@@ -349,7 +350,7 @@ impl Context<'_> {
         // Uploads have no render profile; diagnostic captures still time the pass.
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::SensorWiden,
+            shader::SENSOR_WIDEN,
             &mut [
                 (0, Binding::Read(&codes)),
                 (1, Binding::Read(&params)),
@@ -538,7 +539,7 @@ impl Context<'_> {
         const WORKGROUP_SIDE: u32 = 8;
         #[cfg(test)]
         {
-            let checks = &self.gpu().shader_checks[kernel as usize];
+            let checks = &self.gpu().shader_checks[kernel.index()];
             assert!(
                 checks.unary_image,
                 "unexpected bindings for {}",

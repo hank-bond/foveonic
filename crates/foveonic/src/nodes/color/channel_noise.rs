@@ -1,10 +1,11 @@
 //! Composes blue-speckle repair, channel-ratio correction and neighborhood filtering without changing its source.
 
 use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
+use crate::gpu::shader::color::channel_noise_replace as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     nodes::sensor::blue_despeckle,
     profile::Profile,
@@ -82,7 +83,7 @@ pub(crate) fn apply(
     let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
     let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;
     gpu.dispatch_profiled(
-        Kernel::ChannelNoiseReplace,
+        shader::CHANNEL_NOISE_REPLACE,
         &mut [
             (0, Read(input)),
             (1, Read(&blue)),

@@ -1,7 +1,8 @@
 //! Pools corrected numerical signals with complete edge cells and categorical provenance.
 
+use crate::gpu::shader::sensor::{pool, pool_mask};
 use crate::{
-    gpu::{Context, Kernel, ReadGuard},
+    gpu::{Context, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -228,9 +229,9 @@ pub(crate) fn apply(
     )?;
     gpu.dispatch_unary_image(
         if prepared.signal().is_byte_mask() {
-            Kernel::PoolMask
+            pool_mask::POOL_MASK
         } else {
-            Kernel::PoolSignal
+            pool::POOL_SIGNAL
         },
         input,
         &uniform,

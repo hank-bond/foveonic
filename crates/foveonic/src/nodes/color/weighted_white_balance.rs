@@ -1,9 +1,10 @@
 //! Estimates a camera-layer neutral from reduced pixels and chroma-weighted histograms.
 //! Equations follow the recovered reference implementation. Image planes stay on the GPU.
+use crate::gpu::shader::color::weighted_white_balance as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, ReadGuard,
     },
     nodes::finish::signed_response,
     profile::Profile,
@@ -125,7 +126,7 @@ fn black_statistics(
     let uniform = gpu.uniform(params)?;
     let mut partials = gpu.storage("White-balance partial black sums", u64::from(chunks) * 48)?;
     gpu.dispatch(
-        Kernel::WbBlack,
+        shader::BLACK_STATISTICS,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -202,7 +203,7 @@ pub(crate) fn mean(
     let black = black_statistics(gpu, input, &p, &mut trace)?;
     let mut rows = gpu.storage("Camera-layer integer row sums", u64::from(h) * 12)?;
     gpu.dispatch(
-        Kernel::WbMean,
+        shader::ROW_MEANS,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -294,7 +295,7 @@ pub(crate) fn estimate(
     let mut work = gpu.storage("White-balance reduced layers", u64::from(rw * rh) * 32)?;
     let mut maxima = gpu.upload("White-balance maxima", &[0_i32; 8])?;
     gpu.dispatch(
-        Kernel::WbReduce,
+        shader::REDUCE,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -310,7 +311,7 @@ pub(crate) fn estimate(
         u64::from(sample_w * sample_h) * 16,
     )?;
     gpu.dispatch(
-        Kernel::WbSample,
+        shader::SAMPLE_TONE,
         &mut [
             (0, Read(&work)),
             (1, Read(&uniform)),
@@ -333,7 +334,7 @@ pub(crate) fn estimate(
         &vec![0_i32; 32768 + 2048],
     )?;
     gpu.dispatch(
-        Kernel::WbAutoHistogram,
+        shader::AUTO_HISTOGRAM,
         &mut [
             (0, Read(&samples)),
             (1, Read(&uniform)),
@@ -354,7 +355,7 @@ pub(crate) fn estimate(
         u64::from(rw * rh) * 32,
     )?;
     gpu.dispatch(
-        Kernel::WbTone,
+        shader::TONE_IMAGE,
         &mut [
             (0, Read(&work)),
             (1, Read(&uniform)),
@@ -377,7 +378,7 @@ pub(crate) fn estimate(
         u64::from(score_chunks) * 48,
     )?;
     gpu.dispatch(
-        Kernel::WbScores,
+        shader::SCORES,
         &mut [
             (0, Read(&toned)),
             (1, Read(&uniform)),
@@ -469,7 +470,7 @@ fn refine(
     )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3);
     gpu.dispatch(
-        Kernel::WbSelect,
+        shader::SELECT_NEUTRAL,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -489,7 +490,7 @@ fn refine(
     let uniform = gpu.uniform(params)?;
     let mut histogram = gpu.upload("White-balance neutral histogram", &vec![0_i32; 32768])?;
     gpu.dispatch(
-        Kernel::WbHistogram,
+        shader::NEUTRAL_HISTOGRAM,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -505,7 +506,7 @@ fn refine(
         u64::from(chunks) * 24,
     )?;
     gpu.dispatch(
-        Kernel::WbAccumulate,
+        shader::ACCUMULATE,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

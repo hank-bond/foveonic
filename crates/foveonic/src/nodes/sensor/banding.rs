@@ -3,9 +3,10 @@
 //!
 //! Adapted with owner permission from Foveonic banding/mod.rs and patches.rs at
 //! e47af35. Host fitting matrices depend only on fixed geometric polynomial bases.
+use crate::gpu::shader::sensor::banding as shader;
 use crate::gpu::{
     Binding::{Read, Write},
-    GpuTrace, Kernel, ReadGuard,
+    GpuTrace, ReadGuard,
 };
 use crate::graph::{
     contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
@@ -390,7 +391,7 @@ impl PreparedNode for Description {
             } else {
                 let uniform = gpu.uniform(&p.params)?;
                 gpu.dispatch(
-                    Kernel::BandingApply,
+                    shader::APPLY,
                     &mut [
                         (0, Read(input)),
                         (2, Read(&uniform)),
@@ -442,7 +443,7 @@ fn fit_rows(
     let ranges = gpu.upload("Row contribution ranges", &p.rows)?;
     let links = gpu.upload("Stable row contribution links", &p.links)?;
     gpu.dispatch(
-        Kernel::BandingFit,
+        shader::FIT,
         &mut [
             (0, Read(input)),
             (1, Read(&patches)),
@@ -456,7 +457,7 @@ fn fit_rows(
     for batch in p.batches.iter() {
         let batch_uniform = gpu.uniform(batch)?;
         gpu.dispatch(
-            Kernel::BandingResidual,
+            shader::RESIDUAL_FIELD,
             &mut [
                 (0, Read(input)),
                 (1, Read(&patches)),
@@ -470,7 +471,7 @@ fn fit_rows(
             trace,
         );
         gpu.dispatch(
-            Kernel::BandingQuality,
+            shader::QUALITY,
             &mut [
                 (0, Read(input)),
                 (1, Read(&patches)),
@@ -483,7 +484,7 @@ fn fit_rows(
             trace,
         );
         gpu.dispatch(
-            Kernel::BandingMeans,
+            shader::ROW_MEANS,
             &mut [
                 (1, Read(&patches)),
                 (5, Read(&residuals)),
@@ -497,7 +498,7 @@ fn fit_rows(
     }
     drop(residuals);
     gpu.dispatch(
-        Kernel::BandingReduce,
+        shader::REDUCE_ROWS,
         &mut [
             (2, Read(&uniform)),
             (7, Read(&means)),

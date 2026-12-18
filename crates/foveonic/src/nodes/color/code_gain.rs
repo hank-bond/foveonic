@@ -12,7 +12,7 @@ use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use super::Prepared as Params;
-    include!(concat!(env!("OUT_DIR"), "/code_gain.rs"));
+    crate::gpu::bindings!(color::code_gain);
 }
 
 const Q12_UNIT: f32 = 4096.;
@@ -70,7 +70,7 @@ impl PreparedNode for Prepared {
             return Err("signed code gain extent mismatch".into());
         }
         let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
-        shader::CodeGain {
+        shader::Main {
             source: ctx.read(ports.input).binding(),
             params: &ctx.uniform(self)?,
             destination: gained.binding(),

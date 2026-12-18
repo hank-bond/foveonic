@@ -1,10 +1,11 @@
 //! Corrects sparse RGB gains and paired mono defects with explicit numerical grids.
 
 use super::defect_set::DefectSet;
+use crate::gpu::shader::sensor::fppd as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -122,7 +123,7 @@ pub(crate) fn apply(
         gpu.storage("Unused phase-correction defect map", 4)?
     };
     gpu.dispatch(
-        Kernel::Fppd,
+        shader::FPPD,
         &mut [
             (0, Read(input)),
             (1, Read(&map)),

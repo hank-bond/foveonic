@@ -1,4 +1,5 @@
 //! Restores Fine and Coarse monochrome texture independently of noise cleanup.
+use crate::gpu::shader::monochrome::texture as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -93,14 +94,14 @@ pub(crate) fn apply(
         shape: [extent[0], extent[1], 0, 0],
         values: [controls.fine, controls.coarse, 0., 0.],
     };
-    let log = pass(gpu, Kernel::MonoTextureExtract, &[input], p, profile)?;
+    let log = pass(gpu, shader::MONO_TEXTURE_EXTRACT, &[input], p, profile)?;
     let mut current = log.clone();
     let mut fine = log.clone();
     for (index, step) in NATIVE_STEPS.into_iter().enumerate() {
         p.values[2] = step_size(index, step, controls, scale);
         for axis in 0..2 {
             p.shape[3] = axis;
-            current = pass(gpu, Kernel::MonoTextureBlur, &[&current], p, profile)?;
+            current = pass(gpu, shader::MONO_TEXTURE_BLUR, &[&current], p, profile)?;
         }
         if index == FINE_BOUNDARY_STEP {
             fine = current.clone();
@@ -108,7 +109,7 @@ pub(crate) fn apply(
     }
     pass(
         gpu,
-        Kernel::MonoTextureApply,
+        shader::MONO_TEXTURE_APPLY,
         &[input, &log, &fine, &current],
         p,
         profile,

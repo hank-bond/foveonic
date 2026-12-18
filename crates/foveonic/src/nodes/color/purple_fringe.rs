@@ -1,9 +1,10 @@
 //! Corrects spatial green fringes through three immutable, brightness-preserving RGB passes.
 
+use crate::gpu::shader::color::purple_fringe as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -134,7 +135,7 @@ pub(crate) fn apply(
         params.shape[2] = pass;
         let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
-            Kernel::PurpleFringe,
+            shader::PURPLE_FRINGE,
             &mut [
                 (0, Read(source)),
                 (1, Read(&uniform)),

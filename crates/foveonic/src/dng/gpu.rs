@@ -1,9 +1,10 @@
 //! Makes linear camera samples on the GPU so DNG retains room for later edits.
 
 use super::Engine;
+use crate::gpu::shader::dng::encode as shader;
 use crate::{
     dng::appearance::Prepared,
-    gpu::{Binding, Kernel, Owner},
+    gpu::{Binding, Owner},
     image::{Layout, RenderedImage, Space},
     profile::Profile,
     source::Result,
@@ -70,7 +71,7 @@ impl Engine {
         let uniform = gpu.uniform(&basis)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         gpu.dispatch(
-            Kernel::DngConvert,
+            shader::CONVERT,
             &mut [
                 (0, Binding::Read(image.buffer())),
                 (1, Binding::Read(&geometry)),
@@ -89,7 +90,7 @@ impl Engine {
         basis.neutral[3] = scale;
         let uniform = gpu.uniform(&basis)?;
         gpu.dispatch(
-            Kernel::DngQuantize,
+            shader::QUANTIZE,
             &mut [
                 (0, Binding::Read(image.buffer())),
                 (1, Binding::Read(&geometry)),

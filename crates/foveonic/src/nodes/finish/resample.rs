@@ -1,12 +1,9 @@
 //! Prepares camera resampling weights and leaves image calculations on the GPU.
 
+use crate::gpu::shader::finish::resample as shader;
 use crate::gpu::Binding::{Read, Write};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
-use crate::{
-    gpu::{Context, Kernel},
-    profile::Profile,
-    source::Result,
-};
+use crate::{gpu::Context, profile::Profile, source::Result};
 use bytemuck::{Pod, Zeroable};
 #[cfg(test)]
 #[path = "resample_test.rs"]
@@ -143,7 +140,7 @@ fn apply_components(
     let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
     let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
     gpu.dispatch_profiled(
-        Kernel::Resample,
+        shader::MAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&weights)),

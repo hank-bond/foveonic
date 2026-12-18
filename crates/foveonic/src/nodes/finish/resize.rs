@@ -2,8 +2,9 @@
 
 // Kernel preparation and 16.16 crop mapping are adapted with owner permission
 // from the reference implementation's resizing.rs at e47af35.
+use crate::gpu::shader::finish::resize as shader;
 use crate::{
-    gpu::{Binding::Read, Binding::Write, Context, Kernel, ReadGuard},
+    gpu::{Binding::Read, Binding::Write, Context, ReadGuard},
     nodes::sensor::calibration::EncodeParams,
     profile::Profile,
     source::Result,
@@ -318,7 +319,7 @@ pub(crate) fn apply(
         })
     })?;
     gpu.dispatch_profiled(
-        Kernel::OutputResize,
+        shader::MAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

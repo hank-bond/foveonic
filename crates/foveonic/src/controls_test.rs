@@ -1,7 +1,8 @@
 //! Checks optional GPU repairs, unsharp masking, cropped resizing, and ColorDQ conditioning.
 
+use crate::gpu::shader;
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{Gpu, Kernel, ReadGuard};
+use crate::gpu::{Gpu, ReadGuard};
 use crate::nodes::sensor::calibration::EncodeParams;
 use crate::test_fixtures::{self, fixture};
 
@@ -74,7 +75,7 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
                 .storage("Sharpen output", 24 * 20 * 12)
                 .unwrap();
             gpu.dispatch(
-                Kernel::Sharpen,
+                shader::finish::sharpen::MAIN,
                 &mut [
                     (0, Read(&input)),
                     (1, Read(&raw)),
@@ -166,7 +167,7 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     .storage("Resized output", u64::from(size[0] * size[1]) * 8)
                     .unwrap();
                 gpu.dispatch(
-                    Kernel::Encode,
+                    shader::finish::encode::MAIN,
                     &mut [
                         (0, Read(&input)),
                         (1, Read(&uniform)),
@@ -244,7 +245,7 @@ fn shader_color_dq_matches_signed_lookup_math() {
         .storage("ColorDQ output", pixels.len() as u64 * 4)
         .unwrap();
     gpu.dispatch(
-        Kernel::ColorDq,
+        shader::color::color_dq::MAIN,
         &mut [
             (0, Read(&input)),
             (1, Read(&lookup)),

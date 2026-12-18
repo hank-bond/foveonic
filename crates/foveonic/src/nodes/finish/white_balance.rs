@@ -1,6 +1,7 @@
 //! Neutralizes sampled white points and applies camera-relative warmth and tint in a shared cone-response basis.
 
 use crate::color_space::{inverse, ColorSpace, TiffColorSpace};
+use crate::gpu::shader::finish::white_balance_pick as shader;
 use crate::source::Result;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -122,15 +123,12 @@ pub(crate) fn pick(
     input: &crate::gpu::ReadGuard,
     params: PickParams,
 ) -> Result<Controls> {
-    use crate::gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    };
+    use crate::gpu::Binding::{Read, Write};
     let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("White balance patch", 16)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::WhiteBalancePick,
+        shader::WHITE_BALANCE_PICK,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

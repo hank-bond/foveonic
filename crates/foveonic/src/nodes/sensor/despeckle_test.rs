@@ -1,5 +1,6 @@
 //! Checks lookup rounding, deterministic detection/repair, and the two photographed residual defects.
 use super::*;
+use crate::gpu::shader::sensor::despeckle as shader;
 use crate::test_fixtures::{self, fixture};
 
 /// Largest difference in codes from the recorded output, for float32 GPU
@@ -737,7 +738,7 @@ fn serial_replay(
     let lookup = gpu.upload("Serial thresholds", &prepared.tables).unwrap();
     let mut trace = gpu.trace(false, 4);
     gpu.dispatch(
-        Kernel::SpeckleDetect,
+        shader::DETECT,
         &mut [
             (0, Read(input)),
             (1, Read(&lookup)),
@@ -750,13 +751,13 @@ fn serial_replay(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpecklePrefix,
+        shader::PREFIX,
         &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
         [BANKS, 1],
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpeckleScatter,
+        shader::SCATTER,
         &mut [
             (2, Read(&uniform)),
             (4, Write(marks.write())),
@@ -767,7 +768,7 @@ fn serial_replay(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::SpeckleRepair,
+        shader::REPAIR,
         &mut [
             (2, Read(&uniform)),
             (3, Write(output.write())),

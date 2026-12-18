@@ -2,6 +2,7 @@
 
 use super::parameters::Parameters;
 use super::*;
+use crate::gpu::shader::finish::sharpen as shader;
 use crate::test_fixtures::{self, fixture};
 use crate::{gpu::Context, profile::Profile};
 
@@ -202,7 +203,7 @@ fn dedicated_filters_keep_their_fixture_output() {
     let mut result = gpu.storage("Mono sharpen result", 48 * 48 * 12).unwrap();
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        crate::gpu::Kernel::MonoSharpen,
+        shader::MONOCHROME,
         &mut [
             (0, crate::gpu::Binding::Read(&expanded)),
             (1, crate::gpu::Binding::Read(&signal)),

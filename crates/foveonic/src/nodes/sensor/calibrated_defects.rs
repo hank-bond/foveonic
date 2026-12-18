@@ -1,10 +1,11 @@
 //! Repairs serial-matched persistent sensor locations before noise filtering and restores clipped defects afterward.
 
 use super::defect_set::DefectSet;
+use crate::gpu::shader::sensor::calibrated_defects as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     noise_calibration::SensorDefects,
     recipe::Key,
@@ -78,7 +79,7 @@ fn repair(
     gpu.copy(input, output.write(), input.size());
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::CalibratedDefectRepair,
+        shader::CALIBRATED_DEFECT_REPAIR,
         &mut [
             (0, Read(&uniform)),
             (1, Read(input)),

@@ -1,6 +1,7 @@
 //! Checks haze estimation, signed correction, neutral bypass, persistence and retained GPU inputs.
 
 use super::*;
+use crate::gpu::shader::finish::dehaze_test as shader;
 
 // These arithmetic fixtures explicitly use sRGB coordinates and brightness weights.
 // Camera recipes supply their own calibrated basis and raw brightness proxy.
@@ -876,7 +877,7 @@ fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
     let pixels = prepare_analysis_pixels(gpu, input, p, &uniform, &mut trace).unwrap();
     let dark = neighborhood_minimum(gpu, &pixels, p, &uniform, None, &mut trace).unwrap();
     gpu.dispatch(
-        Kernel::DehazeEstimate,
+        shader::DEHAZE_ESTIMATE,
         &mut [
             (1, Read(&uniform)),
             (2, Read(&pixels)),

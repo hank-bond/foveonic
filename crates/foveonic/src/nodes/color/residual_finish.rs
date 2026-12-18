@@ -1,8 +1,9 @@
 //! Applies residual gains and derives signed detail from reconstructed unsigned code RGB, damped by a highlight mask it can double where it reads it.
+use crate::gpu::shader::color::residual_finish as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -97,7 +98,7 @@ pub(crate) fn rgb(
     let mut trace = gpu.trace(profile.mode.gpu(), 1);
     let output = if gpu.take_for_rewrite(&input) {
         gpu.dispatch(
-            Kernel::ResidualFinishInPlace,
+            shader::RESIDUAL_FINISH_IN_PLACE,
             &mut [
                 (1, Read(residual)),
                 (3, Read(&uniform)),
@@ -110,7 +111,7 @@ pub(crate) fn rgb(
     } else {
         let mut output = gpu.storage("Residual-adjusted code RGB", input.size())?;
         gpu.dispatch(
-            Kernel::ResidualFinish,
+            shader::RESIDUAL_FINISH,
             &mut [
                 (0, Read(&input)),
                 (1, Read(residual)),
@@ -149,7 +150,7 @@ pub(crate) fn detail(
     let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Damped signed residual detail", residual.size())?;
     gpu.dispatch_profiled(
-        Kernel::ResidualSharp,
+        shader::RESIDUAL_SHARP,
         &mut [
             (0, Read(input)),
             (1, Read(residual)),

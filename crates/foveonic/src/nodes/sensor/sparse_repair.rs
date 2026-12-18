@@ -1,9 +1,10 @@
 //! Repairs sparse RGB defects with optional four-phase blue ghost and pattern passes.
 
+use crate::gpu::shader::sensor::sparse_repair as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, Shared},
@@ -214,7 +215,7 @@ pub(crate) fn apply(
         params.offsets[2] = u32::from(sparse);
         let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
-            Kernel::SparseRepair,
+            shader::SPARSE_REPAIR,
             &mut [
                 (0, Read(rgb)),
                 (1, Read(blue)),

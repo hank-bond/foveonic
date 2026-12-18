@@ -1,9 +1,10 @@
 //! Resizes interleaved phase gain maps and corrects blue samples below a supplied threshold.
 
+use crate::gpu::shader::sensor::phase_gain as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -125,7 +126,7 @@ pub(crate) fn apply(
     let map = gpu.upload("Phase gain map", &prepared.map)?;
     let axes = gpu.upload("Phase gain resize axes", &prepared.axes)?;
     gpu.dispatch_profiled(
-        Kernel::PhaseGain,
+        shader::PHASE_GAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

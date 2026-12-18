@@ -3,10 +3,11 @@
 //! The reference callback also visits one padding column. This operation processes
 //! logical pixels only, so it never relies on accessible memory beyond an image row.
 
+use crate::gpu::shader::sensor::blue_refresh as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -58,7 +59,7 @@ pub(crate) fn apply(
     let mut output = gpu.storage("RGB with refreshed blue", rgb.size())?;
     let uniform = gpu.uniform(params)?;
     gpu.dispatch_profiled(
-        Kernel::BlueRefresh,
+        shader::BLUE_REFRESH,
         &mut [
             (0, Read(rgb)),
             (1, Read(blue)),

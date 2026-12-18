@@ -1,8 +1,9 @@
 //! Compares ordered GPU camera repair to recorded mask/order fixtures and regresses the leaf defect block.
 
+use crate::gpu::shader::sensor::repair as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     source::{Matrix, MatrixEncoding, Metadata},
 };
 
@@ -104,7 +105,7 @@ fn gpu_camera_repair_keeps_masks_order_borders_and_sentinels() {
             let rec = gpu.upload("Ordered camera records", &p.records).unwrap();
             let uniform = gpu.uniform(&p.params).unwrap();
             gpu.dispatch(
-                Kernel::Repair,
+                shader::MAIN,
                 &mut [
                     (1, Read(&rec)),
                     (2, Read(&uniform)),

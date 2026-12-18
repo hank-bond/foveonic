@@ -1,6 +1,7 @@
 //! Regresses complete camera list order, raw-signal detection, packed cluster matching, and the reported dark flower defect.
 
 use super::*;
+use crate::gpu::shader::sensor::{camera_repair as camera, cluster_repair as cluster};
 use crate::gpu::Binding::{Read, Write};
 use crate::render::{prepare_merrill_repair as prepare, RepairThreshold as Threshold};
 use crate::source::{Matrix, MatrixEncoding, Metadata};
@@ -174,7 +175,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                 .unwrap();
             let mut trace = Default::default();
             gpu.dispatch(
-                Kernel::CameraPrefix,
+                camera::DETECTION_PREFIX,
                 &mut [
                     (2, Read(&uniform)),
                     (4, Read(&input)),
@@ -185,7 +186,7 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                 &mut trace,
             );
             gpu.dispatch(
-                Kernel::CameraBlocks,
+                camera::DETECTION_BLOCK_PREFIX,
                 &mut [
                     (1, Write(records.write())),
                     (2, Read(&uniform)),
@@ -332,7 +333,7 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
         let mut output = gpu.upload("Tie pixels", &pixels).unwrap();
         let mut masks = gpu.upload("Tie masks", &[known; 96]).unwrap();
         gpu.dispatch(
-            Kernel::ClusterRepair,
+            cluster::MAIN,
             &mut [
                 (0, Write(output.write())),
                 (1, Read(&clusters)),
@@ -709,7 +710,7 @@ fn independent_cluster_batches_match_ordered_dispatches() {
                 .uniform(&[width as u32, height as u32, first, 0])
                 .unwrap();
             gpu.dispatch(
-                Kernel::ClusterRepair,
+                cluster::MAIN,
                 &mut [
                     (0, Write(output.write())),
                     (1, Read(&clusters)),

@@ -17,7 +17,7 @@ Read [`src/AGENTS.md`](./src/AGENTS.md) before implementation.
 
 ### Source files
 
-- **[bindings.rs](./bindings.rs)** Derives typed dispatch arguments and host layout checks from active WGSL bindings.
+- **[bindings.rs](./bindings.rs)** Discovers compute entries in each assembled shader and generates scoped kernel handles and checked calls.
 - **[build.rs](./build.rs)** Generates checked GPU calls and records the source identity for support reports.
 
 <!-- INDEX:END -->

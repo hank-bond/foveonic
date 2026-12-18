@@ -1,5 +1,6 @@
 //! Checks original-sample reliability quantization separately from the floating field equations.
 use super::*;
+use crate::gpu::shader::sensor::color_field as shader;
 
 pub(super) fn masks(gpu: &Context, params: &Params, original: &[f32], black: &[f32]) -> Vec<u32> {
     let n = (original.len() / 3) as u32;
@@ -91,7 +92,7 @@ fn field_masks_with_clipping(
     ];
     dispatch(
         gpu,
-        Kernel::FieldPrepare,
+        shader::PREPARE_SOURCE,
         &mut resources,
         n,
         &mut gpu.trace(false, 2),

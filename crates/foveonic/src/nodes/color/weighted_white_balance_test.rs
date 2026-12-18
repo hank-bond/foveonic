@@ -1,5 +1,6 @@
 //! Checks parallel white-balance statistics against independent numerical fixtures.
 use super::*;
+use crate::gpu::shader::color::weighted_white_balance as shader;
 
 #[test]
 fn signed_black_reduction_preserves_samples_and_unequal_shields() {
@@ -77,7 +78,7 @@ fn candidate_scores_cover_all_candidates_and_only_first_quarter() {
         .unwrap();
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::WbScores,
+        shader::SCORES,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -139,7 +140,7 @@ fn weighted_reduction_preserves_sparse_tail_and_boundary_weights() {
             .unwrap();
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::WbAccumulate,
+            shader::ACCUMULATE,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&uniform)),

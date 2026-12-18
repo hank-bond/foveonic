@@ -1,9 +1,10 @@
 //! Sharpens integral RGB channels with wrapped neighborhood sums and signal-dependent thresholds.
 
+use crate::gpu::shader::finish::color_sharpen as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -70,7 +71,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(params)?;
     let mut output = gpu.storage("Channel sharpening", input.size())?;
     gpu.dispatch_profiled(
-        Kernel::ColorSharpen,
+        shader::COLOR_SHARPEN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

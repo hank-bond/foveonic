@@ -3,10 +3,11 @@
 //! Pixel work uses Float32, including compensated edge statistics where the reference
 //! implementation uses Float64. Zero gradient variance uses a finite limiting sigmoid input.
 
+use crate::gpu::shader::color::log_reconstruction as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{RetainedBytes, Shared},
@@ -152,7 +153,7 @@ fn recursive(
     let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::LogForward,
+        shader::FORWARD,
         &mut [
             (0, Read(input)),
             (1, Read(guide)),
@@ -163,7 +164,7 @@ fn recursive(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::LogBackward,
+        shader::BACKWARD,
         &mut [
             (0, Read(input)),
             (1, Read(guide)),
@@ -192,7 +193,7 @@ fn edge(
     let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope))?;
     let mut trace = gpu.trace(profile.mode.gpu(), 4);
     gpu.dispatch(
-        Kernel::LogGradient,
+        shader::GRADIENT,
         &mut [
             (0, Read(input)),
             (2, Read(&uniform)),
@@ -202,7 +203,7 @@ fn edge(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::LogStats,
+        shader::ROW_STATISTICS,
         &mut [
             (0, Read(&gradient)),
             (2, Read(&uniform)),
@@ -212,7 +213,7 @@ fn edge(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::LogReduce,
+        shader::REDUCE_STATISTICS,
         &mut [
             (2, Read(&uniform)),
             (4, Write(deviation.write())),
@@ -222,7 +223,7 @@ fn edge(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::LogGuide,
+        shader::EDGE_GUIDE,
         &mut [
             (0, Read(&gradient)),
             (2, Read(&uniform)),
@@ -249,7 +250,7 @@ pub(crate) fn apply(
     let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
     let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
     gpu.dispatch_profiled(
-        Kernel::LogPrepare,
+        shader::PREPARE,
         &mut [
             (0, Read(original)),
             (1, Read(filtered)),
@@ -286,7 +287,7 @@ pub(crate) fn apply(
     let guide1 = edge(gpu, &smooth, p, p.controls[6], profile)?;
     let mut guide = image(gpu, "Combined edge guidance", p.extent, 1)?;
     gpu.dispatch_profiled(
-        Kernel::LogCombine,
+        shader::COMBINE,
         &mut [
             (0, Read(&guide0)),
             (1, Read(&guide1)),
@@ -334,7 +335,7 @@ pub(crate) fn apply(
     )?;
     let mut output = image(gpu, "Log-residual reconstructed signed RGB", p.extent, 3)?;
     gpu.dispatch_profiled(
-        Kernel::LogFinalize,
+        shader::FINALIZE,
         &mut [
             (0, Read(original)),
             (1, Read(filtered)),

@@ -1,6 +1,7 @@
 //! Checks GPU clipped-layer restoration, immutable flag connectivity, and density against recorded fixtures.
 
 use super::*;
+use crate::gpu::shader::sensor::highlight as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::source::Matrix;
 use crate::test_fixtures::{self, fixture};
@@ -278,7 +279,7 @@ fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
     let mut marks = gpu.storage("Boundary bins", 12 * 4).unwrap();
     let mut histogram = gpu.storage("Boundary histogram", 256 * 4).unwrap();
     gpu.dispatch(
-        Kernel::HighlightBinHistogram,
+        shader::BIN_HISTOGRAM,
         &mut [
             (5, Read(&input)),
             (6, Write(marks.write())),
@@ -335,7 +336,7 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
         .upload("Ordered bin sums and counts", &[123_f32; 512])
         .unwrap();
     gpu.dispatch(
-        Kernel::HighlightBinHistogram,
+        shader::BIN_HISTOGRAM,
         &mut [
             (5, Read(&input)),
             (6, Write(marks.write())),
@@ -347,7 +348,7 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
         &mut Default::default(),
     );
     gpu.dispatch(
-        Kernel::HighlightBinPrefix,
+        shader::BIN_PREFIX,
         &mut [
             (7, Read(&counts)),
             (11, Write(histogram.write())),
@@ -357,7 +358,7 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
         &mut Default::default(),
     );
     gpu.dispatch(
-        Kernel::HighlightBinScatter,
+        shader::BIN_SCATTER,
         &mut [
             (6, Read(&marks)),
             (7, Read(&counts)),
@@ -387,7 +388,7 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
         ids.iter().map(|p| bucket(*p)).collect::<Vec<_>>()
     );
     gpu.dispatch(
-        Kernel::HighlightTable,
+        shader::CORRECTION_TABLE,
         &mut [
             (5, Read(&input)),
             (9, Write(lookup.write())),

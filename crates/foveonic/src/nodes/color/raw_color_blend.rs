@@ -1,10 +1,14 @@
 //! Applies highlight neutralization, adaptive camera-color response and chroma outlier protection.
 
 use super::uv_repair;
+use crate::gpu::shader::color::{
+    raw_color_blend_chroma as chroma, raw_color_blend_neutralize as neutralize,
+    raw_color_blend_response as response,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -49,7 +53,8 @@ struct Params {
     knees: [f32; 4],
 }
 
-include!(concat!(env!("OUT_DIR"), "/raw_color_layout.rs"));
+crate::gpu::bindings!(color::raw_color_blend_neutralize);
+crate::gpu::bindings!(color::raw_color_blend_response);
 
 pub(crate) struct Prepared {
     params: Params,
@@ -219,7 +224,7 @@ pub(crate) fn apply(
     let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::RawColorNeutralize,
+        neutralize::RAW_COLOR_NEUTRALIZE,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -230,7 +235,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RawColorResponse,
+        response::RAW_COLOR_RESPONSE,
         &mut [
             (0, Read(&neutralized)),
             (1, Read(&uniform)),
@@ -258,7 +263,7 @@ fn limit_chroma(
 ) -> Result<ReadGuard> {
     uv_repair::convert_with(
         gpu,
-        Kernel::RawColorChroma,
+        chroma::RAW_COLOR_CHROMA,
         yuv,
         extent,
         uv_repair::YUV_TO_RGB,

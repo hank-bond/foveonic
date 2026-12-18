@@ -1,9 +1,10 @@
 //! Measures Fine bands and residual Coarse offsets on explicit power-of-two working grids.
 
+use crate::gpu::shader::color::directional_banding as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     noise::Parameters,
     profile::Profile,
@@ -276,7 +277,7 @@ fn measure_axis(
     )?;
     let mut trace = gpu.trace(profile.mode.gpu(), if kind == Band::Coarse { 3 } else { 2 });
     gpu.dispatch(
-        Kernel::DirectionalBandingSmooth,
+        shader::NEIGHBORHOODS,
         &mut [
             (0, Read(input)),
             (1, Read(&noise)),
@@ -292,7 +293,7 @@ fn measure_axis(
         block_capacity(p, direction, kind, band.block_size) * p.tile_count(),
     ];
     gpu.dispatch(
-        Kernel::DirectionalBandingDeltas,
+        shader::BLOCK_DELTAS,
         &mut [
             (0, Read(input)),
             (1, Read(&noise)),
@@ -306,7 +307,7 @@ fn measure_axis(
     let result = if kind == Band::Coarse {
         let mut coherent = gpu.storage("Axis-coherent Coarse offsets", raw.size())?;
         gpu.dispatch(
-            Kernel::DirectionalBandingFit,
+            shader::FIT_OFFSETS,
             &mut [
                 (1, Read(&noise)),
                 (3, Read(&raw)),
@@ -345,7 +346,7 @@ fn correct_axis(
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
     gpu.dispatch_profiled(
-        Kernel::DirectionalBandingApply,
+        shader::CORRECT,
         &mut [
             (0, Read(input)),
             (1, Read(&noise)),

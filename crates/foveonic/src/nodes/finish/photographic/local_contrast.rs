@@ -1,10 +1,11 @@
 //! Adjusts six log-brightness texture bands without coupling noise or sharpening.
 
 use super::{validate_geometry, Params};
+use crate::gpu::shader::finish::photographic::local_contrast as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -45,7 +46,7 @@ pub(crate) fn apply(
         gpu.output_storage("Local contrast horizontal", count * size_of::<f32>() as u64)?;
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
-        Kernel::LocalContrastExtract,
+        shader::LOCAL_EXTRACT,
         &mut [
             (0, Read(source)),
             (1, Read(&uniform)),
@@ -65,7 +66,7 @@ pub(crate) fn apply(
             p.shape[3] = axis;
             let uniform = gpu.uniform(&p)?;
             gpu.dispatch(
-                Kernel::LocalContrastBlur,
+                shader::LOCAL_BLUR,
                 &mut [
                     (1, Read(&uniform)),
                     (7, Write(state.write())),
@@ -78,7 +79,7 @@ pub(crate) fn apply(
     }
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
-        Kernel::LocalContrastApply,
+        shader::LOCAL_APPLY,
         &mut [
             (0, Read(source)),
             (1, Read(&uniform)),

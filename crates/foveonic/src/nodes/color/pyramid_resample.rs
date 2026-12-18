@@ -1,9 +1,10 @@
 //! Resamples RGB by one half or two using the reference triangular pyramid kernels.
 
+use crate::gpu::shader::color::pyramid_resample as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -101,7 +102,7 @@ pub(crate) fn apply(
     let vertical_params = gpu.uniform(&vertical_params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::PyramidResample,
+        shader::PYRAMID_RESAMPLE,
         &mut [
             (0, Read(input)),
             (1, Read(&horizontal_params)),
@@ -111,7 +112,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::PyramidResample,
+        shader::PYRAMID_RESAMPLE,
         &mut [
             (0, Read(&horizontal)),
             (1, Read(&vertical_params)),

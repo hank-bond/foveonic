@@ -1,10 +1,11 @@
 //! Bounds row offsets with scale-aware image evidence, Gaussian supports and layer covariance.
 
 use super::{calibration::Calibration, noise_model};
+use crate::gpu::shader::sensor::row_guard as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -282,9 +283,9 @@ pub(crate) fn apply(
     }
     gpu.dispatch(
         if clipping.is_some() {
-            Kernel::RowGuardEvidenceReduced
+            shader::ROW_GUARD_EVIDENCE_REDUCED
         } else {
-            Kernel::RowGuardEvidence
+            shader::ROW_GUARD_EVIDENCE
         },
         &mut evidence_bindings,
         [
@@ -295,7 +296,7 @@ pub(crate) fn apply(
     );
     drop(evidence_bindings);
     gpu.dispatch(
-        Kernel::RowGuardProfiles,
+        shader::ROW_GUARD_PROFILES,
         &mut [
             (0, Read(&uniform)),
             (1, Read(original)),
@@ -313,7 +314,7 @@ pub(crate) fn apply(
     // signal pass overwrites the same-sized workspace under its write guard.
     let mut guide = residual;
     gpu.dispatch(
-        Kernel::RowGuardRobust,
+        shader::ROW_GUARD_ROBUST,
         &mut [
             (0, Read(&uniform)),
             (5, Read(&spans)),
@@ -323,7 +324,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RowGuardReliability,
+        shader::ROW_GUARD_RELIABILITY,
         &mut [
             (0, Read(&uniform)),
             (4, Read(&weights)),
@@ -334,7 +335,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RowGuardHighpass,
+        shader::ROW_GUARD_HIGHPASS,
         &mut [
             (0, Read(&uniform)),
             (4, Read(&weights)),
@@ -345,7 +346,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RowGuardMean,
+        shader::ROW_GUARD_MEAN,
         &mut [
             (0, Read(&uniform)),
             (7, Read(&highpass)),
@@ -355,7 +356,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RowGuardConfidence,
+        shader::ROW_GUARD_CONFIDENCE,
         &mut [
             (0, Read(&uniform)),
             (4, Read(&weights)),
@@ -372,7 +373,7 @@ pub(crate) fn apply(
     final_params.mean_pass = 1;
     let final_uniform = gpu.uniform(&final_params)?;
     gpu.dispatch(
-        Kernel::RowGuardMean,
+        shader::ROW_GUARD_MEAN,
         &mut [
             (0, Read(&final_uniform)),
             (7, Read(&guarded)),
@@ -382,7 +383,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RowGuardHorizontal,
+        shader::ROW_GUARD_HORIZONTAL,
         &mut [
             (0, Read(&uniform)),
             (1, Read(original)),
@@ -417,7 +418,7 @@ pub(crate) fn apply(
     let kernel = match &inputs {
         Inputs::Native { .. } => {
             apply_bindings.extend([(1, Read(original)), (2, Read(shield_corrected))]);
-            Kernel::RowGuardApply
+            shader::ROW_GUARD_APPLY
         }
         Inputs::Calibrated {
             input, clipping, ..
@@ -429,7 +430,7 @@ pub(crate) fn apply(
                 (17, Read(clipping)),
                 (18, Read(input)),
             ]);
-            Kernel::RowGuardApplyCalibrated
+            shader::ROW_GUARD_APPLY_CALIBRATED
         }
     };
     gpu.dispatch(

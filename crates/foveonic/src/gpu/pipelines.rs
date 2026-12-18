@@ -1,7 +1,7 @@
 //! Builds device pipelines from the registered kernel sources and entry points.
 
 use super::{
-    kernels::{kernel_code, kernel_sources, Kernel, KernelSource},
+    kernels::{LABELS, SOURCES},
     Gpu,
 };
 use crate::source::Result;
@@ -9,12 +9,11 @@ use crate::source::Result;
 impl Gpu {
     /// Pipelines are built on first use. `from_device_progress` builds them all now.
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
-        let sources = kernel_sources();
         #[cfg(test)]
-        let shader_checks = sources
+        let shader_checks = SOURCES
             .iter()
-            .enumerate()
-            .map(|(index, source)| shader_checks(&kernel_code(index, &source.module), source.entry))
+            .zip(LABELS)
+            .map(|(source, &label)| shader_checks(source.module, source.entry, label))
             .collect();
         let gate = std::sync::Arc::new(crate::priority::Gate::default());
         let ledger = std::sync::Arc::new(super::ledger::Ledger::new(
@@ -32,8 +31,7 @@ impl Gpu {
             pool,
             device,
             queue,
-            pipelines: (0..sources.len()).map(|_| Default::default()).collect(),
-            sources: sources.into(),
+            pipelines: (0..SOURCES.len()).map(|_| Default::default()).collect(),
             field: Default::default(),
             #[cfg(test)]
             shader_checks,
@@ -85,12 +83,8 @@ impl Gpu {
 
     pub(super) fn kernel_pipeline(&self, index: usize) -> &wgpu::ComputePipeline {
         self.pipelines[index].get_or_init(|| {
-            self.build_kernel(index).unwrap_or_else(|error| {
-                panic!(
-                    "kernel {} failed to build: {error}",
-                    self.sources[index].entry
-                )
-            })
+            self.build_kernel(index)
+                .unwrap_or_else(|error| panic!("kernel {} failed to build: {error}", LABELS[index]))
         })
     }
 
@@ -139,32 +133,28 @@ impl Gpu {
 
     fn build_kernel(&self, index: usize) -> Result<wgpu::ComputePipeline> {
         let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let KernelSource { module, entry } = &self.sources[index];
+        let source = &SOURCES[index];
+        let entry = source.entry;
+        let name = LABELS[index];
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.shader.compile",
             |fields| {
-                fields.str("entry", entry).u64("kernel", index as u64);
+                fields
+                    .str("name", name)
+                    .str("entry", entry)
+                    .u64("kernel", index as u64);
             },
         );
-        let shader = shader_module(&self.device, entry, &kernel_code(index, module));
-        let same_grid_constants = [("SAME_GRID_APPLICATION", 1.)];
-        let compilation_options = if index == Kernel::AdaptiveToneGainSameGrid as usize {
-            wgpu::PipelineCompilationOptions {
-                constants: &same_grid_constants,
-                ..Default::default()
-            }
-        } else {
-            Default::default()
-        };
+        let shader = shader_module(&self.device, name, source.module);
         let pipeline = self
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
+                label: Some(name),
                 layout: None,
                 module: &shader,
                 entry_point: Some(entry),
-                compilation_options,
+                compilation_options: Default::default(),
                 cache: None,
             });
         match crate::platform::block_on(errors.pop()) {
@@ -172,7 +162,7 @@ impl Gpu {
             Some(error) => Err(super::failure(
                 "compile-pipelines",
                 error.into(),
-                serde_json::json!({"adapter":self.adapter_name,"kernel":index,"entry":entry}),
+                serde_json::json!({"adapter":self.adapter_name,"kernel":index,"name":name,"entry":entry}),
             )),
         }
     }
@@ -212,9 +202,9 @@ pub(super) struct ShaderChecks {
 }
 
 #[cfg(test)]
-fn shader_checks(code: &str, entry: &str) -> ShaderChecks {
+fn shader_checks(code: &str, entry: &str, label: &str) -> ShaderChecks {
     use wgpu::naga::AddressSpace::{Storage, Uniform};
-    let shader = super::reflection::reflect(code, entry);
+    let shader = super::reflection::reflect(code, entry, label);
     let mut writes = 0;
     for binding in &shader.bindings {
         if binding.writes {

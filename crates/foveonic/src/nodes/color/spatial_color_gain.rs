@@ -1,9 +1,10 @@
 //! Multiplies red and blue by prepared spatial gains while preserving green.
 
+use crate::gpu::shader::color::spatial_color_gain as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -136,7 +137,7 @@ pub(crate) fn apply(
     let axes = gpu.upload("Spatial color gain axes", &prepared.axes)?;
     let mut output = gpu.storage("Spatially corrected camera RGB", input.size())?;
     gpu.dispatch_profiled(
-        Kernel::SpatialColorGain,
+        shader::SPATIAL_COLOR_GAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

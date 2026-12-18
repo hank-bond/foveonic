@@ -1,7 +1,8 @@
 //! Converts a byte mask into a binary floating image for inspection.
 
+use crate::gpu::shader::finish::mask_image as shader;
 use crate::{
-    gpu::{Context, Kernel, ReadGuard},
+    gpu::{Context, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -49,7 +50,7 @@ pub(crate) fn apply(
         u64::from(width) * u64::from(height) * size_of::<f32>() as u64,
     )?;
     gpu.dispatch_unary_image(
-        Kernel::MaskImage,
+        shader::MASK_IMAGE,
         input,
         &uniform,
         output.write(),

@@ -3,9 +3,10 @@
 //!
 //! Adapted with owner permission from Foveonic repair_setup.rs, bad_reds.rs,
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
+use crate::gpu::shader::sensor::{camera_repair as camera, cluster_repair as cluster};
 use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::{Context, Kernel},
+    gpu::Context,
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, PreparedNode, Rewrite, Run, SensorLayers,
@@ -298,7 +299,7 @@ fn select_bad_reds(
     )?;
     let groups = [p.selection[2].div_ceil(64), 1];
     gpu.dispatch(
-        Kernel::CameraDetect,
+        camera::DETECT_RECORDS,
         &mut [
             (0, Read(original)),
             (1, Read(records)),
@@ -309,7 +310,7 @@ fn select_bad_reds(
         trace,
     );
     gpu.dispatch(
-        Kernel::CameraPrefix,
+        camera::DETECTION_PREFIX,
         &mut [
             (2, Read(uniform)),
             (4, Read(&detections)),
@@ -320,7 +321,7 @@ fn select_bad_reds(
         trace,
     );
     gpu.dispatch(
-        Kernel::CameraBlocks,
+        camera::DETECTION_BLOCK_PREFIX,
         &mut [
             (1, Write(records.write())),
             (2, Read(uniform)),
@@ -330,7 +331,7 @@ fn select_bad_reds(
         trace,
     );
     gpu.dispatch(
-        Kernel::CameraScatter,
+        camera::SCATTER_DETECTIONS,
         &mut [
             (1, Write(records.write())),
             (2, Read(uniform)),
@@ -357,7 +358,7 @@ fn correct_lists(
         for phase in p.phases.iter() {
             let batch = gpu.uniform(&[phase[0], phase[1], 0, 0])?;
             gpu.dispatch(
-                Kernel::CameraRepair,
+                camera::MAIN,
                 &mut [
                     (1, Read(records)),
                     (2, Read(uniform)),
@@ -372,7 +373,7 @@ fn correct_lists(
     }
     // Runtime-detected records follow every main/JPEG repair in native order.
     gpu.dispatch(
-        Kernel::CameraDetected,
+        camera::DETECTED_CORRECT,
         &mut [
             (1, Read(records)),
             (2, Read(uniform)),
@@ -433,7 +434,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 let uniform =
                     gpu.uniform(&[self.params.source[0], self.params.source[1], first, 0])?;
                 gpu.dispatch(
-                    Kernel::ClusterRepair,
+                    cluster::MAIN,
                     &mut [
                         (0, output.binding().into()),
                         (1, Read(&clusters)),

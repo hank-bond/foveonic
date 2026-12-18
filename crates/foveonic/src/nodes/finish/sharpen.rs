@@ -18,7 +18,7 @@ pub(crate) fn is_identity(amount: f32) -> bool {
 
 mod shader {
     use crate::graph::contract::ScalarParams;
-    include!(concat!(env!("OUT_DIR"), "/sharp_signal.rs"));
+    crate::gpu::bindings!(finish::sharp_signal);
 }
 
 /// The high-pass is zero within this many samples of the image edge and
@@ -61,7 +61,7 @@ impl PreparedNode for SharpSignal {
         let source = ctx.read(ports.input);
         let mut detail = ctx.output(ports.output)?;
         let params = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
-        shader::SharpSignal {
+        shader::Signal {
             rgb: source.binding(),
             params: &params,
             output_pixels: detail.binding(),

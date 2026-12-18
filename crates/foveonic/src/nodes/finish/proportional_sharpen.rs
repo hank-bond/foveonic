@@ -1,8 +1,9 @@
 //! Sharpens integral RGB codes from signed quarter-code detail and an adaptive amount table.
+use crate::gpu::shader::finish::proportional_sharpen as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -101,7 +102,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&prepared.params)?;
     let table = gpu.upload("Adaptive sharpening amounts", &prepared.table)?;
     gpu.dispatch_profiled(
-        Kernel::ProportionalSharpen,
+        shader::PROPORTIONAL_SHARPEN,
         &mut [
             (0, Read(rgb)),
             (1, Read(detail)),

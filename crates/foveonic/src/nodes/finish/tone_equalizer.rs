@@ -3,11 +3,12 @@
 //! Response and edge coefficients follow the inspected coordinated spatial HDR operation.
 //! The floating GPU filter uses our working-space luminance and box boundaries.
 
+use crate::gpu::shader::finish::tone_equalizer as shader;
 use crate::{
     color_space::ColorSpace,
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -300,7 +301,7 @@ pub(crate) fn build_guide(
     for (parameters, target) in [(guide, Some(&mut fine)), (coarse_guide, coarse.as_mut())] {
         let Some(target) = target else { continue };
         gpu.dispatch(
-            Kernel::ToneMaskReduce,
+            shader::REDUCE_GUIDE,
             &mut [
                 (0, Read(input)),
                 (1, Read(&gpu.uniform(&parameters)?)),
@@ -330,7 +331,7 @@ pub(crate) fn build_guide(
             parameters.sampling[1].div_ceil(8),
         ];
         gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
+            shader::MEAN_HORIZONTAL,
             &mut [
                 (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(signal)),
@@ -340,7 +341,7 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::ToneMaskStatistics,
+            shader::STATISTICS,
             &mut [
                 (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
@@ -357,7 +358,7 @@ pub(crate) fn build_guide(
         // reads because every pass of a stage covers the same extent. A unit
         // test holds `at_scale` to that.
         gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
+            shader::MEAN_HORIZONTAL,
             &mut [
                 (1, Read(&gpu.uniform(&residual)?)),
                 (2, Read(&a)),
@@ -367,7 +368,7 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::ToneMaskCoefficients,
+            shader::COEFFICIENTS,
             &mut [
                 (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
@@ -377,7 +378,7 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::ToneMaskHorizontal,
+            shader::MEAN_HORIZONTAL,
             &mut [
                 (1, Read(&gpu.uniform(&coefficients)?)),
                 (2, Read(&a)),
@@ -387,7 +388,7 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::ToneMaskVertical,
+            shader::MEAN_VERTICAL,
             &mut [
                 (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&b)),
@@ -397,7 +398,7 @@ pub(crate) fn build_guide(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::ToneMaskUpdate,
+            shader::UPDATE_BASE,
             &mut [
                 (1, Read(&gpu.uniform(&parameters)?)),
                 (2, Read(&a)),
@@ -408,7 +409,7 @@ pub(crate) fn build_guide(
         );
     }
     gpu.dispatch(
-        Kernel::ToneMaskFinish,
+        shader::FINISH_MASK,
         &mut [(1, Read(&gpu.uniform(&guide)?)), (5, Write(output.write()))],
         fine_groups,
         &mut trace,
@@ -434,7 +435,7 @@ pub(crate) fn expand_mask(
         u64::from(width) * u64::from(height) * 4,
     )?;
     gpu.dispatch_profiled(
-        Kernel::ToneMaskExpand,
+        shader::EXPAND_MASK,
         &mut [
             (1, Read(&gpu.uniform(&guide)?)),
             (4, Read(input)),
@@ -564,7 +565,7 @@ pub(crate) fn apply_with_white(
     let mut output = gpu.output_storage("HDR linear RGB", pixels * 12)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::ToneEqualizerGain,
+        shader::CALCULATE_GAIN,
         &mut [
             (0, Read(input)),
             (4, Read(mask)),
@@ -576,7 +577,7 @@ pub(crate) fn apply_with_white(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ToneEqualizerApply,
+        shader::APPLY_RANGES,
         &mut [
             (0, Read(input)),
             (6, Read(&uniform)),

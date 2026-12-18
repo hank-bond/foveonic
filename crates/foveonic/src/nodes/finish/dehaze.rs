@@ -1,10 +1,11 @@
 //! Estimates dark-channel haze and applies bounded correction in recipe-supplied camera RGB.
 
+use crate::gpu::shader::finish::{dehaze, dehaze_estimate as estimate, dehaze_minimum as minimum};
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -300,7 +301,7 @@ fn estimate_brightness(
     )?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::DehazeBrightnessHistogram,
+        estimate::DEHAZE_BRIGHTNESS_HISTOGRAM,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -313,7 +314,7 @@ fn estimate_brightness(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::DehazeBrightnessEstimate,
+        estimate::DEHAZE_BRIGHTNESS_ESTIMATE,
         &mut [
             (1, Read(&uniform)),
             (5, Write(output.write())),
@@ -336,7 +337,7 @@ fn prepare_analysis_pixels(
     let count = u64::from(p.shape[2]) * u64::from(p.shape[3]);
     let mut pixels = gpu.storage("Dehaze analysis pixels", count * 16)?;
     gpu.dispatch(
-        Kernel::DehazePrepare,
+        estimate::DEHAZE_PREPARE,
         &mut [
             (0, Read(input)),
             (1, Read(uniform)),
@@ -386,9 +387,9 @@ fn estimate_color(
         ];
         gpu.dispatch(
             if tail_average {
-                Kernel::DehazeTailPartition
+                estimate::DEHAZE_TAIL_PARTITION
             } else {
-                Kernel::DehazePartition
+                estimate::DEHAZE_PARTITION
             },
             &mut partition_bindings[..if tail_average { 5 } else { 6 }],
             [partitions, 1],
@@ -411,9 +412,9 @@ fn estimate_color(
         ];
         gpu.dispatch(
             if tail_average {
-                Kernel::DehazeTailMerge
+                estimate::DEHAZE_TAIL_MERGE
             } else {
-                Kernel::DehazeMerge
+                estimate::DEHAZE_MERGE
             },
             &mut merge_bindings[..if tail_average { 4 } else { 6 }],
             [1, 1],
@@ -455,7 +456,7 @@ fn neighborhood_minimum(
     if let Some(offsets) = offsets {
         let first = gpu.uniform(&[p.shape[2], p.shape[3], offsets[0], 0])?;
         gpu.dispatch(
-            Kernel::DehazeMinimumPrepare,
+            minimum::DEHAZE_MINIMUM_PREPARE,
             &mut [
                 (0, Read(&first)),
                 (1, Read(pixels)),
@@ -467,7 +468,7 @@ fn neighborhood_minimum(
         for &offset in &offsets[1..] {
             let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0])?;
             gpu.dispatch(
-                Kernel::DehazeMinimumExpand,
+                minimum::DEHAZE_MINIMUM_EXPAND,
                 &mut [
                     (0, Read(&step)),
                     (2, Read(&dark)),
@@ -480,7 +481,7 @@ fn neighborhood_minimum(
         }
     } else {
         gpu.dispatch(
-            Kernel::DehazeHorizontal,
+            estimate::DEHAZE_HORIZONTAL,
             &mut [
                 (1, Read(uniform)),
                 (2, Read(pixels)),
@@ -490,7 +491,7 @@ fn neighborhood_minimum(
             trace,
         );
         gpu.dispatch(
-            Kernel::DehazeVertical,
+            estimate::DEHAZE_VERTICAL,
             &mut [
                 (1, Read(uniform)),
                 (3, Read(&horizontal)),
@@ -518,7 +519,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&p)?;
     let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::DehazeApply,
+        dehaze::DEHAZE_APPLY,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

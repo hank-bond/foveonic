@@ -1,6 +1,7 @@
 //! Checks reconstruction shader arithmetic against recorded synthetic fixtures.
 
 use super::*;
+use crate::gpu::shader::color::{noise_base, noise_luminance};
 use crate::gpu::Binding::{Read, Write};
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
@@ -340,7 +341,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let mut trace = gpu.trace(true, 3);
     gpu.dispatch(
-        Kernel::NoiseBlock,
+        noise_base::BLOCK_MEAN,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -350,7 +351,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseRadius,
+        noise_base::RADIUS_MAP,
         &mut [
             (1, Read(&uniform)),
             (4, Read(&block)),
@@ -390,7 +391,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let mut b = gpu.storage("Luminance B", 80 * 72 * 4).unwrap();
     let mut trace = gpu.trace(false, 5);
     gpu.dispatch(
-        Kernel::NoiseLuminance,
+        noise_luminance::LUMINANCE,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -400,7 +401,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
         &mut trace,
@@ -410,14 +411,14 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     fixed.diffusion[3] = 1.;
     let fixed = gpu.uniform(&fixed).unwrap();
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [(0, Read(&b)), (1, Read(&fixed)), (2, Write(a.write()))],
         groups(p),
         &mut trace,
     );
     check(&floats(&gpu, &a), &mut fixture, "fixed_diffusion", 1, 0.001);
     gpu.dispatch(
-        Kernel::NoiseOsf,
+        noise_luminance::OSF,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
         &mut trace,
@@ -613,7 +614,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
         .unwrap();
     let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
-        Kernel::NoiseEdge,
+        noise_base::EDGE_MAP,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -643,7 +644,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
     let mut prefix = gpu.storage("Mean prefix", count as u64 * 12).unwrap();
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::NoiseMean,
+        noise_base::LOCAL_MEAN,
         &mut [
             (0, Read(&constant)),
             (1, Read(&uniform)),

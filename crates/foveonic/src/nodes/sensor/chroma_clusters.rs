@@ -1,8 +1,9 @@
 //! Repairs ordered RGB clusters by matching nearby valid three-by-three templates.
+use crate::gpu::shader::sensor::chroma_clusters as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -236,7 +237,7 @@ pub(crate) fn apply(
             let count = (count - offset).min(maximum_groups);
             let p = gpu.uniform(&[w, h, count, start + offset])?;
             gpu.dispatch(
-                Kernel::ChromaClusters,
+                shader::CHROMA_CLUSTERS,
                 &mut [
                     (0, Write(output.write())),
                     (1, Read(&p)),

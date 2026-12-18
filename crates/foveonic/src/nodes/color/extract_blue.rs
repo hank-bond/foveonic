@@ -1,7 +1,8 @@
 //! Copies the blue component of immutable RGB codes into a same-size scalar plane.
 
+use crate::gpu::shader::color::extract_blue as shader;
 use crate::{
-    gpu::{Context, Kernel, ReadGuard},
+    gpu::{Context, ReadGuard},
     profile::Profile,
     source::Result,
 };
@@ -20,7 +21,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&[w, h, 0, 0])?;
     let mut blue = gpu.storage("Extracted blue channel", bytes)?;
     gpu.dispatch_unary_image(
-        Kernel::ExtractBlue,
+        shader::EXTRACT_BLUE,
         input,
         &uniform,
         blue.write(),

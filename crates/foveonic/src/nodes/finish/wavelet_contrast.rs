@@ -1,8 +1,9 @@
 //! Adjusts packed-Lab lightness through scale-aware lifting levels and bounded detail gains.
+use crate::gpu::shader::finish::wavelet_contrast as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -181,7 +182,7 @@ pub(crate) fn apply(
     let levels = prepared.params.levels[0];
     let mut trace = gpu.trace(profile.mode.gpu(), 4 * levels + 3);
     gpu.dispatch(
-        Kernel::DwtExtract,
+        shader::DWT_EXTRACT,
         &mut [(0, Read(input)), (1, Read(&params)), (3, Write(a.write()))],
         [pw.div_ceil(8), ph.div_ceil(8)],
         &mut trace,
@@ -193,7 +194,7 @@ pub(crate) fn apply(
         let height = ph >> level;
         let column = gpu.uniform(&[width, height, 1_u32, 0])?;
         gpu.dispatch(
-            Kernel::DwtForward,
+            shader::DWT_FORWARD,
             &mut [
                 (1, Read(&params)),
                 (2, Read(&a)),
@@ -205,7 +206,7 @@ pub(crate) fn apply(
         );
         let row = gpu.uniform(&[width, height, 0_u32, 0])?;
         gpu.dispatch(
-            Kernel::DwtForward,
+            shader::DWT_FORWARD,
             &mut [
                 (1, Read(&params)),
                 (2, Read(&b)),
@@ -217,7 +218,7 @@ pub(crate) fn apply(
         );
     }
     gpu.dispatch(
-        Kernel::DwtGain,
+        shader::DWT_GAIN,
         &mut [
             (1, Read(&params)),
             (2, Read(&a)),
@@ -234,7 +235,7 @@ pub(crate) fn apply(
         let height = ph >> level;
         let row = gpu.uniform(&[width, height, 0_u32, 0])?;
         gpu.dispatch(
-            Kernel::DwtInverse,
+            shader::DWT_INVERSE,
             &mut [
                 (1, Read(&params)),
                 (2, Read(&b)),
@@ -246,7 +247,7 @@ pub(crate) fn apply(
         );
         let column = gpu.uniform(&[width, height, 1_u32, 0])?;
         gpu.dispatch(
-            Kernel::DwtInverse,
+            shader::DWT_INVERSE,
             &mut [
                 (1, Read(&params)),
                 (2, Read(&a)),
@@ -260,7 +261,7 @@ pub(crate) fn apply(
     drop(a);
     let mut output = gpu.storage("Wavelet local contrast", input.size())?;
     gpu.dispatch(
-        Kernel::DwtCopyback,
+        shader::DWT_COPYBACK,
         &mut [
             (0, Read(input)),
             (1, Read(&params)),

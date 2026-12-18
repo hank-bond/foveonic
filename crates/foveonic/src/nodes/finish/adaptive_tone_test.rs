@@ -2,6 +2,7 @@
 
 use super::super::base_response::Limits;
 use super::*;
+use crate::gpu::shader::finish::adaptive_tone as shader;
 use crate::{
     inspection::Content,
     profile::Mode,
@@ -92,7 +93,7 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
             .unwrap();
         let mut trace = gpu.trace(false, 2);
         gpu.dispatch(
-            Kernel::AdaptiveToneHistogram,
+            shader::HISTOGRAM,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&mask)),
@@ -103,7 +104,7 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::AdaptiveToneSampleRegions,
+            shader::SAMPLE_REGIONS,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&mask)),
@@ -297,11 +298,14 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
         profile
             .gpu
             .iter()
-            .any(|t| t.stage.starts_with("adaptive tone")),
+            .any(|t| t.stage.starts_with("finish::adaptive_tone::")),
         "Exposure did not refit the baseline"
     );
     assert!(
-        !profile.gpu.iter().any(|t| t.stage == "reduced tonal guide"),
+        !profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == equalizer::REDUCE_GUIDE.label()),
         "Exposure rebuilt the guide"
     );
     settings.parameters.adaptive_tone_tuning.natural.shadows = 0.9;
@@ -313,9 +317,12 @@ fn adaptive_sessions_reuse_guide_and_invalidate_limits_without_touching_camera()
     assert!(profile
         .gpu
         .iter()
-        .any(|t| t.stage == "adaptive tone regional candidate fit"));
+        .any(|t| t.stage == shader::FIT_REGIONS.label()));
     assert!(
-        !profile.gpu.iter().any(|t| t.stage == "reduced tonal guide"),
+        !profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == equalizer::REDUCE_GUIDE.label()),
         "limit edit rebuilt the guide"
     );
     let Content::Image(cached) = cached.remove(0).content else {

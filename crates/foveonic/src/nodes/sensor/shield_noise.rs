@@ -1,10 +1,11 @@
 //! Predicts native green-magenta row and column errors from the original shield samples.
 
 use super::noise_model;
+use crate::gpu::shader::sensor::shield_noise as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -202,7 +203,7 @@ fn measure(
         0
     });
     gpu.dispatch(
-        Kernel::ShieldHistogram,
+        shader::SHIELD_HISTOGRAM,
         &mut [
             (0, Read(&uniform)),
             (2, Read(original)),
@@ -212,7 +213,7 @@ fn measure(
         trace,
     );
     gpu.dispatch(
-        Kernel::ShieldGuard,
+        shader::SHIELD_GUARD,
         &mut [
             (0, Read(&uniform)),
             (5, Read(&histogram)),
@@ -222,7 +223,7 @@ fn measure(
         trace,
     );
     gpu.dispatch(
-        Kernel::ShieldProfile,
+        shader::SHIELD_PROFILE,
         &mut [
             (0, Read(&uniform)),
             (2, Read(original)),
@@ -233,7 +234,7 @@ fn measure(
         trace,
     );
     gpu.dispatch(
-        Kernel::ShieldCenter,
+        shader::SHIELD_CENTER,
         &mut [
             (0, Read(&uniform)),
             (7, Read(&profiles)),
@@ -315,7 +316,7 @@ pub(crate) fn apply(
     let mut prediction_means = gpu.storage("Shield prediction means", AXES * 4)?;
     let mut output = gpu.storage("Shield-corrected native layers", image_bytes)?;
     gpu.dispatch(
-        Kernel::ShieldPredict,
+        shader::SHIELD_PREDICT,
         &mut [
             (0, Read(&uniform)),
             (3, Read(black)),
@@ -328,7 +329,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ShieldReduce,
+        shader::SHIELD_REDUCE,
         &mut [
             (0, Read(&uniform)),
             (9, Read(&predictions)),
@@ -338,7 +339,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ShieldApply,
+        shader::SHIELD_APPLY,
         &mut [
             (0, Read(&uniform)),
             (1, Read(input)),

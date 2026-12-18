@@ -1,9 +1,10 @@
 //! Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
+use crate::gpu::shader::sensor::defect_set as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, Kernel, ReadGuard,
+        Context, GpuTrace, ReadGuard,
     },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
@@ -102,7 +103,7 @@ impl DefectSet {
         let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
         let uniform = gpu.uniform(&[self.extent[0], count, groups_x * 64, 0])?;
         gpu.dispatch(
-            Kernel::ExpandDefects,
+            shader::EXPAND_DEFECTS,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&entries)),

@@ -1,9 +1,10 @@
 //! Applies sparse blue correction and ordered shading while retaining pre-color scratch samples.
 
+use crate::gpu::shader::sensor::hlp_calibration as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -145,7 +146,7 @@ pub(crate) fn apply(
     let lut = gpu.upload("Sparse correction LUT", &prepared.lut)?;
     let gains = gpu.upload("Sparse shading gains", &prepared.gains)?;
     gpu.dispatch_profiled(
-        Kernel::HlpCalibration,
+        shader::HLP_CALIBRATION,
         &mut [
             (0, Read(rgb)),
             (1, Read(blue)),

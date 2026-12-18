@@ -19,6 +19,7 @@ The histogram uses one GPU lane per requested column and interleaved count/sum b
 - **[apply.rs](./apply.rs)** Dispatches monochrome nodes with separate immutable inputs and explicit guarded output storage.
 - **[mod.rs](./mod.rs)** Mixes original layers and runs dedicated monochrome filtering, detail, and gain on GPU.
 - **[parameters.rs](./parameters.rs)** Resolves monochrome layer weights, ISO presets, limits, and range-weight tables from metadata.
+- **[shaders.rs](./shaders.rs)** Assembles the monochrome shaders and their shared WGSL for kernel discovery.
 - **[texture.rs](./texture.rs)** Restores Fine and Coarse monochrome texture independently of noise cleanup.
 
 <!-- INDEX:END -->

@@ -1,7 +1,8 @@
 //! Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 
+use crate::gpu::shader::sensor::luma_cluster as shader;
 use crate::{
-    gpu::{Binding::Read, Kernel},
+    gpu::Binding::Read,
     graph::{
         contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run},
         SupportRule, Window,
@@ -248,7 +249,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                     _padding: [0; 2],
                 })?;
                 gpu.dispatch(
-                    Kernel::LumaCluster,
+                    shader::LUMA_CLUSTER,
                     &mut [
                         (0, Read(&uniform)),
                         (1, Read(&points)),

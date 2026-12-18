@@ -1,9 +1,10 @@
 //! Maps unsigned integral RGB codes through supplied linear photographic response tables.
 
+use crate::gpu::shader::finish::code_response as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -64,7 +65,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&[width, height, 0, 0])?;
     let mut output = gpu.output_storage("linear photographic response", source.size())?;
     gpu.dispatch_profiled(
-        Kernel::CodeResponse,
+        shader::CODE_RESPONSE,
         &mut [
             (0, Read(source)),
             (1, Read(&tables)),

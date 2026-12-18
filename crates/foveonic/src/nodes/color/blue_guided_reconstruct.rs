@@ -5,10 +5,11 @@
 //! whole-frame comparisons measure the resulting integer-code error explicitly.
 //! The doubled route's physical margins use the nonnegative resized guide and
 //! unit residual, independently of native allocation aliases.
+use crate::gpu::shader::color::blue_guided_reconstruct as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -232,7 +233,7 @@ pub(crate) fn apply(
         if prepared.blue_filter.is_some() { 3 } else { 4 },
     );
     gpu.dispatch(
-        Kernel::BlueGuideVertical,
+        shader::BLUE_GUIDE_VERTICAL,
         &mut [
             (0, Read(&uniform)),
             (1, Read(preprocessed)),
@@ -242,7 +243,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::BlueOutliers,
+        shader::BLUE_OUTLIERS,
         &mut [
             (0, Read(&uniform)),
             (4, Read(blue)),
@@ -252,7 +253,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::BlueGuideHorizontal,
+        shader::BLUE_GUIDE_HORIZONTAL,
         &mut [
             (0, Read(&uniform)),
             (4, Read(&repaired)),
@@ -277,7 +278,7 @@ pub(crate) fn apply(
     // Its last read was submitted by the horizontal guide pass.
     let mut rgb = vertical;
     gpu.dispatch(
-        Kernel::BlueGuidedRestore,
+        shader::BLUE_GUIDED_RESTORE,
         &mut [
             (0, Read(&uniform)),
             (1, Read(guide)),
@@ -312,7 +313,7 @@ fn apply_same_size(
     } else {
         let mut mean = gpu.storage("Averaged calibrated blue", n * 4)?;
         gpu.dispatch_profiled(
-            Kernel::ReducedBlue,
+            shader::REDUCED_BLUE,
             &mut [
                 (0, Read(&uniform)),
                 (4, Read(blue)),
@@ -329,7 +330,7 @@ fn apply_same_size(
         .map(|f| f.apply(gpu, &mean, profile))
         .transpose()?;
     gpu.dispatch_profiled(
-        Kernel::ReducedRestore,
+        shader::REDUCED_RESTORE,
         &mut [
             (0, Read(&uniform)),
             (1, Read(guide)),

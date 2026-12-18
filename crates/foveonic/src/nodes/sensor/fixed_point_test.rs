@@ -1,9 +1,10 @@
 //! Checks ordered flare accumulation across cooperative tiles and signed Q14 rounding.
 
 use super::*;
+use crate::gpu::shader::sensor::fixed_point_correction as shader;
 use crate::gpu::{
     Binding::{Read, Write},
-    Context, Kernel,
+    Context,
 };
 
 #[test]
@@ -61,7 +62,7 @@ fn flare_tiles_preserve_sequential_float_rounding() {
         let uniform = gpu.uniform(&params).unwrap();
         let mut output = gpu.storage("Measured flare offsets", 12).unwrap();
         gpu.dispatch(
-            Kernel::FixedPointStatistics,
+            shader::STATISTICS,
             &mut [
                 (0, Read(&input)),
                 (3, Read(&uniform)),

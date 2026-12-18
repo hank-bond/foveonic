@@ -40,6 +40,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[rgb_prefilter.rs](./rgb_prefilter.rs)** Composes white balance, UV classification and fixed-radius range filtering in camera RGB codes.
 - **[scalar_bilateral.rs](./scalar_bilateral.rs)** Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 - **[sector_color.rs](./sector_color.rs)** Applies prepared chroma-sector matrices without selecting a camera or color mode.
+- **[shaders.rs](./shaders.rs)** Assembles the color shaders and their shared WGSL for kernel discovery.
 - **[spatial_color_gain.rs](./spatial_color_gain.rs)** Multiplies red and blue by prepared spatial gains while preserving green.
 - **[texture.rs](./texture.rs)** Restores independently cleaned brightness and chroma in sensor tiles before color conversion.
 - **[two_scale_noise.rs](./two_scale_noise.rs)** Combines full/half-resolution RGB filtering with brightness protection or edge-guided residual blending.

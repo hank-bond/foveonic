@@ -14,7 +14,7 @@ use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use super::Params;
-    include!(concat!(env!("OUT_DIR"), "/root_detail.rs"));
+    crate::gpu::bindings!(finish::root_detail);
 }
 
 /// A separable five-tap filter reads two samples on either side.
@@ -135,7 +135,7 @@ impl PreparedNode for Prepared {
         let mut detail = ctx.zeroed(ports.detail, "Signed detail")?;
         let params = &ctx.uniform(&self.params)?;
         let tables = &ctx.upload_table("Root and green response tables", &self.tables)?;
-        shader::CodeRoot {
+        shader::RootMap {
             source: source.binding(),
             params,
             tables,
@@ -143,13 +143,13 @@ impl PreparedNode for Prepared {
             mono: mono.write(),
         }
         .dispatch(ctx);
-        shader::CodeDetailVertical {
+        shader::DetailVertical {
             params,
             mono: mono.read(),
             vertical: vertical.write(),
         }
         .dispatch(ctx);
-        shader::CodeDetailHorizontal {
+        shader::DetailHorizontal {
             params,
             mono: mono.read(),
             vertical: vertical.read(),

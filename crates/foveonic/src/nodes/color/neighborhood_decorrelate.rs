@@ -3,10 +3,13 @@
 //! The reference implementation updates every neighbor after visiting a center.
 //! Each GPU destination replays its contributing centers in that same order.
 
+use crate::gpu::shader::color::{
+    neighborhood_decorrelate as decorrelate, neighborhood_decorrelate_stats as stats,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -97,7 +100,7 @@ pub(crate) fn apply(
     let groups = [width.div_ceil(8), height.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::NeighborhoodNoiseStats,
+        stats::NEIGHBORHOOD_NOISE_STATS,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -109,7 +112,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NeighborhoodDecorrelate,
+        decorrelate::NEIGHBORHOOD_DECORRELATE,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

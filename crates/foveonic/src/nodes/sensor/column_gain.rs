@@ -1,8 +1,9 @@
 //! Applies per-column affine gains while preserving triplet or six-channel sensor storage.
+use crate::gpu::shader::sensor::column_gain as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -72,7 +73,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Column gain coefficients", &p.gains)?;
     gpu.dispatch_profiled(
-        Kernel::ColumnGain,
+        shader::COLUMN_GAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

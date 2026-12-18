@@ -856,12 +856,12 @@ impl Engine {
             ViewPrecision::Full => (
                 Layout::Rgba32FloatTexture,
                 wgpu::TextureFormat::Rgba32Float,
-                crate::gpu::Kernel::View,
+                crate::gpu::shader::display::view::MAIN,
             ),
             ViewPrecision::Half => (
                 Layout::Rgba16FloatTexture,
                 wgpu::TextureFormat::Rgba16Float,
-                crate::gpu::Kernel::ViewHalf,
+                crate::gpu::shader::display::view_half::MAIN,
             ),
         };
         profile.mode.check_gpu_features(self.device().features())?;

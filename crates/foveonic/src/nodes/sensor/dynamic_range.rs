@@ -1,9 +1,10 @@
 //! Reconstructs near-saturated channels from GPU cell colors and ordered global color-ratio fits.
 
+use crate::gpu::shader::sensor::dynamic_range as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Kernel, ReadGuard,
+        ReadGuard,
     },
     graph::contract::{Image, Mask, Out, Run},
     source::Result,
@@ -52,7 +53,7 @@ pub(super) fn prepare<P>(
     let mut recovery = ctx.zeroed(flags, "Highlight recovery channel flags")?;
     let mut trace = gpu.trace(ctx.profile.mode.gpu(), 4);
     gpu.dispatch(
-        Kernel::DynamicRangePrepare,
+        shader::DYNAMIC_RANGE_PREPARE,
         &mut [
             (0, Read(input)),
             (1, Read(params)),
@@ -66,7 +67,7 @@ pub(super) fn prepare<P>(
     );
     if extend {
         gpu.dispatch(
-            Kernel::DynamicRangeCells,
+            shader::DYNAMIC_RANGE_CELLS,
             &mut [(1, Read(params)), (3, Read(work)), (4, Write(grid.write()))],
             [
                 width.div_ceil(CELL_SIDE).div_ceil(8),
@@ -76,7 +77,7 @@ pub(super) fn prepare<P>(
         );
         // These small ordered passes preserve which original cells contribute to the fit.
         gpu.dispatch(
-            Kernel::DynamicRangeFit,
+            shader::DYNAMIC_RANGE_FIT,
             &mut [
                 (1, Read(params)),
                 (4, Write(grid.write())),
@@ -87,7 +88,7 @@ pub(super) fn prepare<P>(
         );
     }
     gpu.dispatch(
-        Kernel::DynamicRangeApply,
+        shader::DYNAMIC_RANGE_APPLY,
         &mut [
             (1, Read(params)),
             (2, Read(matrix)),

@@ -1,5 +1,6 @@
 //! Repairs signed RGB code values with ordered packed records or a vertically ordered despeckle sweep.
 
+use crate::gpu::shader::sensor::signed_repair as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -84,7 +85,7 @@ impl Defects {
             input,
             &self.params,
             Some(&self.records),
-            Kernel::SignedRepair,
+            shader::REPAIR,
             profile,
         )
     }
@@ -114,14 +115,7 @@ impl Despeckle {
         input: &ReadGuard,
         profile: &mut Profile,
     ) -> Result<ReadGuard> {
-        dispatch(
-            gpu,
-            input,
-            &self.params,
-            None,
-            Kernel::SignedDespeckle,
-            profile,
-        )
+        dispatch(gpu, input, &self.params, None, shader::DESPECKLE, profile)
     }
 }
 

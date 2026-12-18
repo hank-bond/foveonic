@@ -1,10 +1,11 @@
 //! Dispatches monochrome nodes with separate immutable inputs and explicit guarded output storage.
 
 use super::{Prepared, Stage};
+use crate::gpu::shader::monochrome::mono as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -47,13 +48,13 @@ pub(crate) fn apply(
         None
     };
     let kernel = match stage {
-        Stage::Mix => Kernel::MonoMix,
-        Stage::Directional => Kernel::MonoDirectional,
-        Stage::Column => Kernel::MonoColumn,
-        Stage::Histogram(_) => Kernel::MonoHistogram,
-        Stage::Despeckle => Kernel::MonoDespeckle,
-        Stage::Signal => Kernel::MonoSignal,
-        Stage::Expand => Kernel::MonoExpand,
+        Stage::Mix => shader::MIXING,
+        Stage::Directional => shader::DIRECTIONAL,
+        Stage::Column => shader::COLUMN,
+        Stage::Histogram(_) => shader::HISTOGRAM,
+        Stage::Despeckle => shader::DESPECKLE,
+        Stage::Signal => shader::SIGNAL,
+        Stage::Expand => shader::EXPAND,
     };
     let mut bindings = vec![
         (0, Read(inputs[0])),

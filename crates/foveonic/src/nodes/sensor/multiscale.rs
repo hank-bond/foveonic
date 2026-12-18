@@ -1,10 +1,11 @@
 //! Filters sensor-layer color differences with scale-aware supports and a local calibration basis.
 
 use super::calibration::Calibration;
+use crate::gpu::shader::sensor::multiscale as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -237,7 +238,7 @@ pub(crate) fn apply(
         .transpose()?;
     let (prepare, mut bindings) = match &evidence {
         Evidence::Native { black, .. } => (
-            Kernel::MultiscalePrepare,
+            shader::MULTISCALE_PREPARE,
             vec![
                 (0, Read(&uniform)),
                 (1, Read(input)),
@@ -248,7 +249,7 @@ pub(crate) fn apply(
         Evidence::Calibrated { .. } => {
             let (params, values) = calibration.as_ref().unwrap();
             (
-                Kernel::MultiscalePrepareCalibrated,
+                shader::MULTISCALE_PREPARE_CALIBRATED,
                 vec![
                     (0, Read(&uniform)),
                     (1, Read(input)),
@@ -293,7 +294,7 @@ pub(crate) fn apply(
         } else {
             let mut coarse = workspace(gpu, coarse_extent, 3)?;
             gpu.dispatch(
-                Kernel::MultiscaleDownsample,
+                shader::MULTISCALE_DOWNSAMPLE,
                 &mut [
                     (0, Read(&uniform)),
                     (1, Read(&current)),
@@ -309,7 +310,7 @@ pub(crate) fn apply(
         let mut moments_b = workspace(gpu, coarse_extent, 3)?;
         let mut moments_c = workspace(gpu, coarse_extent, 3)?;
         gpu.dispatch(
-            Kernel::MultiscaleMoments,
+            shader::MULTISCALE_MOMENTS,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&coarse)),
@@ -324,7 +325,7 @@ pub(crate) fn apply(
         let mut b = workspace(gpu, coarse_extent, 3)?;
         let mut weight = workspace(gpu, coarse_extent, 3)?;
         gpu.dispatch(
-            Kernel::MultiscaleCoefficients,
+            shader::MULTISCALE_COEFFICIENTS,
             &mut [
                 (0, Read(&uniform)),
                 (2, Read(&moments_a)),
@@ -344,7 +345,7 @@ pub(crate) fn apply(
         let mut average_b = moments_c;
         let mut average_weight = moments_a;
         gpu.dispatch(
-            Kernel::MultiscaleAverage,
+            shader::MULTISCALE_AVERAGE,
             &mut [
                 (0, Read(&uniform)),
                 (2, Read(&a)),
@@ -362,7 +363,7 @@ pub(crate) fn apply(
         let mut delta = a;
         drop((b, weight));
         gpu.dispatch(
-            Kernel::MultiscaleApply,
+            shader::MULTISCALE_APPLY,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&coarse)),
@@ -382,7 +383,7 @@ pub(crate) fn apply(
             None => workspace(gpu, full, 3)?,
         };
         gpu.dispatch(
-            Kernel::MultiscaleApply,
+            shader::MULTISCALE_APPLY,
             &mut [
                 (0, Read(&update)),
                 (1, Read(&current)),
@@ -403,7 +404,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&params)?;
     let (finish, mut bindings) = match &evidence {
         Evidence::Native { original, black } => (
-            Kernel::MultiscaleFinish,
+            shader::MULTISCALE_FINISH,
             vec![
                 (0, Read(&uniform)),
                 (1, Read(&current)),
@@ -415,7 +416,7 @@ pub(crate) fn apply(
         Evidence::Calibrated { clipping } => {
             let (params, values) = calibration.as_ref().unwrap();
             (
-                Kernel::MultiscaleFinishCalibrated,
+                shader::MULTISCALE_FINISH_CALIBRATED,
                 vec![
                     (0, Read(&uniform)),
                     (1, Read(&current)),

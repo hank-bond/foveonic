@@ -4,10 +4,14 @@ use super::{
     pyramid_resample::{self, Ratio},
     rgb_prefilter,
 };
+use crate::gpu::shader::color::{
+    two_scale_noise_blend as blend, two_scale_noise_guide as guide, two_scale_noise_map as map,
+    two_scale_noise_recursive as recursive, two_scale_noise_residual as residual,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -219,7 +223,7 @@ fn guided_mean(
     let model = gpu.upload("Edge-guide variance model", model)?;
     let mut guide = gpu.storage("Edge-guide weights", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::NoiseEdgeGuide,
+        guide::NOISE_EDGE_GUIDE,
         &mut [
             (0, Read(original)),
             (1, Read(&uniform)),
@@ -256,7 +260,7 @@ fn recursive_mean(
     let mut transposed = gpu.storage("Transposed edge guide", bytes)?;
     let mut scratch = gpu.storage("Recursive forward RGB and weight", bytes * 4)?;
     gpu.dispatch_profiled(
-        Kernel::NoiseRecursiveMean,
+        recursive::NOISE_RECURSIVE_MEAN,
         &mut [
             (0, Read(input)),
             (1, Read(guide)),
@@ -287,7 +291,7 @@ fn residual_blend(
     let lookup = gpu.upload("Residual brightness and damping", lookup)?;
     let mut output = gpu.storage("Residual-damped RGB scales", current.size())?;
     gpu.dispatch_profiled(
-        Kernel::NoiseResidualBlend,
+        residual::NOISE_RESIDUAL_BLEND,
         &mut [
             (0, Read(current)),
             (1, Read(candidate)),
@@ -324,7 +328,7 @@ fn protect(
     let brightness = gpu.upload("Filter brightness protection", lookup)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::NoiseProtectionMap,
+        map::NOISE_PROTECTION_MAP,
         &mut [
             (0, Read(current)),
             (1, Read(&uniform)),
@@ -334,7 +338,7 @@ fn protect(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseProtectionBlend,
+        blend::NOISE_PROTECTION_BLEND,
         &mut [
             (0, Read(current)),
             (1, Read(candidate)),

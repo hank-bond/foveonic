@@ -1,9 +1,10 @@
 //! Reconstructs linear RGB with range filtering, guided means, and deterministic residual diffusion.
 
+use crate::gpu::shader::color::range_reconstruction as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -229,7 +230,7 @@ pub(crate) fn apply(
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         let grid = [w.div_ceil(8), h.div_ceil(8)];
         gpu.dispatch(
-            Kernel::RangePack,
+            shader::PACK,
             &mut [
                 (0, Read(input)),
                 (1, Read(&uniform)),
@@ -239,7 +240,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::RangeFinish,
+            shader::FINISH,
             &mut [
                 (0, Read(&packed)),
                 (1, Read(&uniform)),
@@ -274,55 +275,49 @@ pub(crate) fn apply(
                 (3, Write($dest.write())),
             ];
             if matches!(
-                Kernel::$kernel,
-                Kernel::RangeMeanHorizontal | Kernel::RangeMeanVertical
+                shader::$kernel,
+                shader::MEAN_HORIZONTAL | shader::MEAN_VERTICAL
             ) {
                 bindings.push((2, Read($other)));
             }
-            gpu.dispatch(Kernel::$kernel, &mut bindings, $grid, &mut trace);
+            gpu.dispatch(shader::$kernel, &mut bindings, $grid, &mut trace);
         };
     }
     let small = [rw.div_ceil(8), rh.div_ceil(8)];
     let large = [w.div_ceil(8), h.div_ceil(8)];
-    dispatch!(RangeReduce, input, input, a, small);
-    dispatch!(RangeBlack, &a, &a, black, [1, 1]);
-    dispatch!(RangeBilateral, &a, &a, b, small);
-    dispatch!(RangeGuide, &b, &b, guide, small);
-    dispatch!(RangeNeutral, &b, &b, a, small);
+    dispatch!(REDUCE, input, input, a, small);
+    dispatch!(ESTIMATE_BLACK, &a, &a, black, [1, 1]);
+    dispatch!(BILATERAL, &a, &a, b, small);
+    dispatch!(EDGE_GUIDE, &b, &b, guide, small);
+    dispatch!(NEUTRALIZE, &b, &b, a, small);
     for _ in 0..p.iterations[0] {
-        dispatch!(
-            RangeMeanHorizontal,
-            &a,
-            &guide,
-            scratch,
-            [rh.div_ceil(64), 1]
-        );
-        dispatch!(RangeMeanVertical, &scratch, &guide, b, [rw.div_ceil(64), 1]);
+        dispatch!(MEAN_HORIZONTAL, &a, &guide, scratch, [rh.div_ceil(64), 1]);
+        dispatch!(MEAN_VERTICAL, &scratch, &guide, b, [rw.div_ceil(64), 1]);
         std::mem::swap(&mut a, &mut b);
     }
     let mut expanded = gpu.output_storage("Range expanded RGB", full)?;
-    dispatch!(RangeExpand, &a, &a, expanded, large);
+    dispatch!(EXPAND, &a, &a, expanded, large);
     // Release reduced buffers before allocating full-resolution luminance and output
     // storage so the recycler can reuse them immediately and peak VRAM stays lower.
     drop((a, b, guide, scratch));
     let mut lum_a = gpu.output_storage("Range original luminance", full_scalar)?;
     let mut lum_b = gpu.output_storage("Range diffused luminance", full_scalar)?;
-    dispatch!(RangeLuminance, input, input, lum_a, large);
+    dispatch!(LUMINANCE, input, input, lum_a, large);
     // Every iteration owns a complete immutable input. The reference implementation's
     // overlapping worker strips race across iterations, so it has no unique target.
     for _ in 0..p.iterations[1] {
-        dispatch!(RangeDiffuseNoise, &lum_a, &lum_a, lum_b, large);
+        dispatch!(DIFFUSE_NOISE, &lum_a, &lum_a, lum_b, large);
         std::mem::swap(&mut lum_a, &mut lum_b);
     }
     for _ in 0..p.iterations[2] {
-        dispatch!(RangeDiffuseConstant, &lum_a, &lum_a, lum_b, large);
+        dispatch!(DIFFUSE_CONSTANT, &lum_a, &lum_a, lum_b, large);
         std::mem::swap(&mut lum_a, &mut lum_b);
     }
-    dispatch!(RangeExtrema, &lum_a, &lum_a, lum_b, large);
+    dispatch!(EXTREMA, &lum_a, &lum_a, lum_b, large);
     drop(lum_a);
     let mut output = gpu.output_storage("Range linear RGB", u64::from(w) * u64::from(h) * 12)?;
     gpu.dispatch(
-        Kernel::RangeFinish,
+        shader::FINISH,
         &mut [
             (0, Read(&expanded)),
             (1, Read(&uniform)),

@@ -1,10 +1,11 @@
 //! Groups ordered mono defect records into independent GPU batches without changing their dependencies.
 
 use super::defect_set::{self, DefectSet};
+use crate::gpu::shader::sensor::ordered_blue_repair as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -275,7 +276,7 @@ fn repair(
         params.counts[2] = groups_x * 64;
         let uniform = gpu.uniform(&params)?;
         gpu.dispatch(
-            Kernel::OrderedBlueRepair,
+            shader::ORDERED_BLUE_REPAIR,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&jobs)),

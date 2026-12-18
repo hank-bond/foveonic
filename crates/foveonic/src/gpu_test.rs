@@ -1,7 +1,7 @@
 //! Checks GPU black estimation, signed calibration, and RGB16 orientation on small images.
 
 use crate::gpu::Binding::{Read, Write};
-use crate::gpu::{device_features, memory_hints, Gpu, Kernel};
+use crate::gpu::{device_features, memory_hints, Gpu};
 use crate::nodes::sensor::calibration::{CalibrationParams, EncodeParams};
 
 #[test]
@@ -115,7 +115,7 @@ fn shader_black_calibration_and_orientation() {
     let mut black = gpu.test_context().storage("Test black", 12).unwrap();
     let uniform = gpu.test_context().uniform(&params).unwrap();
     gpu.dispatch(
-        Kernel::Histogram,
+        crate::gpu::shader::sensor::black::HISTOGRAM_PASS,
         &mut [
             (0, Read(&input)),
             (1, Write(histogram.write())),
@@ -125,7 +125,7 @@ fn shader_black_calibration_and_orientation() {
         &mut Default::default(),
     );
     gpu.dispatch(
-        Kernel::BlackMean,
+        crate::gpu::shader::sensor::black::MEAN_PASS,
         &mut [
             (1, Read(&histogram)),
             (2, Read(&uniform)),
@@ -154,7 +154,7 @@ fn shader_black_calibration_and_orientation() {
     let uniform = gpu.test_context().uniform(&params).unwrap();
     let mut calibrated = gpu.test_context().storage("Test calibrated", 48).unwrap();
     gpu.dispatch(
-        Kernel::Calibration,
+        crate::gpu::shader::sensor::calibrate::MAIN,
         &mut [
             (0, Read(&raw)),
             (1, Read(&black)),
@@ -210,7 +210,7 @@ fn shader_black_calibration_and_orientation() {
         let uniform = gpu.test_context().uniform(&params).unwrap();
         let mut output = gpu.test_context().storage("Test RGB16", 32).unwrap();
         gpu.dispatch(
-            Kernel::Encode,
+            crate::gpu::shader::finish::encode::MAIN,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&uniform)),

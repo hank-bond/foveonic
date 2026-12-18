@@ -2,10 +2,11 @@
 //!
 //! Independent neighborhoods replace the reference implementation's serial sliding
 //! histogram. Quantization and range weights agree; Float32 accumulation differs.
+use crate::gpu::shader::color::histogram_bilateral as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -159,7 +160,7 @@ pub(crate) fn apply(
     let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;
     let mut output = gpu.storage("Filtered scalar codes", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::HistogramBilateral,
+        shader::HISTOGRAM_BILATERAL,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

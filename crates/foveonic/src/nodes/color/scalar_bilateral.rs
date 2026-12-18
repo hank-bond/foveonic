@@ -1,9 +1,10 @@
 //! Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 
+use crate::gpu::shader::color::scalar_bilateral as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -130,7 +131,7 @@ pub(crate) fn apply(
     let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;
     let mut output = gpu.storage("Filtered scalar codes", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::ScalarBilateral,
+        shader::SCALAR_BILATERAL,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

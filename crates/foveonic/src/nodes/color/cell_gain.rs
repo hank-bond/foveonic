@@ -1,10 +1,11 @@
 //! Applies a spatial gain per pixel or two-by-two cell with Float32 horizontal recurrence.
 
 use super::spatial_color_gain::Grid;
+use crate::gpu::shader::color::cell_gain as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -120,7 +121,7 @@ pub(crate) fn apply(
     let segments = gpu.upload("Cell gain horizontal segments", &prepared.segments)?;
     let mut output = gpu.storage("Gain-corrected two-by-two cells", input.size())?;
     gpu.dispatch_profiled(
-        Kernel::CellGain,
+        shader::CELL_GAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

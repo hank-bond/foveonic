@@ -40,6 +40,7 @@ Linear gain transfer accepts a reference pair related by scalar brightness multi
 - **[resize.rs](./resize.rs)** Prepares reference photographic resize kernels and samples owned floating RGB on the GPU.
 - **[root_detail.rs](./root_detail.rs)** Maps signed linear codes into root space and extracts detail with a signed separable filter.
 - **[saturation_guard.rs](./saturation_guard.rs)** Samples the native saturation shoulder for DNG appearance fitting.
+- **[shaders.rs](./shaders.rs)** Assembles the finish shaders and their shared WGSL for kernel discovery.
 - **[shadow_neutralize.rs](./shadow_neutralize.rs)** Selectively reduces green and magenta chroma in dark, nearly neutral regions on GPU.
 - **[sharpen.rs](./sharpen.rs)** Computes the signed high-pass signal and the edge margin needed for regional sharpening.
 - **[signed_response.rs](./signed_response.rs)** Restores linear detail or applies photographic response to signed root-domain samples.

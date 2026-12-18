@@ -1,9 +1,10 @@
 //! Removes isolated RGB excursions using immutable five-by-five neighborhoods.
 
+use crate::gpu::shader::sensor::rgb_despeckle as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -97,7 +98,7 @@ pub(crate) fn apply(
     let noise = gpu.upload("RGB despeckle noise", &prepared.noise)?;
     let matrix = gpu.upload("RGB despeckle projection", &prepared.projection)?;
     gpu.dispatch_profiled(
-        Kernel::RgbDespeckle,
+        shader::RGB_DESPECKLE,
         &mut [
             (0, Read(input)),
             (1, Read(&params)),

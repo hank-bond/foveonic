@@ -5,10 +5,11 @@ use super::{
     groups, Calibration, Capture, Condition, Defect, SensorDefects, TrainingProgress,
     FORMAT_VERSION, MINIMUM_CAPTURES,
 };
+use crate::gpu::shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Gpu, Kernel, Owner, ReadGuard,
+        Context, Gpu, Owner, ReadGuard,
     },
     nodes::sensor::{calibration, noise_model, shield_noise},
     source::{Result, Source},
@@ -54,7 +55,7 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
     let mut black = gpu.storage("Cap black levels", calibration::BLACK_LEVELS_BYTES)?;
     let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
-        Kernel::Histogram,
+        shader::sensor::black::HISTOGRAM_PASS,
         &mut [
             (0, Read(original)),
             (1, Write(histogram.write())),
@@ -64,7 +65,7 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::BlackMean,
+        shader::sensor::black::MEAN_PASS,
         &mut [
             (1, Read(&histogram)),
             (2, Read(&uniform)),
@@ -96,7 +97,7 @@ fn measure_profiles(
     )?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::CapProfiles,
+        shader::noise_calibration::training::CAP_PROFILES,
         &mut [
             (0, Read(&uniform)),
             (1, Read(original)),
@@ -210,7 +211,7 @@ fn measure_group(
         let uniform = gpu.uniform(params)?;
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::CapAccumulate,
+            shader::noise_calibration::training::CAP_ACCUMULATE,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&original)),
@@ -252,7 +253,7 @@ fn detect_defects(
     )?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::CapDefects,
+        shader::noise_calibration::training::CAP_DEFECTS,
         &mut [
             (0, Read(&uniform)),
             (2, Read(&measurements.mean)),
@@ -385,7 +386,7 @@ mod tests {
             let original = gpu.upload("Test cap", &samples).unwrap();
             let uniform = gpu.uniform(&params).unwrap();
             gpu.dispatch(
-                Kernel::CapAccumulate,
+                shader::noise_calibration::training::CAP_ACCUMULATE,
                 &mut [
                     (0, Read(&uniform)),
                     (1, Read(&original)),
@@ -409,7 +410,7 @@ mod tests {
             .storage("Test line profiles", u64::from(extent[0]) * 2 * 12)
             .unwrap();
         gpu.dispatch(
-            Kernel::CapProfiles,
+            shader::noise_calibration::training::CAP_PROFILES,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(&original)),
@@ -427,7 +428,7 @@ mod tests {
             .storage("Test records", u64::from(MAXIMUM_GROUP_DEFECTS) * 16)
             .unwrap();
         gpu.dispatch(
-            Kernel::CapDefects,
+            shader::noise_calibration::training::CAP_DEFECTS,
             &mut [
                 (0, Read(&uniform)),
                 (2, Read(&mean)),

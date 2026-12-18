@@ -3,6 +3,7 @@
 use super::recipes::saturation;
 use super::*;
 use crate::color_space::ColorSpace;
+use crate::gpu::shader;
 use crate::{graph::DataType, image::View, nodes::sensor::calibration, source::Metadata};
 
 #[test]
@@ -216,7 +217,7 @@ fn original_result_outlives_source_and_another_render() {
         assert!(!histogram_profile
             .gpu
             .iter()
-            .any(|t| t.stage == "black mean"));
+            .any(|t| t.stage == shader::sensor::black::MEAN_PASS.label()));
         engine
             .render_artifacts(
                 &source,
@@ -1028,11 +1029,15 @@ fn pattern_conditioning_runs_only_when_it_blends() {
             engine.render(&source, &settings, &mut profile).unwrap();
             let ran = |stage: &str| profile.gpu.iter().any(|t| t.stage == stage);
             assert!(
-                ran("detail ratio") && ran("texture restoration"),
+                ran(shader::color::noise_luminance::RATIO.label())
+                    && ran(shader::color::texture::MIX_TEXTURE.label()),
                 "{file} at 1/{divisor}"
             );
             assert_eq!(
-                profile.gpu.iter().any(|t| t.stage.starts_with("pattern")),
+                profile
+                    .gpu
+                    .iter()
+                    .any(|t| t.stage.starts_with("color::pattern::")),
                 blends,
                 "{file} at 1/{divisor}"
             );
@@ -1050,9 +1055,15 @@ fn pattern_conditioning_runs_only_when_it_blends() {
         let mut artifacts = engine
             .render_artifacts(&source, &settings, names, &mut profile)
             .unwrap();
-        assert!(profile.gpu.iter().any(|t| t.stage == "texture restoration"));
+        assert!(profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
         assert_eq!(
-            profile.gpu.iter().any(|t| t.stage.starts_with("pattern")),
+            profile
+                .gpu
+                .iter()
+                .any(|t| t.stage.starts_with("color::pattern::")),
             pattern
         );
         let crate::inspection::Content::Image(image) = artifacts.pop().unwrap().content else {
@@ -1079,12 +1090,16 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     assert!(!profile
         .gpu
         .iter()
-        .any(|t| t.stage == "directional local mean" || t.stage.starts_with("column")));
+        .any(|t| t.stage == shader::color::noise_base::LOCAL_MEAN.label()
+            || t.stage.starts_with("color::noise_column::")));
     assert!(!profile
         .host
         .iter()
         .any(|t| matches!(t.stage, "prepare column cuts" | "prepare pattern recipe")));
-    assert!(!profile.gpu.iter().any(|t| t.stage.starts_with("pattern")));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage.starts_with("color::pattern::")));
     let crate::inspection::Content::Image(edge) = artifacts.remove(0).content else {
         panic!("expected an image")
     };
@@ -1095,15 +1110,19 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let mut columns = engine
         .render_artifacts(&source, &settings, &["column.layers"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "column conditioning"));
-    assert!(!profile.gpu.iter().any(|t| matches!(
-        t.stage,
-        "noise bilateral base"
-            | "directional local mean"
-            | "reconstruction luminance"
-            | "texture restoration"
-            | "tone"
-    )));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::noise_column::CORRECT.label()));
+    assert!(!profile.gpu.iter().any(|t| [
+        shader::color::noise_base::BILATERAL,
+        shader::color::noise_base::LOCAL_MEAN,
+        shader::color::noise_luminance::LUMINANCE,
+        shader::color::texture::MIX_TEXTURE,
+        shader::finish::tone::MAIN
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     assert!(!profile.host.iter().any(|t| t.stage == "prepare color mode"));
     let crate::inspection::Content::Image(column) = columns.remove(0).content else {
         panic!("expected conditioned layers")
@@ -1121,21 +1140,26 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     assert!(!profile
         .gpu
         .iter()
-        .any(|t| t.stage.starts_with("pattern") || t.stage == "texture restoration"));
+        .any(|t| t.stage.starts_with("color::pattern::")
+            || t.stage == shader::color::texture::MIX_TEXTURE.label()));
     drop(raw);
     profile = Profile::new(crate::profile::Mode::Gpu);
     let mask = engine
         .render_artifacts(&source, &settings, &["pattern.mask"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "pattern minmax mask"));
-    assert!(!profile.gpu.iter().any(|t| matches!(
-        t.stage,
-        "pattern horizontal swaps"
-            | "pattern vertical swaps"
-            | "pattern ratio blend"
-            | "texture restoration"
-            | "tone"
-    )));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::pattern::MASK.label()));
+    assert!(!profile.gpu.iter().any(|t| [
+        shader::color::pattern::HORIZONTAL,
+        shader::color::pattern::VERTICAL,
+        shader::color::pattern::BLEND,
+        shader::color::texture::MIX_TEXTURE,
+        shader::finish::tone::MAIN
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     drop(mask);
     profile = Profile::new(crate::profile::Mode::Gpu);
     let artifacts = engine
@@ -1147,7 +1171,10 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
         )
         .unwrap();
     assert!(!profile.host.iter().any(|t| t.stage == "prepare color mode"));
-    assert!(!profile.gpu.iter().any(|t| t.stage == "texture restoration"));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
     assert_eq!(artifacts.len(), 2);
     for artifact in &artifacts {
         assert_eq!(artifact.settings.reconstruction, settings.reconstruction);
@@ -1169,12 +1196,18 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let mut artifacts = engine
         .render_artifacts(&source, &settings, &["detail.signal"], &mut profile)
         .unwrap();
-    assert!(profile.gpu.iter().any(|t| t.stage == "texture restoration"));
     assert!(profile
         .gpu
         .iter()
-        .any(|t| t.stage == "native mono high-pass"));
-    assert!(!profile.gpu.iter().any(|t| t.stage == "tone"));
+        .any(|t| t.stage == shader::color::texture::MIX_TEXTURE.label()));
+    assert!(profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::finish::sharp_signal::SIGNAL.label()));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::finish::tone::MAIN.label()));
     let crate::inspection::Content::Image(signal) = artifacts.remove(0).content else {
         panic!("expected an image")
     };
@@ -1276,7 +1309,10 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
     engine
         .render_artifacts(&source, &s, &["reconstruction.rgb"], &mut profile)
         .unwrap();
-    assert!(!profile.gpu.iter().any(|t| t.stage == "ColorDQ"));
+    assert!(!profile
+        .gpu
+        .iter()
+        .any(|t| t.stage == shader::color::color_dq::MAIN.label()));
     assert!(
         engine.gpu.readback(&auto.buffer).unwrap() == before,
         "manual/off route changed retained auto image"
@@ -1294,7 +1330,7 @@ fn merrill_auto_sharpens_and_explicit_zero_skips_signal() {
         profile
             .gpu
             .iter()
-            .any(|t| t.stage == "native mono high-pass")
+            .any(|t| t.stage == shader::finish::sharp_signal::SIGNAL.label())
     };
     // Auto follows the original and sharpens.
     assert!(settings.effective_sharpen_amount(&source.metadata).unwrap() > 0.);
@@ -1363,7 +1399,10 @@ fn native_sharpen_is_before_tone_reuses_signed_signal_and_keeps_inputs_immutable
             )
             .unwrap();
         assert!(!profile.host.iter().any(|t| t.stage == "prepare tone curve"));
-        assert!(!profile.gpu.iter().any(|t| t.stage == "tone"));
+        assert!(!profile
+            .gpu
+            .iter()
+            .any(|t| t.stage == shader::finish::tone::MAIN.label()));
         let crate::inspection::Content::Image(sharp) = artifacts.pop().unwrap().content else {
             panic!()
         };

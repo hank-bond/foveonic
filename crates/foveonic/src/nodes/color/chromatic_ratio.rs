@@ -2,10 +2,11 @@
 //!
 //! The finite positive-RGB contract follows the reference implementation's CSR worker.
 
+use crate::gpu::shader::color::chromatic_ratio as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -95,7 +96,7 @@ pub(crate) fn apply(
     let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
     let mut output = gpu.storage("Chromatic ratio noise suppression", bytes)?;
     gpu.dispatch_profiled(
-        Kernel::ChromaticRatio,
+        shader::CHROMATIC_RATIO,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

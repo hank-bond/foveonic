@@ -1,9 +1,10 @@
 //! Converts unsigned RGB code triples to packed Lab codes and back with supplied matrices.
 
+use crate::gpu::shader::color::packed_lab as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -74,7 +75,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(prepared)?;
     let mut output = gpu.own_or_copy(source, "packed Lab conversion")?;
     gpu.dispatch_profiled(
-        Kernel::PackedLab,
+        shader::PACKED_LAB,
         &mut [(1, Read(&uniform)), (2, Write(output.write()))],
         [width.div_ceil(8), height.div_ceil(8)],
         profile,

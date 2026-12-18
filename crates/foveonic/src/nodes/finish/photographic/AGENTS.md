@@ -17,6 +17,7 @@ Inspection names use the graph's immutable image alias. Aliases do not belong in
 ### Source files
 
 - **[local_contrast.rs](./local_contrast.rs)** Adjusts six log-brightness texture bands without coupling noise or sharpening.
+- **[shaders.rs](./shaders.rs)** Assembles the photographic shaders and their shared WGSL for kernel discovery.
 - **[sharpen.rs](./sharpen.rs)** Sharpens square-root brightness with independent threshold and halo restraint.
 - **[tone.rs](./tone.rs)** Applies anchored linear brightness and post-appearance contrast.
 

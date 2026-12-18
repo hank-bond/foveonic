@@ -1,9 +1,10 @@
 //! Mixes integral RGB codes with normalized channel weights or copies selected channels.
 
+use crate::gpu::shader::finish::code_channel_map as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -81,7 +82,7 @@ pub(crate) fn apply(
     let coefficients = gpu.upload("Integral channel mixing coefficients", &p.coefficients)?;
     let mut output = gpu.storage("Mapped integral RGB channels", input.size())?;
     gpu.dispatch_profiled(
-        Kernel::CodeChannelMap,
+        shader::CODE_CHANNEL_MAP,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

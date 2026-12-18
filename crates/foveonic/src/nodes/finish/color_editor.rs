@@ -1,5 +1,6 @@
 //! Edits linear Hue, Saturation and Lightness and picks subject ranges from the same cleaned color guide.
 
+use crate::gpu::shader::finish::{color_editor, color_editor_pick};
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
@@ -249,12 +250,20 @@ pub(crate) fn apply(
     if input.size() != bytes || guide.size() != bytes {
         return Err("Color Editor needs matching image and clean color guide".into());
     }
-    let map = pass(gpu, Kernel::ColorEditorMap, guide, None, p, false, profile)?;
+    let map = pass(
+        gpu,
+        color_editor::COLOR_EDITOR_MAP,
+        guide,
+        None,
+        p,
+        false,
+        profile,
+    )?;
     // The shader's shared smoothing reads both inputs, so binding 3 must exist.
     // The map is read-only in both slots.
     let horizontal = pass(
         gpu,
-        Kernel::ColorEditorFilter,
+        color_editor::COLOR_EDITOR_FILTER,
         &map,
         Some(&map),
         p,
@@ -265,7 +274,7 @@ pub(crate) fn apply(
     // The apply pass smooths vertically for each pixel it writes.
     pass(
         gpu,
-        Kernel::ColorEditorApply,
+        color_editor::COLOR_EDITOR_APPLY,
         input,
         Some(&horizontal),
         p,
@@ -323,7 +332,7 @@ pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Resu
     let mut output = gpu.storage("Color Range pick", size_of::<Sample>() as u64)?;
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::ColorEditorPick,
+        color_editor_pick::COLOR_EDITOR_PICK,
         &mut [
             (0, Read(guide)),
             (1, Read(&uniform)),

@@ -3,16 +3,13 @@
 //!
 //! Adapted with owner permission from Foveonic noise.rs and filtering/pattern.rs
 //! at e47af35. Photographic detection, ordering, and swaps execute on GPU.
+use crate::gpu::shader::color::pattern as shader;
 use crate::gpu::Binding::{Read, Write};
 #[cfg(test)]
 #[path = "pattern_test.rs"]
 mod tests;
 
-use crate::{
-    gpu::{Context, Kernel},
-    profile::Profile,
-    source::Result,
-};
+use crate::{gpu::Context, profile::Profile, source::Result};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
@@ -82,7 +79,7 @@ pub(crate) fn apply(
     let groups = [w.div_ceil(8), (h * tiles).div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 7);
     gpu.dispatch(
-        Kernel::PatternMask,
+        shader::MASK,
         &mut [
             (0, Read(input)),
             (1, Read(edges)),
@@ -100,7 +97,7 @@ pub(crate) fn apply(
         let offsets = gpu.upload("Deterministic pattern offsets", &p.offsets)?;
         let mut permuted = gpu.storage("Owned pattern permutation", n * 4)?;
         gpu.dispatch(
-            Kernel::PatternCounts,
+            shader::LINE_COUNTS,
             &mut [
                 (2, Read(&uniform)),
                 (3, Read(&masks)),
@@ -110,14 +107,14 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::PatternPrefix,
+            shader::LINE_PREFIX,
             &mut [(2, Read(&uniform)), (4, Write(counts.write()))],
             [tiles, 1],
             &mut trace,
         );
         gpu.copy(input, permuted.write(), n * 4);
         gpu.dispatch(
-            Kernel::PatternHorizontal,
+            shader::HORIZONTAL,
             &mut [
                 (2, Read(&uniform)),
                 (3, Read(&masks)),
@@ -129,7 +126,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::PatternVertical,
+            shader::VERTICAL,
             &mut [
                 (2, Read(&uniform)),
                 (3, Read(&masks)),
@@ -142,7 +139,7 @@ pub(crate) fn apply(
         );
         let mut output = gpu.storage("Pattern conditioned ratios", n * 4)?;
         gpu.dispatch(
-            Kernel::PatternBlend,
+            shader::BLEND,
             &mut [
                 (0, Read(input)),
                 (2, Read(&uniform)),
@@ -159,7 +156,7 @@ pub(crate) fn apply(
     let mask = if want_mask {
         let mut output = gpu.storage("Projected binary pattern mask", n * 4)?;
         gpu.dispatch(
-            Kernel::PatternMaskImage,
+            shader::MASK_IMAGE,
             &mut [
                 (2, Read(&uniform)),
                 (3, Read(&masks)),

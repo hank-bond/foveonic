@@ -8,7 +8,15 @@ Keep algorithm preparation and GPU operations together. Leave [camera metadata i
 
 Share operations where sample meanings and algorithms match. The monochrome group owns dedicated sensor-layer mixing and filtering. It must not reuse color reconstruction merely to desaturate its result.
 
+List each shader module once in the domain’s `shaders.rs`. The [registry](../gpu/registry.rs) imports the domain. In [color](./color/shaders.rs), `shader!(code_gain).bindings(Bindings::Calls)` reads `code_gain.wgsl`. The build discovers its compute function `main`. [CodeGain](./color/code_gain.rs) expands `crate::gpu::bindings!(color::code_gain)` inside a local `shader` module with its Rust uniform types in scope, then dispatches `shader::Main`. [RootDetail](./finish/root_detail.rs) uses the same pattern for `RootMap`, `DetailVertical` and `DetailHorizontal`. Adding a pass to that module takes a WGSL function and a Rust call.
+
+List shared helpers in order after the module name. Keep compute entries out of helpers. An unused generated handle can indicate that an entry leaked into another module. Check the assembly before removing the warning. Append a private file with entries using `.part(...)` as in [Color Editor](./finish/shaders.rs). Functions use snake case and need distinct names only within their module. Choose a module name distinct from its domain. Separate modules when compilation or binding policies differ.
+
+Use `Bindings::Layout` for uniform checks alone. For manual dispatch import the generated module once, as in [Row Guard](./sensor/row_guard.rs). Check the dispatch grid, active bindings and writes before converting a manual call. Derive expected GPU stage names from the handle’s `.label()`. Renaming a module or entry changes its diagnostic name and cost key.
+
 For mixed parameters that affect every output, derive [`NodeParameters`](../recipe.rs) on the effective inputs as in [Tone](./finish/tone.rs). Keep dispatch-only values outside that struct. Build variable-length tables in local vectors and convert them to `Shared<T>` after the last adjustment. The derive accepts shared tables and rejects vectors. Keep fixed-length data in arrays where practical. Check [cache identity](../../../../docs/specs/render-nodes.md#cache-identity) separately for outputs that depend on different fields.
+
+For architecture migration batches, use the [kernel migration checklist](../../../../plans/self-contained-nodes.md#kernel-migration-checklist) to find shared fixes and record exceptions.
 
 Follow the [node memory guide](../../../../docs/architecture/node-memory.md) when adding a node or changing its allocations. Consult the [optimization log](../../../../docs/optimization-log.md) when reviewing node allocations or writing multi-pass shaders.
 

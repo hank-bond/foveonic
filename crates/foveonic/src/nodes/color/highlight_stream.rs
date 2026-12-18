@@ -1,8 +1,9 @@
 //! Executes delayed five-row highlight neutralization with explicit threshold controls.
+use crate::gpu::shader::color::highlight_stream as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -100,7 +101,7 @@ pub(crate) fn apply(
     let mut scratch = gpu.storage("Highlight three-row RGB", u64::from(w) * 3 * 3 * 4)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::HighlightStream,
+        shader::MAIN,
         &mut [
             (0, Read(&initialize)),
             (1, Read(input)),
@@ -112,7 +113,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::HighlightStream,
+        shader::MAIN,
         &mut [
             (0, Read(&ordered)),
             (1, Read(input)),

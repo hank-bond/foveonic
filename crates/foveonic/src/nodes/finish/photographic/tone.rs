@@ -1,6 +1,7 @@
 //! Applies anchored linear brightness and post-appearance contrast.
 
 use super::{validate_geometry, Params};
+use crate::gpu::shader::finish::photographic::tone as shader;
 use crate::{
     gpu::{Context, Kernel, ReadGuard},
     profile::Profile,
@@ -20,7 +21,7 @@ pub(crate) fn apply(
         p,
         extent,
         profile,
-        Kernel::PhotographicTone,
+        shader::PHOTOGRAPHIC_TONE,
         "finish.tone",
     )
 }
@@ -38,7 +39,7 @@ pub(crate) fn brightness(
         p,
         extent,
         profile,
-        Kernel::PhotographicBrightness,
+        shader::PHOTOGRAPHIC_BRIGHTNESS,
         "linear.brightness",
     )
 }

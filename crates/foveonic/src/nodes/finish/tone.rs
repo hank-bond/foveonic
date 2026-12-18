@@ -17,7 +17,7 @@ use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use crate::graph::contract::ScalarParams;
-    include!(concat!(env!("OUT_DIR"), "/tone.rs"));
+    crate::gpu::bindings!(finish::tone);
 }
 
 const RECORD_VALUES: usize = 7;
@@ -365,7 +365,7 @@ impl PreparedNode for Tone {
         let mut output = ctx.output(ports.output)?;
         let curve = ctx.table("Color-mode tone curve", &self.curve)?;
         let params = ctx.params([self.exposure, 0., 0., 0.])?;
-        shader::Tone {
+        shader::Main {
             input_pixels: source.binding(),
             curve: &curve,
             params: &params,

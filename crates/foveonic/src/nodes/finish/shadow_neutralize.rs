@@ -1,5 +1,6 @@
 //! Selectively reduces green and magenta chroma in dark, nearly neutral regions on GPU.
 
+use crate::gpu::shader::finish::shadow_neutralize as shader;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
@@ -149,7 +150,7 @@ pub(crate) fn prepare_guide(
     params.extent = extent;
     let guide = dispatch_pass(
         gpu,
-        Kernel::ShadowNeutralAnalyze,
+        shader::ANALYZE,
         input,
         None,
         params,
@@ -158,7 +159,7 @@ pub(crate) fn prepare_guide(
     )?;
     let horizontal = dispatch_pass(
         gpu,
-        Kernel::ShadowNeutralFilter,
+        shader::REGIONAL_FILTER,
         &guide,
         Some(&guide),
         params,
@@ -168,7 +169,7 @@ pub(crate) fn prepare_guide(
     params.filter_axis = 1;
     dispatch_pass(
         gpu,
-        Kernel::ShadowNeutralFilter,
+        shader::REGIONAL_FILTER,
         &horizontal,
         Some(&guide),
         params,
@@ -197,7 +198,7 @@ pub(crate) fn apply(
     params.extent = extent;
     dispatch_pass(
         gpu,
-        Kernel::ShadowNeutralApply,
+        shader::NEUTRALIZE,
         input,
         Some(regional),
         params,

@@ -1,59 +1,211 @@
-//! Derives typed dispatch arguments and host layout checks from active WGSL bindings.
+//! Discovers compute entries in each assembled shader and generates scoped kernel handles and checked calls.
 
-use self::kernels::{kernel_code, kernel_sources, Kernel, KernelSource};
-use naga::{AddressSpace, ArraySize, Module, Scalar, ScalarKind, Type, TypeInner};
-use std::{fmt::Write, path::PathBuf};
+use naga::{AddressSpace, ArraySize, Module as Shader, Scalar, ScalarKind, Type, TypeInner};
+use std::{collections::BTreeMap, fmt::Write, fs, path::PathBuf};
 
-#[path = "src/nodes/sensor/clipping_layout.rs"]
-mod clipping_layout;
-#[expect(dead_code, reason = "the build only reflects selected kernels")]
-#[path = "src/gpu/kernels.rs"]
-mod kernels;
 #[path = "src/gpu/reflection.rs"]
 mod reflection;
+#[path = "src/gpu/registry.rs"]
+mod registry;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Compilation {
+    Startup,
+    Test,
+    ColorField,
+}
+
+enum Bindings {
+    Manual,
+    Calls,
+    Layout,
+}
+
+struct Module {
+    name: &'static str,
+    code: String,
+    compilation: Compilation,
+    bindings: Bindings,
+}
+
+impl Module {
+    fn new(name: &'static str, helpers: &[&str], source: &str) -> Self {
+        let mut code = String::new();
+        for helper in helpers {
+            writeln!(code, "{helper}").unwrap();
+        }
+        code.push_str(source);
+        Self {
+            name,
+            code,
+            compilation: Compilation::Startup,
+            bindings: Bindings::Manual,
+        }
+    }
+
+    fn part(mut self, source: &str) -> Self {
+        self.code.push('\n');
+        self.code.push_str(source);
+        self
+    }
+
+    fn compile(mut self, when: Compilation) -> Self {
+        self.compilation = when;
+        self
+    }
+
+    fn bindings(mut self, bindings: Bindings) -> Self {
+        self.bindings = bindings;
+        self
+    }
+}
+
+#[derive(Default)]
+struct Namespace {
+    children: BTreeMap<String, Namespace>,
+    items: String,
+}
+
+impl Namespace {
+    fn module(&mut self, path: &str) -> &mut String {
+        let mut scope = self;
+        for name in path.split("::") {
+            scope = scope.children.entry(name.to_owned()).or_default();
+        }
+        &mut scope.items
+    }
+
+    fn emit(self, out: &mut String) {
+        out.push_str(&self.items);
+        for (name, child) in self.children {
+            writeln!(out, "pub(crate) mod {name} {{").unwrap();
+            child.emit(out);
+            out.push('}');
+        }
+    }
+}
 
 pub fn generate() {
     println!("cargo:rerun-if-changed=bindings.rs");
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let sources = kernel_sources();
-    macro_rules! calls {
-        ($file:literal, $($kernel:ident),+ $(,)?) => {{
-            let mut calls = String::from("use crate::graph::contract as node;\n");
-            $(
-                generate_bindings(&sources, Kernel::$kernel, Some(stringify!($kernel)), &mut calls);
-            )+
-            std::fs::write(dir.join($file), calls).unwrap();
-        }};
-    }
-    calls!("tone.rs", Tone);
-    calls!("sharp_signal.rs", SharpSignal);
-    calls!("code_gain.rs", CodeGain);
-    calls!("phase_extraction.rs", PhaseExtraction);
-    calls!(
-        "root_detail.rs",
-        CodeRoot,
-        CodeDetailVertical,
-        CodeDetailHorizontal
-    );
+    let mut tree = Namespace::default();
+    let mut sources = String::new();
+    let mut labels = String::new();
+    let mut field = String::new();
+    let mut arms = String::new();
 
-    // Both shaders read the same Rust value, even though their modules are separate.
-    let mut checks = String::new();
-    for kernel in [Kernel::RawColorNeutralize, Kernel::RawColorResponse] {
-        generate_bindings(&sources, kernel, None, &mut checks);
+    // Test pipelines follow the ordinary ones. Lazy indices start after whichever
+    // startup table this target compiled, even in a reused build directory.
+    let mut modules = registry::modules();
+    modules.sort_by(|(a, x), (b, y)| (x.compilation, a).cmp(&(y.compilation, b)));
+    let mut startup = 0u16;
+    let mut lazy = 0u16;
+    for (i, (path, m)) in modules.into_iter().enumerate() {
+        let items = tree.module(&path);
+        assert!(items.is_empty(), "duplicate shader module {path}");
+        let parsed = naga::front::wgsl::parse_str(&m.code)
+            .unwrap_or_else(|e| panic!("{path}: {}", e.emit_to_string(&m.code)));
+        assert!(
+            !parsed.entry_points.is_empty(),
+            "{path} has no compute entries"
+        );
+        let file = format!("module{i}.wgsl");
+        fs::write(dir.join(&file), &m.code).unwrap();
+        let embed = format!(r#"include_str!(concat!(env!("OUT_DIR"), "/{file}"))"#);
+        let cfg = if m.compilation == Compilation::Test {
+            "#[cfg(test)]"
+        } else {
+            ""
+        };
+        if m.compilation == Compilation::ColorField {
+            writeln!(field, "({embed}, &[").unwrap();
+        }
+        let mut bindings = String::new();
+        for entry in parsed.entry_points {
+            let function = entry.name;
+            assert_eq!(
+                entry.stage,
+                naga::ShaderStage::Compute,
+                "{path}::{function}"
+            );
+            let label = format!("{path}::{function}");
+            writeln!(labels, "{cfg} {label:?},").unwrap();
+            let index = if m.compilation == Compilation::ColorField {
+                writeln!(field, "{function:?},").unwrap();
+                let index = format!("crate::gpu::kernels::Kernel::field({lazy})");
+                lazy += 1;
+                index
+            } else {
+                writeln!(
+                    sources,
+                    "{cfg} KernelSource {{module:{embed},entry:{function:?}}},"
+                )
+                .unwrap();
+                let index = format!("crate::gpu::kernels::Kernel({startup})");
+                startup += 1;
+                index
+            };
+            let key = function.to_ascii_uppercase();
+            writeln!(
+                items,
+                "{cfg} pub(crate) const {key}: crate::gpu::Kernel = {index};"
+            )
+            .unwrap();
+            if !matches!(m.bindings, Bindings::Manual) {
+                let call = matches!(m.bindings, Bindings::Calls).then(|| call_name(&function));
+                generate_bindings(
+                    reflection::reflect(&m.code, &function, &label),
+                    &label,
+                    call.as_deref(),
+                    &format!("{path}::{key}"),
+                    &mut bindings,
+                );
+            }
+        }
+        if m.compilation == Compilation::ColorField {
+            writeln!(field, "]),").unwrap();
+        }
+        if !bindings.is_empty() {
+            writeln!(arms, "({path}) => {{ {bindings} }};").unwrap();
+        }
     }
-    std::fs::write(dir.join("raw_color_layout.rs"), checks).unwrap();
+    let mut generated = String::from("pub(crate) mod shader {");
+    tree.emit(&mut generated);
+    generated.push('}');
+    // Replace all macro arms together so a removed shader cannot leave a usable call.
+    writeln!(
+        generated,
+        "
+        pub(super) static LABELS: &[&str] = &[{labels}];
+        pub(super) static SOURCES: &[KernelSource] = &[{sources}];
+        pub(super) static FIELD_MODULES: &[(&str, &[&str])] = &[{field}];
+        macro_rules! bindings {{ {arms} }}
+        pub(crate) use bindings;
+    "
+    )
+    .unwrap();
+    fs::write(dir.join("kernels.rs"), generated).unwrap();
+}
+
+fn call_name(function: &str) -> String {
+    let mut name = String::new();
+    for word in function.split('_') {
+        let mut letters = word.chars();
+        if let Some(first) = letters.next() {
+            name.push(first.to_ascii_uppercase());
+            name.push_str(letters.as_str());
+        }
+    }
+    name
 }
 
 fn generate_bindings(
-    sources: &[KernelSource],
-    kernel: Kernel,
+    shader: reflection::Shader,
+    label: &str,
     call: Option<&str>,
+    key: &str,
     out: &mut String,
 ) {
-    let index = kernel as usize;
-    let source = &sources[index];
-    let code = kernel_code(index, &source.module);
-    let shader = reflection::reflect(&code, source.entry);
     let module = &shader.module;
     let mut fields = String::new();
     let mut bindings = String::new();
@@ -75,7 +227,7 @@ fn generate_bindings(
         let argument = match var.space {
             AddressSpace::Uniform => {
                 let params = ty.name.as_deref().expect("named uniform");
-                format!("&'a node::Uniform<{params}>")
+                format!("&'a $crate::graph::contract::Uniform<{params}>")
             }
             AddressSpace::Storage { .. } if ty.name.as_deref() == Some("Table") => {
                 let TypeInner::Struct { members, .. } = &ty.inner else {
@@ -83,39 +235,39 @@ fn generate_bindings(
                 };
                 assert!(!write && members.len() == 1 && members[0].offset == 0);
                 let element = array_element(module, &module.types[members[0].ty]);
-                format!("&'a node::Table<{element}>")
+                format!("&'a $crate::graph::contract::Table<{element}>")
             }
             AddressSpace::Storage { .. } => {
                 let element = array_element(module, ty);
                 if write {
-                    format!("node::WriteBinding<'a, {element}>")
+                    format!("$crate::graph::contract::WriteBinding<'a, {element}>")
                 } else {
-                    format!("node::ReadBinding<'a, {element}>")
+                    format!("$crate::graph::contract::ReadBinding<'a, {element}>")
                 }
             }
-            _ => panic!("unsupported binding {name}"),
+            _ => panic!("{label}: unsupported binding {name}"),
         };
         writeln!(fields, "pub(super) {name}: {argument},").unwrap();
         writeln!(bindings, "({slot}, self.{name}.into()),").unwrap();
     }
-    assert_eq!(uniforms, 1, "{} requires one uniform", kernel.label());
+    assert_eq!(uniforms, 1, "{label} requires one uniform");
     let Some(name) = call else { return };
     let [x, y, z] = shader.workgroup;
-    assert_eq!(z, 1, "expected an image dispatch");
+    assert_eq!(z, 1, "{label}: expected an image dispatch");
     writeln!(
         out,
         "
         pub(super) struct {name}<'a> {{ {fields} }}
         impl<'a> {name}<'a> {{
-            pub(super) fn dispatch<P>(self, ctx: &mut node::Run<P>) {{
-                ctx.dispatch(crate::gpu::Kernel::{name}, &mut [{bindings}], [{x}, {y}]);
+            pub(super) fn dispatch<P>(self, ctx: &mut $crate::graph::contract::Run<P>) {{
+                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], [{x}, {y}]);
             }}
         }}"
     )
     .unwrap();
 }
 
-fn array_element(module: &Module, ty: &Type) -> &'static str {
+fn array_element(module: &Shader, ty: &Type) -> &'static str {
     let TypeInner::Array {
         base,
         stride,
@@ -140,7 +292,7 @@ fn scalar(element: Scalar) -> &'static str {
     }
 }
 
-fn check_uniform(module: &Module, ty: &Type, out: &mut String) {
+fn check_uniform(module: &Shader, ty: &Type, out: &mut String) {
     let host = ty.name.as_deref().expect("named uniform");
     let TypeInner::Struct { members, span } = &ty.inner else {
         panic!("expected uniform struct")

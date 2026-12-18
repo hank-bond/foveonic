@@ -1,9 +1,10 @@
 //! Adds signed red-channel detail using a separable five-row binomial support.
 
+use crate::gpu::shader::sensor::red_detail as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -42,7 +43,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::RedDetailHorizontal,
+        shader::HORIZONTAL,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -52,7 +53,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::RedDetailApply,
+        shader::APPLY,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

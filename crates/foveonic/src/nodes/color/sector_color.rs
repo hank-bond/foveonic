@@ -1,9 +1,10 @@
 //! Applies prepared chroma-sector matrices without selecting a camera or color mode.
 
+use crate::gpu::shader::color::sector_color as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -81,7 +82,7 @@ pub(crate) fn apply(
     let tables = gpu.upload("Prepared chroma-sector matrices", &prepared.tables)?;
     let mut output = gpu.storage("Chroma-sector corrected RGB", source.size())?;
     gpu.dispatch_profiled(
-        Kernel::SectorColor,
+        shader::SECTOR_COLOR,
         &mut [
             (0, Read(source)),
             (1, Read(&params)),

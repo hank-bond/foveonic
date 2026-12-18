@@ -1,16 +1,13 @@
 //! Filters camera noise, conditions brightness, and projects processing tiles on GPU.
 
+use crate::gpu::shader::color::{noise_base, noise_column, noise_luminance, noise_stitch};
 use crate::gpu::Binding::{Read, Write};
 #[cfg(test)]
 #[path = "reconstruction_test.rs"]
 mod tests;
 
 use crate::{
-    gpu::{Context, Kernel},
-    nodes::finish::resample,
-    noise::Parameters,
-    profile::Profile,
-    source::Result,
+    gpu::Context, nodes::finish::resample, noise::Parameters, profile::Profile, source::Result,
 };
 
 pub(super) fn tables(params: Parameters) -> Vec<f32> {
@@ -70,7 +67,7 @@ fn filter_bilateral(
 ) -> Result<()> {
     in_bands(gpu, params, 32, |band, groups| {
         gpu.dispatch(
-            Kernel::NoiseBilateral,
+            noise_base::BILATERAL,
             &mut [
                 (0, Read(raw)),
                 (1, Read(band)),
@@ -138,7 +135,7 @@ pub(crate) fn project(
     params.weights[3] = components as f32;
     let uniform = gpu.uniform(&params)?;
     gpu.dispatch_unary_image(
-        Kernel::NoiseStitch,
+        noise_stitch::STITCH,
         tiles,
         &uniform,
         output.write(),
@@ -171,7 +168,7 @@ pub(crate) fn raw_tiles(
     let mut raw = gpu.storage("Noise input tiles", p.atlas_pixels() * 12)?;
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch_unary_image(
-        Kernel::NoiseTile,
+        noise_base::TILE_INPUT,
         input,
         &uniform,
         raw.write(),
@@ -208,9 +205,9 @@ fn global_tiles(
     };
     gpu.dispatch_profiled(
         if components == 1 {
-            Kernel::NoiseGlobalScalarTile
+            noise_base::GLOBAL_TILE_SCALAR
         } else {
-            Kernel::NoiseGlobalTile
+            noise_base::GLOBAL_TILE
         },
         &mut bindings,
         groups(p),
@@ -228,7 +225,7 @@ pub(crate) fn pattern_seed(
     let mut out = gpu.storage("Native transposed pattern seed", p.atlas_pixels() * 4)?;
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch_profiled(
-        Kernel::NoisePatternSeed,
+        noise_base::PATTERN_SEED,
         &mut [
             (0, Read(edges)),
             (1, Read(&uniform)),
@@ -412,7 +409,7 @@ fn filter(
     let mut trace = gpu.trace(profile.mode.gpu(), 8 + bands(params));
     if params.geometry[3] == 0 {
         gpu.dispatch(
-            Kernel::NoiseBlock,
+            noise_base::BLOCK_MEAN,
             &mut [
                 (0, Read(&raw)),
                 (1, Read(&uniform)),
@@ -422,7 +419,7 @@ fn filter(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::NoiseRadius,
+            noise_base::RADIUS_MAP,
             &mut [
                 (1, Read(&uniform)),
                 (4, Read(&block_mean)),
@@ -445,7 +442,7 @@ fn filter(
     // is fully overwritten by the horizontal directional-mean pass.
     let mut horizontal = gpu.storage("Cross-median / directional-mean workspace", n * 12)?;
     gpu.dispatch(
-        Kernel::NoiseMedian,
+        noise_base::CROSS_MEDIANS,
         &mut [
             (0, Read(&filtered)),
             (1, Read(&uniform)),
@@ -455,7 +452,7 @@ fn filter(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseEdge,
+        noise_base::EDGE_MAP,
         &mut [
             (0, Read(&horizontal)),
             (1, Read(&uniform)),
@@ -477,7 +474,7 @@ fn filter(
     // samples for both scan directions.
     let mut transposed_edges = gpu.storage("Transposed recursive weights", n * 4)?;
     gpu.dispatch(
-        Kernel::NoiseMeanTranspose,
+        noise_base::TRANSPOSE_MEAN_INPUT,
         &mut [
             (0, Read(&filtered)),
             (1, Read(&uniform)),
@@ -493,7 +490,7 @@ fn filter(
     transposed.diffusion[3] = 1.;
     let transposed_uniform = gpu.uniform(&transposed)?;
     gpu.dispatch(
-        Kernel::NoiseMean,
+        noise_base::LOCAL_MEAN,
         &mut [
             (0, Read(&horizontal)),
             (1, Read(&transposed_uniform)),
@@ -506,7 +503,7 @@ fn filter(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseMeanRestore,
+        noise_base::TRANSPOSE_MEAN_OUTPUT,
         &mut [
             (0, Read(&filtered)),
             (1, Read(&transposed_uniform)),
@@ -519,7 +516,7 @@ fn filter(
     vertical.diffusion[3] = 1.;
     let uniform = gpu.uniform(&vertical)?;
     gpu.dispatch(
-        Kernel::NoiseMean,
+        noise_base::LOCAL_MEAN,
         &mut [
             (0, Read(&horizontal)),
             (1, Read(&uniform)),
@@ -564,7 +561,7 @@ pub(crate) fn column(
     let table = gpu.upload("Column bilateral lookup", &tables(params)[..2048])?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + bands(params));
     gpu.dispatch(
-        Kernel::NoiseTile,
+        noise_base::TILE_INPUT,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -575,7 +572,7 @@ pub(crate) fn column(
     );
     in_bands(gpu, params, 8, |band, groups| {
         gpu.dispatch(
-            Kernel::ColumnHorizontal,
+            noise_column::HORIZONTAL,
             &mut [
                 (0, Read(&raw)),
                 (1, Read(band)),
@@ -587,7 +584,7 @@ pub(crate) fn column(
         );
     })?;
     gpu.dispatch(
-        Kernel::ColumnDeltas,
+        noise_column::BLOCK_DELTAS,
         &mut [
             (0, Read(&raw)),
             (1, Read(&uniform)),
@@ -598,7 +595,7 @@ pub(crate) fn column(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ColumnApply,
+        noise_column::CORRECT,
         &mut [
             (0, Read(&raw)),
             (1, Read(&uniform)),
@@ -625,13 +622,13 @@ pub(crate) fn ratio(
     let uniform = gpu.uniform(&params)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 5);
     gpu.dispatch(
-        Kernel::NoiseLuminance,
+        noise_luminance::LUMINANCE,
         &mut [(0, Read(raw)), (1, Read(&uniform)), (2, Write(a.write()))],
         groups(params),
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(params),
         &mut trace,
@@ -640,7 +637,7 @@ pub(crate) fn ratio(
     fixed.diffusion[3] = 1.;
     let fixed_uniform = gpu.uniform(&fixed)?;
     gpu.dispatch(
-        Kernel::NoiseDiffuse,
+        noise_luminance::DIFFUSE,
         &mut [
             (0, Read(&b)),
             (1, Read(&fixed_uniform)),
@@ -650,13 +647,13 @@ pub(crate) fn ratio(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseOsf,
+        noise_luminance::OSF,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(params),
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::NoiseRatio,
+        noise_luminance::RATIO,
         &mut [
             (0, Read(&b)),
             (1, Read(&uniform)),

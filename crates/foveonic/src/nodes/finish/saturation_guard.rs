@@ -140,7 +140,7 @@ mod tests {
         use crate::{
             gpu::{
                 Binding::{Read, Write},
-                Context, Kernel,
+                Context,
             },
             nodes::sensor::calibration::ColorParams,
             profile::Profile,
@@ -181,7 +181,7 @@ mod tests {
                     .unwrap();
                 let mut trace = gpu.trace(false, 1);
                 gpu.dispatch(
-                    Kernel::ReferenceSaturation,
+                    crate::gpu::shader::finish::reference_saturation::MAIN,
                     &mut [
                         (0, Read(&input)),
                         (1, Read(&uniform)),

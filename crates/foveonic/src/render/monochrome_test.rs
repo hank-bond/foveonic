@@ -1,6 +1,7 @@
 //! Checks original-source mono recipes, selective inspection, mode-switch cache identity, and export boundaries.
 
 use super::*;
+use crate::gpu::shader;
 use crate::{
     image::{Layout, Space},
     inspection::Artifact,
@@ -155,7 +156,8 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     assert!(!p
         .gpu
         .iter()
-        .any(|t| t.stage.contains("monochrome") && t.stage != "monochrome layer mixing"));
+        .any(|t| t.stage.contains("monochrome")
+            && t.stage != shader::monochrome::mono::MIXING.label()));
     let before = engine.readback_image(&mixed).unwrap();
     let scopes = engine
         .scopes(&mixed, None, &mut Profile::default())
@@ -181,10 +183,14 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     let values = bytemuck::cast_slice::<u8, f32>(&bytes);
     assert!(values.iter().all(|v| v.is_finite()));
     assert!(values.iter().any(|v| *v < 0.) && values.iter().any(|v| *v > 0.));
-    assert!(!p.gpu.iter().any(|t| matches!(
-        t.stage,
-        "tone" | "color matrix" | "residual detail mixing" | "monochrome gain replication"
-    )));
+    assert!(!p.gpu.iter().any(|t| [
+        shader::finish::tone::MAIN,
+        shader::color::matrix::MAIN,
+        shader::color::residual_finish::RESIDUAL_SHARP,
+        shader::monochrome::mono::EXPAND
+    ]
+    .iter()
+    .any(|k| k.label() == t.stage)));
     assert_eq!(engine.readback_image(&mixed).unwrap(), before);
     s.monochrome.noise = 0;
     let mut p = Profile::new(Mode::Gpu);
@@ -193,11 +199,11 @@ fn mono_inspection_stops_before_unrelated_processing_and_keeps_original_layers()
     assert!(!p
         .gpu
         .iter()
-        .any(|t| t.stage == "monochrome histogram filtering"));
+        .any(|t| t.stage == shader::monochrome::mono::HISTOGRAM.label()));
     assert!(p
         .gpu
         .iter()
-        .any(|t| t.stage == "monochrome column correction"));
+        .any(|t| t.stage == shader::monochrome::mono::COLUMN.label()));
     assert_eq!(engine.readback_image(&mixed).unwrap(), before);
 }
 

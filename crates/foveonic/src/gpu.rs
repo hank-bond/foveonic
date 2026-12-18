@@ -95,7 +95,6 @@ mod context;
 mod device_memory;
 mod diagnostics;
 mod field;
-use crate::nodes::sensor::clipping_layout;
 #[cfg(test)]
 pub(crate) use field::modules as color_field_modules;
 mod kernels;
@@ -116,6 +115,7 @@ pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::{DeviceMemory, MemoryPool};
 
 pub use kernels::Kernel;
+pub(crate) use kernels::{bindings, shader};
 pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
 
 /// The device's memory now: the engine's GPU limit and what is used.
@@ -406,7 +406,6 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pipelines: std::sync::Arc<[crate::platform::sync::OnceLock<wgpu::ComputePipeline>]>,
-    sources: std::sync::Arc<[kernels::KernelSource]>,
     field: std::sync::Arc<
         crate::platform::sync::OnceLock<
             std::result::Result<field::FieldKernels, field::CompilationFailure>,
@@ -849,7 +848,6 @@ impl Gpu {
             device: self.device.clone(),
             queue: self.queue.clone(),
             pipelines: self.pipelines.clone(),
-            sources: self.sources.clone(),
             field: self.field.clone(),
             #[cfg(test)]
             shader_checks: self.shader_checks.clone(),
@@ -1210,8 +1208,7 @@ impl Gpu {
         groups: u32,
         trace: &mut GpuTrace,
     ) {
-        let (used, writes) =
-            self.field_data().bindings[kernel as usize - Kernel::FieldPrepare as usize];
+        let (used, writes) = self.field_data().bindings[kernel.index() - kernels::SOURCES.len()];
         let mut bindings: Vec<_> = resources
             .iter_mut()
             .filter(|(slot, _)| used & (1 << *slot) != 0)
@@ -1247,9 +1244,8 @@ impl Gpu {
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
         let first = trace.len();
-        let access = |kernel: Kernel| {
-            self.field_data().bindings[kernel as usize - Kernel::FieldPrepare as usize]
-        };
+        let access =
+            |kernel: Kernel| self.field_data().bindings[kernel.index() - kernels::SOURCES.len()];
         let (used, writes) = tasks.iter().fold((0, 0), |(u, w), (kernel, _)| {
             let (ku, kw) = access(*kernel);
             (u | ku, w | kw)
@@ -1273,7 +1269,7 @@ impl Gpu {
         assert_eq!(bindings.len(), used.count_ones() as usize);
         let mut groups: Vec<(usize, wgpu::BindGroup)> = Vec::new();
         for &(kernel, _) in tasks {
-            if groups.iter().any(|(key, _)| *key == kernel as usize) {
+            if groups.iter().any(|(key, _)| *key == kernel.index()) {
                 continue;
             }
             let (used, _) = access(kernel);
@@ -1290,7 +1286,7 @@ impl Gpu {
                 layout: &self.pipeline(kernel).get_bind_group_layout(0),
                 entries: &entries,
             });
-            groups.push((kernel as usize, group));
+            groups.push((kernel.index(), group));
         }
         let mut encoder = self
             .device
@@ -1300,7 +1296,7 @@ impl Gpu {
         let group_for = |kernel: Kernel| {
             &groups
                 .iter()
-                .find(|(key, _)| *key == kernel as usize)
+                .find(|(key, _)| *key == kernel.index())
                 .unwrap()
                 .1
         };
@@ -2429,7 +2425,7 @@ mod pipeline_tests {
             &mut |done, _| built = done,
         )
         .unwrap();
-        assert_eq!(built, Kernel::FieldPrepare as usize);
+        assert_eq!(built, kernels::SOURCES.len());
         assert!(gpu
             .pipelines
             .iter()

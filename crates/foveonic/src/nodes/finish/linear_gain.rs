@@ -1,9 +1,10 @@
 //! Transfers a known scalar brightness edit between two linear RGB representations.
 
+use crate::gpu::shader::finish::linear_gain as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -32,7 +33,7 @@ pub(crate) fn apply(
     let mut output = gpu.output_storage("Baked linear brightness edits", bytes)?;
     let params = gpu.uniform(&[extent[0], extent[1], 0, 0])?;
     gpu.dispatch_profiled(
-        Kernel::TransferLinearGain,
+        shader::TRANSFER_LINEAR_GAIN,
         &mut [
             (0, Read(source)),
             (1, Read(before)),

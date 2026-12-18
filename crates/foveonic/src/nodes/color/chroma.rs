@@ -1,9 +1,10 @@
 //! Applies signed-code chroma smoothing with caller-selected support and tapered correction tables.
 
+use crate::gpu::shader::color::chroma as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -191,7 +192,7 @@ pub(crate) fn apply(
     let tables = gpu.upload("Tapered signed chroma correction", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
-        Kernel::ChromaHorizontal,
+        shader::HORIZONTAL,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -201,7 +202,7 @@ pub(crate) fn apply(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ChromaApply,
+        shader::APPLY,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -245,7 +246,7 @@ fn apply_recursive(
     let tables = gpu.upload("Recursive chroma lookup", &p.tables)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 3);
     gpu.dispatch(
-        Kernel::ChromaRecursiveInit,
+        shader::RECURSIVE_INIT,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),
@@ -255,7 +256,7 @@ fn apply_recursive(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ChromaRecursiveHorizontal,
+        shader::RECURSIVE_HORIZONTAL_PASS,
         &mut [
             (1, Read(&uniform)),
             (2, Read(&coarse)),
@@ -265,7 +266,7 @@ fn apply_recursive(
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::ChromaRecursiveApply,
+        shader::RECURSIVE_APPLY,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

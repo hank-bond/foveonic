@@ -1,9 +1,12 @@
 //! Applies ordered box-mean local contrast to integral RGB codes with explicit noise and gain bounds.
 
+use crate::gpu::shader::finish::{
+    box_contrast_apply as apply, box_contrast_horizontal as horizontal,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -96,7 +99,7 @@ pub(crate) fn apply(
         let mut output = gpu.storage("Box local-contrast RGB", bytes * 3)?;
         let mut trace = gpu.trace(profile.mode.gpu(), 2);
         gpu.dispatch(
-            Kernel::BoxContrastHorizontal,
+            horizontal::BOX_CONTRAST_HORIZONTAL,
             &mut [
                 (0, Read(source)),
                 (1, Read(&uniform)),
@@ -106,7 +109,7 @@ pub(crate) fn apply(
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::BoxContrastApply,
+            apply::BOX_CONTRAST_APPLY,
             &mut [
                 (0, Read(source)),
                 (1, Read(&horizontal)),

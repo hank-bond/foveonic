@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::diagnostics::test_events;
-use crate::gpu::{Gpu, Kernel, MemoryPool};
+use crate::gpu::shader::color::matrix as shader;
+use crate::gpu::{Gpu, MemoryPool};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const MIB: u64 = 1 << 20;
@@ -343,7 +344,7 @@ fn shader_write_cannot_be_mislabeled_as_a_read_binding() {
     let params = gpu.test_context().uniform(&[0_u32; 32]).unwrap();
     let output = gpu.test_context().storage("output", 12).unwrap();
     assert!(catch_unwind(AssertUnwindSafe(|| gpu.dispatch(
-        Kernel::Color,
+        shader::MAIN,
         &mut [
             (0, Binding::Read(&source)),
             (1, Binding::Read(&params)),

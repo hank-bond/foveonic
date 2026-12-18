@@ -1,16 +1,14 @@
 //! Executes typed graph operations with selective outputs and guarded GPU storage.
 
 use super::Engine;
+use crate::gpu::shader;
 use crate::graph::contract::{Invocation, Returned, ScalarParams};
 use crate::nodes::{
     color::{pattern, reconstruction},
     sensor::{color_field, despeckle, highlight},
 };
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    },
+    gpu::Binding::{Read, Write},
     source::Metadata,
 };
 use crate::{
@@ -1644,7 +1642,7 @@ impl Traversal {
                     let mut histogram = gpu.zeroed_output(1, "Dark-shield histogram")?;
                     let uniform = gpu.uniform(params)?;
                     dispatch(
-                        Kernel::Histogram,
+                        shader::sensor::black::HISTOGRAM_PASS,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Write(histogram.write())),
@@ -1655,7 +1653,7 @@ impl Traversal {
                     let black = if required[index] {
                         let mut black = gpu.output(0)?;
                         dispatch(
-                            Kernel::BlackMean,
+                            shader::sensor::black::MEAN_PASS,
                             &mut [
                                 (1, Read(&histogram)),
                                 (2, Read(&uniform)),
@@ -1680,7 +1678,7 @@ impl Traversal {
                     let grid = gpu.upload("Spatial gain grids", &calibration.grid_values)?;
                     let uniform = gpu.uniform(&calibration.params)?;
                     dispatch(
-                        Kernel::Calibration,
+                        shader::sensor::calibrate::MAIN,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Read(&input(1).buffer)),
@@ -1961,7 +1959,7 @@ impl Traversal {
                             matrix: params.matrix,
                         })?;
                     dispatch(
-                        Kernel::Color,
+                        shader::color::matrix::MAIN,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Read(&uniform)),
@@ -1977,7 +1975,7 @@ impl Traversal {
                     params.source[..2].copy_from_slice(&inherited);
                     let uniform = gpu.uniform(&params)?;
                     dispatch(
-                        Kernel::ReferenceSaturation,
+                        shader::finish::reference_saturation::MAIN,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Read(&uniform)),
@@ -1992,7 +1990,7 @@ impl Traversal {
                     let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
                     let uniform = gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
                     dispatch(
-                        Kernel::ColorDq,
+                        shader::color::color_dq::MAIN,
                         &mut [
                             (0, Read(&input(0).buffer)),
                             (1, Read(&lookup)),
@@ -2244,9 +2242,9 @@ impl Traversal {
                         })?;
                         dispatch(
                             if matches!(node.operation, Operation::MonoSharpen { .. }) {
-                                Kernel::MonoSharpen
+                                shader::finish::sharpen::MONOCHROME
                             } else {
-                                Kernel::Sharpen
+                                shader::finish::sharpen::MAIN
                             },
                             &mut [
                                 (0, Read(&input(0).buffer)),
@@ -2277,7 +2275,7 @@ impl Traversal {
                     )?;
                     let uniform = gpu.uniform(&encoded_params)?;
                     dispatch(
-                        Kernel::Encode,
+                        shader::finish::encode::MAIN,
                         &mut [
                             (0, Read(&resized)),
                             (1, Read(&uniform)),

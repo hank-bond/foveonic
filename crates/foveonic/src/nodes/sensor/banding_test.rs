@@ -1,5 +1,6 @@
 //! Checks geometric fitting weights and GPU patch banks, row+1 bias consumption, and immutable inputs.
 use super::*;
+use crate::gpu::shader::sensor::banding as shader;
 use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
 
@@ -244,7 +245,6 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
 #[test]
 #[ignore = "gpu"]
 fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions() {
-    use crate::gpu::Kernel;
     let gpu = Context::test();
     for side in [31_u32, 73, 151] {
         for level in [500_f32, 700.] {
@@ -311,7 +311,7 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
                 let mut accepted = gpu.storage("Patch rejection result", 4).unwrap();
                 let mut trace = gpu.trace(false, 1);
                 gpu.dispatch(
-                    Kernel::BandingQuality,
+                    shader::QUALITY,
                     &mut [
                         (0, Read(&pixels)),
                         (1, Read(&patches)),

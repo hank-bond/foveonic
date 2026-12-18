@@ -1,9 +1,10 @@
 //! Removes directional blue phase patterns through explicit coarse masks and ordered pair corrections.
 
+use crate::gpu::shader::sensor::blue_pattern as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -98,7 +99,7 @@ impl Run<'_> {
         let mut output_mask = self.gpu.storage("Blue-pattern mask", masks.max(1) * 4)?;
         let mut trace = self.gpu.trace(self.profile.mode.gpu(), 1);
         self.gpu.dispatch(
-            Kernel::BluePattern,
+            shader::BLUE_PATTERN,
             &mut [
                 (0, Read(&uniform)),
                 (1, Read(source)),

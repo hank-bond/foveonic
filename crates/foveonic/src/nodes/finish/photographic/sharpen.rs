@@ -1,10 +1,11 @@
 //! Sharpens square-root brightness with independent threshold and halo restraint.
 
 use super::{validate_geometry, Params, GAUSSIAN_SUPPORT_SIGMAS};
+use crate::gpu::shader::finish::photographic::sharpen as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     source::Result,
@@ -36,7 +37,7 @@ pub(crate) fn apply(
     let mut signal = gpu.output_storage("Sharpen brightness", count * 4)?;
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
-        Kernel::UniversalSharpExtract,
+        shader::SHARP_EXTRACT,
         &mut [
             (0, Read(source)),
             (1, Read(&uniform)),
@@ -52,7 +53,7 @@ pub(crate) fn apply(
     blur.values[0] = p.values[3];
     let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
-        Kernel::UniversalSharpBlur,
+        shader::SHARP_BLUR,
         &mut [
             (1, Read(&uniform)),
             (4, Read(&signal)),
@@ -64,7 +65,7 @@ pub(crate) fn apply(
     blur.shape[3] = 1;
     let uniform = gpu.uniform(&blur)?;
     gpu.dispatch(
-        Kernel::UniversalSharpBlur,
+        shader::SHARP_BLUR,
         &mut [
             (1, Read(&uniform)),
             (4, Read(&horizontal)),
@@ -75,7 +76,7 @@ pub(crate) fn apply(
     );
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch(
-        Kernel::UniversalSharpen,
+        shader::UNIVERSAL_SHARPEN,
         &mut [
             (0, Read(source)),
             (1, Read(&uniform)),

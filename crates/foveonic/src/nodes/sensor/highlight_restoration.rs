@@ -1,5 +1,8 @@
 //! Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 
+use crate::gpu::shader::sensor::{
+    highlight_evidence as evidence, highlight_restoration as restoration,
+};
 use crate::graph::{
     contract::{Builder, Clipping, Image, In, Mask, Out, PreparedNode, Returned, Run, Sensor},
     SupportRule::Global,
@@ -8,7 +11,7 @@ use crate::graph::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
     recipe::Key,
@@ -234,7 +237,7 @@ impl Evidence {
                 u64::from(logical_width) * u64::from(native[1]) * 48,
             )?;
             gpu.dispatch(
-                Kernel::HighlightEvidenceRows,
+                evidence::HIGHLIGHT_EVIDENCE_ROWS,
                 &mut [
                     (0, Read(input)),
                     (1, Read(&params)),
@@ -246,7 +249,7 @@ impl Evidence {
                 &mut trace,
             );
             gpu.dispatch(
-                Kernel::HighlightEvidenceColumns,
+                evidence::HIGHLIGHT_EVIDENCE_COLUMNS,
                 &mut [
                     (1, Read(&params)),
                     (4, Write(output.write())),
@@ -258,7 +261,7 @@ impl Evidence {
             );
         } else {
             gpu.dispatch(
-                Kernel::HighlightEvidence,
+                evidence::HIGHLIGHT_EVIDENCE,
                 &mut [
                     (0, Read(input)),
                     (1, Read(&params)),
@@ -403,7 +406,7 @@ impl PreparedNode for Prepared {
             )?)
         } else {
             gpu.dispatch(
-                Kernel::HighlightPrepare,
+                restoration::HIGHLIGHT_PREPARE,
                 &mut [
                     (0, Read(input)),
                     (1, Read(&params)),
@@ -419,7 +422,7 @@ impl PreparedNode for Prepared {
             None
         };
         gpu.dispatch(
-            Kernel::HighlightClassify,
+            restoration::HIGHLIGHT_CLASSIFY,
             &mut [
                 (0, Read(input)),
                 (1, Read(&params)),
@@ -431,7 +434,7 @@ impl PreparedNode for Prepared {
             &mut trace,
         );
         gpu.dispatch(
-            Kernel::HighlightFinish,
+            restoration::HIGHLIGHT_FINISH,
             &mut [
                 (0, Read(input)),
                 (1, Read(&params)),

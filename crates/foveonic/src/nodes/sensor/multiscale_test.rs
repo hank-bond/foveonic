@@ -1,6 +1,7 @@
 //! Checks guided native-layer filtering, reflected boundaries and immutable clipping against independent equations.
 
 use super::*;
+use crate::gpu::shader::sensor::multiscale as shader;
 
 #[derive(Clone)]
 struct Image {
@@ -198,18 +199,8 @@ fn reference(
 
 #[test]
 fn multiscale_shader_validates_without_a_device() {
-    let code = format!(
-        "{}{}",
-        crate::nodes::sensor::clipping_layout::clipping_wgsl(),
-        concat!(
-            include_str!("../boundary.wgsl"),
-            "\n",
-            include_str!("calibration_common.wgsl"),
-            "\n",
-            include_str!("multiscale.wgsl")
-        )
-    );
-    let module = wgpu::naga::front::wgsl::parse_str(&code).unwrap();
+    let code = shader::MULTISCALE_PREPARE.shader();
+    let module = wgpu::naga::front::wgsl::parse_str(code).unwrap();
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),

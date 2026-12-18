@@ -1,8 +1,9 @@
 //! Shapes gamut-relative colorfulness with saturation, saturation contrast and three overlapping tonal bands.
 
+use crate::gpu::shader::finish::perceptual_grade as shader;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{Context, Kernel, ReadGuard},
+    gpu::{Context, ReadGuard},
     profile::Profile,
     recipe::Key,
     source::Result,
@@ -144,7 +145,7 @@ pub(crate) fn apply(
     let mut output = gpu.output_storage(p.name(), count * if p.is_mask() { 4 } else { 12 })?;
     let uniform = gpu.uniform(&p)?;
     gpu.dispatch_unary_image(
-        Kernel::PerceptualGrade,
+        shader::PERCEPTUAL_GRADE,
         input,
         &uniform,
         output.write(),

@@ -1,5 +1,8 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::gpu::shader::sensor::{
+    highlight_evidence as evidence, highlight_restoration as restoration,
+};
 use crate::nodes::sensor::byte_mask;
 #[test]
 fn singular_source_inverse_is_rejected() {
@@ -146,7 +149,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
         let uniform = gpu.uniform(&grid).unwrap();
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::HighlightEvidence,
+            evidence::HIGHLIGHT_EVIDENCE,
             &mut [
                 (0, Read(&input)),
                 (1, Read(&params)),
@@ -267,7 +270,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         .unwrap();
     let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
-        Kernel::HighlightPrepare,
+        restoration::HIGHLIGHT_PREPARE,
         &mut [
             (0, Read(&input)),
             (1, Read(&params)),
@@ -281,7 +284,7 @@ fn pooled_detector_coverage_matches_native_classification() {
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::HighlightClassify,
+        restoration::HIGHLIGHT_CLASSIFY,
         &mut [
             (0, Read(&input)),
             (1, Read(&params)),

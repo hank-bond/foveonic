@@ -1,6 +1,7 @@
 //! Checks row confidence, reflected boundaries and immutable samples against independent equations.
 
 use super::*;
+use crate::gpu::shader::sensor::row_guard as shader;
 
 type Vector = [f64; 3];
 const FINE_SIGMA: f64 = 1.25;
@@ -271,16 +272,8 @@ fn oracle(
 
 #[test]
 fn row_guard_shader_validates_without_a_device() {
-    let code = format!(
-        "{}{}",
-        crate::nodes::sensor::clipping_layout::clipping_wgsl(),
-        concat!(
-            include_str!("calibration_common.wgsl"),
-            "\n",
-            include_str!("row_guard.wgsl")
-        )
-    );
-    let module = wgpu::naga::front::wgsl::parse_str(&code).unwrap();
+    let code = shader::ROW_GUARD_EVIDENCE.shader();
+    let module = wgpu::naga::front::wgsl::parse_str(code).unwrap();
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),

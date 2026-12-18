@@ -1,5 +1,6 @@
 //! Checks shared editing across original camera families, caches and export boundaries.
 use super::*;
+use crate::gpu::shader;
 use crate::render::Engine;
 use crate::{
     profile::Profile,
@@ -456,7 +457,7 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
         let fits = |stages: &[crate::profile::Timing]| {
             stages
                 .iter()
-                .filter(|t| t.stage == "adaptive tone joint histogram")
+                .filter(|t| t.stage == shader::finish::adaptive_tone::HISTOGRAM.label())
                 .count()
         };
         let fitted = |stages: &[crate::profile::Timing]| fits(stages) > 0;
@@ -472,9 +473,10 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
         let first = stages(&settings, &mut session);
         assert_eq!(fits(&first), 1, "{policy:?} patch ran more than one fit");
         let applied = |stages: &[crate::profile::Timing]| {
-            stages
-                .iter()
-                .any(|t| t.stage.starts_with("adaptive tone") && t.stage.ends_with("gains"))
+            stages.iter().any(|t| {
+                t.stage == shader::finish::adaptive_gain::MAIN.label()
+                    || t.stage == shader::finish::adaptive_gain_same_grid::MAIN.label()
+            })
         };
 
         settings.parameters.preview_region = Some([900, 700, 1221, 939]);

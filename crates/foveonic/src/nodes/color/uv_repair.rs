@@ -3,6 +3,7 @@
 //! Arithmetic and border contracts follow the reference implementation's
 //! XDoRGB2YUV, XDoYUV2RGB and XDoUV_Filter callbacks.
 
+use crate::gpu::shader::color::{uv_repair_classify as classify, uv_repair_convert as convert};
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -108,7 +109,7 @@ pub(crate) fn convert(
     matrix: [f64; 9],
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    convert_with(gpu, Kernel::UvConvert, input, extent, matrix, profile)
+    convert_with(gpu, convert::UV_CONVERT, input, extent, matrix, profile)
 }
 
 /// Runs a kernel that ends in the shared conversion, so a caller can fuse its
@@ -176,7 +177,7 @@ pub(crate) fn apply(
         mask: gpu.output_storage("UV classes", pixels * 4)?,
     };
     gpu.dispatch_profiled(
-        Kernel::UvClassify,
+        classify::UV_CLASSIFY,
         &mut [
             (0, Read(rgb)),
             (1, Read(yuv)),

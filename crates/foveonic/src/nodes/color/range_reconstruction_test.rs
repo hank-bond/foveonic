@@ -1,5 +1,6 @@
 //! Checks range reconstruction contracts and GPU matrix ordering.
 use super::*;
+use crate::gpu::shader::color::range_reconstruction as shader;
 use crate::test_fixtures::{self, fixture};
 fn controls() -> Controls {
     Controls {
@@ -203,7 +204,7 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     let mut output = gpu.storage("finalizer result", 64 * 12).unwrap();
     let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
-        Kernel::RangeFinish,
+        shader::FINISH,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -289,7 +290,7 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
             .unwrap();
         let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
-            Kernel::RangeReduce,
+            shader::REDUCE,
             &mut [
                 (0, Read(&src)),
                 (1, Read(&uniform)),

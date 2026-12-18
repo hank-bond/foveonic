@@ -16,14 +16,14 @@ fn encode(gpu: &Gpu, trace: &mut GpuTrace, pipeline: &wgpu::ComputePipeline) {
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Diagnostic test pass"),
-            timestamp_writes: trace.writes(super::super::Kernel::Color),
+            timestamp_writes: trace.writes(crate::gpu::shader::color::matrix::MAIN),
         });
         pass.set_pipeline(pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
     let submission = gpu.submit(
         encoder,
-        super::super::Work::kernel(super::super::Kernel::Color, 1),
+        super::super::Work::kernel(crate::gpu::shader::color::matrix::MAIN, 1),
     );
     trace.submitted(first, submission);
 }

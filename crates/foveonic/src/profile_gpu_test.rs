@@ -176,7 +176,10 @@ fn gpu_profile_attaches_shared_passes_to_the_node_that_submitted_them() {
     let start = node.shared_gpu_start.unwrap();
     let end = node.shared_gpu_end.unwrap();
     assert_eq!(end - start, 1);
-    assert_eq!(profile.gpu[start].stage, crate::gpu::Kernel::Color.label());
+    assert_eq!(
+        profile.gpu[start].stage,
+        crate::gpu::shader::color::matrix::MAIN.label()
+    );
     assert!(profile.nodes.iter().all(|node| node
         .shared_gpu_start
         .zip(node.shared_gpu_end)

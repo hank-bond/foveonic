@@ -1,5 +1,8 @@
 //! Executes signed fixed-point layer correction and nonlinear matrix transforms with explicit numerical contracts.
 
+use crate::gpu::shader::sensor::{
+    fixed_point_color as color, fixed_point_correction as correction,
+};
 use crate::source::Result;
 
 pub(crate) const EXTRA_DRIFT: u32 = 1;
@@ -94,10 +97,7 @@ pub(crate) fn apply_correction(
     prepared: &Correction,
     profile: &mut crate::profile::Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    use crate::gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    };
+    use crate::gpu::Binding::{Read, Write};
     let [width, height, _, _] = prepared.params.source;
     let bytes = u64::from(width) * u64::from(height) * 12;
     let columns = prepared.params.source[2];
@@ -138,7 +138,7 @@ pub(crate) fn apply_correction(
         measuring.controls[3] = 1;
         let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
-            Kernel::FixedPointStatistics,
+            correction::STATISTICS,
             &mut [
                 (0, Read(input)),
                 (3, Read(&measuring)),
@@ -153,7 +153,7 @@ pub(crate) fn apply_correction(
     let scaled = if scaling {
         let mut scaled = gpu.storage("Integer sample scaling", bytes)?;
         gpu.dispatch(
-            Kernel::FixedPointScale,
+            correction::SCALE,
             &mut [
                 (0, Read(input)),
                 (1, Read(&offsets)),
@@ -168,7 +168,7 @@ pub(crate) fn apply_correction(
         input.clone()
     };
     gpu.dispatch(
-        Kernel::FixedPointStatistics,
+        correction::STATISTICS,
         &mut [
             (0, Read(&scaled)),
             (3, Read(&uniform)),
@@ -182,7 +182,7 @@ pub(crate) fn apply_correction(
         measuring.controls[3] = 2;
         let measuring = gpu.uniform(&measuring)?;
         gpu.dispatch(
-            Kernel::FixedPointStatistics,
+            correction::STATISTICS,
             &mut [
                 (0, Read(&scaled)),
                 (3, Read(&measuring)),
@@ -194,13 +194,13 @@ pub(crate) fn apply_correction(
     }
     let mut segments = gpu.storage("Fixed-point column gain segments", u64::from(width) * 8)?;
     gpu.dispatch(
-        Kernel::FixedPointSegments,
+        correction::SEGMENTS,
         &mut [(3, Read(&uniform)), (6, Write(segments.write()))],
         [1, 1],
         &mut trace,
     );
     gpu.dispatch(
-        Kernel::FixedPointCorrection,
+        correction::CORRECT,
         &mut [
             (0, Read(&scaled)),
             (1, Read(&offsets)),
@@ -222,10 +222,7 @@ pub(crate) fn apply_transform(
     prepared: &Transform,
     profile: &mut crate::profile::Profile,
 ) -> Result<(crate::gpu::ReadGuard, crate::gpu::ReadGuard)> {
-    use crate::gpu::{
-        Binding::{Read, Write},
-        Kernel,
-    };
+    use crate::gpu::Binding::{Read, Write};
     let [width, height, extent, shift] = prepared.params.source;
     if width == 0
         || height == 0
@@ -251,7 +248,7 @@ pub(crate) fn apply_transform(
         u64::from(width) * u64::from(height) * 12,
     )?;
     gpu.dispatch_profiled(
-        Kernel::FixedPointColor,
+        color::MAIN,
         &mut [
             (0, Read(input)),
             (1, Read(&tables)),
