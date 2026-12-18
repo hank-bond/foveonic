@@ -71,7 +71,9 @@ When that happens, pause the move. Identify the assumption and the smallest case
 
 Apply this throughout the refactor. Try the proposed boundary on an ordinary caller and one that looks awkward. Simplify the code on both sides together. Trace each unusual behaviour to a consumer, a correctness requirement or a measured benefit. Try removing redundant work and rewriting accidental differences before giving them a shared interface.
 
-Friction is a clue. Compare a simpler caller using the existing interface with a revised interface serving the same callers. Revise or discard the abstraction if callers still have to reproduce the decisions it should own, or if the complexity just moves into shared code. Keep a genuine outlier local when possible. If it needs a separate redesign, record what makes it different and when to revisit it.
+When an interface already serves several different callers well, first try simplifying or rewriting the caller that resists migration. Before expanding the interface, identify a requirement the simpler caller still cannot meet. Test the revised interface against the callers it already serves.
+
+Revise or discard the abstraction if callers still have to reproduce the decisions it should own, or if the complexity just moves into shared code. Keep a genuine outlier local when possible. If it needs a separate redesign, record what makes it different and when to revisit it.
 
 For example, zoom and the loupe can both ask for pixels in a region. Try expressing both requests with the same content and geometry. The editor still decides how to position the loupe and which textures to composite. A shared request that makes the engine interpret those display choices would move the complexity across the boundary.
 

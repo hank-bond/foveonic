@@ -80,37 +80,26 @@ pub(super) fn build(
             && (names == ["final"] || names == ["linear.base"])
             && settings.parameters.working_scale.is_native(),
     );
-    let (recipe, highlights, calibration_gains, sensor_codes, multiscale, guarded_rows) =
-        match native_layers::build(
-            engine,
-            source.metadata(),
-            settings,
-            native_params,
-            &policy,
-            preview.as_ref().map(|grid| grid.grid),
-            names,
-            profile,
-            execution,
-        )? {
-            native_layers::Output::Requested(recipe) => return Ok(Prepared::Requested(recipe)),
-            native_layers::Output::Ready {
-                recipe,
-                highlights,
-                calibration_gains,
-                sensor_codes,
-                multiscale,
-                rows,
-            } => (
-                recipe,
-                highlights,
-                calibration_gains,
-                sensor_codes,
-                multiscale,
-                rows,
-            ),
-        };
-    let mut graph = recipe.graph;
-    let mut calibrated = recipe.final_id;
+    let (mut graph, mut calibrated, calibration_gains, sensor_codes) = match native_layers::build(
+        engine,
+        source.metadata(),
+        settings,
+        native_params,
+        &policy,
+        preview.as_ref(),
+        params,
+        names,
+        profile,
+        execution,
+    )? {
+        native_layers::Output::Requested(recipe) => return Ok(Prepared::Requested(recipe)),
+        native_layers::Output::Ready {
+            graph,
+            calibrated,
+            calibration_gains,
+            sensor_codes,
+        } => (graph, calibrated, calibration_gains, sensor_codes),
+    };
     let directional_banding_selected = policy.directional_banding;
     macro_rules! finish {
         () => {
@@ -127,21 +116,6 @@ pub(super) fn build(
                 }));
             }
         };
-    }
-    if let Some(grid) = &preview {
-        calibrated = grid.append(&mut graph, calibrated)?;
-        if let Some(rows) = guarded_rows {
-            calibrated = rows.append(&mut graph, calibrated, grid)?;
-            finish!();
-        }
-    }
-    if let Some(filter) = multiscale {
-        calibrated = graph.add(Operation::Multiscale(filter), &[calibrated])?;
-        finish!();
-    }
-    if let Some(highlights) = highlights {
-        calibrated = highlights.append(&mut graph, calibrated, preview.as_ref())?;
-        finish!();
     }
     let (couplings, rows, speckles) = native_layers::prepare_working(
         source.metadata(),

@@ -28,13 +28,13 @@ pub(super) fn prepare_row_guard(
     )
 }
 
-pub(super) fn prepare(
+pub(super) fn prepare_shield(
     metadata: &Metadata,
     white_balance: &str,
     gains: [f32; 3],
     columns: bool,
     model: &noise_model::Model,
-) -> Result<(shield_noise::Prepared, multiscale::Prepared)> {
+) -> Result<(shield_noise::Prepared, [f32; 3])> {
     let extent = metadata.record.extent.stored;
     let shield_noise::Regions {
         active,
@@ -47,11 +47,18 @@ pub(super) fn prepare(
     let matrix =
         std::array::from_fn(|i| f64::from(color.matrix[i / 3][i % 3]) * f64::from(gains[i % 3]));
     let (neutral, direction) = basis(matrix)?;
-    let noise = metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32);
     let shields =
         shield_noise::Prepared::new(extent, active, bottom, right, direction, columns, model)?;
-    let filter = multiscale::Prepared::new(extent, active, noise, neutral)?;
-    Ok((shields, filter))
+    Ok((shields, neutral))
+}
+
+pub(super) fn prepare_multiscale(
+    metadata: &Metadata,
+    neutral: [f32; 3],
+) -> Result<multiscale::Prepared> {
+    let extent = &metadata.record.extent;
+    let noise = metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32);
+    multiscale::Prepared::new(extent.stored, extent.window, noise, neutral)
 }
 
 fn basis(matrix: [f64; 9]) -> Result<([f32; 3], [f32; 3])> {
