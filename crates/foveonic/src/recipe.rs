@@ -239,17 +239,12 @@ pub(crate) trait NodeParameters {
 
 pub(crate) trait ParameterVisitor {
     fn scalar<T: Pod>(&mut self, value: &T);
-    fn owned<T: Pod>(&mut self, values: &[T], capacity: usize);
     fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>);
 }
 
 impl ParameterVisitor for Key {
     fn scalar<T: Pod>(&mut self, value: &T) {
         *self = std::mem::take(self).with(value);
-    }
-
-    fn owned<T: Pod>(&mut self, values: &[T], _: usize) {
-        *self = std::mem::take(self).slice(values);
     }
 
     fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>) {
@@ -260,18 +255,8 @@ impl ParameterVisitor for Key {
 impl ParameterVisitor for RetainedBytes {
     fn scalar<T: Pod>(&mut self, _: &T) {}
 
-    fn owned<T: Pod>(&mut self, _: &[T], capacity: usize) {
-        self.add_bytes(capacity * std::mem::size_of::<T>());
-    }
-
     fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>) {
         values.account(self);
-    }
-}
-
-impl<T: Pod> NodeParameters for Vec<T> {
-    fn visit(&self, visitor: &mut impl ParameterVisitor) {
-        visitor.owned(self, self.capacity());
     }
 }
 

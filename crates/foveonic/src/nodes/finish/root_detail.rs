@@ -7,7 +7,7 @@ use crate::{
         },
         SupportRule, Window,
     },
-    recipe::NodeParameters,
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
@@ -40,7 +40,7 @@ impl NodeParameters for Params {
 #[derive(NodeParameters, Clone)]
 pub struct Prepared {
     params: Params,
-    tables: Vec<i32>,
+    tables: Shared<i32>,
 }
 
 impl Prepared {
@@ -84,7 +84,7 @@ impl Prepared {
                 crop,
                 weights: [4096 - 2 * (q1 + q2), q1, q2, (green_weight * 16384.) as i32],
             },
-            tables,
+            tables: tables.into(),
         })
     }
     /// Select horizontal then vertical rounding while retaining sensor coordinates.

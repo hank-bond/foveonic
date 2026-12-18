@@ -13,7 +13,7 @@ use crate::{
         SupportRule, Window,
     },
     nodes::sensor::repair::Threshold,
-    recipe::NodeParameters,
+    recipe::{NodeParameters, Shared},
     source::{MatrixEncoding, Metadata, Result},
 };
 
@@ -43,13 +43,13 @@ struct Cluster {
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Prepared {
     params: Params,
-    records: Vec<[u32; 2]>,
-    repair_order: Vec<u32>,
-    phases: Vec<[u32; 2]>,
-    clusters: Vec<Cluster>,
-    cluster_batches: Vec<[u32; 2]>,
-    members: Vec<[u32; 4]>,
-    masks: Vec<u32>,
+    records: Shared<[u32; 2]>,
+    repair_order: Shared<u32>,
+    phases: Shared<[u32; 2]>,
+    clusters: Shared<Cluster>,
+    cluster_batches: Shared<[u32; 2]>,
+    members: Shared<[u32; 4]>,
+    masks: Shared<u32>,
 }
 
 /// Names the one input of `prepare` besides the photograph.
@@ -84,38 +84,29 @@ pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepa
     {
         return Err("unsupported bad-red geometry or noise model".into());
     }
+    const DETECTION_CAPACITY: u32 = 999;
     let dynamic_base = u32::try_from(main.records.len() + jpeg.len())
         .map_err(|_| "too many camera repair records")?;
-    let mut prepared = Prepared {
-        params: Params {
-            source: [
-                main.params[0],
-                main.params[1],
-                main.params[2],
-                jpeg.len() as u32,
-            ],
-            selection: [cutoff, 999, dynamic_base, 0],
-            model: std::array::from_fn(|r| {
-                std::array::from_fn(|c| {
-                    if c < 3 {
-                        model.values[r * 3 + c] as f32
-                    } else {
-                        0.
-                    }
-                })
-            }),
-        },
-        records: main.records.into_iter().chain(jpeg).collect(),
-        repair_order: Vec::new(),
-        phases: Vec::new(),
-        clusters: Vec::new(),
-        cluster_batches: Vec::new(),
-        members: Vec::new(),
-        masks: Vec::new(),
+    let params = Params {
+        source: [
+            main.params[0],
+            main.params[1],
+            main.params[2],
+            jpeg.len() as u32,
+        ],
+        selection: [cutoff, DETECTION_CAPACITY, dynamic_base, 0],
+        model: std::array::from_fn(|r| {
+            std::array::from_fn(|c| {
+                if c < 3 {
+                    model.values[r * 3 + c] as f32
+                } else {
+                    0.
+                }
+            })
+        }),
     };
-    prepared
-        .records
-        .resize(dynamic_base as usize + 1000, [0; 2]);
+    let mut records = main.records;
+    records.extend(jpeg);
     let cluster_class = match threshold {
         Threshold::Manual(value) => value,
         Threshold::Camera => {
@@ -134,7 +125,7 @@ pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepa
         }
     };
     let margin = super::repair::camera_integer(metadata, "BadClusterMargin", 25)?;
-    if let Some(matrix) = metadata.matrix("BadClustersF20") {
+    let packed = if let Some(matrix) = metadata.matrix("BadClustersF20") {
         if matrix
             .values
             .iter()
@@ -143,42 +134,55 @@ pub(crate) fn prepare(metadata: &Metadata, threshold: Threshold) -> Result<Prepa
             return Err("invalid packed camera clusters".into());
         }
         let words: Vec<_> = matrix.values.iter().map(|v| *v as u16).collect();
-        prepare_clusters(&mut prepared, &words, cluster_class, margin)?;
-    }
-    prepare_phases(&mut prepared);
-    prepare_cluster_batches(&mut prepared);
-    Ok(prepared)
+        prepare_clusters(&params, &words, cluster_class, margin)?
+    } else {
+        PackedClusters::default()
+    };
+    let (clusters, cluster_batches) = prepare_cluster_batches(&packed.clusters);
+    let (repair_order, phases) = prepare_phases(&params, &records);
+    // Reserve slots for detections and their count in the writable GPU copy.
+    records.resize(records.len() + DETECTION_CAPACITY as usize + 1, [0; 2]);
+    Ok(Prepared {
+        params,
+        records: records.into(),
+        repair_order: repair_order.into(),
+        phases: phases.into(),
+        clusters: clusters.into(),
+        cluster_batches: cluster_batches.into(),
+        members: packed.members.into(),
+        masks: packed.masks.into(),
+    })
 }
 
 // Each search can read its complete rectangle and earlier repaired members.
 // Preserve camera order for intersecting rectangles and run disjoint searches
 // together. Members and masks retain their existing offsets when descriptors move.
-fn prepare_cluster_batches(p: &mut Prepared) {
+fn prepare_cluster_batches(original: &[Cluster]) -> (Vec<Cluster>, Vec<[u32; 2]>) {
     let overlaps = |a: [u32; 4], b: [u32; 4]| {
         a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
     };
-    let mut levels = vec![0usize; p.clusters.len()];
-    for i in 0..p.clusters.len() {
+    let mut levels = vec![0usize; original.len()];
+    for i in 0..original.len() {
         for j in 0..i {
-            if overlaps(p.clusters[i].rect, p.clusters[j].rect) {
+            if overlaps(original[i].rect, original[j].rect) {
                 levels[i] = levels[i].max(levels[j] + 1);
             }
         }
     }
-    let mut clusters = Vec::with_capacity(p.clusters.len());
+    let mut batches = Vec::new();
+    let mut clusters = Vec::with_capacity(original.len());
     for level in 0..levels.iter().copied().max().map_or(0, |v| v + 1) {
         let first = clusters.len() as u32;
         clusters.extend(
-            p.clusters
+            original
                 .iter()
                 .zip(&levels)
                 .filter(|(_, l)| **l == level)
                 .map(|(c, _)| *c),
         );
-        p.cluster_batches
-            .push([first, clusters.len() as u32 - first]);
+        batches.push([first, clusters.len() as u32 - first]);
     }
-    p.clusters = clusters;
+    (clusters, batches)
 }
 
 // The 64-bit golden-ratio multiplier.
@@ -206,19 +210,18 @@ impl std::hash::Hasher for PixelHasher {
 
 // Nearby pixel repairs can read each other's writes, including repeated centers.
 // Distant centers can run together when their radius-one neighborhoods are disjoint.
-fn prepare_phases(p: &mut Prepared) {
-    let w = p.params.source[0];
-    let h = p.params.source[1];
-    let count = p.params.selection[2] as usize;
+fn prepare_phases(params: &Params, records: &[[u32; 2]]) -> (Vec<u32>, Vec<[u32; 2]>) {
+    let w = params.source[0];
+    let h = params.source[1];
     let mut levels = std::collections::HashMap::<u32, usize, _>::with_capacity_and_hasher(
-        count,
+        records.len(),
         std::hash::BuildHasherDefault::<PixelHasher>::default(),
     );
     let mut phases = Vec::<Vec<u32>>::new();
-    for (index, r) in p.records[..count].iter().enumerate() {
+    for (index, r) in records.iter().enumerate() {
         let x = r[0] % w;
         let y = r[0] / w;
-        if ((r[1] >> 8) & 15) < p.params.selection[0]
+        if ((r[1] >> 8) & 15) < params.selection[0]
             || r[1] & 255 == 0
             || x < 2
             || y < 2
@@ -240,22 +243,33 @@ fn prepare_phases(p: &mut Prepared) {
         phases.resize_with(phases.len().max(level + 1), Vec::new);
         phases[level].push(index as u32);
     }
+    let mut order = Vec::new();
+    let mut ranges = Vec::with_capacity(phases.len());
     for phase in phases {
-        let start = p.repair_order.len() as u32;
+        let start = order.len() as u32;
         let count = phase.len() as u32;
-        p.repair_order.extend(phase);
-        p.phases.push([start, count]);
+        order.extend(phase);
+        ranges.push([start, count]);
     }
+    (order, ranges)
+}
+
+#[derive(Default)]
+struct PackedClusters {
+    clusters: Vec<Cluster>,
+    members: Vec<[u32; 4]>,
+    masks: Vec<u32>,
 }
 
 fn prepare_clusters(
-    p: &mut Prepared,
+    params: &Params,
     words: &[u16],
     badness: u32,
     maximum_margin: u32,
-) -> Result<()> {
-    let w = p.params.source[0];
-    let h = p.params.source[1];
+) -> Result<PackedClusters> {
+    let mut packed = PackedClusters::default();
+    let w = params.source[0];
+    let h = params.source[1];
     let mut offset = 0;
     while offset < words.len() {
         let header = words
@@ -329,20 +343,21 @@ fn prepare_clusters(
             }
         }
         ordered.sort_by_key(|m| std::cmp::Reverse(m[2]));
-        p.clusters.push(Cluster {
+        packed.clusters.push(Cluster {
             rect: [left, top, pw, ph],
             indices: [
-                p.members.len() as u32,
+                packed.members.len() as u32,
                 ordered.len() as u32,
-                p.masks.len() as u32,
+                packed.masks.len() as u32,
                 0,
             ],
         });
-        p.members.extend(ordered);
-        p.masks
+        packed.members.extend(ordered);
+        packed
+            .masks
             .extend(mask.into_iter().map(|m| m | if m == 7 { 256 } else { 0 }));
     }
-    Ok(())
+    Ok(packed)
 }
 
 fn select_bad_reds(
@@ -421,7 +436,7 @@ fn correct_lists(
 ) -> Result<()> {
     if !p.repair_order.is_empty() {
         let order = gpu.upload("Dependency-safe camera repair phases", &p.repair_order)?;
-        for phase in &p.phases {
+        for phase in p.phases.iter() {
             let batch = gpu.uniform(&[phase[0], phase[1], 0, 0])?;
             gpu.dispatch(
                 Kernel::CameraRepair,
@@ -496,7 +511,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
             let clusters = gpu.upload("Camera cluster descriptors", &self.clusters)?;
             let members = gpu.upload("Stable quality ordered cluster members", &self.members)?;
             let mut masks = gpu.upload("Cluster known and channel masks", &self.masks)?;
-            for &[first, count] in &self.cluster_batches {
+            for &[first, count] in self.cluster_batches.iter() {
                 let uniform =
                     gpu.uniform(&[self.params.source[0], self.params.source[1], first, 0])?;
                 gpu.dispatch(

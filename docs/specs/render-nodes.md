@@ -41,7 +41,7 @@ Before splitting, check whether a named output is enough. A named output lets th
 
 A node defines the typed values its algorithm needs, including their units and coordinate system. Camera family code **must** interpret file keys, encodings and missing values to supply those facts. Nodes **must not** look up file metadata during preparation or execution. A family-specific algorithm can still require a family-specific type.
 
-The recipe supplies known values as parameters and connects values produced by earlier nodes through typed ports. Prepare only what the requested outputs need. Families can use the same node when they supply inputs with the same meaning and the algorithm is the same.
+The recipe supplies known values as typed parameters, including the working grid when the algorithm needs it. Each node owns its algorithm-specific transformations on that grid. Values computed by upstream nodes arrive through typed ports. Prepare only what the requested outputs need. Families can use the same node when they supply inputs with the same meaning and the algorithm is the same.
 
 ### Ports and outputs
 
@@ -96,7 +96,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 - A node’s declarations **must** supply enough information for the engine to identify each output before execution. The complete identity **must** account for the source, upstream inputs, output role, colour space, spatial dependencies, resolution and every effective parameter that can change that output. It **must not** depend on initial values that execution overwrites before use.
 - A cache hit **must** preserve the result of a fresh render, even when fingerprints collide. Equivalent requests built independently **must** remain eligible for reuse. A change that only affects one output **should** leave unrelated outputs reusable.
-- The engine **should** derive identity and retained memory from the data already declared for execution. Node authors **should** only have to describe exceptions the engine cannot infer. Repeated cache lookups **should** avoid copying or fingerprinting large immutable tables again.
+- The engine **should** derive identity and retained memory from the data already declared for execution. Node authors **should** only have to describe exceptions the engine cannot infer. For derived parameters, variable-length tables **must** become immutable after preparation. Cache keys share the table storage and fingerprint. Repeated cache lookups **should** avoid copying or fingerprinting large immutable tables again.
 
 ### Memory
 

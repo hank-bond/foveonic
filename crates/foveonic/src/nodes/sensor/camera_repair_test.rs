@@ -115,28 +115,32 @@ fn assert_phase_dependencies(p: &Prepared) {
 }
 #[test]
 fn phases_preserve_neighbors_duplicates_anti_dependencies_and_skip_invalid_records() {
-    let mut p = Prepared {
-        params: Params {
-            source: [10, 10, 9, 0],
-            selection: [2, 999, 9, 0],
-            ..Default::default()
-        },
-        records: vec![
-            [33, 0x43ff],
-            [77, 0x43ff],
-            [34, 0x43ff],
-            [33, 0x43ff],
-            [43, 0x43ff],
-            [31, 0x43ff],
-            [76, 0x43ff],
-            [99, 0x43ff],
-            [55, 0x4300],
-        ],
+    let params = Params {
+        source: [10, 10, 9, 0],
+        selection: [2, 999, 9, 0],
         ..Default::default()
     };
-    prepare_phases(&mut p);
-    assert_eq!(p.repair_order, [0, 1, 2, 6, 3, 4]);
-    assert_eq!(p.phases, [[0, 2], [2, 2], [4, 1], [5, 1]]);
+    let records = vec![
+        [33, 0x43ff],
+        [77, 0x43ff],
+        [34, 0x43ff],
+        [33, 0x43ff],
+        [43, 0x43ff],
+        [31, 0x43ff],
+        [76, 0x43ff],
+        [99, 0x43ff],
+        [55, 0x4300],
+    ];
+    let (order, phases) = prepare_phases(&params, &records);
+    assert_eq!(order, [0, 1, 2, 6, 3, 4]);
+    assert_eq!(phases, [[0, 2], [2, 2], [4, 1], [5, 1]]);
+    let p = Prepared {
+        params,
+        records: records.into(),
+        repair_order: order.into(),
+        phases: phases.into(),
+        ..Default::default()
+    };
     assert_phase_dependencies(&p);
 }
 #[test]
@@ -235,6 +239,26 @@ fn original_metadata_repair_dependency_phase_counts() {
 }
 
 #[test]
+fn repair_tables_are_counted_once_across_parameters_and_key() {
+    use crate::recipe::RetainedBytes;
+
+    let (metadata, _) = fixture();
+    let prepared = prepare(&metadata, Threshold::Manual(2)).unwrap();
+    let key = prepared.parameter_key();
+    let mut key_only = RetainedBytes::default();
+    key.account(&mut key_only);
+
+    let mut parameters_first = RetainedBytes::default();
+    prepared.visit(&mut parameters_first);
+    assert!(parameters_first.bytes() > 0);
+    key.account(&mut parameters_first);
+    assert_eq!(parameters_first.bytes(), key_only.bytes());
+
+    prepared.visit(&mut key_only);
+    assert_eq!(key_only.bytes(), parameters_first.bytes());
+}
+
+#[test]
 fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     let (m, _) = fixture();
     let p = prepare(&m, Threshold::Manual(2)).unwrap();
@@ -244,7 +268,7 @@ fn preparation_preserves_full_low_badness_lists_and_cluster_quality_order() {
     assert_eq!(p.records[1][1], 0x40df);
     assert_eq!(p.clusters.len(), 2);
     assert_eq!(p.clusters[0].indices[1], 6);
-    for cluster in &p.clusters {
+    for cluster in p.clusters.iter() {
         let start = cluster.indices[0] as usize;
         let end = start + cluster.indices[1] as usize;
         assert!(p.members[start..end].windows(2).all(|m| m[0][2] >= m[1][2]));
@@ -596,7 +620,7 @@ fn flower_dark_defect_is_restored_by_complete_camera_repair() {
 
 #[test]
 fn independent_cluster_batches_keep_overlapping_searches_in_order() {
-    let mut p = Prepared::default();
+    let mut original = Vec::new();
     for (i, rect) in [
         [0, 0, 10, 10],
         [30, 0, 10, 10],
@@ -607,17 +631,16 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
     .into_iter()
     .enumerate()
     {
-        p.clusters.push(Cluster {
+        original.push(Cluster {
             rect,
             indices: [0, 0, 0, i as u32],
         });
     }
-    let original = p.clusters.clone();
-    prepare_cluster_batches(&mut p);
-    assert_eq!(p.cluster_batches, [[0, 2], [2, 2], [4, 1]]);
+    let (clusters, batches) = prepare_cluster_batches(&original);
+    assert_eq!(batches, [[0, 2], [2, 2], [4, 1]]);
     let mut levels = vec![0; original.len()];
-    for (level, &[start, count]) in p.cluster_batches.iter().enumerate() {
-        for c in &p.clusters[start as usize..(start + count) as usize] {
+    for (level, &[start, count]) in batches.iter().enumerate() {
+        for c in &clusters[start as usize..(start + count) as usize] {
             levels[c.indices[3] as usize] = level;
         }
     }
@@ -631,9 +654,8 @@ fn independent_cluster_batches_keep_overlapping_searches_in_order() {
             }
         }
     }
-    let mut empty = Prepared::default();
-    prepare_cluster_batches(&mut empty);
-    assert!(empty.cluster_batches.is_empty());
+    let (clusters, batches) = prepare_cluster_batches(&[]);
+    assert!(clusters.is_empty() && batches.is_empty());
 }
 
 #[test]
@@ -642,11 +664,8 @@ fn independent_cluster_batches_match_ordered_dispatches() {
     let gpu = Context::test();
     let width = 160usize;
     let height = 96usize;
-    let mut p = Prepared {
-        params: Params {
-            source: [width as u32, height as u32, 0, 0],
-            ..Default::default()
-        },
+    let params = Params {
+        source: [width as u32, height as u32, 0, 0],
         ..Default::default()
     };
     let mut words = Vec::new();
@@ -670,11 +689,10 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             1 << 10 | 1 << 4 | 2,
         ]);
     }
-    prepare_clusters(&mut p, &words, 2, 8).unwrap();
-    let original = p.clusters.clone();
-    prepare_cluster_batches(&mut p);
-    assert!(p.cluster_batches.iter().any(|b| b[1] > 1));
-    assert!(p.cluster_batches.len() > 1);
+    let packed = prepare_clusters(&params, &words, 2, 8).unwrap();
+    let (clusters, batches) = prepare_cluster_batches(&packed.clusters);
+    assert!(batches.iter().any(|b| b[1] > 1));
+    assert!(batches.len() > 1);
     let samples: Vec<f32> = (0..width * height * 3)
         .map(|i| ((i * 8191 + i / 17) % 4093) as f32 * 0.13)
         .collect();
@@ -684,9 +702,11 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             .upload("Cluster scheduling descriptors", clusters)
             .unwrap();
         let members = gpu
-            .upload("Cluster scheduling members", &p.members)
+            .upload("Cluster scheduling members", &packed.members)
             .unwrap();
-        let mut masks = gpu.upload("Cluster scheduling masks", &p.masks).unwrap();
+        let mut masks = gpu
+            .upload("Cluster scheduling masks", &packed.masks)
+            .unwrap();
         for &[first, count] in batches {
             let uniform = gpu
                 .uniform(&[width as u32, height as u32, first, 0])
@@ -709,8 +729,8 @@ fn independent_cluster_batches_match_ordered_dispatches() {
             gpu.readback(&masks).unwrap(),
         )
     };
-    let ordered: Vec<_> = (0..original.len() as u32).map(|i| [i, 1]).collect();
-    let serial = run(&original, &ordered);
-    let concurrent = run(&p.clusters, &p.cluster_batches);
+    let ordered: Vec<_> = (0..packed.clusters.len() as u32).map(|i| [i, 1]).collect();
+    let serial = run(&packed.clusters, &ordered);
+    let concurrent = run(&clusters, &batches);
     assert_eq!(serial, concurrent);
 }

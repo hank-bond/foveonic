@@ -4,7 +4,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 # Self-contained nodes
 
-**Next** — Preserve [static checkpoint preferences](#static-checkpoint-preferences) through migration. Track the [loss of edit inputs across comparisons](#editing-after-a-comparison) separately. Review the [NodeParameters implementation](#nodeparameters-implementation) with the owner. Test [how nodes receive camera facts](#camera-metadata-and-node-preparation). Then finish the remaining node declarations and registration, and rehearse migration. Revisit [how hosts select the photograph](#selecting-the-photograph-after-node-migration) after node migration.
+**Next** — Preserve [static checkpoint preferences](#static-checkpoint-preferences) through migration. Track the [loss of edit inputs across comparisons](#editing-after-a-comparison) separately. Review [immutable parameter tables](#immutable-parameter-tables) with the owner. Start the [Merrill preparation change](#camera-metadata-and-node-preparation) with a regression test for reduced Row Guard and Multiscale requests. Then finish the remaining node declarations and registration, and rehearse migration. Revisit [how hosts select the photograph](#selecting-the-photograph-after-node-migration) after node migration.
 
 **Progress** — The [three-node D2.4 pilot](#production-pilot) landed in `c18a9eed`. [D2.5 publication](#d25-publication) landed in `3a94930a`. The [typed dispatch pilot](#typed-dispatch-pilot) landed in `76ecc403`. The [three-node implementation](#three-node-implementation) landed in `8ef3abb7`. The [RawColorBlend implementation](#rawcolorblend-implementation) landed in `acd3f59a`. The [Banding implementation](#banding-implementation) landed in `ae68a267`. [Black table sizing](#black-table-sizing) and [cached inputs](#cached-inputs-and-admission) landed in `973868db`. [Exact output layouts](#exact-output-layouts), [typed output IDs](#typed-output-ids), the [Merrill identity pilot](#merrill-identity-pilot) and [peer ports](#peer-ports) landed in `ff3d4292`, `aa00eda4`, `f1c2cbe8` and `0f0e0921` respectively. The [empty repair implementation](#prepared-empty-repairs) landed in `e4c2eb33` and [active writes](#active-writes) in `89b8058a`. Defer estimator selection until after the node migration. See [readiness for parallel migration](#readiness-for-parallel-migration). Revisit [mixed requests](#mixed-output-requests) after node migration unless they block a migration. The [D2.3 helpers](#d23-implementation) landed in `5474f849`. The [Linux render-worker workload](#allocation-coverage) remains open.
 
@@ -1369,7 +1369,23 @@ A second six-round comparison tested borrowing the cached Classic root slice and
 
 **Checks.** Both the simple sharing trial and the exact reservation variant passed 835 enabled processor tests and eight focused checks covering Classic and Merrill originals, cluster scheduling and warm reuse. Both the direct payload and exact reservation variants matched all 69 observations from the derive trial, including 30 pixel hashes. No production code changed in this investigation.
 
-**Proposal for owner review.** Keep mutable vectors in preparation. Publish variable-length tables as `Shared<T>` and use fixed arrays where the length is intrinsic. Migrate the eight derived fields together, then remove vector support from the parameter visitor. Keep existing per-output selection. Migrate handwritten keys with their nodes. Independent review confirmed the ownership split. For production tests cover a clone, separately allocated equal tables, a changed entry, and the combined inventory with keys, in both traversal orders.
+**Agreed.** Keep mutable vectors in preparation. Publish variable-length tables as `Shared<T>` and use fixed arrays where the length is intrinsic. Migrate the eight derived fields together, then remove vector support from the parameter visitor. Keep existing per-output selection. Migrate handwritten keys with their nodes. Independent review confirmed the ownership split. For production tests cover a clone, separately allocated equal tables, a changed entry, and the combined inventory with keys, in both traversal orders.
+
+### Immutable parameter tables
+
+**Implementation after `423a8979`.** Repair builds its ordered records, phases and packed clusters locally. Phase selection sees the original and JPEG records before adding room for runtime detections. RootDetail freezes its combined response table after appending the ramp. All eight variable-length fields now use `Shared<T>`. The parameter visitor no longer accepts vectors. Adding a `Vec<i32>` field to an otherwise valid derived struct in a disposable build failed with E0277 on that field. Existing handwritten keys migrate with their nodes.
+
+**Review.** Independent review found stale vector guidance in the node instructions. Updated it to describe the final conversion. Tests cover cloned and independently built equal tables, a changed table entry, and nonempty Repair tables counted with their key in either order.
+
+**Local checks.** All 836 enabled processor tests passed on M1 Pro with Metal access. The first sandboxed run could not obtain an adapter for four of them. All 15 selected GPU and original-file checks passed, covering both affected node suites, ordered and concurrent clusters, retained inputs, warm edits and regional renders. Workspace formatting, native and browser Clippy, and documentation checks passed.
+
+The instrumented run reproduced all 69 observations from the derive trial, including 30 pixel hashes. Across 23 graphs the combined graph and preparation inventory agreed in both orders. It fell by 732,036 bytes in eleven cases and 1,339,756 bytes in three. Nine were unchanged. This inventory excludes keys, allocator overhead and GPU allocations. The graph still contains operations without full accounting.
+
+**Application checks.** The macOS gate passed all 62 jobs across two runs of snapshot `b25585ba`. A simultaneous trial build interfered with GUI checks. The first pass completed 25 jobs successfully. After local builds and trials stopped, all remaining 37 passed on the same snapshot. Run future experiments separately from acceptance and timing.
+
+**Performance.** Eight trials per build on the same M1 Pro compared snapshot `b25585ba` to main `9c8c8e90`. All five latency and peak-memory workflows were within noise. Both builds measured 16.7 ms for one warm quality edit, 33.2 ms for eight photos and 74.9 ms for eight under pressure. Peak differences ranged from −1.7 to +15.0 MiB. This covers the whole branch and establishes no application-level memory saving.
+
+**Owner check.** Compare a Classic photo’s root and detail inspection with a fresh render. On `blue-parking-sign.x3f`, inspect `repair.layers`, change the repair cutoff, then restore it and compare with a fresh render.
 
 ### Camera metadata and node preparation
 
@@ -1377,7 +1393,38 @@ A second six-round comparison tested borrowing the cached Classic root slice and
 
 **Example.** Repair and Color Field both read camera defect records. Repair preserves record order, duplicates and flags. Color Field uses unique pixel locations. Share the family interpretation of the records and keep each algorithm’s selection and ordering local.
 
-**Proposed trial.** Compare supplying values for the working grid directly from the recipe with publishing a typed result during forward CPU preparation. Try preview noise scaling and defect coordinates at native and reduced sizes. Check that a shared resampler stays independent of camera keys, early requests skip unrelated work and cache keys reflect the values consumed. Prune early only where identity is already known without upstream results. Keep the preparation order open until the trial.
+**Merrill trial, disposable builds only.** [Technical preparation](../crates/foveonic/src/render/recipes/merrill/technical.rs) already chooses the working grid before composing the reduction and recovery operations. Compared three ways to supply [Color Field](../crates/foveonic/src/nodes/sensor/color_field.rs) with typed camera facts. All three sort and deduplicate once, after mapping the native defects to the requested cells. Production currently sorts at both resolutions.
+
+| Trial | Where the sampling facts came from | What it required |
+| --- | --- | --- |
+| Direct | The recipe’s `WorkingGrid` | Project records as the family reads the coordinates. |
+| Forward | A CPU result from the configured pooling operations | Hold native indices until the producers are available, then map them. The probe inspected three reduction producers and still used recipe geometry. It tested the data dependency without implementing a general graph pass. |
+| Reuse | The same recipe grid and the native records already prepared for Repair | Read only the original main and JPEG entries. Exclude the GPU detection slots. Preserve the flags and order for Repair. |
+
+**Evidence.** All three produced the same exact keys as production on 144 graphs. Used `yellow-flowers-and-stroller.x3f`, `blue-parking-sign.x3f` and `dp3-merrill-low.x3f`, both recovery methods, colour and monochrome, repair on and off, and divisors 1, 2, 4, 8, 16 and 64. The pooling description and recipe also agreed on the scale, horizontal extent, origin and independent noise multiplier used in [noise preparation](../crates/foveonic/src/render/recipes/merrill/preview.rs). The noise check compared values only.
+
+Independent review prompted further checks on the clipped `sunlit-red-flower.x3f`. All three alternatives matched production final pixels byte for byte in 24 fresh and 24 session renders covering both solvers, a selectivity edit and divisors 4 → 8 → 4. All three also matched a native render with manual repair cutoff 2. Zeroing the two camera lists in memory preserved the distinction between enabled repair with no entries and disabled repair.
+
+**Open ordering issue.** In the default noise path, removing `WhiteBalanceColorCorrections` still allowed `repair.layers` at divisors 1 and 4 while `highlight.layers` failed on the missing matrix. That matrix also feeds calibration in the multiscale path, so repeat the test with a setting used only by Color Field. With multiscale rows and columns and directional banding enabled, call the technical recipe builder directly with Color Field selectivity 2 (invalid). All four requests succeed with valid settings.
+
+| Requested output | Native with invalid selectivity | Quarter scale with invalid selectivity |
+| --- | --- | --- |
+| `row-guard.layers`, `multiscale.layers` | Succeeds | Fails on Color Field |
+| `repair.layers` | Succeeds | Succeeds |
+| `highlight.layers` | Fails on Color Field | Fails on Color Field |
+
+[Native layer construction](../crates/foveonic/src/render/recipes/merrill/native_layers.rs) prepares highlights before [technical construction](../crates/foveonic/src/render/recipes/merrill/technical.rs) appends reduced Row Guard and Multiscale. The production path ran first in the probe. This demonstrates the existing ordering in the builder. No public host behaviour was inferred from invalid settings. For the next implementation, reproduce this with a maintained test and prepare Color Field only after earlier requested outputs have returned. Keep the failure for a request that actually consumes the invalid control.
+
+**Cost.** Rotated the four implementations for 28 rounds per case on M1 Pro. The table shows the lower median in milliseconds for Color Field CPU preparation at divisor 4. It excludes graph traversal, the cost of preparing Repair, GPU work and display. Treat this as a local screen while other checks ran.
+
+| Photo | Current | Direct | Forward | Reuse |
+| --- | ---: | ---: | ---: | ---: |
+| Yellow flowers | 3.550 | 1.938 | 2.208 | 1.867 |
+| DP3 LOW | 1.863 | 1.012 | 1.155 | 0.990 |
+
+**Agreed direction.** Supply known grid facts directly. No dependency in these examples requires a new CPU pass. Have Merrill interpret native records once, then let Color Field project and deduplicate once. Reuse a family-owned view where the records already exist. Keep Repair’s private GPU padding out of that view. The extra saving from reusing records alone was 0.022–0.080 ms across the ten reduced cases and 0.143–0.286 ms at native resolution. Avoid coupling consumers to Repair or scanning graph producers to recover known settings.
+
+Keep validation and early exits when moving metadata reads. The trial still used the existing raw-white reader and deferred saturation-map interpretation. Preserve lazy decoding of `SatMap*` onto the requested grid. Revisit forward preparation when a value depends on an earlier computation whose result the recipe cannot know.
 
 ## Allocation coverage
 
