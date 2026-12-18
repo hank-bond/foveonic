@@ -7,11 +7,11 @@ use crate::{
         finish::{code_crop, code_response, signed_response},
         sensor::{
             calibration, camera_repair, chroma_clusters, chroma_repair, column_gain,
-            defect_set::DefectSet, fppd, highlight, hlp_calibration, luma_cluster,
-            ordered_blue_repair, phase_gain,
+            defect_set::DefectSet, fppd, highlight, hlp_calibration, ordered_blue_repair,
+            phase_gain,
         },
     },
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{Key, NodeParameters, RetainedBytes, Shared},
     source::{Metadata, Result},
 };
 use std::sync::{Arc, Weak};
@@ -49,9 +49,9 @@ impl Preparation for code_response::Prepared {
         code_response::Prepared::account(self, retained);
     }
 }
-impl<T: bytemuck::Pod + Send + Sync + 'static> Preparation for Shared<T> {
+impl<T: NodeParameters + Send + Sync + 'static> Preparation for T {
     fn account(&self, retained: &mut RetainedBytes) {
-        Shared::account(self, retained);
+        self.visit(retained);
     }
 }
 impl Preparation for ordered_blue_repair::Prepared {
@@ -67,11 +67,6 @@ impl Preparation for chroma_repair::Prepared {
 impl Preparation for chroma_clusters::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         chroma_clusters::Prepared::account(self, retained);
-    }
-}
-impl Preparation for luma_cluster::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        luma_cluster::Prepared::account(self, retained);
     }
 }
 impl Preparation for hlp_calibration::Prepared {
@@ -98,11 +93,6 @@ impl Preparation for column_gain::Prepared {
 impl Preparation for phase_gain::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         phase_gain::Prepared::account(self, retained);
-    }
-}
-impl Preparation for camera_repair::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        camera_repair::Prepared::account(self, retained);
     }
 }
 impl Preparation for calibration::Calibration {
@@ -137,9 +127,7 @@ impl Stored {
             prepared,
             account: |prepared, retained| {
                 let prepared = prepared.clone().downcast::<T>().expect("stored type");
-                if retained.owner(prepared.clone(), std::mem::size_of::<T>()) {
-                    prepared.account(retained);
-                }
+                retained.account_owner(&prepared, Preparation::account);
             },
         }
     }

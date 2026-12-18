@@ -1,6 +1,7 @@
 //! Keeps compact parameter fingerprints with shared immutable payloads and exact collision checks.
 
 use bytemuck::Pod;
+pub(crate) use foveonic_derive::NodeParameters;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},
     fmt,
@@ -64,6 +65,15 @@ impl RetainedBytes {
             true
         } else {
             false
+        }
+    }
+    pub(crate) fn account_owner<T: Send + Sync + 'static>(
+        &mut self,
+        value: &Arc<T>,
+        account: impl FnOnce(&T, &mut Self),
+    ) {
+        if self.owner(value.clone(), std::mem::size_of::<T>()) {
+            account(value, self);
         }
     }
     fn payload(&mut self, payload: Arc<dyn Payload>) {
@@ -212,6 +222,80 @@ impl Key {
         self.fingerprint = combined(self.fingerprint, payload.0.fingerprint, 0);
         self.parts.push(Part::Payload(payload.0));
         self
+    }
+}
+
+/// Visit effective inputs only. Dispatch dimensions supplied by the graph belong
+/// in the uniform built at execution, outside the prepared parameters.
+pub(crate) trait NodeParameters {
+    fn visit(&self, visitor: &mut impl ParameterVisitor);
+
+    fn parameter_key(&self) -> Key {
+        let mut key = Key::default();
+        self.visit(&mut key);
+        key
+    }
+}
+
+pub(crate) trait ParameterVisitor {
+    fn scalar<T: Pod>(&mut self, value: &T);
+    fn owned<T: Pod>(&mut self, values: &[T], capacity: usize);
+    fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>);
+}
+
+impl ParameterVisitor for Key {
+    fn scalar<T: Pod>(&mut self, value: &T) {
+        *self = std::mem::take(self).with(value);
+    }
+
+    fn owned<T: Pod>(&mut self, values: &[T], _: usize) {
+        *self = std::mem::take(self).slice(values);
+    }
+
+    fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>) {
+        *self = std::mem::take(self).join(values.key());
+    }
+}
+
+impl ParameterVisitor for RetainedBytes {
+    fn scalar<T: Pod>(&mut self, _: &T) {}
+
+    fn owned<T: Pod>(&mut self, _: &[T], capacity: usize) {
+        self.add_bytes(capacity * std::mem::size_of::<T>());
+    }
+
+    fn shared<T: Pod + Send + Sync + 'static>(&mut self, values: &Shared<T>) {
+        values.account(self);
+    }
+}
+
+impl<T: Pod> NodeParameters for Vec<T> {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.owned(self, self.capacity());
+    }
+}
+
+impl<T: Pod + Send + Sync + 'static> NodeParameters for Shared<T> {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.shared(self);
+    }
+}
+
+impl NodeParameters for f32 {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+impl NodeParameters for [u32; 2] {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+impl NodeParameters for crate::color_space::ColorSpace {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&(*self as u32));
     }
 }
 

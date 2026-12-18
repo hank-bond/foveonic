@@ -22,6 +22,18 @@ Simplification comes first (owner, 2026-11-26). Supporting several cameras will 
 
 Each item below needs a design discussion and owner approval before implementation. This plan does not authorize implementation. The agreed decisions are in [camera pipelines](../docs/specs/camera-pipelines.md).
 
+## Identifying and decoding a source
+
+The [family owns decoding](../docs/specs/camera-pipelines.md#decisions). Today [opening a source](../crates/foveonic/src/source.rs) and [reading metadata alone](../crates/foveonic/src/render.rs) both call X3F directly. The [full reader](../crates/foveonic/src/x3f/mod.rs) decompresses samples before resolving the family from camera properties. Shared source validation still checks individual Sigma models and the sample layouts cover only RGB triplets and packed Quattro cells.
+
+**Refactor scope.** Migrate the existing X3F paths together. The [CLI](../crates/foveonic/src/main.rs) and [folder browser](../crates/foveonic-gui/src/browser/folders.rs) filter candidates with `is_x3f`. The [preview reader](../crates/foveonic/src/preview.rs) parses X3F directly. Keep directory filtering cheap. Only inspect file contents when a caller asks to read a candidate.
+
+**Tick.** Compare passing the reader’s parsed sections directly to family code with retaining a reader that answers subsequent requests. Exercise a direct open and a metadata-only read. Measure bytes read, repeated parsing, peak memory and latency. Keep the simplest design that lets families reuse a decoder and preserves selective reads.
+
+**Checks.** Exercise Classic, Merrill and Quattro through the same interface. Include an EXIF fallback, an unknown model and a damaged file. Verify matching capture facts, preview pixels and full renders. Check that metadata and preview requests skip sensor decompression and a direct open reuses information already read during identification. Preserve file-change detection and cancellation.
+
+Use a second reader in tests to expose assumptions about X3F properties and layouts. Confirm the boundary with the RAF probe in item 8. Adding a format should require a reader and registration, with any new family’s own code. Discovery, shared loading and existing host callers should stay unchanged.
+
 ## Work
 
 Order follows dependency. The probe starts early so that it shapes items 2 to 5. Done so far: the [camera family](./archived/camera-family.md) (item 1's first part), the [capture record's first three steps](./archived/capture-record-slices.md) (item 5) and the [sensor-to-RGB boundary](./archived/sensor-to-rgb-boundary.md).
@@ -36,7 +48,7 @@ Order follows dependency. The probe starts early so that it shapes items 2 to 5.
 - [ ] **4. One editing panel that walks the declared steps.** Camera-specific method bodies remain as modules.
 - [ ] **5. A camera-neutral capture record: step 4, the property map leaves the record.** Steps 1 to 3 are [done](./archived/capture-record-slices.md). Continues the [capture record](../docs/specs/capture-record.md) specification.
   - Left after step 3: Classic's two exposure-bias reads (`classic/white_balance.rs`, `classic/spatial_gain.rs`) prefer the embedded EXIF bias over `EXPCOMP` and accept any number, which is not what the record's exposure compensation does, so they stay the family's own. The EXIF writer still reads `WB_DESC` for the white balance tag, and `CaptureFacts` still resolves from the property map; both go with step 4. `Metadata::new` lives in the source module and calls up into the family code for `describe`. Metadata dereferences to its calibration for reading only; tests change `metadata.calibration` by name and describe the metadata again where they then read a choice or the window. `MetadataSummary::new` still has only test callers and `Metadata::synthetic` still states a family beside the model. `render::family_of` still returns a `Result` at about 80 call sites though it cannot fail. About twenty stored-size casts remain where four-value rectangles are built.
-- [ ] **6. One owner for a supported original.** It answers which files are originals and provides the preview, capture properties and decoded source.
+- [ ] **6. [Generalise source loading](#identifying-and-decoding-a-source).** Migrate existing callers during the refactor. Use the same entry points for the RAF probe.
 - [ ] **7. A mosaic sample layout.** One plane with a color filter pattern, beside the three-layer layouts. Covers upload, reduced working scales and the disk cache.
 - [ ] **8. RAF probe, command line only.** Decode one X-Trans RAF with FlashRaw, reach the shared RGB boundary and run the shared photographic adjustments. It may use FlashRaw's linear RGB output until the demosaic node exists. Record what each earlier item assumed about Foveon.
   - Moved from the handover (owner, 2026-11-30): shared edits re-enter the family through the family rather than a lookup from X3F metadata (Adaptive Tone's whole photo, the Color Editor's neutral color guide with its Foveon-only fields, the DNG bake's reference), and DNG methods move to an X3F-only trait. Done when the probe needs them, after items 5 and 6 settle how a photograph names its family.

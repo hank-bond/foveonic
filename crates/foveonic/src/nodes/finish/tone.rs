@@ -10,6 +10,7 @@ use crate::{
     },
     nodes::color::color_mode,
     recipe::Key,
+    recipe::NodeParameters,
     source::{MatrixEncoding, Metadata, Result},
 };
 use foveonic_engine::Geometry::Inherited;
@@ -322,6 +323,7 @@ fn generate_selected(
     Ok(table)
 }
 
+#[derive(NodeParameters)]
 pub(crate) struct Tone {
     pub curve: crate::recipe::Shared<f32>,
     pub exposure: f32,

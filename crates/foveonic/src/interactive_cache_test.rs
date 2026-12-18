@@ -546,3 +546,40 @@ fn optional_frontier_history_recovers_an_older_geometry_without_a_quality_label(
     assert!(recovered.buffer.shares_storage(&held[0].buffer));
     assert!(!recovered.buffer.shares_storage(&held[1].buffer));
 }
+
+#[test]
+fn rebuilt_tone_reuses_equal_values_and_invalidates_each_parameter() {
+    use crate::{color_space::ColorSpace, nodes::finish::tone::Tone};
+    let mut cache = Cache::default();
+    let mut generation = |space, exposure, midpoint| {
+        let mut graph = Graph::default();
+        let input = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::LinearRgb(space),
+                },
+                &[],
+            )
+            .unwrap();
+        let tone = graph
+            .add(
+                Operation::Tone(Tone {
+                    space,
+                    exposure,
+                    curve: vec![0., midpoint, 1.].into(),
+                }),
+                &[input],
+            )
+            .unwrap();
+        cache.plan(&graph, &[tone]).unwrap();
+        cache.planned.versions["tone.rgb"].generation
+    };
+    let space = ColorSpace::Srgb;
+    let initial = generation(space, 1., 0.5);
+    assert_eq!(initial, generation(space, 1., 0.5));
+    let exposed = generation(space, 1.5, 0.5);
+    assert_ne!(initial, exposed);
+    let curved = generation(space, 1.5, 0.6);
+    assert_ne!(exposed, curved);
+    assert_ne!(curved, generation(ColorSpace::AdobeRgb, 1.5, 0.6));
+}

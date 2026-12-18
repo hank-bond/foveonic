@@ -49,12 +49,7 @@ fn graph_parameters_share_retained_identity_with_preparation_and_keys() {
     });
     let curve: Shared<f32> = vec![0., 0.5, 1.].into();
     let mut retained = RetainedBytes::default();
-    if retained.owner(
-        repair.clone(),
-        std::mem::size_of::<camera_repair::Prepared>(),
-    ) {
-        repair.account(&mut retained);
-    }
+    retained.account_owner(&repair, crate::recipe::NodeParameters::visit);
     flags.account(&mut retained);
     curve.key().account(&mut retained);
     let before = retained.bytes();
@@ -1020,4 +1015,66 @@ fn shared_chroma_preparation_only_keeps_stages_with_work() {
         assert_eq!(graph.nodes.len(), if bits == 0 { 1 } else { 2 });
         assert_eq!(graph.extents(extent)[output], extent);
     }
+}
+
+#[test]
+fn moving_noise_projection_only_changes_the_projected_output_keys() {
+    let mut params = <crate::noise::Parameters as bytemuck::Zeroable>::zeroed();
+    params.source = [64, 64, 1, 1];
+    params.tile = [64, 64, 0, 3];
+    params.reduction[0] = 1.;
+    params = params.full_frame();
+    let full = Operation::NoiseBase(params);
+    params.region = [1, 1, 63, 63];
+    let region = Operation::NoiseBase(params);
+    for output in ["noise.layers", "noise.edges"] {
+        assert_ne!(full.key(output), region.key(output));
+    }
+    for output in ["noise.tiles", "noise.pattern-seed-tiles"] {
+        assert_eq!(full.key(output), region.key(output));
+    }
+}
+
+#[test]
+fn nonempty_luma_repair_charges_each_owner_once_and_shares_tables_with_keys() {
+    use crate::{
+        nodes::sensor::luma_cluster::{Cluster, Prepared},
+        recipe::RetainedBytes,
+    };
+    let make = || {
+        let cluster = Cluster {
+            origin: [16, 16],
+            extent: [1, 1],
+            margin: 5,
+            points: vec![[0, 0]],
+        };
+        std::sync::Arc::new(Prepared::new([64, 64], vec![cluster], 8).unwrap())
+    };
+    let prepared = make();
+    let first = Operation::LumaClusters(prepared.clone());
+    let second = Operation::LumaClusters(make());
+    let mut retained = RetainedBytes::default();
+    first.account(&mut retained).unwrap();
+    let bytes = retained.bytes();
+    // One job, one batch, one point and the donor positions outside the central 3 × 3.
+    let candidates = 9 * 9 - 3 * 3;
+    let table_words = 4 + 2 + 4 + candidates;
+    assert_eq!(
+        bytes,
+        size_of::<Prepared>() + table_words * size_of::<u32>()
+    );
+    Operation::LumaClusters(prepared)
+        .account(&mut retained)
+        .unwrap();
+    assert_eq!(retained.bytes(), bytes);
+    second.account(&mut retained).unwrap();
+    assert_eq!(retained.bytes(), 2 * bytes);
+
+    let key = first.key("luma-clusters.blue");
+    assert_eq!(key, second.key("luma-clusters.blue"));
+    let mut combined = RetainedBytes::default();
+    key.account(&mut combined);
+    let before = combined.bytes();
+    first.account(&mut combined).unwrap();
+    assert_eq!(combined.bytes() - before, size_of::<Prepared>());
 }

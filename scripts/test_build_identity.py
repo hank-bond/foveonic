@@ -33,7 +33,7 @@ class BuildIdentityTests(unittest.TestCase):
     def fixture(self, root):
         source = root/'crates/foveonic/src'
         source.mkdir(parents=True)
-        for crate in ('foveonic-engine', 'foveonic-gui'):
+        for crate in ('foveonic-derive', 'foveonic-engine', 'foveonic-gui'):
             watched = root/'crates'/crate/'src'
             watched.mkdir(parents=True)
             (watched/'lib.rs').write_text('// watched source\n')
@@ -123,11 +123,17 @@ class BuildIdentityTests(unittest.TestCase):
         self.check(root, fresh=False, revision=first, dirty='true')
         self.check(root, fresh=True, revision=first, dirty='true')
 
+    def test_derive_only_edit_marks_build_dirty(self):
+        self.check_dependency_edit('foveonic-derive')
+
     def test_engine_only_edit_marks_build_dirty(self):
+        self.check_dependency_edit('foveonic-engine')
+
+    def check_dependency_edit(self, crate):
         root = self.repository()
         revision = self.git(root, 'rev-parse', 'HEAD')
         self.check(root, fresh=False, revision=revision, dirty='false')
-        (root/'crates/foveonic-engine/src/lib.rs').write_text('// changed engine\n')
+        (root/'crates'/crate/'src/lib.rs').write_text('// changed dependency\n')
         self.check(root, fresh=False, revision=revision, dirty='true')
         self.check(root, fresh=True, revision=revision, dirty='true')
 

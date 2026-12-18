@@ -178,8 +178,14 @@ def discover(artifacts, runner=subprocess.run):
     found = []
     for artifact in artifacts:
         command = [artifact['executable'], *LIST_ARGUMENTS]
-        output = runner(command, capture_output=True, text=True, check=True, timeout=30,
-                        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
+        env = {**os.environ, 'RUSTC_BOOTSTRAP': '1'}
+        # Proc-macro tests link Rust's shared standard library. Direct execution
+        # bypasses the loader search path Cargo supplies for host tests.
+        if artifact['kind'] == 'proc-macro':
+            variable = {'darwin': 'DYLD_LIBRARY_PATH', 'win32': 'PATH'}.get(sys.platform, 'LD_LIBRARY_PATH')
+            libdir = subprocess.check_output(['rustc', '--print', 'target-libdir'], text=True).strip()
+            env[variable] = os.pathsep.join(filter(None, (libdir, env.get(variable))))
+        output = runner(command, capture_output=True, text=True, check=True, timeout=30, env=env)
         found.append({**artifact, 'binary_sha256': digest(artifact['executable']),
                       'list_command': command, 'ignored': ignored_tests(output.stdout)})
     return found

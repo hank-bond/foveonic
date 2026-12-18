@@ -7,6 +7,7 @@ use crate::{
         },
         SupportRule, Window,
     },
+    recipe::NodeParameters,
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
@@ -30,7 +31,13 @@ struct Params {
     weights: [i32; 4],
 }
 
-#[derive(Clone)]
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(NodeParameters, Clone)]
 pub struct Prepared {
     params: Params,
     tables: Vec<i32>,
@@ -88,10 +95,6 @@ impl Prepared {
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
-    }
-
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }
 }
 

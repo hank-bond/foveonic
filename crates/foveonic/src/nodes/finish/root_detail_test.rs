@@ -156,3 +156,27 @@ fn preview_detail_preserves_filter_variance_in_native_pixels() {
         assert!((working_variance * d * d - 1.).abs() < 0.04);
     }
 }
+
+#[test]
+fn table_values_determine_identity_and_capacity_determines_retained_bytes() {
+    use crate::{graph::Operation, recipe::RetainedBytes};
+
+    let mut prepared = Prepared::new([64, 64], [0, 0, 64, 64], 0.5, 1000, 1.).unwrap();
+    let copy = prepared.clone();
+    let copy_bytes = copy.tables.capacity() * size_of::<i32>();
+
+    prepared.tables.reserve(prepared.tables.capacity());
+    let bytes = prepared.tables.capacity() * size_of::<i32>();
+    let mut changed = prepared.clone();
+    changed.tables[55] += 1;
+    let mut retained = RetainedBytes::default();
+    prepared.visit(&mut retained);
+    assert_eq!(retained.bytes(), bytes);
+    copy.visit(&mut retained);
+    assert_eq!(retained.bytes(), bytes + copy_bytes);
+
+    let key = |p| Operation::RootDetail(p).key("root.rgb");
+    let original = key(copy);
+    assert_eq!(original, key(prepared));
+    assert_ne!(original, key(changed));
+}

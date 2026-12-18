@@ -9,6 +9,7 @@ publish = false
 naga = { version = "31", features = ["wgsl-in"] }
 
 [dependencies]
+foveonic-derive = { path = "../foveonic-derive" }
 foveonic-engine = { path = "../foveonic-engine" }
 arrayvec = { version = "0.7", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

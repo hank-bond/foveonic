@@ -1270,6 +1270,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "crc32fast",
+ "foveonic-derive",
  "foveonic-engine",
  "fs2",
  "image",
@@ -1296,6 +1297,14 @@ dependencies = [
  "web-time",
  "wgpu",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "foveonic-derive"
+version = "0.11.1"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

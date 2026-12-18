@@ -126,6 +126,8 @@ flowchart LR
     Texture --> Display[UI frame and comparison tiles]
 ```
 
+Tone, RootDetail, LumaClusters and Repair use [`#[derive(NodeParameters)]`](../crates/foveonic-derive/src/lib.rs) to visit their prepared fields. The [processor](../crates/foveonic/src/recipe.rs) uses those visits independently for exact parameter keys and retained CPU storage. Equal values can occupy separate allocations. The inventory counts each shared owner once across preparation, graph and keys. The [interactive cache](../crates/foveonic/src/interactive.rs) also checks the output role, data type, view and upstream versions.
+
 Disk and memory caches retain different representations. They cannot be treated as equivalent hits.
 
 | Retained data | Owner and validity | Release or admission policy |

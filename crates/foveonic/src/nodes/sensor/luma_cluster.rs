@@ -6,7 +6,7 @@ use crate::{
         contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run},
         SupportRule, Window,
     },
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
 use std::collections::BTreeSet;
@@ -44,7 +44,7 @@ fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
-#[derive(Clone, Debug)]
+#[derive(NodeParameters, Clone, Debug)]
 pub struct Prepared {
     extent: [u32; 2],
     // Shared tables are fingerprinted once. Each edit asks for the key again.
@@ -200,19 +200,6 @@ impl Prepared {
 
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.extent)
-            .join(self.jobs.key())
-            .join(self.batches.key())
-            .join(self.points.key())
-            .join(self.candidates.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.jobs.account(retained);
-        self.batches.account(retained);
-        self.points.account(retained);
-        self.candidates.account(retained);
     }
 }
 

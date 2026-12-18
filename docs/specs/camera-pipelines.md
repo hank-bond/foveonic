@@ -11,7 +11,9 @@ The owner agreed these decisions between 2026-11-26 and 2026-11-30, while planni
 
 ## Decisions
 
-- **Decoding uses [FlashRaw](https://github.com/ybouane/flashraw).** The owner chose it for fast decoding across the raw.pixls.us collection. It is MIT or Apache-2.0. Decoding is the only part Foveonic needs from it.
+- **Core provides one way to open a supported original.** Hosts can discover candidates, read capture information, extract a preview or request decoded samples without selecting a decoder. Recognise the format from file contents. Its reader extracts enough information to identify the processing family before decompressing sensor samples. Keep format keys and camera model matching in camera code. A format can serve several families.
+- **The camera family owns decoding.** It supplies the original sensor samples and metadata needed to prepare its pipeline. It can use a library or its own decoder. Families can share a reader, as Classic, Merrill and Quattro do for X3F. Decoding stays outside the render graph. Family code [interprets the metadata for nodes](./render-nodes.md#camera-metadata).
+- **RAF decoding uses [FlashRaw](https://github.com/ybouane/flashraw).** The owner chose it for fast decoding across the raw.pixls.us collection. It is MIT or Apache-2.0. Decoding is the only part Foveonic needs from it.
 - **Foveonic takes the mosaic, not developed RGB.** FlashRaw's `RawU16` output is the stored sensor samples. Its frame description carries the color filter pattern, active area, crop, black and white levels, as-shot white balance, orientation and color matrices from its camera database.
 - **Demosaic is a Foveonic graph node.** Each algorithm is a version of the demosaic stage. The first version ports FlashRaw's edge-aware filter bank from its WGSL with attribution. The app does not call FlashRaw's demosaic.
 - **FlashRaw's GPU feature stays off.** It runs its own banded pipeline, which would be a second path beside the graph.

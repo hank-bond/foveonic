@@ -13,6 +13,7 @@ use crate::{
         SupportRule, Window,
     },
     nodes::sensor::repair::Threshold,
+    recipe::NodeParameters,
     source::{MatrixEncoding, Metadata, Result},
 };
 
@@ -24,6 +25,13 @@ struct Params {
     selection: [u32; 4], // cutoff, detected capacity, dynamic base, reserved
     model: [[f32; 4]; 3],
 }
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Cluster {
@@ -31,6 +39,7 @@ struct Cluster {
     indices: [u32; 4],
 }
 
+#[derive(NodeParameters)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Prepared {
     params: Params,
@@ -41,34 +50,6 @@ pub(crate) struct Prepared {
     cluster_batches: Vec<[u32; 2]>,
     members: Vec<[u32; 4]>,
     masks: Vec<u32>,
-}
-
-impl Prepared {
-    /// Adds the vector capacities, the tables this preparation holds.
-    pub(crate) fn account(&self, retained: &mut crate::recipe::RetainedBytes) {
-        fn table<T>(values: &Vec<T>) -> usize {
-            values.capacity() * std::mem::size_of::<T>()
-        }
-        retained.add_bytes(
-            table(&self.records)
-                + table(&self.repair_order)
-                + table(&self.phases)
-                + table(&self.clusters)
-                + table(&self.cluster_batches)
-                + table(&self.members)
-                + table(&self.masks),
-        );
-    }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params)
-            .slice(&self.records)
-            .slice(&self.repair_order)
-            .slice(&self.phases)
-            .slice(&self.clusters)
-            .slice(&self.cluster_batches)
-            .slice(&self.members)
-            .slice(&self.masks)
-    }
 }
 
 /// Names the one input of `prepare` besides the photograph.

@@ -37,6 +37,12 @@ Before splitting, check whether a named output is enough. A named output lets th
 - Adding a node **should** need only its module and one line registering it.
 - Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
 
+### Camera metadata
+
+A node defines the typed values its algorithm needs, including their units and coordinate system. Camera family code **must** interpret file keys, encodings and missing values to supply those facts. Nodes **must not** look up file metadata during preparation or execution. A family-specific algorithm can still require a family-specific type.
+
+The recipe supplies known values as parameters and connects values produced by earlier nodes through typed ports. Prepare only what the requested outputs need. Families can use the same node when they supply inputs with the same meaning and the algorithm is the same.
+
 ### Ports and outputs
 
 Ports are the node’s typed inputs and outputs. The trait returns their descriptions for the current parameters so the graph can check connections before execution.
@@ -70,7 +76,7 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 ### Execution
 
 - Nodes **must** retain control of their algorithms, including dispatch order, loops and numerical decisions. Declare facts the engine needs before execution. Share recurring work through ordinary Rust helpers, including the common case of a single image dispatch. A node with several passes can use the same helpers without exposing its control flow to the engine.
-- A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), the photo's metadata, GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
+- A node executes against one context that provides its inputs and their descriptions, its parameters and prepared data, which outputs are required, the root input (source samples or a rendered image), GPU resource creation, uploads and dispatch, profiling, and cancellation. A node **must not** reach into the executor's values, consumer counts, cache or other nodes' outputs.
 - A node **must** be able to check which outputs the request still needs. The engine **must** publish only the results still required after cache lookup. When an algorithm writes additional outputs, the engine **must** release its claim on those extra buffers and preserve any cached results. The engine chooses which required results to cache.
 - A node **should** use per-output demand to skip allocations and dispatches that serve only unneeded outputs. A shared dispatch may still write several outputs. The engine enforces the same publication rule either way.
 - A render **must not** retain an inspection-only result unless the host requests it. Listing a port for inspection does not create demand. An intermediate needed to compute the photograph remains eligible for checkpointing even if the inspector can also display it.
@@ -88,7 +94,9 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 
 ### Cache identity
 
-- A node **must** declare its cache key. The key **must** include every parameter that can change its output, including its colour space, and **must not** include values that execution overwrites.
+- A node’s declarations **must** supply enough information for the engine to identify each output before execution. The complete identity **must** account for the source, upstream inputs, output role, colour space, spatial dependencies, resolution and every effective parameter that can change that output. It **must not** depend on initial values that execution overwrites before use.
+- A cache hit **must** preserve the result of a fresh render, even when fingerprints collide. Equivalent requests built independently **must** remain eligible for reuse. A change that only affects one output **should** leave unrelated outputs reusable.
+- The engine **should** derive identity and retained memory from the data already declared for execution. Node authors **should** only have to describe exceptions the engine cannot infer. Repeated cache lookups **should** avoid copying or fingerprinting large immutable tables again.
 
 ### Memory
 
@@ -106,7 +114,7 @@ Use the [node memory guide](../architecture/node-memory.md) to check declaration
 
 - A node **should** do one algorithm, in line with "a node does one step's job" in [camera pipelines](./camera-pipelines.md). A parameter that selects a different algorithm or an independently composed pipeline stage **must** become a separate node. A conditional pass within one algorithm **may** stay local. Use the [node boundary test](#what-is-a-node) to distinguish them.
 - A parameter that changes only a port's type label, a layout's size or which optional inputs are present **should** stay a parameter. Check how the parameter affects allocations at the same input size.
-- Two nodes **should** merge only when their kernels, ports and keys are identical and only their names differ. Otherwise nodes that share work share a helper function.
+- After moving file interpretation into family code, two nodes **should** merge only when their kernels, ports and keys are identical and only their names differ. Otherwise nodes that share work share a helper function.
 - Restructuring that is meant to leave output unchanged **must** be proved byte-identical, as [camera pipelines](./camera-pipelines.md) requires.
 
 ## Conformance

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from file_hash import digest
 from rust_test_inventory import (MANIFEST, classify, command_plan, compiler_artifacts, declared_tests,
@@ -191,6 +192,21 @@ class InventoryTests(unittest.TestCase):
             row = discover([artifact], run)[0]
             self.assertEqual(row['binary_sha256'], digest(exe))
             self.assertEqual(row['ignored'], {'a': {'reason': 'gpu', 'source': 'src/a.rs'}})
+
+    def test_proc_macro_discovery_supplies_rusts_shared_library_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'derive'
+            exe.write_bytes(b'compiled tests')
+            artifact = {'kind': 'proc-macro', 'target': 'derive', 'executable': str(exe)}
+            def run(command, **kwargs):
+                self.assertEqual(kwargs['env'][variable], os.pathsep.join(['rust-lib', 'existing']))
+                listing = {'type': 'suite', 'event': 'completed', 'tests': 0, 'benchmarks': 0}
+                return subprocess.CompletedProcess(command, 0, json.dumps(listing))
+            for platform, variable in [('darwin', 'DYLD_LIBRARY_PATH'), ('linux', 'LD_LIBRARY_PATH'), ('win32', 'PATH')]:
+                with self.subTest(platform=platform), patch('sys.platform', platform), \
+                        patch.dict(os.environ, {variable: 'existing'}), \
+                        patch('subprocess.check_output', return_value='rust-lib\n'):
+                    self.assertEqual(discover([artifact], run)[0]['ignored'], {})
 
     def test_compiler_reported_executable_not_guessed_target_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

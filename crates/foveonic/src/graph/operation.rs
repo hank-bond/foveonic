@@ -8,6 +8,7 @@ use crate::nodes::{
     monochrome::{Prepared as MonoPrepared, Stage as MonoStage},
     sensor::{banding, calibration, camera_repair, color_field, despeckle, highlight},
 };
+use crate::recipe::NodeParameters;
 use crate::render::TiffColorSpace;
 
 pub enum Operation {
@@ -358,14 +359,10 @@ impl Operation {
             Self::Calibrate(prepared) => {
                 prepared.grid_values.account(retained);
             }
-            Self::Repair(prepared) => {
-                if retained.owner(
-                    prepared.clone(),
-                    std::mem::size_of::<camera_repair::Prepared>(),
-                ) {
-                    prepared.account(retained);
-                }
-            }
+            Self::Repair(p) => retained.account_owner(p, NodeParameters::visit),
+            Self::LumaClusters(p) => retained.account_owner(p, NodeParameters::visit),
+            Self::RootDetail(p) => p.visit(retained),
+            Self::Tone(p) => p.visit(retained),
             Self::Highlights(prepared) | Self::HighlightDensity(prepared) => {
                 if retained.owner(prepared.clone(), std::mem::size_of::<highlight::Prepared>()) {
                     if let Some(flags) = &prepared.flags {
@@ -385,9 +382,7 @@ impl Operation {
             Self::ColorDq { table, .. } => {
                 retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
             }
-            Self::Tone(crate::nodes::finish::tone::Tone { curve, .. })
-            | Self::AdaptiveToneFit { curve, .. }
-            | Self::AdaptiveTone { curve, .. } => {
+            Self::AdaptiveToneFit { curve, .. } | Self::AdaptiveTone { curve, .. } => {
                 curve.account(retained);
             }
             Self::AdvancedColor { params, .. } => {
@@ -686,7 +681,7 @@ impl Operation {
             Self::HighlightRestoration(p) => p.key(),
             Self::TwoScaleNoise(p) => p.key(),
             Self::BlueDespeckle(p) => p.key(),
-            Self::LumaClusters(p) => p.key(),
+            Self::LumaClusters(p) => p.parameter_key(),
             Self::SparseRepair(p) => p.key(),
             Self::RgbDespeckle(p) => p.key(),
             Self::ChromaClusters(p) => p.key(),
@@ -701,7 +696,7 @@ impl Operation {
             Self::FixedPointColor(p) => p.key(),
             Self::RangeReconstruct(p) => p.key(),
             Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => p.key(),
-            Self::RootDetail(p) => p.key(),
+            Self::RootDetail(p) => p.parameter_key(),
             Self::LogReconstruct(p) => p.key(),
             Self::CodeGain(p) => p.key(),
             Self::HighlightStream(p) => Key::default()
@@ -725,7 +720,7 @@ impl Operation {
                 ..
             } => Key::pod(params).with(rectangle),
             Self::Color { params, .. } | Self::Saturation { params, .. } => Key::pod(params),
-            Self::Repair(p) => p.key(),
+            Self::Repair(p) => p.parameter_key(),
             Self::Despeckle(p) => p.key(),
             Self::Highlights(p) | Self::HighlightDensity(p) => p.key(),
             Self::ColorField(p) => p.key(),
@@ -788,7 +783,7 @@ impl Operation {
                     key
                 })
             }
-            Self::Tone(tone) => Key::pod(&tone.exposure).join(tone.curve.key()),
+            Self::Tone(p) => p.parameter_key(),
             Self::Encode {
                 params,
                 destination,
