@@ -64,10 +64,14 @@ pub(super) fn prepare_stage1_on_grid(
 /// adaptive camera matrix response. Its source helper uses factory Auto gains.
 pub(super) fn prepare_stage2(
     metadata: &Metadata,
+    extent: [u32; 2],
     highlight_amount: f32,
     mode: &str,
 ) -> Result<crate::nodes::color::raw_color_blend::Prepared> {
-    Ok(super::stage2::prepare(metadata, highlight_amount, "Auto", mode)?.without_color_response())
+    Ok(
+        super::stage2::prepare(metadata, extent, highlight_amount, "Auto", mode)?
+            .without_color_response(),
+    )
 }
 
 /// These factors change only the coarsest local-contrast kernel.

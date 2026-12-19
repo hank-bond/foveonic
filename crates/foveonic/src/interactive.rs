@@ -2,7 +2,7 @@
 
 use crate::{
     diagnostics::{self, Category},
-    graph::{DataType, Graph},
+    graph::{contract::PreparedNode, DataType, Graph},
     recipe::Key,
     render::{Settings, Value},
     source::Source,
@@ -785,11 +785,13 @@ impl Cache {
             let pivot = graph
                 .nodes
                 .iter()
-                .position(|node| match node.operation {
+                .position(|node| match &node.operation {
                     crate::graph::Operation::Texture { .. } => {
                         required[node.outputs[crate::nodes::color::texture::LAYERS]]
                     }
-                    crate::graph::Operation::BlueGuidedReconstruct(_) => required[node.outputs[0]],
+                    crate::graph::Operation::BlueGuidedReconstruct(p) => {
+                        required[node.outputs[p.handles().rgb.slot()]]
+                    }
                     _ => false,
                 })
                 .unwrap_or(graph.outputs[targets[0]].producer);
@@ -1771,17 +1773,23 @@ mod tests {
             )
             .unwrap();
         graph.outputs[mask].name = "test.mask";
-        let reconstructed = graph
-            .add(
-                O::BlueGuidedReconstruct(Arc::new(
-                    blue_guided_reconstruct::Prepared::new([8, 8], 0., [0.; 3], None).unwrap(),
-                )),
-                &[rgb, rgb, rgb, blue],
+        let prepare = |suppression| {
+            Arc::new(
+                blue_guided_reconstruct::Prepared::new([8, 8], suppression, [0.; 3], None).unwrap(),
             )
+        };
+        let node = graph
+            .connect(prepare(0.), "", |p| {
+                Ok([
+                    p.guide.from(rgb),
+                    p.preprocessed.from(rgb),
+                    p.color.from(rgb),
+                    p.blue.from(blue),
+                ])
+            })
             .unwrap();
-        let residual = graph
-            .named_output(reconstructed, "reconstruction.residual")
-            .unwrap();
+        let reconstructed = node.id(&node.ports.rgb).unwrap().index();
+        let residual = node.id(&node.ports.residual).unwrap().index();
         let params = |scale| residual_finish::Params::new([16, 16], scale, 0., 0, 0., 0.).unwrap();
         let detail = |scale| O::ResidualDetail(params(scale).with_half_size_mask());
         let root = graph
@@ -1815,9 +1823,8 @@ mod tests {
             cache.planned.versions["reconstruction.detail"].generation,
             previous
         );
-        graph.nodes[graph.outputs[reconstructed].producer].operation = O::BlueGuidedReconstruct(
-            Arc::new(blue_guided_reconstruct::Prepared::new([8, 8], 0.5, [0.; 3], None).unwrap()),
-        );
+        graph.nodes[graph.outputs[reconstructed].producer].operation =
+            O::BlueGuidedReconstruct(prepare(0.5));
         assert_eq!(cache.plan(&graph, &[root]).unwrap(), frontier);
     }
 

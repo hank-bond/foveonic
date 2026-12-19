@@ -324,22 +324,18 @@ pub(super) fn build(
     wait_for_reconstruction: bool,
 ) -> Result<(usize, usize)> {
     let double_mask = prepared.reconstruct.doubles_output();
-    let reconstructed = graph.add(
-        Operation::BlueGuidedReconstruct(std::sync::Arc::new(prepared.reconstruct)),
-        &[
-            signals.filtered,
-            signals.calibrated,
-            signals.processed,
-            signals.blue,
-        ],
-    )?;
-    for id in graph.nodes[graph.outputs[reconstructed].producer]
-        .outputs
-        .clone()
-    {
-        graph.set_view(id, view);
-    }
-    let residual = graph.named_output(reconstructed, "reconstruction.residual")?;
+    let node = graph.connect(std::sync::Arc::new(prepared.reconstruct), "", |p| {
+        Ok([
+            p.guide.bind(signals.filtered),
+            p.preprocessed.bind(signals.calibrated),
+            p.color.bind(signals.processed),
+            p.blue.from(signals.blue),
+        ])
+    })?;
+    let reconstructed = node.id(&node.ports.rgb)?.index();
+    let residual = node.id(&node.ports.residual)?.index();
+    graph.set_view(reconstructed, view);
+    graph.set_view(residual, view);
     let detail_params = if double_mask {
         prepared.finish.with_half_size_mask()
     } else {

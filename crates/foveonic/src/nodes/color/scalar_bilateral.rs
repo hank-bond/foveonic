@@ -7,7 +7,7 @@ use crate::{
         Context, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -24,12 +24,17 @@ struct Params {
     noise: [[f32; 4]; 3],
 }
 
+mod layout {
+    use super::Params;
+    crate::gpu::bindings!(color::scalar_bilateral);
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Prepared {
     params: Params,
-    intensity: Vec<f32>,
-    range: Vec<f32>,
-    adaptive: Vec<f32>,
+    intensity: Shared<f32>,
+    range: Shared<f32>,
+    adaptive: Shared<f32>,
 }
 
 impl Prepared {
@@ -82,16 +87,16 @@ impl Prepared {
                     0.
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
         Ok(Self {
             params: Params {
                 shape: [extent[0], extent[1], kernel / 2, 4],
                 controls: [strength, RANGE_SCALE, BLEND_LENGTH as f32 / code_white, 0.],
                 noise,
             },
-            intensity,
-            range,
-            adaptive,
+            intensity: intensity.into(),
+            range: range.into(),
+            adaptive: adaptive.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -106,11 +111,17 @@ impl Prepared {
         self.params.shape[..2].copy_from_slice(&extent);
         Ok(self)
     }
+    pub(crate) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.range.account(bytes);
+        self.adaptive.account(bytes);
+    }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.intensity)
-            .slice(&self.range)
-            .slice(&self.adaptive)
+            .with_shared(&self.intensity)
+            .with_shared(&self.range)
+            .with_shared(&self.adaptive)
     }
 }
 

@@ -44,6 +44,16 @@ fn interior(x: u32, y: u32) -> bool {
 }
 
 #[test]
+fn shared_tables_keep_the_established_key() {
+    let filter = prepared(0.5);
+    let expected = Key::pod(&filter.params)
+        .slice(&filter.intensity)
+        .slice(&filter.range)
+        .slice(&filter.adaptive);
+    assert_eq!(filter.key(), expected);
+}
+
+#[test]
 fn rejects_invalid_kernel_geometry_noise_and_tables() {
     let new = |extent: [u32; 2], kernel: u32, noise: [f64; 3], adaptive: usize| {
         Prepared::new(

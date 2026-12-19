@@ -134,11 +134,6 @@ impl Operation {
                 Self::CalibratedDefects(_) => reads(vec![whole(halo(
                     crate::nodes::sensor::calibrated_defects::SUPPORT,
                 ))]),
-                Self::RawColorBlend(p) => {
-                    let slots = if p.requires_highlight_mask() { 2 } else { 1 };
-                    let support = crate::nodes::color::raw_color_blend::CHROMA_SUPPORT;
-                    reads(vec![whole(halo(support)); slots])
-                }
                 Self::PurpleFringe(_) => reads(vec![whole(halo(
                     crate::nodes::color::purple_fringe::SUPPORT,
                 ))]),
@@ -256,11 +251,6 @@ impl Operation {
                         Stage::Correct(..) => reads(vec![whole(Pointwise), whole(Global)]),
                     }
                 }
-                Self::TwoScaleNoise(_) => RegionRequirements {
-                    inputs: global(1),
-                    overrides: vec![(1, Pointwise)],
-                },
-                Self::BlueGuidedReconstruct(_) => reads(global(4)),
                 Self::GeneralBlueRepair(_) => reads(global(2)),
                 Self::DirectionalBlueRepair(_) => reads(global(1)),
                 Self::DarkOffsetBlueRepair(_) => reads(global(1)),

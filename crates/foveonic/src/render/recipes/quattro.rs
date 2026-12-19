@@ -758,22 +758,26 @@ fn compose(
             |p| Ok([p.source.input().from(noise_input)]),
         )?;
         (
-            node.id(&node.ports.rgb)?.index(),
-            node.id(node.ports.source.output())?.index(),
+            node.id(&node.ports.rgb)?,
+            node.id(node.ports.source.output())?,
         )
     } else {
-        let noise = graph.add(
-            Operation::TwoScaleNoise(std::sync::Arc::new(stage1::prepare_filter_on_grid(
+        let node = graph.connect(
+            std::sync::Arc::new(stage1::prepare_filter_on_grid(
                 metadata,
                 controls.chroma as u8,
                 grid,
                 settings.parameters.processing_quality,
-            )?)),
-            &[noise_input],
+            )?),
+            "",
+            |p| Ok([p.input.from(noise_input)]),
         )?;
-        (noise, graph.named_output(noise, "noise.source-after")?)
+        (
+            node.id(&node.ports.rgb)?,
+            node.id(&node.ports.source_after)?,
+        )
     };
-    finish!(noise);
+    finish!(noise.index());
     let white_balance = if settings.is_monochrome() {
         "Auto"
     } else {
@@ -789,14 +793,20 @@ fn compose(
             .unwrap_or(1.),
     );
     let response = if settings.is_monochrome() {
-        monochrome::prepare_stage2(metadata, highlight_amount, color_mode)?
+        monochrome::prepare_stage2(
+            metadata,
+            color_geometry.extent,
+            highlight_amount,
+            color_mode,
+        )?
     } else {
-        stage2::prepare(metadata, highlight_amount, white_balance, color_mode)?
-    };
-    let response = if reduced {
-        response.with_extent(color_geometry.extent)?
-    } else {
-        response
+        stage2::prepare(
+            metadata,
+            color_geometry.extent,
+            highlight_amount,
+            white_balance,
+            color_mode,
+        )?
     };
     let signals = (if reduced {
         stage2::build_shaded_signals
@@ -815,7 +825,7 @@ fn compose(
             recovery_mask,
         },
     )?;
-    finish!(signals.processed);
+    finish!(signals.processed.index());
     params = calibration::encode(metadata, crate::color_space::ColorSpace::Srgb)?;
     let physical_extent = [params.source[0], params.source[1]];
     let window = params.crop;

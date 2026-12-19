@@ -1207,48 +1207,6 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::RawColorBlend(prepared) => {
-                        check_extent(prepared.extent(), "raw-color extent mismatch")?;
-                        Some(crate::nodes::color::raw_color_blend::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared.requires_highlight_mask().then(|| &input(1).buffer),
-                            prepared,
-                            profile,
-                        )?)
-                    }
-                    Operation::TwoScaleNoise(prepared) => {
-                        check_extent(prepared.extent(), "two-scale RGB filter extent mismatch")?;
-                        let output = crate::nodes::color::two_scale_noise::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?;
-                        publish(1, output.source_after, values);
-                        Some(output.rgb)
-                    }
-                    Operation::BlueGuidedReconstruct(prepared) => {
-                        if inherited != prepared.extent()
-                            || input(1).description.map(|d| d.extent) != Some(inherited)
-                            || input(2).description.map(|d| d.extent) != Some(inherited)
-                            || input(3).description.map(|d| d.extent)
-                                != Some(prepared.blue_extent())
-                        {
-                            return Err("blue-guided reconstruction input extents do not match its sampling grid".into());
-                        }
-                        let output = crate::nodes::color::blue_guided_reconstruct::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            &input(2).buffer,
-                            &input(3).buffer,
-                            prepared,
-                            profile,
-                        )?;
-                        publish(1, output.residual, values);
-                        required[index].then_some(output.rgb)
-                    }
                     Operation::ResidualRgb {
                         params,
                         wait_for_reconstruction,
@@ -4125,6 +4083,37 @@ mod observation_tests {
                 pair.id(&pair.ports.blue).unwrap().index(),
             ];
             check_partial_hits(&engine, Input::Source(&source), graph, targets);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn quattro_color_preserves_either_cached_noise_or_reconstruction_output() {
+        use crate::render::recipes;
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        for names in [
+            ["noise.rgb", "noise.source-after"],
+            ["reconstruction.rgb", "reconstruction.residual"],
+        ] {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                &names,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets =
+                names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+            check_partial_hits(&engine, input.context(), graph, targets);
         }
     }
 

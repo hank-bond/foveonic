@@ -9,7 +9,7 @@ use crate::{
         Context, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -24,12 +24,17 @@ struct Params {
     controls: [f32; 4],
 }
 
+mod layout {
+    use super::Params;
+    crate::gpu::bindings!(color::histogram_bilateral);
+}
+
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    ranges: Vec<[u32; 4]>,
-    weights: Vec<f32>,
-    adaptive: Vec<f32>,
+    ranges: Shared<[u32; 4]>,
+    weights: Shared<f32>,
+    adaptive: Shared<f32>,
 }
 
 impl Prepared {
@@ -116,9 +121,9 @@ impl Prepared {
                 shape: [extent[0], extent[1], kernel / 2, 0],
                 controls: [ADAPTIVE_LENGTH as f32 / normalization, 0., 0., 0.],
             },
-            ranges,
-            weights,
-            adaptive,
+            ranges: ranges.into(),
+            weights: weights.into(),
+            adaptive: adaptive.into(),
         })
     }
 
@@ -135,11 +140,17 @@ impl Prepared {
         Ok(self)
     }
 
+    pub(crate) fn account(&self, bytes: &mut RetainedBytes) {
+        self.ranges.account(bytes);
+        self.weights.account(bytes);
+        self.adaptive.account(bytes);
+    }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.ranges)
-            .slice(&self.weights)
-            .slice(&self.adaptive)
+            .with_shared(&self.ranges)
+            .with_shared(&self.weights)
+            .with_shared(&self.adaptive)
     }
 }
 

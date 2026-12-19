@@ -7,30 +7,33 @@ use crate::gpu::shader::color::{uv_repair_classify as classify, uv_repair_conver
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
-/// The workgroup declared in uv_repair_convert.wgsl, uv_repair_classify.wgsl,
-/// and raw_color_blend_chroma.wgsl, which a kernel test checks.
+/// The conversion and classification shaders use this workgroup.
 pub(crate) const WORKGROUP_WIDTH: u32 = 16;
 pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params {
+pub(super) struct Params {
     shape: [u32; 4],
     controls: [f32; 4],
     dark: [f32; 4],
 }
 
+crate::gpu::bindings!(color::uv_repair_classify);
+crate::gpu::bindings!(color::uv_repair_convert);
+crate::gpu::bindings!(color::raw_color_blend_chroma);
+
 pub(crate) struct Prepared {
     params: Params,
-    model: Vec<[f32; 2]>,
-    intensity: Vec<f32>,
+    model: Shared<[f32; 2]>,
+    intensity: Shared<f32>,
 }
 
 pub(crate) struct Classification {
@@ -49,7 +52,7 @@ fn shape(extent: [u32; 2]) -> Result<[u32; 4]> {
     Ok([extent[0], extent[1], 0, 0])
 }
 
-fn pair(value: f64) -> [f32; 2] {
+pub(super) fn pair(value: f64) -> [f32; 2] {
     let high = value as f32;
     [high, (value - f64::from(high)) as f32]
 }
@@ -60,9 +63,10 @@ impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
         model: [f64; 9],
-        intensity: Vec<f32>,
+        intensity: impl Into<Shared<f32>>,
         threshold: f32,
     ) -> Result<Self> {
+        let intensity = intensity.into();
         let shape = shape(extent)?;
         if model
             .iter()
@@ -81,7 +85,7 @@ impl Prepared {
                 controls: [threshold, 0., 0., 0.],
                 dark: [dark[0], dark[1], 0., 0.],
             },
-            model: model.map(pair).to_vec(),
+            model: model.map(pair).to_vec().into(),
             intensity,
         })
     }
@@ -89,10 +93,16 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.model.account(bytes);
+        self.intensity.account(bytes);
+    }
+
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.model)
-            .slice(&self.intensity)
+            .with_shared(&self.model)
+            .with_shared(&self.intensity)
     }
 }
 
@@ -101,7 +111,14 @@ pub(crate) const RGB_TO_YUV: [f64; 9] = [
 ];
 pub(crate) const YUV_TO_RGB: [f64; 9] = [1., 0., 1.13983, 1., -0.39465, -0.5806, 1., 2.03211, 0.];
 
-/// Converts unclamped floating RGB or YUV codes using fixed numerical coefficients.
+pub(super) fn conversion_params(extent: [u32; 2]) -> Result<Params> {
+    Ok(Params {
+        shape: shape(extent)?,
+        controls: [0.; 4],
+        dark: [0.; 4],
+    })
+}
+
 pub(crate) fn convert(
     gpu: &Context,
     input: &ReadGuard,
@@ -109,36 +126,28 @@ pub(crate) fn convert(
     matrix: [f64; 9],
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    convert_with(gpu, convert::UV_CONVERT, input, extent, matrix, profile)
+    let output = gpu.output_storage("RGB/YUV conversion", input.size())?;
+    convert_into(gpu, input, output, extent, matrix, profile)
 }
 
-/// Runs a kernel that ends in the shared conversion, so a caller can fuse its
-/// own per-pixel step before writing the converted codes. The output is
-/// taken without clearing, so a fused kernel must declare this module's
-/// workgroup, which a kernel test checks for each caller, and write every
-/// pixel.
-pub(crate) fn convert_with(
+pub(super) fn convert_into(
     gpu: &Context,
-    kernel: Kernel,
     input: &ReadGuard,
+    mut output: ReadGuard,
     extent: [u32; 2],
     matrix: [f64; 9],
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let shape = shape(extent)?;
+    let params = conversion_params(extent)?;
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes {
-        return Err("UV conversion input size does not match its extent".into());
+    if input.size() != bytes || output.size() != bytes {
+        return Err("UV conversion buffers must match the working extent".into());
     }
     let matrix = gpu.upload("RGB/YUV double coefficients", &matrix.map(pair))?;
-    let uniform = gpu.uniform(&Params {
-        shape,
-        controls: [0.; 4],
-        dark: [0.; 4],
-    })?;
-    let mut output = gpu.output_storage("RGB/YUV conversion", bytes)?;
+    let uniform = gpu.uniform(&params)?;
+
     gpu.dispatch_profiled(
-        kernel,
+        convert::UV_CONVERT,
         &mut [
             (0, Read(input)),
             (1, Read(&uniform)),

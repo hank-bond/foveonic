@@ -8,7 +8,7 @@ pub(super) fn modules() -> Vec<Module> {
     let uv_shared = include_str!("uv_shared.wgsl");
     let byte_mask = include_str!("../sensor/byte_mask.wgsl");
     vec![
-        shader!(blue_guided_reconstruct, precise),
+        shader!(blue_guided_reconstruct, precise).bindings(Bindings::Layout),
         shader!(cell_gain, precise).bindings(Bindings::Layout),
         shader!(channel_noise_replace).bindings(Bindings::Layout),
         shader!(chroma),
@@ -18,7 +18,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(directional_banding, noise_common),
         shader!(extract_blue),
         shader!(highlight_stream),
-        shader!(histogram_bilateral),
+        shader!(histogram_bilateral).bindings(Bindings::Layout),
         shader!(log_reconstruction),
         shader!(matrix),
         shader!(neighborhood_decorrelate, precise),
@@ -32,14 +32,14 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(purple_fringe, precise),
         shader!(pyramid_resample),
         shader!(range_reconstruction),
-        shader!(raw_color_blend_chroma, precise, uv_shared),
-        shader!(raw_color_blend_neutralize, precise, byte_mask).bindings(Bindings::Layout),
-        shader!(raw_color_blend_response, precise).bindings(Bindings::Layout),
+        shader!(raw_color_blend_chroma, precise, uv_shared).bindings(Bindings::Calls),
+        shader!(raw_color_blend_neutralize, precise, byte_mask).bindings(Bindings::Calls),
+        shader!(raw_color_blend_response, precise).bindings(Bindings::Calls),
         shader!(residual_finish, precise, byte_mask),
         shader!(rgb_prefilter_blend, precise),
         shader!(rgb_prefilter_gain),
         shader!(rgb_prefilter_range, precise),
-        shader!(scalar_bilateral, precise),
+        shader!(scalar_bilateral, precise).bindings(Bindings::Layout),
         shader!(sector_color, precise).bindings(Bindings::Calls),
         shader!(spatial_color_gain, precise).bindings(Bindings::Calls),
         shader!(texture, noise_common),
@@ -48,8 +48,8 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(two_scale_noise_map, precise),
         shader!(two_scale_noise_recursive, precise),
         shader!(two_scale_noise_residual, precise),
-        shader!(uv_repair_classify, precise),
-        shader!(uv_repair_convert, precise, uv_shared),
+        shader!(uv_repair_classify, precise).bindings(Bindings::Layout),
+        shader!(uv_repair_convert, precise, uv_shared).bindings(Bindings::Calls),
         shader!(weighted_white_balance),
     ]
 }

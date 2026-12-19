@@ -1,5 +1,7 @@
 //! Checks mixed signed-guide reconstruction geometry, control validation and same-size cell averaging.
 use super::*;
+use crate::graph::contract::run_for_test_with_grids;
+
 // Exact selected variance coefficients; the linear term is unrelated to LOG10_E.
 #[allow(clippy::approx_constant)]
 const BLUE_VARIANCE: [f64; 3] = [20.843, 0.4342, 8e-7];
@@ -15,10 +17,12 @@ fn same_size_output_has_a_distinct_key_and_checks_filter_geometry() {
     assert_eq!(full.blue_extent(), [16, 16]);
     assert_eq!(same.blue_extent(), [16, 16]);
     assert_eq!(native.blue_extent(), [8, 8]);
-    assert!(native.key() != same.key());
     assert_eq!(full.output_extent(), [16, 16]);
     assert_eq!(same.output_extent(), [8, 8]);
-    assert!(full.key() != same.key());
+    let key = |p: Prepared| Arc::new(p).node_key("reconstruction.rgb");
+    let same = key(same);
+    assert_ne!(key(native), same);
+    assert_ne!(key(full), same);
     let high_filter = super::super::histogram_bilateral::Prepared::new(
         [16, 16],
         7,
@@ -30,6 +34,108 @@ fn same_size_output_has_a_distinct_key_and_checks_filter_geometry() {
     )
     .unwrap();
     assert!(Prepared::same_size([8, 8], BLUE_VARIANCE, Some(high_filter)).is_err());
+}
+
+#[test]
+fn reconstruction_keys_share_the_spatial_and_filter_tables() {
+    let grid = [16, 12];
+    let histogram = super::super::histogram_bilateral::Prepared::new(
+        grid,
+        5,
+        [1., 0., 0.],
+        1.,
+        0.25,
+        level_two_blend(),
+        13000.,
+    )
+    .unwrap();
+    let scalar = super::super::scalar_bilateral::Prepared::new(
+        grid,
+        5,
+        BLUE_VARIANCE,
+        1.,
+        0.25,
+        vec![1.; 14383],
+        level_two_blend(),
+        13000.,
+    )
+    .unwrap();
+    // Unit variance leaves just the center weight in each histogram bin.
+    let histogram_bytes = 1024 * (16 + 4) + 16384 * 4;
+    let scalar_bytes = (14383 + 2048 + 16384) * 4;
+    let full = Prepared::new([8, 6], 0., BLUE_VARIANCE, Some(histogram.clone())).unwrap();
+    let native = Prepared::native_size(grid, BLUE_VARIANCE, Some(scalar.clone())).unwrap();
+    for (p, tag, filter_key, filter_bytes) in [
+        (full, 1_u32, histogram.key(), histogram_bytes),
+        (native, 2_u32, scalar.key(), scalar_bytes),
+    ] {
+        let expected = Key::pod(&p.params)
+            .slice(&p.spatial)
+            .with(&tag)
+            .join(filter_key);
+        let p = Arc::new(p);
+        let mut bytes = RetainedBytes::default();
+        p.account_node(&mut bytes).unwrap();
+        let tables = 4 * 25 * 8 + filter_bytes;
+        assert_eq!(bytes.payload_bytes(), tables);
+        assert_eq!(bytes.bytes(), tables + size_of::<Prepared>());
+        let mut keys = RetainedBytes::default();
+        for name in ["reconstruction.rgb", "reconstruction.residual"] {
+            let key = p.node_key(name);
+            assert_eq!(key, expected);
+            key.account(&mut bytes);
+            key.account(&mut keys);
+        }
+        assert_eq!(bytes.payload_bytes(), keys.payload_bytes());
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn checks_all_grids_and_allocates_both_outputs_at_the_requested_resolution() {
+    let gpu = Context::test();
+    let grid = [9, 7];
+    let rgb = gpu.upload("Color input", &[1_f32; 9 * 7 * 3]).unwrap();
+    let blue = gpu.upload("Doubled blue", &[1_f32; 18 * 14]).unwrap();
+    let low = gpu.upload("Native blue", &[1_f32; 9 * 7]).unwrap();
+    for (prepared, input, pixels) in [
+        (
+            Prepared::new(grid, 0., BLUE_VARIANCE, None),
+            (&blue, [18, 14]),
+            18 * 14,
+        ),
+        (
+            Prepared::same_size(grid, BLUE_VARIANCE, None),
+            (&blue, [18, 14]),
+            9 * 7,
+        ),
+        (
+            Prepared::native_size(grid, BLUE_VARIANCE, None),
+            (&low, grid),
+            9 * 7,
+        ),
+    ] {
+        let node = Arc::new(prepared.unwrap());
+        let inputs = [(&rgb, grid), (&rgb, grid), (&rgb, grid), input];
+        let run = |inputs: &[(&ReadGuard, [u32; 2])]| {
+            run_for_test_with_grids(
+                gpu.executor(),
+                "BlueGuidedReconstruct",
+                &node,
+                grid,
+                inputs,
+                &mut Profile::default(),
+            )
+        };
+        let (image, residual) = run(&inputs).unwrap();
+        assert_eq!(image.buffer().size(), pixels * 12);
+        assert_eq!(residual.buffer().size(), pixels * 4);
+        for i in 0..inputs.len() {
+            let mut transposed = inputs;
+            transposed[i].1.swap(0, 1);
+            assert!(run(&transposed).is_err(), "input {i}");
+        }
+    }
 }
 
 fn level_two_blend() -> Vec<f32> {
@@ -91,21 +197,27 @@ fn filtered_restoration_retains_the_original_blue_guide() {
     .unwrap();
     let prepared = Prepared::new([w / 2, h / 2], 0.3, BLUE_VARIANCE, Some(filter)).unwrap();
     let gpu = Context::test();
-    let output = apply(
-        &gpu,
-        &gpu.upload("Guide", &guide).unwrap(),
-        &gpu.upload("Preprocessed", &preprocessed).unwrap(),
-        &gpu.upload("Color", &color).unwrap(),
-        &gpu.upload("Blue", &blue).unwrap(),
-        &prepared,
+    let grid = prepared.extent();
+    let blue_grid = prepared.blue_extent();
+    let (rgb, residual) = run_for_test_with_grids(
+        gpu.executor(),
+        "BlueGuidedReconstruct",
+        &Arc::new(prepared),
+        grid,
+        &[
+            (&gpu.upload("Guide", &guide).unwrap(), grid),
+            (&gpu.upload("Preprocessed", &preprocessed).unwrap(), grid),
+            (&gpu.upload("Color", &color).unwrap(), grid),
+            (&gpu.upload("Blue", &blue).unwrap(), blue_grid),
+        ],
         &mut Profile::default(),
     )
     .unwrap();
     let fixture = crate::test_fixtures::fixture!("blue-guided-filtered.json");
     let floats = |buffer| bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec();
     let outputs = [
-        ("rgb", floats(&output.rgb)),
-        ("residual", floats(&output.residual)),
+        ("rgb", floats(rgb.buffer())),
+        ("residual", floats(residual.buffer())),
     ];
     if crate::test_fixtures::updating() {
         return crate::test_fixtures::update("blue-guided-filtered.json", |f| {
@@ -153,22 +265,28 @@ fn same_size_averages_each_cell_and_preserves_rgb_packing() {
         }
     }
     let p = Prepared::same_size([w, h], BLUE_VARIANCE, None).unwrap();
-    let output = apply(
-        &gpu,
-        &gpu.upload("Guide", &source).unwrap(),
-        &gpu.upload("Original", &source).unwrap(),
-        &gpu.upload("Color", &color).unwrap(),
-        &gpu.upload("Blue", &blue).unwrap(),
-        &p,
+    let grid = p.extent();
+    let blue_grid = p.blue_extent();
+    let (rgb, residual) = run_for_test_with_grids(
+        gpu.executor(),
+        "BlueGuidedReconstruct",
+        &Arc::new(p),
+        grid,
+        &[
+            (&gpu.upload("Guide", &source).unwrap(), grid),
+            (&gpu.upload("Original", &source).unwrap(), grid),
+            (&gpu.upload("Color", &color).unwrap(), grid),
+            (&gpu.upload("Blue", &blue).unwrap(), blue_grid),
+        ],
         &mut Profile::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output.rgb).unwrap();
+    let bytes = gpu.readback(rgb.buffer()).unwrap();
     let rgb: &[f32] = bytemuck::cast_slice(&bytes);
     for c in rgb.as_chunks::<3>().0 {
         assert_eq!(*c, [0., 1234., 65535.]);
     }
-    let bytes = gpu.readback(&output.residual).unwrap();
+    let bytes = gpu.readback(residual.buffer()).unwrap();
     let residual: &[f32] = bytemuck::cast_slice(&bytes);
     for (i, &actual) in residual.iter().enumerate() {
         let b = samples[i % samples.len()];

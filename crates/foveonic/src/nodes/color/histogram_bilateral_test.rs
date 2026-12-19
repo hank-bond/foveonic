@@ -43,6 +43,16 @@ fn blend_table(level: usize) -> Vec<f32> {
 }
 
 #[test]
+fn shared_tables_keep_the_established_key() {
+    let filter = Prepared::new([17, 64], 11, VARIANCE, 0.1, 0.25, blend_table(2), 13000.).unwrap();
+    let expected = Key::pod(&filter.params)
+        .slice(&filter.ranges)
+        .slice(&filter.weights)
+        .slice(&filter.adaptive);
+    assert_eq!(filter.key(), expected);
+}
+
+#[test]
 fn validates_scalar_filter_domain() {
     let prepare = |kernel, strength, cutoff, normalization| {
         Prepared::new(

@@ -7,7 +7,7 @@ use crate::gpu::shader::color::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        Context, ReadGuard, WriteGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -34,15 +34,14 @@ struct Params {
 pub(crate) struct Prepared {
     params: Params,
     uv: uv_repair::Prepared,
-    coefficients: Vec<[f32; 2]>,
-    intensity: Vec<f32>,
-    range: Vec<f32>,
+    coefficients: Shared<[f32; 2]>,
+    intensity: Shared<f32>,
+    range: Shared<f32>,
 }
 
-pub(crate) struct Filtered {
-    pub(crate) rgb: ReadGuard,
-    /// The source after its Float32 WB multiply/divide round trip.
-    pub(crate) source_after: ReadGuard,
+pub(super) struct Filtered {
+    pub rgb: ReadGuard,
+    pub balanced: ReadGuard,
 }
 
 impl Prepared {
@@ -81,6 +80,7 @@ impl Prepared {
             _ => model[i],
         });
         let maximum_gain = gains.into_iter().fold(f64::NEG_INFINITY, f64::max) as f32;
+        let intensity = Shared::from(intensity);
         let uv = uv_repair::Prepared::new(
             extent,
             working_model,
@@ -90,11 +90,8 @@ impl Prepared {
         let coefficients = working_model
             .into_iter()
             .chain(variance_mix)
-            .map(|v| {
-                let high = v as f32;
-                [high, (v - f64::from(high)) as f32]
-            })
-            .collect();
+            .map(uv_repair::pair)
+            .collect::<Vec<_>>();
         Ok(Self {
             params: Params {
                 shape: [extent[0], extent[1], radius, 0],
@@ -107,9 +104,9 @@ impl Prepared {
                 gains: [gains[0] as f32, gains[1] as f32, gains[2] as f32, 0.],
             },
             uv,
-            coefficients,
+            coefficients: coefficients.into(),
             intensity,
-            range,
+            range: range.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -119,23 +116,29 @@ impl Prepared {
         self.params.controls[3] = 1.;
         self
     }
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.uv.account(bytes);
+        self.coefficients.account(bytes);
+        self.intensity.account(bytes);
+        self.range.account(bytes);
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
             .join(self.uv.key())
-            .slice(&self.coefficients)
-            .slice(&self.intensity)
-            .slice(&self.range)
+            .with_shared(&self.coefficients)
+            .with_shared(&self.intensity)
+            .with_shared(&self.range)
     }
 }
 
 fn gain(
     gpu: &Context,
     input: &ReadGuard,
-    mut output: ReadGuard,
+    output: WriteGuard,
     prepared: &Prepared,
     inverse: bool,
     profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<()> {
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
     let uniform = gpu.uniform(&params)?;
@@ -143,14 +146,23 @@ fn gain(
         gain::RGB_PREFILTER_GAIN,
         input,
         &uniform,
-        output.write(),
+        output,
         [params.shape[0], params.shape[1]],
         profile,
-    )?;
-    Ok(output)
+    )
 }
 
-pub(crate) fn apply(
+pub(super) fn undo_gain(
+    gpu: &Context,
+    balanced: ReadGuard,
+    output: WriteGuard,
+    prepared: &Prepared,
+    profile: &mut Profile,
+) -> Result<()> {
+    gain(gpu, &balanced, output, prepared, true, profile)
+}
+
+pub(super) fn apply(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
@@ -160,17 +172,23 @@ pub(crate) fn apply(
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("RGB prefilter input does not match its extent".into());
     }
-    let balanced = gpu.output_storage("Camera RGB gain", input.size())?;
-    let balanced = gain(gpu, input, balanced, prepared, false, profile)?;
+    let mut balanced = gpu.output_storage("Camera RGB gain", input.size())?;
+    gain(gpu, input, balanced.write(), prepared, false, profile)?;
+
+    // Alternate the two conversion buffers once each pass has read its input.
     let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV, profile)?;
     let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv, profile)?;
-    let restored =
-        uv_repair::convert(gpu, &classified.yuv, extent, uv_repair::YUV_TO_RGB, profile)?;
+    let restored = uv_repair::convert_into(
+        gpu,
+        &classified.yuv,
+        yuv,
+        extent,
+        uv_repair::YUV_TO_RGB,
+        profile,
+    )?;
     let uniform = gpu.uniform(&prepared.params)?;
-    let mut repaired = yuv;
+    let mut repaired = classified.yuv;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    // The wrapper blends into the converted/repaired image; its separate
-    // original WB image supplies the complementary contribution.
     gpu.dispatch(
         blend::RGB_PREFILTER_BLEND,
         &mut [
@@ -184,13 +202,14 @@ pub(crate) fn apply(
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
         &mut trace,
     );
+    drop(classified.guide);
     let coefficients = gpu.upload(
         "Range filter model and variance mixing",
         &prepared.coefficients,
     )?;
     let intensity = gpu.upload("Range intensity conditioning", &prepared.intensity)?;
     let range = gpu.upload("Range weights", &prepared.range)?;
-    let mut filtered = classified.yuv;
+    let mut filtered = restored;
     gpu.dispatch(
         range::RGB_PREFILTER_RANGE,
         &mut [
@@ -208,10 +227,12 @@ pub(crate) fn apply(
         ],
         &mut trace,
     );
+    drop(classified.mask);
     gpu.finish_trace(&trace, profile)?;
+    undo_gain(gpu, filtered, repaired.write(), prepared, profile)?;
     Ok(Filtered {
-        rgb: gain(gpu, &filtered, restored, prepared, true, profile)?,
-        source_after: gain(gpu, &balanced, repaired, prepared, true, profile)?,
+        rgb: repaired,
+        balanced,
     })
 }
 
@@ -268,13 +289,7 @@ impl RangePrepared {
                 controls: [strength, 0., 0., 0.],
                 gains: [1., 1., 1., 0.],
             },
-            model: model
-                .map(|v| {
-                    let high = v as f32;
-                    [high, (v - f64::from(high)) as f32]
-                })
-                .to_vec()
-                .into(),
+            model: model.map(uv_repair::pair).to_vec().into(),
             intensity: tables.into(),
             range: range.into(),
         })
@@ -299,7 +314,7 @@ pub(crate) fn apply_range(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &RangePrepared,
-    output: crate::gpu::WriteGuard,
+    output: WriteGuard,
     profile: &mut Profile,
 ) -> Result<()> {
     let extent = prepared.extent();

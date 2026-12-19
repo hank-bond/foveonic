@@ -45,7 +45,7 @@ fn original_dp_metadata_prepares_all_shared_color_stages() {
         expected
     );
     assert_eq!(
-        prepare(metadata, 1., "Sunlight", "Standard")
+        prepare(metadata, expected, 1., "Sunlight", "Standard")
             .unwrap()
             .extent(),
         expected
@@ -60,6 +60,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
     let source =
         crate::source::Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
     let metadata = &source.metadata;
+    let extent = super::super::calibration::color_extent(metadata).unwrap();
     let recorded = super::super::hlp::recorded_balance(metadata).unwrap();
     let gains = &metadata.lists["WhiteBalanceGains"];
     let mut keys = Vec::new();
@@ -67,7 +68,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
         let gain = super::super::calibration::white_balance(metadata, selected).unwrap();
         assert_eq!(gain[1], 1.);
         for mode in super::super::appearance::MODES {
-            let prepared = prepare(metadata, 1., selected, mode).unwrap();
+            let prepared = prepare(metadata, extent, 1., selected, mode).unwrap();
             keys.push(prepared.key());
         }
         let shading = prepare_shading(metadata, selected).unwrap();
@@ -89,7 +90,7 @@ fn every_camera_balance_prepares_gain_matrix_and_recorded_shading_compensation()
     assert!(keys.len() >= 7);
     assert!(keys.windows(2).any(|pair| pair[0] != pair[1]));
     assert!(
-        prepare(metadata, 1., "ColorTemp", "Standard").is_err(),
+        prepare(metadata, extent, 1., "ColorTemp", "Standard").is_err(),
         "temperature editing needs its own preparation"
     );
     assert!(

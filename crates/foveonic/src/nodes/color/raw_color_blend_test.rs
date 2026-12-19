@@ -1,13 +1,77 @@
 //! Checks fused chroma limiting and packed highlight recovery through the resulting RGB.
 
 use super::*;
+use crate::{
+    gpu::{Context, ReadGuard},
+    graph::contract::run_for_test,
+    profile::Profile,
+};
+
+// Keep the neutralization threshold above the unmasked samples and use unit gain.
+fn plain_response(extent: [u32; 2]) -> Prepared {
+    Prepared::new(
+        Controls {
+            extent,
+            white_balance: [1.; 3],
+            normalization: 1.,
+            neutral_low: 4095.,
+            neutral_high: 4096.,
+            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            input_divisor: 1.,
+            output_gain: 1.,
+            brightness_factor: 1.,
+            brightness_offset: 1.,
+            brightness_gain: 1.,
+            second_exponent: 1.,
+            residual_scale: 1.,
+            hue_strength: [0.; 7],
+        },
+        vec![0.; 901],
+        vec![0.; 3072],
+        vec![1.; 4096],
+    )
+    .unwrap()
+    .without_color_response()
+}
+
+fn run_unmasked(gpu: &Context, input: &ReadGuard, extent: [u32; 2]) -> Image<Sensor> {
+    run_for_test(
+        gpu.executor(),
+        "RawColorBlend",
+        &Arc::new(plain_response(extent)),
+        extent,
+        &[input],
+        &mut Profile::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn keys_preserve_the_response_and_share_the_prepared_tables() {
+    let prepared = Arc::new(plain_response([3, 2]));
+    let key = prepared.node_key("raw-color.rgb");
+    assert_eq!(
+        key,
+        Key::pod(&prepared.params)
+            .slice(&prepared.matrix)
+            .slice(&prepared.tables)
+    );
+    let mut bytes = RetainedBytes::default();
+    prepared.account_node(&mut bytes).unwrap();
+    assert_eq!(bytes.payload_bytes(), prepared.tables.retained_bytes());
+    key.account(&mut bytes);
+    assert_eq!(
+        bytes.payload_bytes(),
+        prepared.tables.retained_bytes() + size_of::<Params>() + size_of_val(&prepared.matrix)
+    );
+}
 
 #[test]
 #[ignore = "gpu"]
 fn chroma_limit_matches_a_separate_clamp_and_conversion() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
     for [width, height] in [[19_u32, 13_u32], [1, 1], [4, 3], [51, 27]] {
-        let samples: Vec<_> = (0..width * height)
+        let mut samples: Vec<_> = (0..width * height)
             .map(|i| {
                 [
                     128. + i as f32,
@@ -16,6 +80,21 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
                 ]
             })
             .collect();
+        // Guarantee a chroma outlier after RGB to YUV conversion.
+        if width >= 7 && height >= 7 {
+            samples[(width * (height / 2) + width / 2) as usize] = [0., 0., 3000.];
+        }
+        let extent = [width, height];
+        let input = gpu.upload("Chroma limit test input", &samples).unwrap();
+        let yuv = uv_repair::convert(
+            &gpu,
+            &input,
+            extent,
+            uv_repair::RGB_TO_YUV,
+            &mut Profile::default(),
+        )
+        .unwrap();
+        let samples = bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&yuv).unwrap()).to_vec();
         let mut limited = samples.clone();
         for y in 0..height as i32 {
             for x in 0..width as i32 {
@@ -41,25 +120,23 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         if width >= 7 && height >= 7 {
             assert_ne!(limited, samples);
         }
-        let extent = [width, height];
-        let upload = |samples: &[[f32; 3]]| gpu.upload("Chroma limit test input", samples).unwrap();
-        let fused = limit_chroma(&gpu, &upload(&samples), extent, &mut Profile::default()).unwrap();
+        let fused = run_unmasked(&gpu, &input, extent);
         let separate = uv_repair::convert(
             &gpu,
-            &upload(&limited),
+            &gpu.upload("Clamped YUV", &limited).unwrap(),
             extent,
             uv_repair::YUV_TO_RGB,
             &mut Profile::default(),
         )
         .unwrap();
         assert_eq!(
-            gpu.readback(&fused).unwrap(),
+            gpu.readback(fused.buffer()).unwrap(),
             gpu.readback(&separate).unwrap(),
             "extent {extent:?} mismatch"
         );
     }
 
-    // Verify >= 1 MiB recycled output_storage reuse matches a fresh run bit-for-bit.
+    // Make both planes large enough for the recycler.
     let extent = [320_u32, 280_u32];
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     let samples: Vec<[f32; 3]> = (0..(extent[0] * extent[1]))
@@ -73,21 +150,30 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         .collect();
     let input = gpu.upload("Chroma recycle input", &samples).unwrap();
     gpu.executor().drop_spare();
-    let fresh = limit_chroma(&gpu, &input, extent, &mut Profile::default()).unwrap();
-    let fresh_bytes = gpu.readback(&fresh).unwrap();
+    let fresh = run_unmasked(&gpu, &input, extent);
+    let fresh_bytes = gpu.readback(fresh.buffer()).unwrap();
 
+    let _scope = gpu.executor().reuse_scope();
     let poison = gpu
         .upload(
             "poison chroma spare",
             &vec![8888.0_f32; (bytes / 4) as usize],
         )
         .unwrap();
-    let mut seed = gpu.output_storage("seed chroma spare", bytes).unwrap();
-    gpu.copy(&poison, seed.write(), bytes);
-    drop(seed);
+    let seeds = ["scratch", "output"].map(|label| {
+        let mut seed = gpu.output_storage(label, bytes).unwrap();
+        gpu.copy(&poison, seed.write(), bytes);
+        seed
+    });
+    drop(seeds);
 
-    let recycled = limit_chroma(&gpu, &input, extent, &mut Profile::default()).unwrap();
-    assert_eq!(gpu.readback(&recycled).unwrap(), fresh_bytes);
+    let before = gpu.executor().activity();
+    let recycled = run_unmasked(&gpu, &input, extent);
+    assert_eq!(
+        gpu.executor().activity().since(before).reused_bytes,
+        2 * bytes
+    );
+    assert_eq!(gpu.readback(recycled.buffer()).unwrap(), fresh_bytes);
 }
 
 #[test]
@@ -98,47 +184,27 @@ fn packed_mask_neutralizes_only_recovered_pixels() {
     // A width that is not a whole number of words.
     let extent = [13, 6];
     let cells = (extent[0] * extent[1]) as usize;
-    let prepared = Prepared::new(
-        Controls {
-            extent,
-            white_balance: [1.; 3],
-            normalization: 1.,
-            neutral_low: 0.5,
-            neutral_high: 0.8,
-            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
-            input_divisor: 1.,
-            output_gain: 1.,
-            brightness_factor: 1.,
-            brightness_offset: 1.,
-            brightness_gain: 1.,
-            second_exponent: 1.,
-            residual_scale: 1.,
-            hue_strength: [0.; 7],
-        },
-        vec![0.; 901],
-        vec![0.; 3072],
-        vec![1.; 4096],
-    )
-    .unwrap()
-    // At zero strength a recovered pixel's score rises to full neutralization.
-    .with_masked_highlights([14000.; 3], 0.)
-    .unwrap()
-    .without_color_response();
+    let prepared = plain_response(extent)
+        // At zero strength a recovered pixel's score rises to full neutralization.
+        .with_masked_highlights([14000.; 3], 0.)
+        .unwrap();
     let samples = [1000_f32, 2000., 3000.].repeat(cells);
     let input = gpu.upload("Raw color source", &samples).unwrap();
+    let prepared = Arc::new(prepared);
     let render = |flags: &[u32]| {
         let mask = gpu
             .upload("Recovery flags", &byte_mask::pack(flags, extent))
             .unwrap();
-        let output = apply(
-            &gpu,
-            &input,
-            Some(&mask),
+        let output = run_for_test(
+            gpu.executor(),
+            "RawColorBlend",
             &prepared,
+            extent,
+            &[&input, &mask],
             &mut Profile::default(),
         )
         .unwrap();
-        bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output).unwrap()).to_vec()
+        bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(output.buffer()).unwrap()).to_vec()
     };
     let plain = render(&vec![0; cells]);
     let neutral = render(&vec![1; cells]);
@@ -161,4 +227,28 @@ fn packed_mask_neutralizes_only_recovered_pixels() {
         let expected = if flag == 0 { plain[i] } else { neutral[i] };
         assert_eq!(recovered[i], expected, "pixel {i}");
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn masked_color_rejects_a_transposed_mask_with_the_same_storage_size() {
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let extent = [12, 8];
+    let transposed = [8, 12];
+    let prepared = Arc::new(
+        plain_response(extent)
+            .with_masked_highlights([14000.; 3], 0.)
+            .unwrap(),
+    );
+    let input = gpu.upload("Raw RGB", &[[1_f32; 3]; 96]).unwrap();
+    let mask = gpu.upload("Recovery mask", &[0_u32; 24]).unwrap();
+    let result = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "RawColorBlend",
+        &prepared,
+        extent,
+        &[(&input, extent), (&mask, transposed)],
+        &mut Profile::default(),
+    );
+    assert!(result.is_err());
 }

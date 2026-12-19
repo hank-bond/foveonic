@@ -57,33 +57,6 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     Inherited,
                 ),
-                Self::RawColorBlend(p) => {
-                    let inputs = if p.requires_highlight_mask() {
-                        vec![CorrectedSensorRgb, HighlightMask]
-                    } else {
-                        vec![CorrectedSensorRgb]
-                    };
-                    Ports::new(inputs, "raw-color.rgb", CorrectedSensorRgb, Inherited)
-                }
-                Self::BlueGuidedReconstruct(p) => {
-                    let geometry = Fixed(p.output_extent());
-                    Ports::new(
-                        vec![
-                            CorrectedSensorRgb,
-                            CorrectedSensorRgb,
-                            CorrectedSensorRgb,
-                            CorrectedSensorBlue,
-                        ],
-                        "reconstruction.rgb",
-                        UnsignedCodeRgb,
-                        geometry,
-                    )
-                    .with_output(
-                        "reconstruction.residual",
-                        LuminanceRatio,
-                        geometry,
-                    )
-                }
                 Self::ResidualRgb { .. } => Ports::new(
                     vec![UnsignedCodeRgb, LuminanceRatio],
                     "residual.rgb",
@@ -159,13 +132,6 @@ impl RenderNode for Operation {
                     CorrectedSensorBlue,
                     Inherited,
                 ),
-                Self::TwoScaleNoise(_) => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    "noise.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
-                )
-                .with_output("noise.source-after", CorrectedSensorRgb, Inherited),
                 Self::RgbDespeckle(_) => Ports::new(
                     vec![CorrectedSensorRgb],
                     "chroma-despeckle.rgb",

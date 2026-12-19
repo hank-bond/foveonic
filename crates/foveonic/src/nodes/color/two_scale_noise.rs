@@ -2,7 +2,7 @@
 
 use super::{
     pyramid_resample::{self, Ratio},
-    rgb_prefilter,
+    rgb_prefilter, uv_repair,
 };
 use crate::gpu::shader::color::{
     two_scale_noise_blend as blend, two_scale_noise_guide as guide, two_scale_noise_map as map,
@@ -11,12 +11,19 @@ use crate::gpu::shader::color::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        Context, ReadGuard, WriteGuard,
+    },
+    graph::{
+        contract::{Builder, Image, In, NodeIdentity, Out, PreparedNode, Run, Sensor},
+        SupportRule::{Global, Pointwise},
+        Window::Whole,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -31,13 +38,13 @@ pub(crate) struct Prepared {
     half: pyramid_resample::Prepared,
     double: pyramid_resample::Prepared,
     params: Params,
-    brightness: Vec<f32>,
+    brightness: Shared<f32>,
     adaptive: Option<Adaptive>,
 }
 
 struct Adaptive {
-    models: [Vec<[f32; 2]>; 2],
-    lookup: Vec<f32>,
+    models: [Shared<[f32; 2]>; 2],
+    lookup: Shared<f32>,
     minimum: f32,
 }
 
@@ -46,12 +53,6 @@ struct Adaptive {
 struct AdaptiveParams {
     shape: [u32; 4],
     controls: [f32; 4],
-}
-
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    /// Native Stage1 retains the preprocessing source's first WB round trip.
-    pub(crate) source_after: ReadGuard,
 }
 
 impl Prepared {
@@ -84,7 +85,7 @@ impl Prepared {
                 shape: [extent[0], extent[1], 0, 0],
                 gains: [gains[0], gains[1], gains[2], 0.],
             },
-            brightness,
+            brightness: brightness.into(),
             adaptive: None,
         })
     }
@@ -106,20 +107,13 @@ impl Prepared {
         {
             return Err("invalid adaptive scale-filter controls".into());
         }
-        let models = models.map(|model| {
-            model
-                .into_iter()
-                .map(|value| {
-                    let high = value as f32;
-                    [high, (value - f64::from(high)) as f32]
-                })
-                .collect()
-        });
-        let mut lookup = self.brightness.clone();
+        let models = models.map(|model| model.map(uv_repair::pair).to_vec().into());
+        let mut lookup = Vec::with_capacity(self.brightness.len() + tanh.len());
+        lookup.extend_from_slice(&self.brightness);
         lookup.extend(tanh);
         self.adaptive = Some(Adaptive {
             models,
-            lookup,
+            lookup: lookup.into(),
             minimum,
         });
         Ok(self)
@@ -129,86 +123,198 @@ impl Prepared {
     }
     pub(crate) fn key(&self) -> Key {
         let key = Key::pod(&self.params)
-            .slice(&self.brightness)
+            .with_shared(&self.brightness)
             .join(self.first.key())
             .join(self.second.key())
             .join(self.half.key())
             .join(self.double.key());
         if let Some(adaptive) = &self.adaptive {
-            key.slice(&adaptive.models[0])
-                .slice(&adaptive.models[1])
-                .slice(&adaptive.lookup)
-                .slice(&[adaptive.minimum])
+            key.with_shared(&adaptive.models[0])
+                .with_shared(&adaptive.models[1])
+                .with_shared(&adaptive.lookup)
+                .with(&adaptive.minimum)
         } else {
             key
         }
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let first = rgb_prefilter::apply(gpu, input, &prepared.first, profile)?;
-    let current = if let Some(adaptive) = &prepared.adaptive {
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| {
+            prepared.first.account(bytes);
+            prepared.second.account(bytes);
+            prepared.brightness.account(bytes);
+            if let Some(adaptive) = &prepared.adaptive {
+                for model in &adaptive.models {
+                    model.account(bytes);
+                }
+                adaptive.lookup.account(bytes);
+            }
+        });
+        Some(())
+    }
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Sensor>,
+    pub rgb: Out<Self, Sensor>,
+    /// The source after its first Float32 white balance round trip.
+    pub source_after: Out<Self, Sensor>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = (Image<Sensor>, Image<Sensor>);
+
+    fn node_label(&self) -> &'static str {
+        "filter RGB at two scales"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(Sensor, Global, Whole),
+            rgb: b.output("noise.rgb", Sensor, Inherited),
+            source_after: b.output_with_support_rule(
+                "noise.source-after",
+                Sensor,
+                Inherited,
+                Pointwise,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        if !input.matches_grid(Sensor, self.extent()) {
+            return Err("two-scale RGB filter extent mismatch".into());
+        }
+        let gpu = ctx.gpu;
+        let first = rgb_prefilter::apply(gpu, input.buffer(), &self.first, ctx.profile)?;
+        let mut source = ctx.output(ports.source_after)?;
+        rgb_prefilter::undo_gain(
+            gpu,
+            first.balanced,
+            source.write(),
+            &self.first,
+            ctx.profile,
+        )?;
+        let current = if let Some(adaptive) = &self.adaptive {
+            guided_mean(
+                gpu,
+                first.rgb,
+                source.buffer(),
+                self.extent(),
+                &adaptive.models[0],
+                ctx.profile,
+            )?
+        } else {
+            first.rgb
+        };
+        let half = pyramid_resample::apply(gpu, source.buffer(), &self.half, ctx.profile)?;
+        let second = self.coarse(gpu, half, ctx.profile)?;
+        let candidate = pyramid_resample::apply(gpu, &second, &self.double, ctx.profile)?;
+        drop(second);
+        let mut rgb = ctx.output(ports.rgb)?;
+        if let Some(adaptive) = &self.adaptive {
+            residual_blend(
+                gpu,
+                &current,
+                &candidate,
+                self.extent(),
+                adaptive,
+                rgb.write(),
+                ctx.profile,
+            )?;
+        } else {
+            self.protect(
+                gpu,
+                &current,
+                &candidate,
+                source.buffer(),
+                rgb.write(),
+                ctx.profile,
+            )?;
+        }
+        Ok((rgb, source))
+    }
+}
+
+impl Prepared {
+    fn coarse(
+        &self,
+        gpu: &Context,
+        mut half: ReadGuard,
+        profile: &mut Profile,
+    ) -> Result<ReadGuard> {
+        let second = rgb_prefilter::apply(gpu, &half, &self.second, profile)?;
+        let Some(adaptive) = &self.adaptive else {
+            return Ok(second.rgb);
+        };
+        rgb_prefilter::undo_gain(gpu, second.balanced, half.write(), &self.second, profile)?;
         guided_mean(
             gpu,
-            &first.rgb,
-            &first.source_after,
-            prepared.extent(),
-            &adaptive.models[0],
-            profile,
-        )?
-    } else {
-        first.rgb
-    };
-    let half = pyramid_resample::apply(gpu, &first.source_after, &prepared.half, profile)?;
-    let second = rgb_prefilter::apply(gpu, &half, &prepared.second, profile)?;
-    let second = if let Some(adaptive) = &prepared.adaptive {
-        guided_mean(
-            gpu,
-            &second.rgb,
-            &second.source_after,
-            prepared.second.extent(),
+            second.rgb,
+            &half,
+            self.second.extent(),
             &adaptive.models[1],
             profile,
-        )?
-    } else {
-        second.rgb
-    };
-    let candidate = pyramid_resample::apply(gpu, &second, &prepared.double, profile)?;
-    let rgb = if let Some(adaptive) = &prepared.adaptive {
-        residual_blend(
-            gpu,
-            &current,
-            &candidate,
-            prepared.extent(),
-            &adaptive.lookup,
-            adaptive.minimum,
-            profile,
-        )?
-    } else {
-        protect(
-            gpu,
-            &current,
-            &candidate,
-            &first.source_after,
-            &prepared.params,
-            &prepared.brightness,
-            profile,
-        )?
-    };
-    Ok(Output {
-        rgb,
-        source_after: first.source_after,
-    })
+        )
+    }
+
+    fn protect(
+        &self,
+        gpu: &Context,
+        current: &ReadGuard,
+        candidate: &ReadGuard,
+        original: &ReadGuard,
+        output: WriteGuard,
+        profile: &mut Profile,
+    ) -> Result<()> {
+        let extent = self.extent();
+        let bytes = original.size();
+        if [current, candidate].iter().any(|v| v.size() != bytes) {
+            return Err("RGB protection inputs have different extents".into());
+        }
+        let uniform = gpu.uniform(&self.params)?;
+        let mut weights = gpu.storage("RGB filter protection weights", bytes / 3)?;
+        let brightness = gpu.upload("Filter brightness protection", &self.brightness)?;
+        let mut trace = gpu.trace(profile.mode.gpu(), 2);
+        gpu.dispatch(
+            map::NOISE_PROTECTION_MAP,
+            &mut [
+                (0, Read(current)),
+                (1, Read(&uniform)),
+                (2, Write(weights.write())),
+            ],
+            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+            &mut trace,
+        );
+        gpu.dispatch(
+            blend::NOISE_PROTECTION_BLEND,
+            &mut [
+                (0, Read(current)),
+                (1, Read(candidate)),
+                (2, Read(original)),
+                (3, Read(&weights)),
+                (4, Read(&uniform)),
+                (5, Read(&brightness)),
+                (6, Write(output)),
+            ],
+            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+            &mut trace,
+        );
+        gpu.finish_trace(&trace, profile)
+    }
 }
 
 fn guided_mean(
     gpu: &Context,
-    input: &ReadGuard,
+    input: ReadGuard,
     original: &ReadGuard,
     extent: [u32; 2],
     model: &[[f32; 2]],
@@ -219,21 +325,26 @@ fn guided_mean(
         shape: [extent[0], extent[1], 0, 0],
         controls: [0.9, 0., 0., 0.],
     };
-    let uniform = gpu.uniform(&params)?;
-    let model = gpu.upload("Edge-guide variance model", model)?;
-    let mut guide = gpu.storage("Edge-guide weights", bytes)?;
-    gpu.dispatch_profiled(
-        guide::NOISE_EDGE_GUIDE,
-        &mut [
-            (0, Read(original)),
-            (1, Read(&uniform)),
-            (2, Read(&model)),
-            (3, Write(guide.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )?;
-    let (horizontal, transposed_guide) = recursive_mean(gpu, input, &guide, extent, profile)?;
+    let guide = {
+        let uniform = gpu.uniform(&params)?;
+        let model = gpu.upload("Edge-guide variance model", model)?;
+        let mut guide = gpu.storage("Edge-guide weights", bytes)?;
+        gpu.dispatch_profiled(
+            guide::NOISE_EDGE_GUIDE,
+            &mut [
+                (0, Read(original)),
+                (1, Read(&uniform)),
+                (2, Read(&model)),
+                (3, Write(guide.write())),
+            ],
+            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
+            profile,
+        )?;
+        guide
+    };
+    let (horizontal, transposed_guide) = recursive_mean(gpu, &input, &guide, extent, profile)?;
+    drop(input);
+    drop(guide);
     let (result, _) = recursive_mean(
         gpu,
         &horizontal,
@@ -280,16 +391,15 @@ fn residual_blend(
     current: &ReadGuard,
     candidate: &ReadGuard,
     extent: [u32; 2],
-    lookup: &[f32],
-    minimum: f32,
+    adaptive: &Adaptive,
+    output: WriteGuard,
     profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<()> {
     let uniform = gpu.uniform(&AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
-        controls: [0., minimum, 0., 0.],
+        controls: [0., adaptive.minimum, 0., 0.],
     })?;
-    let lookup = gpu.upload("Residual brightness and damping", lookup)?;
-    let mut output = gpu.storage("Residual-damped RGB scales", current.size())?;
+    let lookup = gpu.upload("Residual brightness and damping", &adaptive.lookup)?;
     gpu.dispatch_profiled(
         residual::NOISE_RESIDUAL_BLEND,
         &mut [
@@ -297,62 +407,11 @@ fn residual_blend(
             (1, Read(candidate)),
             (2, Read(&uniform)),
             (3, Read(&lookup)),
-            (4, Write(output.write())),
+            (4, Write(output)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
         profile,
-    )?;
-    Ok(output)
-}
-
-fn protect(
-    gpu: &Context,
-    current: &ReadGuard,
-    candidate: &ReadGuard,
-    original: &ReadGuard,
-    params: &Params,
-    lookup: &[f32],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = [params.shape[0], params.shape[1]];
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if [current, candidate, original]
-        .iter()
-        .any(|v| v.size() != bytes)
-    {
-        return Err("RGB protection inputs have different extents".into());
-    }
-    let uniform = gpu.uniform(params)?;
-    let mut weights = gpu.storage("RGB filter protection weights", bytes / 3)?;
-    let mut output = gpu.storage("Two-scale filtered RGB", bytes)?;
-    let brightness = gpu.upload("Filter brightness protection", lookup)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        map::NOISE_PROTECTION_MAP,
-        &mut [
-            (0, Read(current)),
-            (1, Read(&uniform)),
-            (2, Write(weights.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        blend::NOISE_PROTECTION_BLEND,
-        &mut [
-            (0, Read(current)),
-            (1, Read(candidate)),
-            (2, Read(original)),
-            (3, Read(&weights)),
-            (4, Read(&uniform)),
-            (5, Read(&brightness)),
-            (6, Write(output.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    )
 }
 
 #[cfg(test)]

@@ -72,11 +72,13 @@ pub enum Operation {
     CellGain(std::sync::Arc<crate::nodes::color::cell_gain::Prepared>),
     #[node]
     SpatialColorGain(crate::nodes::color::spatial_color_gain::Named),
+    #[node]
     RawColorBlend(std::sync::Arc<crate::nodes::color::raw_color_blend::Prepared>),
     #[node]
     SectorColor(crate::nodes::color::sector_color::Prepared),
     #[node]
     MaskImage(crate::nodes::finish::mask_image::Prepared),
+    #[node]
     BlueGuidedReconstruct(std::sync::Arc<crate::nodes::color::blue_guided_reconstruct::Prepared>),
     ResidualRgb {
         params: crate::nodes::color::residual_finish::Params,
@@ -88,6 +90,7 @@ pub enum Operation {
         extent: [u32; 2],
     },
     CodeCrop(std::sync::Arc<crate::nodes::finish::code_crop::Prepared>),
+    #[node]
     TwoScaleNoise(std::sync::Arc<crate::nodes::color::two_scale_noise::Prepared>),
     #[node]
     PhaseExtraction(crate::nodes::sensor::phase_extraction::Params),
@@ -651,17 +654,14 @@ impl Operation {
                 Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
                 Self::PurpleFringe(p) => p.key(),
                 Self::CodeCrop(p) => p.key(),
-                Self::RawColorBlend(prepared) => prepared.key(),
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
-                Self::BlueGuidedReconstruct(p) => p.key(),
                 Self::ResidualRgb { params, .. } => params.rgb_key(),
                 Self::ResidualDetail(p) => p.detail_key(),
                 Self::HlpCalibration(p) => p.key(),
                 Self::DirectionalBlueRepair(p)
                 | Self::DarkOffsetBlueRepair(p)
                 | Self::GeneralBlueRepair(p) => p.key(),
-                Self::TwoScaleNoise(p) => p.key(),
                 Self::SparseRepair(p) => p.key(),
                 Self::RgbDespeckle(p) => p.key(),
                 Self::ChromaClusters(p) => p.key(),
@@ -784,14 +784,11 @@ impl Operation {
                 Self::FppdMono(_) => "FppdMono",
                 Self::FppdColor(_) => "FppdColor",
                 Self::PurpleFringe(_) => "PurpleFringe",
-                Self::RawColorBlend(_) => "RawColorBlend",
-                Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
                 Self::ResidualRgb { .. } => "ResidualRgb",
                 Self::ResidualDetail(_) => "ResidualDetail",
                 Self::Source => "Source",
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
                 Self::CodeCrop(_) => "CodeCrop",
-                Self::TwoScaleNoise(_) => "TwoScaleNoise",
                 Self::HlpCalibration(_) => "HlpCalibration",
                 Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
                 Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
@@ -868,25 +865,16 @@ impl Operation {
                 Self::FppdMono(_) => "repair paired mono phase-detection pixels",
                 Self::FppdColor(_) => "correct sparse phase gains",
                 Self::PurpleFringe(_) => "correct spatial purple fringes",
-                Self::RawColorBlend(_) => "apply adaptive raw color",
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
                 Self::ImageRegion { .. } => "copy numerical viewport region",
                 Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-                Self::BlueGuidedReconstruct(p) => {
-                    if p.output_extent() == p.extent() {
-                        "reconstruct same-resolution color"
-                    } else {
-                        "reconstruct full-resolution color"
-                    }
-                }
                 Self::ResidualRgb { .. } => "finish reconstruction residual",
                 Self::ResidualDetail(_) => "derive signed residual detail",
                 Self::DirectionalBlueRepair(_) => "repair directional blue defects",
                 Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
                 Self::GeneralBlueRepair(_) => "repair general blue defects",
-                Self::TwoScaleNoise(_) => "filter RGB at two scales",
                 Self::SparseRepair(_) => "repair sparse highlight samples",
                 Self::ChromaRepair { .. } => "repair ordered RGB defects",
                 Self::RgbDespeckle(_) => "filter camera RGB speckles",

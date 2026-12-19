@@ -2,7 +2,7 @@
 
 use super::stage2::Signals;
 use crate::{
-    graph::{Graph, Operation},
+    graph::{contract::Sensor, Graph, Operation},
     nodes::finish::{code_crop, image_region},
     source::{Metadata, Result},
 };
@@ -71,9 +71,9 @@ impl Prepared {
             )
         };
         let rgb = || image_region::Prepared::new(low, rect, 3);
-        let filtered = extract(signals.filtered, rgb()?, "region.filtered")?;
-        let calibrated = extract(signals.calibrated, rgb()?, "region.calibrated")?;
-        let processed = extract(signals.processed, rgb()?, "region.processed")?;
+        let filtered = extract(signals.filtered.index(), rgb()?, "region.filtered")?;
+        let calibrated = extract(signals.calibrated.index(), rgb()?, "region.calibrated")?;
+        let processed = extract(signals.processed.index(), rgb()?, "region.processed")?;
         let blue = extract(
             signals.blue,
             image_region::Prepared::new(high, self.physical, 1)?,
@@ -86,9 +86,9 @@ impl Prepared {
         )?;
         Ok((
             Signals {
-                filtered,
-                calibrated,
-                processed,
+                filtered: graph.output_id(filtered, Sensor)?,
+                calibrated: graph.output_id(calibrated, Sensor)?,
+                processed: graph.output_id(processed, Sensor)?,
                 blue,
             },
             mask,
