@@ -674,32 +674,17 @@ fn linear_code_base_requires_an_explicit_unsigned_code_input() {
 
 #[test]
 fn companion_branches_share_inputs_but_keep_distinct_edit_identities() {
-    use crate::{color_space::ColorSpace, nodes::finish::photographic::Params};
+    use crate::nodes::finish::photographic::tone::Contrast;
     let mut graph = Graph::default();
     let data = DataType::ToneMappedRgb(ColorSpace::Srgb);
     let input = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
-    let mut p = Params::new([8, 8], ColorSpace::Srgb);
-    p.values = [0., 1., 0., 0.];
     let main = graph
-        .add(
-            Operation::PhotographicTone {
-                params: p,
-                space: ColorSpace::Srgb,
-            },
-            &[input],
-        )
+        .add(Contrast::new(ColorSpace::Srgb, 0.).into(), &[input])
         .unwrap();
     let mut branch = Graph::default();
     let guide_input = branch.add(Operation::RenderedInput { data }, &[]).unwrap();
-    p.values[0] = 0.5;
     let guide = branch
-        .add(
-            Operation::PhotographicTone {
-                params: p,
-                space: ColorSpace::Srgb,
-            },
-            &[guide_input],
-        )
+        .add(Contrast::new(ColorSpace::Srgb, 1.).into(), &[guide_input])
         .unwrap();
     branch.retain_for_session(guide);
     let mapping = graph.append(branch, "guide");

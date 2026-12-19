@@ -1612,26 +1612,8 @@ impl Traversal {
                         )?)
                     }
                     Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
-                    Operation::PhotographicTone { params, .. } => {
-                        Some(crate::nodes::finish::photographic::tone::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
                     Operation::LinearUniversalSharpen { params, .. } => {
                         Some(crate::nodes::finish::photographic::sharpen::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
-                    Operation::LinearBrightness { params, .. } => {
-                        Some(crate::nodes::finish::photographic::tone::brightness(
                             gpu,
                             &input(0).buffer,
                             *params,

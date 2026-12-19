@@ -114,14 +114,6 @@ impl Params {
         Key::pod(&self)
     }
 
-    pub(crate) fn tone(extent: [u32; 2], space: ColorSpace, contrast: f64) -> Self {
-        // UI contrast spans -2..2. The shared cubic uses a normalized -1..1 amount.
-        const CONTRAST_CONTROL_SCALE: f32 = 0.5;
-        let mut p = Self::new(extent, space);
-        p.values = [contrast as f32 * CONTRAST_CONTROL_SCALE, 0., 0., 0.];
-        p
-    }
-
     pub(crate) fn sharpening(
         extent: [u32; 2],
         space: ColorSpace,

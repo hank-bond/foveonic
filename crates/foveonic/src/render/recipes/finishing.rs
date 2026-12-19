@@ -4,7 +4,7 @@ use super::BuiltRecipe;
 use crate::{
     graph::{DataType, Operation},
     interactive::Execution,
-    nodes::finish::photographic::{Method, Params},
+    nodes::finish::photographic::{tone, Method},
     render::Settings,
     source::Result,
 };
@@ -33,7 +33,6 @@ pub(super) fn build(
         // Early inspection deliberately stops before the photographic boundary.
         return Ok(recipe);
     };
-    let extent = recipe.rgb_extent;
     if settings.photographic != Default::default()
         || !settings.tonal_ranges.is_neutral()
         || names.iter().any(|n| n.starts_with("finish."))
@@ -48,12 +47,12 @@ pub(super) fn build(
         )?;
     }
     if settings.photographic.tone_method == Method::Universal && settings.tone.contrast != 0. {
-        let p = Params::tone(extent, space, settings.tone.contrast);
         recipe.graph.retain_for_session(recipe.final_id);
-        recipe.final_id = recipe.graph.add(
-            Operation::PhotographicTone { params: p, space },
-            &[recipe.final_id],
-        )?;
+        let contrast = tone::Contrast::new(space, settings.tone.contrast);
+        let node = recipe
+            .graph
+            .connect(contrast, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
     }
     execution.check()?;
     Ok(recipe)

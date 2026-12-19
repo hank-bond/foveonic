@@ -10,7 +10,7 @@ For a prepared node with its own type, mark the single-field variant in [Operati
 
 Use a stable recipe scope when repeating an operation with the same public output name. This keeps cache versions independent without adding camera identities to numerical operations.
 
-Preserve named output identities and exact parameter keys during organizational changes. Their identities drive inspection and interactive reuse.
+Preserve named output identities and exact parameter keys during organizational changes. When a key includes values that execution overwrites, first write a failing test for the [cache identity requirement](../../../../docs/specs/render-nodes.md#cache-identity). Move dispatch dimensions to execution and verify the effective edits, full images and regional cache behaviour. See the [curve tests](../render/recipes/finishing_test.rs).
 
 `Operation::region_requirements` describes which regions each output reads and which input windows it accepts. Keep storage decisions separate. When a node can produce a smaller result, `Operation::prepare_region` returns that candidate with its actual bounds and whether a moved view restarts from the inputs. The graph chooses which result to use. See [rendering a rectangle](../../../../docs/specs/view-planning.md#rendering-a-rectangle).
 

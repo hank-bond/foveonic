@@ -1956,7 +1956,7 @@ mod tests {
     #[ignore = "gpu"]
     fn cached_edit_boundary_does_not_refill_evicted_upstream_checkpoints() {
         use crate::{
-            color_space::ColorSpace, graph::Operation, nodes::finish::photographic::Params,
+            color_space::ColorSpace, graph::Operation, nodes::finish::photographic::tone::Contrast,
         };
         let gpu = crate::gpu::Gpu::test_executor();
         let recipe = |amount| {
@@ -1969,7 +1969,6 @@ mod tests {
                     &[],
                 )
                 .unwrap();
-            let mut params = Params::new([1, 1], ColorSpace::Srgb);
             let base = graph
                 .add(
                     Operation::ImageAlias {
@@ -1980,15 +1979,8 @@ mod tests {
                     &[input],
                 )
                 .unwrap();
-            params.values = [amount, 1., 0., 0.];
             let target = graph
-                .add(
-                    Operation::PhotographicTone {
-                        params,
-                        space: ColorSpace::Srgb,
-                    },
-                    &[base],
-                )
+                .add(Contrast::new(ColorSpace::Srgb, amount).into(), &[base])
                 .unwrap();
             graph.retain_for_session(input);
             graph.retain_for_session(base);

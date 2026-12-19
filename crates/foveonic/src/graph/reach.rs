@@ -88,8 +88,6 @@ impl Operation {
                 } => reads(vec![whole(Pointwise)]),
                 // Pointwise and run on whatever rectangle they are given.
                 Self::ImageAlias { .. }
-                | Self::PhotographicTone { .. }
-                | Self::LinearBrightness { .. }
                 | Self::LinearWhiteBalance { .. }
                 | Self::PerceptualGrade { .. } => reads(vec![kept(Pointwise)]),
                 Self::MonoSharpen { .. } | Self::Sharpen { .. } | Self::AdvancedColor { .. } =>

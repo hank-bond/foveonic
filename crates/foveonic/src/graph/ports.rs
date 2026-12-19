@@ -423,12 +423,6 @@ impl RenderNode for Operation {
                     LinearRgb(*space),
                     Inherited,
                 ),
-                Self::LinearBrightness { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "linear.brightness",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
                 Self::LinearLocalContrast { space, .. } => Ports::new(
                     vec![LinearRgb(*space)],
                     "linear.local-contrast",
@@ -438,12 +432,6 @@ impl RenderNode for Operation {
                 Self::ImageAlias { data, output, .. } => {
                     Ports::new(vec![*data], output, *data, Inherited)
                 }
-                Self::PhotographicTone { space, .. } => Ports::new(
-                    vec![ToneMappedRgb(*space)],
-                    "finish.tone",
-                    ToneMappedRgb(*space),
-                    Inherited,
-                ),
                 Self::AdaptiveToneGuide { guide, space } => Ports::new(
                     vec![LinearRgb(*space)],
                     "base-response.guide",

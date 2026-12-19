@@ -1,6 +1,6 @@
 //! Assembles the photographic shaders and their shared WGSL for kernel discovery.
 
-use super::Module;
+use super::{Bindings, Module};
 
 pub(super) fn modules() -> Vec<Module> {
     let boundary = include_str!("../../boundary.wgsl");
@@ -8,6 +8,6 @@ pub(super) fn modules() -> Vec<Module> {
     vec![
         shader!(local_contrast, boundary, common),
         shader!(sharpen, boundary, common),
-        shader!(tone, common),
+        shader!(tone, common).bindings(Bindings::Calls),
     ]
 }

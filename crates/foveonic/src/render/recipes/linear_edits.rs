@@ -5,7 +5,11 @@ use crate::{
     color_space::ColorSpace,
     graph::{DataType, Graph, Operation},
     interactive::Execution,
-    nodes::finish::{color_editor, perceptual_grade, photographic::Params, tone_equalizer},
+    nodes::finish::{
+        color_editor, perceptual_grade,
+        photographic::{tone, Params},
+        tone_equalizer,
+    },
     profile::Profile,
     render::{Engine, Rendering, Scale, Settings},
     source::Result,
@@ -585,15 +589,16 @@ pub(super) fn build(
     if settings.photographic.brightness != 0. {
         alias(recipe, space, "brightness.input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        let mut params = Params::new(extent, space);
-        params.values[0] = (2. * settings.photographic.brightness).exp2();
-        // Camera adapters apply Exposure later with their response. Classify in
-        // the exposed domain here, then transfer only the brightness gain.
-        params.luma = params.luma.map(|v| v * settings.exposure.exp2() / white);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearBrightness { params, space },
-            &[recipe.final_id],
-        )?;
+        let brightness = tone::Brightness::new(
+            space,
+            settings.photographic.brightness,
+            settings.exposure,
+            white,
+        );
+        let node = recipe
+            .graph
+            .connect(brightness, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());

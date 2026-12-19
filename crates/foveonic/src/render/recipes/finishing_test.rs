@@ -544,6 +544,7 @@ fn gpu_shared_spatial_finishing_matches_full_and_regional_views() {
     settings.photographic.tone_method = PhotographicMethod::Universal;
     settings.photographic.color_editor.master.hue = 0.3;
     settings.photographic.color_editor.master.saturation = -0.2;
+    settings.photographic.brightness = 0.25;
     settings.photographic.local_contrast = 0.4;
     settings.photographic.sharpening.method = PhotographicMethod::Universal;
     settings.photographic.sharpening.amount = 0.8;
@@ -952,4 +953,54 @@ fn gpu_rotated_regions_match_sampled_whole_view() {
     let resized = session_image(&engine, &mut session, &settings, &mut Profile::default());
     assert!(resized.settings().parameters.preview_region.is_none());
     assert_eq!(resized.view().extent, [320, 240]);
+}
+
+#[test]
+#[ignore = "gpu originals"]
+fn curve_parameters_follow_edits_independently_of_the_working_grid() {
+    use super::super::{build_photographic, RecipeInput};
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let keys = |scale, brightness, contrast, exposure| {
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(scale).unwrap();
+        settings.photographic.tone_method = Method::Universal;
+        settings.photographic.brightness = brightness;
+        settings.tone.contrast = contrast;
+        settings.exposure = exposure;
+        let recipe = build_photographic(
+            &engine,
+            RecipeInput::Original(&source),
+            &settings,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap();
+        let key = |name| {
+            let output = recipe
+                .graph
+                .outputs
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap();
+            recipe.graph.nodes[output.producer].operation.key(name)
+        };
+        (
+            recipe.rgb_extent,
+            key("linear.brightness"),
+            key("finish.tone"),
+        )
+    };
+    let (grid, brightness, contrast) = keys(1, 0.25, 0.4, 0.);
+    let (smaller, b, c) = keys(4, 0.25, 0.4, 0.);
+    assert_ne!(grid, smaller);
+    assert_eq!([b == brightness, c == contrast], [true, true]);
+    let (_, b, c) = keys(1, 0.5, 0.4, 0.);
+    assert!(b != brightness && c == contrast);
+    let (_, b, c) = keys(1, 0.25, 0.6, 0.);
+    assert!(b == brightness && c != contrast);
+    let (_, b, c) = keys(1, 0.25, 0.4, 1.);
+    assert!(b != brightness && c == contrast);
 }

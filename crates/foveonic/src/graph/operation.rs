@@ -207,10 +207,8 @@ pub enum Operation {
         data: DataType,
         output: &'static str,
     },
-    PhotographicTone {
-        params: crate::nodes::finish::photographic::Params,
-        space: ColorSpace,
-    },
+    #[node]
+    PhotographicTone(crate::nodes::finish::photographic::tone::Contrast),
     LinearUniversalSharpen {
         params: crate::nodes::finish::photographic::Params,
         space: ColorSpace,
@@ -252,10 +250,8 @@ pub enum Operation {
         data: DataType,
         space: ColorSpace,
     },
-    LinearBrightness {
-        params: crate::nodes::finish::photographic::Params,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearBrightness(crate::nodes::finish::photographic::tone::Brightness),
     LinearLocalContrast {
         params: crate::nodes::finish::photographic::Params,
         space: ColorSpace,
@@ -407,7 +403,6 @@ impl Operation {
                 | Self::Texture { .. }
                 | Self::Sharpen { .. }
                 | Self::ImageAlias { .. }
-                | Self::PhotographicTone { .. }
                 | Self::LinearUniversalSharpen { .. }
                 | Self::LinearColorEditor { .. }
                 | Self::PerceptualGrade { .. }
@@ -416,7 +411,6 @@ impl Operation {
                 | Self::LinearBasis { .. }
                 | Self::LinearWhiteBalance { .. }
                 | Self::TransferLinearGain { .. }
-                | Self::LinearBrightness { .. }
                 | Self::LinearLocalContrast { .. }
                 | Self::AdaptiveToneGuide { .. }
                 | Self::ExpandBrightnessGuide { .. }
@@ -593,7 +587,7 @@ impl Operation {
             | Self::SharpSignal(_)
             | Self::Sharpen { .. }
             | Self::ImageAlias { .. }
-            | Self::PhotographicTone { .. }
+            | Self::PhotographicTone(_)
             | Self::LinearUniversalSharpen { .. }
             | Self::ShadowNeutralGuide(_)
             | Self::ShadowNeutralize(_)
@@ -605,7 +599,7 @@ impl Operation {
             | Self::LinearBasis { .. }
             | Self::LinearWhiteBalance { .. }
             | Self::TransferLinearGain { .. }
-            | Self::LinearBrightness { .. }
+            | Self::LinearBrightness(_)
             | Self::LinearLocalContrast { .. }
             | Self::AdaptiveToneGuide { .. }
             | Self::AdaptiveToneFit { .. }
@@ -696,9 +690,7 @@ impl Operation {
                     dehaze_basis.map_or_else(Key::default, |b| b.key())
                 }
                 Self::TransferLinearGain { .. } => Key::default(),
-                Self::PhotographicTone { params, .. }
-                | Self::LinearBrightness { params, .. }
-                | Self::LinearLocalContrast { params, .. }
+                Self::LinearLocalContrast { params, .. }
                 | Self::LinearUniversalSharpen { params, .. } => params.key(),
                 Self::AdaptiveToneGuide { guide, .. }
                 | Self::ToneMask { guide, .. }
@@ -796,7 +788,6 @@ impl Operation {
                 Self::Texture { .. } => "Texture",
                 Self::Sharpen { .. } => "Sharpen",
                 Self::ImageAlias { .. } => "ImageAlias",
-                Self::PhotographicTone { .. } => "PhotographicTone",
                 Self::LinearUniversalSharpen { .. } => "LinearUniversalSharpen",
                 Self::LinearColorEditor { .. } => "LinearColorEditor",
                 Self::PerceptualGrade { .. } => "PerceptualGrade",
@@ -806,7 +797,6 @@ impl Operation {
                 Self::LinearBasis { .. } => "LinearBasis",
                 Self::LinearWhiteBalance { .. } => "LinearWhiteBalance",
                 Self::TransferLinearGain { .. } => "TransferLinearGain",
-                Self::LinearBrightness { .. } => "LinearBrightness",
                 Self::LinearLocalContrast { .. } => "LinearLocalContrast",
                 Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
                 Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
@@ -879,8 +869,6 @@ impl Operation {
                 Self::LinearBasis { .. } => "bake linear color edits",
                 Self::LinearWhiteBalance { .. } => "white balance bias",
                 Self::TransferLinearGain { .. } => "bake linear brightness edits",
-                Self::PhotographicTone { .. } => "finish.tone",
-                Self::LinearBrightness { .. } => "linear.brightness",
                 Self::LinearLocalContrast { .. } => "linear.local-contrast",
                 Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
                 Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
