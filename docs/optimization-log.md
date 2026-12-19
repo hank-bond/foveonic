@@ -23,7 +23,7 @@ Look for conversions that read and write one pixel at a time. A final graph cons
 
 ### Let a large temporary retire before allocating the next image
 
-Within a node, release scratch after its last read is queued and before allocating the output. Shadowing a Rust variable can leave its original guard alive. Check peak memory and fresh storage on the first render and repeats. An early release can displace a spare that a later node would have reused. [Scratch lifetime measurements](../plans/archived/render-engine-research.md#scratch-lifetimes)
+Within a node, release scratch after its last read is queued and before allocating the output. Shadowing a Rust variable can leave its original guard alive. When a step is the last user of private scratch, pass the guard by value. Borrow it when the caller still needs it. Use a [buffer trace](./profiling.md#trace-gpu-buffer-lifetimes) to check later reads, writes and returns. Check peak memory and fresh storage on the first render and repeats. An early release can displace a spare that a later node would have reused. [Scratch lifetime measurements](../plans/archived/render-engine-research.md#scratch-lifetimes)
 
 Measure the boundaries where a node with large scratch is followed by a full-size output. Quattro can let reconstruction finish before residual RGB allocates. Measure the latency cost and scope the wait to render sizes that benefit. Probe process footprint as well as graph ownership to distinguish a live image from GPU backing that is still in flight. [Native Quattro handoff](../plans/archived/graph-node-performance.md#retire-full-native-reconstruction-before-residual-rgb)
 

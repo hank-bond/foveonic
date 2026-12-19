@@ -89,6 +89,15 @@ fn failure(
     )
 }
 
+// Use the test harness so a lifetime investigation adds no work to app builds.
+macro_rules! trace_buffers {
+    ($($arg:tt)*) => {
+        #[cfg(test)]
+        $crate::gpu::test_trace("buffers", format_args!($($arg)*));
+    };
+}
+pub(crate) use trace_buffers;
+
 mod attribution;
 mod completion;
 mod context;
@@ -341,11 +350,10 @@ pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
 
 // Opt-in test output survives a native crash before libtest reports the result.
 #[cfg(test)]
-fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
-    static ENABLED: crate::platform::sync::OnceLock<bool> = crate::platform::sync::OnceLock::new();
-    if *ENABLED.get_or_init(|| {
-        std::env::var_os("FOVEONIC_GPU_TEST_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
-    }) {
+pub(crate) fn test_trace(phase: &str, details: std::fmt::Arguments<'_>) {
+    static MODE: crate::platform::sync::OnceLock<String> = crate::platform::sync::OnceLock::new();
+    let mode = MODE.get_or_init(|| std::env::var("FOVEONIC_GPU_TEST_TRACE").unwrap_or_default());
+    if mode == "buffers" || (mode == "1" && phase != "buffers") {
         let thread = crate::platform::thread::current();
         eprintln!(
             "FOVEONIC_GPU_TEST_TRACE thread={:?} phase={phase} {details}",
@@ -1017,6 +1025,8 @@ impl Gpu {
             .expect("GPU activity counter")
             .device_copy_bytes += size;
         self.submit(encoder, Work::transfer("buffer copy", size));
+        #[cfg(test)]
+        target.trace_copy(source, size);
         target.submitted("copy");
     }
 
@@ -1040,6 +1050,8 @@ impl Gpu {
             .expect("GPU activity counter")
             .device_copy_bytes += total;
         self.submit(encoder, Work::transfer("buffer copy", total));
+        #[cfg(test)]
+        target.trace_copy(source, total);
         target.submitted("copy region");
     }
 
@@ -1191,6 +1203,7 @@ impl Gpu {
             })
             .collect();
         self.dispatch_entries(kernel, &entries, groups, trace);
+        trace_buffers!("DISPATCH {} {buffers:?}", kernel.label());
         submitted_stage(kernel.label());
         // Keep every guard borrowed until submission has put the commands in
         // queue order. A later writer must not get ahead of these reads.
@@ -1335,6 +1348,7 @@ impl Gpu {
         );
         let submission = self.submit(encoder, work);
         trace.submitted(first, submission);
+        trace_buffers!("BATCH color-field {bindings:?}");
         for (_, binding) in &mut bindings {
             binding.submitted("color-field batch");
         }
@@ -1472,6 +1486,7 @@ impl Gpu {
     }
 
     pub fn readback(&self, source: &ReadGuard) -> Result<Vec<u8>> {
+        trace_buffers!("READBACK {}.{}", source.identity().0, source.identity().1);
         let _scope = crate::diagnostics::scope_with(
             crate::diagnostics::Category::Gpu,
             "gpu.readback",

@@ -114,6 +114,7 @@ macro_rules! fixed_kind {
 fixed_kind!(NormalizedCodeRgb, NormalizedCodeRgb, f32);
 fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
 fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
+fixed_kind!(UnsignedCodeRgb, UnsignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
 fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
 fixed_kind!(FilteredTiles, FilteredTiles, f32);
@@ -378,15 +379,23 @@ impl Graph {
     }
 }
 
-pub(crate) struct Read<'a, T>(&'a ReadGuard, PhantomData<T>);
+pub(crate) struct Read<'a, T> {
+    buffer: &'a ReadGuard,
+    extent: [u32; 2],
+    marker: PhantomData<T>,
+}
 
 impl<'a, T: Kind> Read<'a, T> {
+    pub(crate) fn extent(&self) -> [u32; 2] {
+        self.extent
+    }
+
     pub(crate) fn buffer(&self) -> &'a ReadGuard {
-        self.0
+        self.buffer
     }
 
     pub(crate) fn binding(&self) -> ReadBinding<'a, T::Element> {
-        ReadBinding(self.0, PhantomData)
+        ReadBinding(self.buffer, PhantomData)
     }
 }
 
@@ -507,7 +516,7 @@ impl<'a, T> From<&'a Table<T>> for Binding<'a> {
 pub(crate) struct Invocation<'a> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    pub(crate) input: &'a dyn Fn(usize) -> &'a ReadGuard,
+    pub(crate) input: &'a dyn Fn(usize) -> (&'a ReadGuard, [u32; 2]),
     pub(crate) rewrite: Option<ReadGuard>,
     pub(crate) required: &'a dyn Fn(usize) -> bool,
 }
@@ -547,6 +556,19 @@ pub(crate) fn run_for_test<N: PreparedNode>(
     inputs: &[&ReadGuard],
     profile: &mut Profile,
 ) -> Result<N::Output> {
+    let inputs = inputs.iter().map(|&i| (i, extent)).collect::<Vec<_>>();
+    run_for_test_with_grids(gpu, kind, prepared, extent, &inputs, profile)
+}
+
+#[cfg(test)]
+pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    prepared: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    profile: &mut Profile,
+) -> Result<N::Output> {
     use super::RenderNode;
 
     let schema = prepared.ports();
@@ -567,7 +589,7 @@ pub(crate) fn run_for_test<N: PreparedNode>(
     let (ports, rewrite) = prepared.bindings();
     Invocation {
         gpu: &node,
-        rewrite: rewrite.map(|pair| inputs[pair.input].clone()),
+        rewrite: rewrite.map(|pair| inputs[pair.input].0.clone()),
         extent,
         required: &|_| true,
         input: &|slot| inputs[slot],
@@ -583,7 +605,7 @@ pub(crate) fn run_for_test<N: PreparedNode>(
 pub(crate) struct Run<'a, 'r, P> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    input: &'a dyn Fn(usize) -> &'a ReadGuard,
+    input: &'a dyn Fn(usize) -> (&'a ReadGuard, [u32; 2]),
     rewrite: Option<ReadGuard>,
     required: &'a dyn Fn(usize) -> bool,
     pub(crate) profile: &'r mut Profile,
@@ -594,7 +616,12 @@ pub(crate) struct Run<'a, 'r, P> {
 
 impl<'a, 'r, P> Run<'a, 'r, P> {
     pub(crate) fn read<T: Kind>(&self, p: In<P, T>) -> Read<'a, T> {
-        Read((self.input)(p.0), PhantomData)
+        let (buffer, extent) = (self.input)(p.0);
+        Read {
+            buffer,
+            extent,
+            marker: PhantomData,
+        }
     }
 
     pub(crate) fn needed<T>(&self, p: &Out<P, T>) -> bool {

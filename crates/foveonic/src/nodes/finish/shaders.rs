@@ -60,7 +60,7 @@ pub(super) fn modules() -> Vec<Module> {
         )
         .part(include_str!("color_editor_response.wgsl")),
         shader!(color_editor_pick, color_editor_selection),
-        shader!(color_sharpen),
+        shader!(color_sharpen).bindings(Bindings::Calls),
         shader!(dehaze),
         shader!(dehaze_estimate, dehaze_common),
         shader!(dehaze_minimum),
@@ -70,7 +70,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(linear_gain),
         shader!(mask_image, byte_mask),
         shader!(perceptual_grade, perceptual_color, perceptual_saturation),
-        shader!(proportional_sharpen, precise),
+        shader!(proportional_sharpen, precise).bindings(Bindings::Calls),
         shader!(reference_saturation, saturation_guard),
         shader!(resample),
         shader!(resize, sample, boundary),

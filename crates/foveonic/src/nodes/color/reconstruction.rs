@@ -253,7 +253,7 @@ pub(crate) fn project(
     Ok(output)
 }
 
-fn project_into(
+pub(super) fn project_into(
     gpu: &Context,
     tiles: &ReadGuard,
     mut params: Parameters,
@@ -401,7 +401,7 @@ impl PreparedNode for NoiseBase {
         } else {
             let raw = raw_tiles(gpu, input, p, ctx.profile)?;
             let down = resample::Prepared::new(native, size, p.tile_count(), scale)?;
-            let raw = resample::apply(gpu, &raw, &down, ctx.profile)?;
+            let raw = resample::apply(gpu, raw, &down, ctx.profile)?;
             let mut tiles = gpu.storage("Bilateral base tiles", reduced.atlas_pixels() * 12)?;
             let mut edges = gpu.storage("Noise edge weights", reduced.atlas_pixels() * 4)?;
             filter(
@@ -546,7 +546,7 @@ pub(crate) fn global_context(
     let size = context_extent(p);
     let raw = resample::apply(
         gpu,
-        &raw,
+        raw,
         &resample::Prepared::new([p.source[0], p.source[1]], size, 1, p.reduction[0])?,
         profile,
     )?;
@@ -989,7 +989,7 @@ impl PreparedNode for Ratio {
     }
 }
 
-fn project_requested<P, T: TilePlane>(
+pub(super) fn project_requested<P, T: TilePlane>(
     ctx: &mut Run<P>,
     port: Out<P, T::Projected>,
     tiles: &Image<T>,

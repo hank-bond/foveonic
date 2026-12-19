@@ -390,10 +390,8 @@ fn compose(
         calibration::column_gain(metadata)
     })?;
     let calibrated_input = if let Some(prepared) = column_gain.as_ref() {
-        graph.add(
-            Operation::ColumnGain(std::sync::Arc::new(prepared.clone())),
-            &[input],
-        )?
+        let gain = graph.connect(prepared.clone(), "", |p| Ok([p.input.from(input)]))?;
+        gain.id(&gain.ports.output)?.index()
     } else {
         input
     };
@@ -433,17 +431,16 @@ fn compose(
                 calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
             })?;
             let node = graph.connect(gain, "", |p| Ok([p.input.from(blue)]))?;
-            let corrected_blue = node.id(&node.ports.output)?.index();
-            finish!(corrected_blue);
+            let corrected_blue = node.id(&node.ports.output)?;
+            finish!(corrected_blue.index());
 
-            let refreshed = graph.add(
-                Operation::BlueRefresh(crate::nodes::sensor::blue_refresh::Params::new([
-                    width, height,
-                ])?),
-                &[extracted, corrected_blue],
-            )?;
+            let refresh = crate::nodes::sensor::blue_refresh::Params::new([width, height])?;
+            let node = graph.connect(refresh, "", |p| {
+                Ok([p.rgb.from(extracted), p.blue.bind(corrected_blue)])
+            })?;
+            let refreshed = node.id(&node.ports.output)?.index();
             finish!(refreshed);
-            (refreshed, corrected_blue)
+            (refreshed, corrected_blue.index())
         };
 
         let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
@@ -496,9 +493,7 @@ fn compose(
         &[despeckled],
     )?;
     finish!(chroma);
-    use crate::nodes::sensor::{
-        blue_despeckle::Stage as Filter, ordered_blue_repair::Stage as Repair,
-    };
+    use crate::nodes::sensor::ordered_blue_repair::Stage as Repair;
     // Sparse phase-detection sites survive a 2x2 mean on both sd models.
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
@@ -561,13 +556,10 @@ fn compose(
             &[directional],
         )?;
         finish!(offsets);
-        let dark_filtered = graph.add(
-            Operation::BlueDespeckle(std::sync::Arc::new(luma_repair::prepare_despeckle(
-                metadata,
-                Filter::DarkPairs,
-            )?)),
-            &[offsets],
-        )?;
+        let node = graph.connect(luma_repair::dark_pairs(metadata)?, "", |p| {
+            Ok([p.input.from(offsets)])
+        })?;
+        let dark_filtered = node.id(&node.ports.output)?.index();
         finish!(dark_filtered);
         let repaired = graph.add(
             Operation::ordered_blue_repair(luma_repair::prepare_records(
@@ -579,18 +571,15 @@ fn compose(
             &[dark_filtered, directional_map],
         )?;
         finish!(repaired);
-        let filtered = graph.add(
-            Operation::BlueDespeckle(std::sync::Arc::new(luma_repair::prepare_despeckle(
-                metadata,
-                Filter::General,
-            )?)),
-            &[repaired],
-        )?;
-        finish!(filtered);
+        let node = graph.connect(luma_repair::general_despeckle(metadata)?, "", |p| {
+            Ok([p.input.from(repaired)])
+        })?;
+        let filtered = node.id(&node.ports.output)?;
+        finish!(filtered.index());
         let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
             luma_repair::prepare_clusters(metadata)
         })?;
-        let repair = graph.connect(prepared, "", |p| Ok([p.blue.input().from(filtered)]))?;
+        let repair = graph.connect(prepared, "", |p| Ok([p.blue.input().bind(filtered)]))?;
         let clusters = repair.id(repair.ports.blue.output())?.index();
         finish!(clusters);
         if !is_tiger && (calibration::normalization(metadata)? - 1.).abs() < f32::EPSILON {
@@ -768,17 +757,18 @@ fn compose(
             native_recovery_mask,
         )
     };
-    let noise = if settings.is_monochrome() {
-        graph.add(
-            Operation::ChannelNoise(std::sync::Arc::new(if grid.is_native() {
-                monochrome::prepare_stage1(metadata)?
-            } else {
-                monochrome::prepare_stage1_on_grid(metadata, grid)?
-            })),
-            &[noise_input],
-        )?
+    let (noise, calibrated) = if settings.is_monochrome() {
+        let node = graph.connect(
+            std::sync::Arc::new(monochrome::prepare_stage1_on_grid(metadata, grid)?),
+            "",
+            |p| Ok([p.source.input().from(noise_input)]),
+        )?;
+        (
+            node.id(&node.ports.rgb)?.index(),
+            node.id(node.ports.source.output())?.index(),
+        )
     } else {
-        graph.add(
+        let noise = graph.add(
             Operation::TwoScaleNoise(std::sync::Arc::new(stage1::prepare_filter_on_grid(
                 metadata,
                 controls.chroma as u8,
@@ -786,7 +776,8 @@ fn compose(
                 settings.parameters.processing_quality,
             )?)),
             &[noise_input],
-        )?
+        )?;
+        (noise, graph.named_output(noise, "noise.source-after")?)
     };
     finish!(noise);
     let white_balance = if settings.is_monochrome() {
@@ -795,7 +786,6 @@ fn compose(
         &settings.white_balance
     };
 
-    let calibrated = graph.named_output(noise, "noise.source-after")?;
     let highlight_amount = settings.highlight_amount.unwrap_or(
         metadata
             .record
@@ -935,11 +925,12 @@ fn compose(
         wait_for_reconstruction,
     )?;
     finish!(reconstructed);
+    let extent = [params.source[0], params.source[1]];
     let spatial_input = if settings.is_monochrome() {
         graph.add_scoped(
             Operation::CodeChannelMap(std::sync::Arc::new(
                 crate::nodes::finish::code_channel_map::Prepared::mix(
-                    [params.source[0], params.source[1]],
+                    extent,
                     if settings.monochrome.mix == crate::render::MonochromeControls::default().mix {
                         [1.; 3]
                     } else {
@@ -973,58 +964,47 @@ fn compose(
             region: region.as_ref().map(|r| r.physical),
         }
     };
-    let sharpened = if !reference_sharpening {
-        stage3::build_contrast(
-            &mut graph,
-            metadata,
-            spatial_input,
-            color_mode,
-            spatial_controls,
-        )?
-    } else if settings.is_monochrome() {
-        monochrome::build_stage3(
-            &mut graph,
-            metadata,
-            spatial_input,
-            detail,
-            color_mode,
-            spatial_controls,
-        )?
+    let contrast = stage3::build_contrast(
+        &mut graph,
+        metadata,
+        spatial_input,
+        color_mode,
+        spatial_controls,
+    )?;
+    let sharpened = if reference_sharpening {
+        let prepared = if settings.is_monochrome() {
+            monochrome::prepare_sharpen(metadata, extent, spatial_controls)?
+        } else {
+            stage3::prepare_sharpen(metadata, extent, spatial_controls)?
+        };
+        let node = graph.connect(prepared, "", |p| {
+            Ok([p.rgb.from(contrast), p.detail.from(detail)])
+        })?;
+        node.id(&node.ports.output)?
     } else {
-        stage3::build(
-            &mut graph,
-            metadata,
-            spatial_input,
-            detail,
-            color_mode,
-            spatial_controls,
-        )?
+        graph.output_id(contrast, crate::graph::contract::UnsignedCodeRgb)?
     };
-    finish!(sharpened);
+    finish!(sharpened.index());
     // The same sharpening base selects the proportional table and the optional
     // per-channel amount. Residual restoration remains a separate control.
     let amount = stage3::color_sharpen_amount(metadata, color_mode, spatial_controls.sharpen_base)?;
     let amount = amount * grid.factor().sqrt();
     let sharpened = if amount > 0. && !settings.is_monochrome() && reference_sharpening {
-        graph.add(
-            Operation::ColorSharpen(crate::nodes::finish::color_sharpen::Params::new(
-                [params.source[0], params.source[1]],
-                (metadata.scalar("CaptureISO")? / 100.) as f32,
-                amount,
-            )?),
-            &[sharpened],
-        )?
+        let params = crate::nodes::finish::color_sharpen::Params::new(
+            extent,
+            stage3::capture_iso_gain(metadata)?,
+            amount,
+        )?;
+        let node = graph.connect(params, "", |p| Ok([p.input.bind(sharpened)]))?;
+        node.id(&node.ports.output)?.index()
     } else {
-        sharpened
+        sharpened.index()
     };
     finish!(sharpened);
     let sharpened = if settings.is_monochrome() {
         graph.add_scoped(
             Operation::CodeChannelMap(std::sync::Arc::new(
-                crate::nodes::finish::code_channel_map::Prepared::copy_red_to_blue([
-                    params.source[0],
-                    params.source[1],
-                ])?,
+                crate::nodes::finish::code_channel_map::Prepared::copy_red_to_blue(extent)?,
             )),
             &[sharpened],
             "mono-detail-channel",

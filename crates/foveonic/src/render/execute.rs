@@ -4,7 +4,7 @@ use super::Engine;
 use crate::gpu::shader;
 use crate::graph::contract::{Invocation, Returned, ScalarParams};
 use crate::nodes::{
-    color::{pattern, reconstruction},
+    color::reconstruction,
     sensor::{color_field, despeckle, highlight},
 };
 use crate::{
@@ -927,6 +927,20 @@ impl Traversal {
                         .ok_or("output size overflow")?;
                 }
             }
+            crate::gpu::trace_buffers!("BEGIN {}", node.operation.kind());
+            #[cfg(test)]
+            for &id in &node.inputs {
+                if let Some(input) = &values[id] {
+                    let b = &input.buffer;
+                    let (alloc, generation) = b.identity();
+                    crate::gpu::trace_buffers!(
+                        "INPUT {alloc}.{generation} {} {} {}",
+                        b.size(),
+                        b.capacity(),
+                        graph.outputs[id].name
+                    );
+                }
+            }
             let node_gpu =
                 engine
                     .gpu
@@ -972,10 +986,12 @@ impl Traversal {
                         gpu,
                         extent: inherited,
                         input: &|slot| {
-                            &values[node.inputs[slot]]
-                                .as_ref()
-                                .expect("validated input is live")
-                                .buffer
+                            let id = node.inputs[slot];
+                            let value = values[id].as_ref().expect("validated input is live");
+                            (
+                                &value.buffer,
+                                value.description.map_or(extents[id], |d| d.extent),
+                            )
                         },
                         required: &|slot| required[node.outputs[slot]],
                         rewrite,
@@ -1031,23 +1047,6 @@ impl Traversal {
                         }
                         Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
                     }
-                    Operation::BlueRefresh(prepared) => {
-                        if inherited != prepared.extent()
-                            || input(1).description.map(|d| d.extent)
-                                != Some(inherited.map(|v| v * 2))
-                        {
-                            return Err(
-                                "blue refresh requires RGB cells and a doubled blue plane".into()
-                            );
-                        }
-                        Some(crate::nodes::sensor::blue_refresh::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::DirectionalBlueRepair(prepared) => {
                         check_extent(
                             prepared.extent(),
@@ -1088,18 +1087,6 @@ impl Traversal {
                             gpu, blue, map, prepared, profile,
                         )?)
                     }
-                    Operation::BlueDespeckle(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "blue despeckle extent does not match its input",
-                        )?;
-                        Some(crate::nodes::sensor::blue_despeckle::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::PackedLab(prepared) => {
                         let source = last_read_or_share(values, consumers, node.inputs[0]);
                         Some(crate::nodes::color::packed_lab::apply(
@@ -1122,38 +1109,12 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::ColorSharpen(params) => {
-                        Some(crate::nodes::finish::color_sharpen::apply(
-                            gpu,
-                            &input(0).buffer,
-                            params,
-                            profile,
-                        )?)
-                    }
-                    Operation::ProportionalSharpen(prepared) => {
-                        Some(crate::nodes::finish::proportional_sharpen::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::BlueMismatch(prepared) => {
                         check_extent(
                             prepared.extent(),
                             "blue mismatch extent does not match its input",
                         )?;
                         Some(crate::nodes::sensor::blue_mismatch::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
-                    Operation::CellGain(prepared) => {
-                        check_extent(prepared.extent(), "phase-cell gain extent mismatch")?;
-                        Some(crate::nodes::color::cell_gain::apply(
                             gpu,
                             &input(0).buffer,
                             prepared,
@@ -1172,15 +1133,6 @@ impl Traversal {
                     Operation::BoxContrast(prepared) => {
                         check_extent(prepared.extent(), "box contrast extent mismatch")?;
                         Some(crate::nodes::finish::box_contrast::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
-                    Operation::ColumnGain(prepared) => {
-                        check_extent(prepared.extent(), "column-gain extent mismatch")?;
-                        Some(crate::nodes::sensor::column_gain::apply(
                             gpu,
                             &input(0).buffer,
                             prepared,
@@ -1325,17 +1277,6 @@ impl Traversal {
                             prepared,
                             profile,
                         )?)
-                    }
-                    Operation::ChannelNoise(prepared) => {
-                        check_extent(prepared.extent(), "channel noise filter extent mismatch")?;
-                        let output = crate::nodes::color::channel_noise::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?;
-                        publish(1, output.source_after, values);
-                        Some(output.rgb)
                     }
                     Operation::TwoScaleNoise(prepared) => {
                         check_extent(prepared.extent(), "two-scale RGB filter extent mismatch")?;
@@ -1668,48 +1609,6 @@ impl Traversal {
                             ));
                         }
                         required[index].then_some(tiles)
-                    }
-                    Operation::Pattern { params, prepared } => {
-                        let projected = node.outputs[1];
-                        let mask = node.outputs[2];
-                        let result = pattern::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            prepared,
-                            required[index] || required[projected],
-                            required[mask],
-                            profile,
-                        )?;
-                        if required[projected] {
-                            values[projected] = Some(output_value(
-                                projected,
-                                reconstruction::project(
-                                    gpu,
-                                    result.ratio.as_ref().unwrap(),
-                                    *params,
-                                    1,
-                                    profile,
-                                )?,
-                            ));
-                        }
-                        if required[mask] {
-                            values[mask] = Some(output_value(
-                                mask,
-                                reconstruction::project(
-                                    gpu,
-                                    result.mask.as_ref().unwrap(),
-                                    *params,
-                                    1,
-                                    profile,
-                                )?,
-                            ));
-                        }
-                        if required[index] {
-                            result.ratio
-                        } else {
-                            None
-                        }
                     }
                     Operation::Texture { params, prepared } => {
                         use crate::nodes::color::texture;
@@ -2160,6 +2059,12 @@ impl Traversal {
                 }
                 if let Some(value) = values[id].as_ref() {
                     if !cached[id] {
+                        crate::gpu::trace_buffers!(
+                            "RETURN {}.{} {}",
+                            value.buffer.identity().0,
+                            value.buffer.identity().1,
+                            graph.outputs[id].name
+                        );
                         node_gpu.returned(slot, &value.buffer);
                     }
                 }
@@ -2174,6 +2079,7 @@ impl Traversal {
             }
             execution.store_checkpoints(graph, &node.outputs, values);
             let learned = node_gpu.learn();
+            crate::gpu::trace_buffers!("END {}", node.operation.kind());
             if let (Some(bytes), Some(log)) = (learned, log.as_mut()) {
                 log.runs.push(LoggedRun {
                     node: node_index,
@@ -4182,15 +4088,62 @@ mod observation_tests {
         }
     }
 
+    #[test]
+    #[ignore = "gpu originals"]
+    fn channel_noise_forwards_the_source_and_preserves_either_cached_output() {
+        use crate::render::{recipes, Rendering};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.rendering = Rendering::Monochrome;
+        settings.monochrome.noise = 2;
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        let names = ["noise.rgb", "noise.source-after"];
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &names,
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let targets = names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &[targets[1]],
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let node = profile
+            .nodes
+            .iter()
+            .find(|node| node.operation == "ChannelNoise")
+            .unwrap();
+        let work = node.activity.as_ref().unwrap();
+        assert_eq!(
+            (work.dispatches, work.storage_bytes, work.device_copy_bytes),
+            (0, 0, 0)
+        );
+        check_partial_hits(&engine, input.context(), graph, targets);
+    }
+
     fn check_partial_hits(
         engine: &Engine,
         input: Input<'_>,
         mut graph: Graph,
         targets: [usize; 2],
     ) {
-        let operation = graph.nodes[graph.outputs[targets[0]].producer]
-            .operation
-            .kind();
+        let producer = &graph.nodes[graph.outputs[targets[0]].producer].operation;
+        let operation = producer.kind();
+        let label = producer.label();
         let fresh = engine
             .run_graph(
                 input,
@@ -4238,6 +4191,10 @@ mod observation_tests {
                     .run_graph(input, &graph, &targets, &mut profile, &mut execution)
                     .unwrap();
                 assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+                assert!(
+                    !profile.copies.iter().any(|copy| copy.stage == label),
+                    "{operation} reported a forced copy on a partial hit"
+                );
                 for (expected, actual) in expected.iter().zip(&results) {
                     assert_eq!(expected.description, actual.description);
                     assert_eq!(

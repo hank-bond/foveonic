@@ -4,7 +4,6 @@ struct Params {
 @group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var<storage, read_write> output: array<f32>;
-@group(0) @binding(3) var<storage, read_write> unowned: atomic<u32>;
 
 fn at(x: i32, y: i32)->f32 {
     return source[u32(y)*params.shape.x+u32(x)];
@@ -81,10 +80,7 @@ fn dark_pair(p: vec2<u32>) {
     if x>4 && y>4 && p.y+5u <= height && p.x+5u <= width {
         // The source's enlarged windows can reach beyond the logical image.
         // Require ownership before reading that context instead of inventing pixels.
-        if (p.y+6u)*width+p.x+5u >= params.shape.w {
-            // Preserve the copied pair when its enlarged context is unowned.
-            // Diagnostic callers can request an explicit error instead.
-            if params.controls.z != 0.0 { atomicAdd(&unowned, 1u); }
+        if (p.y+6u)*width+p.x+5u >= width*height {
             return;
         }
         var first = vec2<f32>(3.402823e38);

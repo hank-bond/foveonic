@@ -25,10 +25,12 @@ Check the [node contract](../specs/render-nodes.md#conformance) for every output
 | Logical size | Resolve each port at a known extent. Compare its byte length with an independently calculated example. Include packing boundaries, odd sizes, fixed tables or alternate grids where applicable. No output can rely on a planning estimate. |
 | Geometry and support | Check whole and regional results across the supported scales. A compact output can need a larger input region. A tiled output uses its packed dimensions. |
 | Allocation | Obtain new storage from the typed output handle. For example, use `ctx.output(ports.detail)` or `ctx.zeroed(ports.mask, label)`. Use the node context for private temporaries. Compare requested lengths separately from buffer capacity. |
-| Ownership | Identify pass-through and rewrite paths. Check the last reader and a retained input. A shared buffer counts once. |
+| Ownership | Identify pass-through and rewrite paths. Check the last reader and a retained input. A shared buffer counts once. For private scratch, [trace the last use and release](../profiling.md#trace-gpu-buffer-lifetimes) across dispatches. |
 | Requests | Exercise optional inputs, each distinct output layout, joint requests and partial cache hits where applicable. Verify the results against separate renders. |
 | Per-output demand | Use `ctx.needed(&ports.image)` or the corresponding handle before work that serves only that output. Compare allocations and dispatches for separate requests, joint requests and partial cache hits. Verify that unrequested results are released and cached siblings stay unchanged. Record any extra work that remains and why. |
 | Profiling | Match measured runs to planned nodes as described below. Record missing observations, including pass-throughs, separately from prediction errors. Check whole-job latency and memory. |
+
+Choose trace cases from the control flow. Find conditions that skip a later use of scratch. Include a request on each side, including partial cache hits when they change which work runs. For example, joint Merrill tile and edge requests reuse raw tiles as prefix storage. Requesting only `noise.edges` skips the local mean that uses that storage. Varying scale alone never tests that difference. Record branches the traces did not exercise.
 
 For example, Phase Extraction on a 5 × 3 cell grid produces 180 bytes of RGB and a 10 × 6 blue plane of 240 bytes. Triplet input keeps the 180-byte RGB result and produces a 5 × 3 blue plane of 60 bytes. Either choice can have a valid scalar layout. The example checks which grid the node actually needs.
 

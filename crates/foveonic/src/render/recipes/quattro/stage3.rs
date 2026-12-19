@@ -10,7 +10,7 @@ const LOWEST_UNSHARP_BASE: f32 = 0.15;
 const LOWEST_UNSHARP_MIX: f32 = 0.3;
 // LOW uses a 0.12 wavelet base instead of 0.15 and a sqrt(0.5) sharpening gain.
 const LOW_LOWEST_UNSHARP_SCALE: f32 = 0.8;
-pub(super) const LOW_SHARPEN_SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const LOW_SHARPEN_SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const HIGH_BOX_RADII: [u32; 2] = [7, 3];
 const LOW_BOX_RADII: [u32; 2] = [3, 2];
 const BOX_STRENGTHS: [f32; 2] = [0.2, 0.1];
@@ -116,8 +116,14 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
     knots[7] = a;
     knots[8] = b;
     knots[9..14].fill(c);
+    knots[14] = d;
     let logarithm = f64::from(iso_gain.log2());
     let variance = logarithm * logarithm / 36. + 1.;
+    Ok(adaptive_table(knots, variance, base))
+}
+
+pub(super) fn adaptive_table(mut knots: [f64; 15], variance: f64, base: f32) -> Vec<f32> {
+    let tail = knots[14];
     let base = f64::from(base);
     for value in &mut knots[..14] {
         *value = if base < 0. {
@@ -127,9 +133,9 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
         };
     }
     knots[14] = if base < 0. {
-        base.mul_add(0.5, 1.) * d * 0.5
+        base.mul_add(0.5, 1.) * tail * 0.5
     } else {
-        variance.mul_add(base, d * 0.5)
+        variance.mul_add(base, tail * 0.5)
     };
     let mut table = vec![0.; ADAPTIVE_TABLE_LENGTH];
     for segment in 0..14 {
@@ -143,35 +149,31 @@ fn sharpening_table(level: usize, iso_gain: f32, base: f32) -> Result<Vec<f32>> 
         }
     }
     table[ADAPTIVE_TABLE_LENGTH - 1] = knots[14] as f32;
-    Ok(table)
+    table
 }
+
 pub(super) fn prepare_sharpen(
     metadata: &Metadata,
-    level: usize,
-    base: f32,
-    preserve_dark: bool,
-    grid: WorkingGrid,
+    extent: [u32; 2],
+    controls: Controls,
 ) -> Result<proportional_sharpen::Prepared> {
     let iso_gain = capture_iso_gain(metadata)?;
     let log_iso = iso_gain.log2();
     let absolute_limit = ((log_iso * log_iso) * 8000.) / 36. + SHARPEN_DETAIL_LIMIT;
     proportional_sharpen::Prepared::new(
-        extent(metadata, grid)?,
+        extent,
         // The ordinary wrapper leaves SharpData's mode string empty. Its
         // standalone initializer supports Portrait, but this caller does not
         // select that branch. Portrait still changes LCE and reconstruction.
-        sharpening_table(level, iso_gain, base)?,
+        sharpening_table(controls.sharpen_level, iso_gain, controls.sharpen_base)?,
         iso_gain,
         absolute_limit,
         SHARPEN_LUMA_LIMIT,
-        (if metadata.is_quattro_low() {
-            LOW_SHARPEN_SCALE
-        } else {
-            1.
-        }) * grid.factor().sqrt(),
-        preserve_dark,
+        sharpen_scale(metadata) * controls.grid.factor().sqrt(),
+        controls.preserve_dark_detail,
     )
 }
+
 /// Ordinary single-input color sharpening follows the same base as the
 /// proportional table. Portrait and high ISO reduce its caller amount.
 pub(super) fn color_sharpen_amount(metadata: &Metadata, mode: &str, base: f32) -> Result<f32> {
@@ -182,15 +184,21 @@ pub(super) fn color_sharpen_amount(metadata: &Metadata, mode: &str, base: f32) -
         1.
     };
     let base = f64::from(base);
-    let scale = if metadata.is_quattro_low() {
+    Ok(
+        ((base + base * 0.5 * f64::from(caller_amount)) as f32 / iso_gain.sqrt())
+            * sharpen_scale(metadata),
+    )
+}
+
+pub(super) fn sharpen_scale(metadata: &Metadata) -> f32 {
+    if metadata.is_quattro_low() {
         LOW_SHARPEN_SCALE
     } else {
         1.
-    };
-    Ok(((base + base * 0.5 * f64::from(caller_amount)) as f32 / iso_gain.sqrt()) * scale)
+    }
 }
 
-fn capture_iso_gain(metadata: &Metadata) -> Result<f32> {
+pub(super) fn capture_iso_gain(metadata: &Metadata) -> Result<f32> {
     let gain = (metadata.scalar("CaptureISO")? / 100.) as f32;
     if !gain.is_finite() || gain <= 0. {
         return Err("invalid spatial-appearance ISO gain".into());
@@ -250,36 +258,6 @@ pub(super) struct Controls {
     pub preserve_dark_detail: bool,
     pub grid: WorkingGrid,
     pub region: Option<[u32; 4]>,
-}
-
-/// Retain full physical planes here. Generic finishing owns the active crop.
-/// Local contrast and sharpening have independently selected reference levels.
-pub(super) fn build(
-    graph: &mut crate::graph::Graph,
-    metadata: &Metadata,
-    rgb: usize,
-    detail: usize,
-    mode: &str,
-    controls: Controls,
-) -> Result<usize> {
-    use crate::graph::Operation;
-    let converted = build_contrast(graph, metadata, rgb, mode, controls)?;
-    let prepared = prepare_sharpen(
-        metadata,
-        controls.sharpen_level,
-        controls.sharpen_base,
-        controls.preserve_dark_detail,
-        controls.grid,
-    )?;
-    let prepared = if let Some(rect) = controls.region {
-        prepared.with_extent([rect[2] - rect[0], rect[3] - rect[1]])?
-    } else {
-        prepared
-    };
-    graph.add(
-        Operation::ProportionalSharpen(std::sync::Arc::new(prepared)),
-        &[converted, detail],
-    )
 }
 
 /// Composes the shared local-contrast operations before a supplied sharpening response.

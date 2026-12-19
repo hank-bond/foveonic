@@ -62,35 +62,9 @@ impl RenderNode for Operation {
                     PackedLabCodes,
                     Fixed(p.extent()),
                 ),
-                Self::ChannelNoise(p) => {
-                    let geometry = Fixed(p.extent());
-                    Ports::new(
-                        vec![CorrectedSensorRgb],
-                        "noise.rgb",
-                        CorrectedSensorRgb,
-                        geometry,
-                    )
-                    .with_output(
-                        "noise.source-after",
-                        CorrectedSensorRgb,
-                        geometry,
-                    )
-                }
                 Self::CodeChannelMap(p) => Ports::new(
                     vec![UnsignedCodeRgb],
                     "channel-map.rgb",
-                    UnsignedCodeRgb,
-                    Fixed(p.extent()),
-                ),
-                Self::ColorSharpen(p) => Ports::new(
-                    vec![UnsignedCodeRgb],
-                    "color-sharpen.rgb",
-                    UnsignedCodeRgb,
-                    Fixed(p.extent()),
-                ),
-                Self::ProportionalSharpen(p) => Ports::new(
-                    vec![UnsignedCodeRgb, SignedDetail],
-                    "sharpen.rgb",
                     UnsignedCodeRgb,
                     Fixed(p.extent()),
                 ),
@@ -103,12 +77,6 @@ impl RenderNode for Operation {
                 Self::BluePattern(_) => Ports::new(
                     vec![CorrectedSensorBlue],
                     "blue-pattern.blue",
-                    CorrectedSensorBlue,
-                    Inherited,
-                ),
-                Self::CellGain(_) => Ports::new(
-                    vec![CorrectedSensorBlue],
-                    "shading.blue",
                     CorrectedSensorBlue,
                     Inherited,
                 ),
@@ -207,14 +175,6 @@ impl RenderNode for Operation {
                     };
                     Ports::new(inputs, "row-guard.layers", data, Fixed(p.extent()))
                 }
-                Self::ColumnGain(p) => {
-                    let (name, data) = if p.is_triplets() {
-                        ("column-gain.layers", SensorLayers)
-                    } else {
-                        ("column-gain.phase-cells", PhaseCells)
-                    };
-                    Ports::new(vec![data], name, data, Inherited)
-                }
                 Self::SourcePhaseCells { extent } => {
                     Ports::new(vec![], "sensor.phase-cells", PhaseCells, Fixed(*extent))
                 }
@@ -233,21 +193,6 @@ impl RenderNode for Operation {
                 Self::BlueMismatch(_) => Ports::new(
                     vec![CorrectedSensorBlue],
                     "blue-mismatch.blue",
-                    CorrectedSensorBlue,
-                    Inherited,
-                ),
-                Self::BlueDespeckle(p) => Ports::new(
-                    vec![CorrectedSensorBlue],
-                    match p.stage() {
-                        crate::nodes::sensor::blue_despeckle::Stage::DarkPairs => {
-                            "luma-despeckle.dark-pairs"
-                        }
-                        crate::nodes::sensor::blue_despeckle::Stage::General =>
-                            "luma-despeckle.blue",
-                        crate::nodes::sensor::blue_despeckle::Stage::NeighborRange => {
-                            "neighbor-range-despeckle.blue"
-                        }
-                    },
                     CorrectedSensorBlue,
                     Inherited,
                 ),
@@ -298,12 +243,6 @@ impl RenderNode for Operation {
                     },
                     CorrectedSensorRgb,
                     Fixed(p.extent()),
-                ),
-                Self::BlueRefresh(_) => Ports::new(
-                    vec![CorrectedSensorRgb, CorrectedSensorBlue],
-                    "blue-refresh.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
                 ),
                 Self::HlpCalibration(p) => Ports::new(
                     vec![CorrectedSensorRgb, CorrectedSensorBlue],
@@ -520,17 +459,6 @@ impl RenderNode for Operation {
                     } else {
                         ports
                     }
-                }
-                Self::Pattern { params, .. } => {
-                    let geometry = Fixed(params.output_extent());
-                    Ports::new(
-                        vec![RatioTiles, PatternSeedTiles],
-                        "detail.ratio-tiles",
-                        RatioTiles,
-                        Fixed(params.atlas_extent()),
-                    )
-                    .with_output("detail.ratio", LuminanceRatio, geometry)
-                    .with_output("pattern.mask", ScalarField, geometry)
                 }
                 Self::Texture { params, prepared } => {
                     let mut inputs = vec![ConditionedTiles];

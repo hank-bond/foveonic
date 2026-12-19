@@ -189,8 +189,8 @@ pub(super) fn append(
         let node = graph.connect(Ratio(params), "", |ports| {
             Ok([ports.conditioned.bind(conditioned), ports.base.bind(tiles)])
         })?;
-        let ratio = node.id(&node.ports.tiles)?.index();
-        show(graph, ratio, request.view);
+        let ratio = node.id(&node.ports.tiles)?;
+        show(graph, ratio.index(), request.view);
         checkpoint!();
         let prepared = profile.measure("prepare pattern recipe", || {
             crate::noise::pattern_parameters(request.source.metadata(), params)
@@ -198,15 +198,15 @@ pub(super) fn append(
         let blends = prepared.blends();
         // Inspection adds the node without changing which ratio the image reads.
         if blends || inspect_pattern {
-            let pattern = graph.add(
-                Operation::Pattern { params, prepared },
-                &[ratio, seed.index()],
-            )?;
+            let pattern = graph.connect(prepared, "", |ports| {
+                Ok([ports.original.bind(ratio), ports.seed.bind(seed)])
+            })?;
+            let pattern = pattern.id(&pattern.ports.tiles)?.index();
             show(graph, pattern, request.view);
             checkpoint!();
-            Some(if blends { pattern } else { ratio })
+            Some(if blends { pattern } else { ratio.index() })
         } else {
-            Some(ratio)
+            Some(ratio.index())
         }
     } else {
         None

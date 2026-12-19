@@ -108,6 +108,28 @@ python3 scripts/profiling/resources.py \
 
 The macOS recorder starts only its own headless process, preserves raw `vmmap` snapshots, and samples outside render intervals. Run it separately from acceptance timings, builds and other measured renders. Peak physical footprint includes driver resources. The allocation window limits queued allocation traffic, not resident memory. Fresh sessions retain checkpoints while stateless renders do not, so compare completed and released states separately. The switch route loads all sources before measurement and does not emulate retaining the previous displayed photo during a transition.
 
+## Trace GPU buffer lifetimes
+
+Run one GPU library test at a time with the test trace set to `buffers`. For example, with the [tracked originals](./specs/performance-diagnostics.md#reproducible-test-inputs) available, run
+
+```sh
+FOVEONIC_GPU_TEST_TRACE=buffers cargo test --offline -p foveonic --lib \
+  channel_noise_forwards_the_source_and_preserves_either_cached_output \
+  -- --ignored --nocapture --test-threads=1 > .local/gpu-test.log 2>&1 &&
+  sed -n 's/^.*phase=buffers //p' .local/gpu-test.log
+```
+
+For a synthetic Merrill case, substitute `reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed`. For the edge-only branch, run `reconstruction_inspection_is_selective_and_retains_signed_detail` with the originals. Check the log for the test count and any failures. This option only affects library tests. The existing value `1` keeps the short device startup trace.
+
+Read each ID as `allocation.write_generation`. A new write guard advances the generation on the same allocation. Count its capacity once. Follow one test thread in host order.
+
+- `BEGIN` and `END` delimit successful graph node runs. A failed run can lack an end marker. `INPUT` and `RETURN` identify incoming and newly published ports. Direct kernel tests can run outside those boundaries.
+- `ALLOC` and `INPUT` give the ID, requested bytes, capacity in bytes and label. `REUSE` reports a spare taken for the following allocation and whether it needs clearing. A recycled buffer gets a new logical ID.
+- `DISPATCH` lists binding slots and guards. A writer (`w`) may also read or update only part of the buffer. A reader (`r`) can be unused on a shader branch. `BATCH` covers the combined bindings of a Color Field submission. `COPY` lists source, destination and total bytes. `READBACK` identifies a buffer read by the host.
+- `RELEASE` marks the last host guard dropping. GPU work can still be in flight and the recycler may keep the storage.
+
+For an independent review, give the reviewer a complete interval and this key. Ask which allocations overlap later work, which have another use and where the evidence is incomplete. Check candidates against the caller, shader and cache owners. Compare the same requests before and after, including subsequent renders. Measure latency and process peaks separately with tracing off.
+
 ## GPU memory by owner
 
 Every GPU resource the engine creates is charged to an owner: the node, or the declared output of a node, that asked for it, or a fixed owner outside the nodes such as spare storage, upload staging, readback or the display. Bytes an owner lets go stay counted to it as in flight until the GPU work that used them retires. This includes storage handed to spare, and an upload's staging until the submission that carries its copy retires. A copy flushed by a submission the engine does not track, such as the GUI's own, stays counted until the engine's next submission or wait, so staging can read high. The device's own numbers come from the backend: device-local size, the driver's budget and this process's usage on Vulkan and DX12, and the recommended working set and current allocation on Metal. A number the backend does not report is `null`.

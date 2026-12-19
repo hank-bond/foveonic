@@ -104,11 +104,11 @@ impl Prepared {
 }
 pub(crate) fn apply(
     gpu: &Context,
-    input: &crate::gpu::ReadGuard,
+    input: crate::gpu::ReadGuard,
     p: &Prepared,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, input, p, 3, profile)
+    apply_components(gpu, &input, p, 3, profile)
 }
 fn apply_components(
     gpu: &Context,

@@ -46,3 +46,18 @@ pub(crate) mod column_gain;
 pub(crate) mod dynamic_range;
 
 pub(crate) mod pool;
+
+pub(crate) struct Cells {
+    triplets: bool,
+}
+
+impl crate::graph::contract::Kind for Cells {
+    type Element = f32;
+    fn data(self) -> crate::graph::DataType {
+        if self.triplets {
+            crate::graph::DataType::SensorLayers
+        } else {
+            crate::graph::DataType::PhaseCells
+        }
+    }
+}

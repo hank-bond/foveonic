@@ -1,5 +1,6 @@
 //! Extracts RGB and blue codes from triplets or phase cells with affine or channel-gain calibration.
 
+use super::Cells;
 use crate::{
     graph::{
         contract::{Builder, Image, In, Kind, Out, PreparedNode, Run},
@@ -131,27 +132,12 @@ impl Params {
     }
 }
 
-pub(crate) struct Cells {
-    triplets: bool,
-}
-
 pub(crate) struct Rgb {
     calibrated: bool,
 }
 
 pub(crate) struct Blue {
     calibrated: bool,
-}
-
-impl Kind for Cells {
-    type Element = f32;
-    fn data(self) -> DataType {
-        if self.triplets {
-            DataType::SensorLayers
-        } else {
-            DataType::PhaseCells
-        }
-    }
 }
 
 impl Kind for Rgb {

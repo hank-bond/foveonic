@@ -3,15 +3,26 @@
 //! The reference callback also visits one padding column. This operation processes
 //! logical pixels only, so it never relies on accessible memory beyond an image row.
 
-use crate::gpu::shader::sensor::blue_refresh as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor},
+        SupportRule, Window,
     },
-    profile::Profile,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::blue_refresh);
+}
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -38,38 +49,51 @@ impl Params {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.shape[0], self.shape[1]]
     }
-
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(self)
-    }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    rgb: &ReadGuard,
-    blue: &ReadGuard,
-    params: &Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height] = params.extent();
-    let cells = u64::from(width) * u64::from(height);
-    if rgb.size() != cells * 12 || blue.size() != cells * 16 {
-        return Err("blue refresh inputs do not match their extents".into());
+pub(crate) struct Ports {
+    pub rgb: In<Self, Sensor>,
+    pub blue: In<Self, CorrectedSensorBlue>,
+    pub output: Out<Self, Sensor>,
+}
+
+impl PreparedNode for Params {
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
+    fn node_label(&self) -> &'static str {
+        "refresh RGB blue from spatial phases"
     }
-    let mut output = gpu.storage("RGB with refreshed blue", rgb.size())?;
-    let uniform = gpu.uniform(params)?;
-    gpu.dispatch_profiled(
-        shader::BLUE_REFRESH,
-        &mut [
-            (0, Read(rgb)),
-            (1, Read(blue)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-        ],
-        [width.div_ceil(8), height.div_ceil(8)],
-        profile,
-    )?;
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            rgb: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
+            blue: b.input(CorrectedSensorBlue, SupportRule::Global, Window::Whole),
+            output: b.output("blue-refresh.rgb", Sensor, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let rgb = ctx.read(ports.rgb);
+        let blue = ctx.read(ports.blue);
+        if self.extent() != ctx.extent || blue.extent() != ctx.extent.map(|d| d * 2) {
+            return Err("blue refresh requires RGB cells and a doubled blue plane".into());
+        }
+        let [width, height] = ctx.extent;
+        let cells = u64::from(width) * u64::from(height);
+        if rgb.buffer().size() != cells * 12 || blue.buffer().size() != cells * 16 {
+            return Err("blue refresh inputs do not match their extents".into());
+        }
+        let mut output = ctx.output(ports.output)?;
+        shader::BlueRefresh {
+            rgb: rgb.binding(),
+            blue: blue.binding(),
+            params: &ctx.uniform(self)?,
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

@@ -140,15 +140,18 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
         .test_context()
         .upload("Unchanged high-resolution blue", &blue)
         .unwrap();
-    let output = cell_gain::apply(
-        &gpu.test_context(),
-        &input,
-        &cell_gain::Prepared::new([34, 26], grid()).unwrap(),
+    let output = crate::graph::contract::run_for_test(
+        &gpu,
+        "CellGain",
+        &std::sync::Arc::new(cell_gain::Prepared::new([34, 26], grid()).unwrap()),
+        [34, 26],
+        &[&input],
         &mut Default::default(),
     )
     .unwrap();
+    assert!(output.buffer().shares_storage(&input));
     assert_eq!(
-        gpu.readback(&output).unwrap(),
+        gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&blue)
     );
 }

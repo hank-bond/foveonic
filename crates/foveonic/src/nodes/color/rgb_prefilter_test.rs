@@ -128,7 +128,17 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
             use_adaptive.then(|| adaptive.clone()),
         )
         .unwrap();
-        let out = apply_range(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+        let mut out = gpu
+            .output_storage("Standalone RGB range filter", input.size())
+            .unwrap();
+        apply_range(
+            &gpu,
+            &input,
+            &prepared,
+            out.write(),
+            &mut Profile::default(),
+        )
+        .unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = oracle_range(

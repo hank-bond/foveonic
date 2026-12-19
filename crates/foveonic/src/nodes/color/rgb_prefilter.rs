@@ -10,7 +10,7 @@ use crate::{
         Context, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -223,9 +223,9 @@ mod tests;
 /// It applies no white-balance conversion or UV classification.
 pub(crate) struct RangePrepared {
     params: Params,
-    model: Vec<[f32; 2]>,
-    intensity: Vec<f32>,
-    range: Vec<f32>,
+    model: Shared<[f32; 2]>,
+    intensity: Shared<f32>,
+    range: Shared<f32>,
 }
 
 impl RangePrepared {
@@ -273,19 +273,25 @@ impl RangePrepared {
                     let high = v as f32;
                     [high, (v - f64::from(high)) as f32]
                 })
-                .to_vec(),
-            intensity: tables,
-            range,
+                .to_vec()
+                .into(),
+            intensity: tables.into(),
+            range: range.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.range.account(bytes);
+        self.model.account(bytes);
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.model)
-            .slice(&self.intensity)
-            .slice(&self.range)
+            .with_shared(&self.model)
+            .with_shared(&self.intensity)
+            .with_shared(&self.range)
     }
 }
 
@@ -293,8 +299,9 @@ pub(crate) fn apply_range(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &RangePrepared,
+    output: crate::gpu::WriteGuard,
     profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<()> {
     let extent = prepared.extent();
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     if input.size() != bytes {
@@ -304,7 +311,7 @@ pub(crate) fn apply_range(
     let model = gpu.upload("Standalone RGB range noise model", &prepared.model)?;
     let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
     let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;
-    let mut output = gpu.output_storage("Standalone RGB range filter", bytes)?;
+
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
     gpu.dispatch_profiled(
@@ -316,7 +323,7 @@ pub(crate) fn apply_range(
             (3, Read(&model)),
             (4, Read(&intensity)),
             (5, Read(&range)),
-            (6, Write(output.write())),
+            (6, Write(output)),
         ],
         [
             extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
@@ -324,5 +331,5 @@ pub(crate) fn apply_range(
         ],
         profile,
     )?;
-    Ok(output)
+    Ok(())
 }

@@ -568,29 +568,25 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
         let base_tiles = base.tiles.as_ref().unwrap().buffer();
         let conditioned = column(&gpu, &input, p, true, &mut profile).unwrap();
         let ratio = ratio(&gpu, &conditioned, base_tiles, p, &mut profile).unwrap();
-        let prepared = crate::nodes::color::pattern::Prepared::new(
-            [p.tile[0], p.tile[1], p.tile_count(), 4],
-            [0.1, 0.1, 0.5, 0.],
-        )
-        .unwrap();
-        let ratio = crate::nodes::color::pattern::apply(
-            &gpu,
-            &ratio,
-            base.seed.as_ref().unwrap().buffer(),
+        let prepared =
+            crate::nodes::color::pattern::Prepared::new(p, 4, [0.1, 0.1, 0.5, 0.]).unwrap();
+        let ratio = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "Pattern",
             &prepared,
-            true,
-            false,
+            p.atlas_extent(),
+            &[&ratio, base.seed.as_ref().unwrap().buffer()],
             &mut profile,
         )
         .unwrap()
-        .ratio
+        .tiles
         .unwrap();
         let restored = crate::nodes::color::texture::apply(
             &gpu,
             crate::nodes::color::texture::Inputs {
                 raw: &conditioned,
                 base: Some(base_tiles),
-                ratio: Some(&ratio),
+                ratio: Some(ratio.buffer()),
             },
             p,
             crate::nodes::color::texture::Prepared::new(

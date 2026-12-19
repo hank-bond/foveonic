@@ -317,12 +317,8 @@ pub(crate) fn pattern_parameters(
         return Err("unsupported pattern half size".into());
     }
     super::pattern::Prepared::new(
-        [
-            p.tile[0],
-            p.tile[1],
-            p.tile_count(),
-            (half as u32).div_ceil(p.sampling[0].max(1)),
-        ],
+        p,
+        (half as u32).div_ceil(p.sampling[0].max(1)),
         // Extrapolation can take a threshold below zero, where the strict comparisons select
         // nothing, exactly as at zero.
         [

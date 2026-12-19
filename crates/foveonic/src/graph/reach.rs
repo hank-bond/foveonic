@@ -84,9 +84,7 @@ impl Operation {
                 Self::LinearCodeBase
                 | Self::LinearCodeRgb { .. }
                 | Self::CodeChannelMap(_)
-                | Self::ColumnGain(_)
                 | Self::PackedLab(_)
-                | Self::CellGain(_)
                 | Self::SpatialColorGain { .. }
                 | Self::SectorColor(_)
                 | Self::MaskImage { .. }
@@ -104,8 +102,7 @@ impl Operation {
                 | Self::LinearBrightness { .. }
                 | Self::LinearWhiteBalance { .. }
                 | Self::PerceptualGrade { .. } => reads(vec![kept(Pointwise)]),
-                Self::ProportionalSharpen(_)
-                | Self::ResidualRgb { .. }
+                Self::ResidualRgb { .. }
                 | Self::MonoSharpen { .. }
                 | Self::Sharpen { .. }
                 | Self::ShadowNeutralize { .. }
@@ -134,7 +131,6 @@ impl Operation {
                         None => vec![filter, whole(Pointwise), whole(Global)],
                     })
                 }
-                Self::BlueRefresh(_) => reads(vec![whole(Pointwise), whole(Global)]),
                 Self::HlpCalibration(_) => RegionRequirements {
                     inputs: vec![whole(Pointwise), whole(Global)],
                     overrides: vec![(1, Global), (2, Global)],
@@ -153,9 +149,6 @@ impl Operation {
                 }
                 Self::PurpleFringe(_) => reads(vec![whole(halo(
                     crate::nodes::color::purple_fringe::SUPPORT,
-                ))]),
-                Self::ColorSharpen(_) => reads(vec![whole(halo(
-                    crate::nodes::finish::color_sharpen::SUPPORT,
                 ))]),
                 Self::ResidualDetail(p) => {
                     let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
@@ -185,16 +178,6 @@ impl Operation {
                     crate::nodes::sensor::blue_mismatch::SUPPORT,
                     crate::nodes::sensor::blue_mismatch::PHASE,
                 ))]),
-                Self::BlueDespeckle(p) => {
-                    use crate::nodes::sensor::blue_despeckle::{self as despeckle, Stage};
-                    reads(vec![whole(match p.stage() {
-                        Stage::DarkPairs => {
-                            aligned(despeckle::DARK_PAIR_SUPPORT, despeckle::DARK_PAIR_PHASE)
-                        }
-                        Stage::General => halo(despeckle::GENERAL_SUPPORT),
-                        Stage::NeighborRange => halo(despeckle::NEIGHBOR_RANGE_SUPPORT),
-                    })])
-                }
                 // Compact despeckle reads rings up to its maximum radius. Native
                 // extrema repair runs in order and replays its repairs.
                 Self::Despeckle(p) => reads(match p.needs_sensor_codes() {
@@ -290,7 +273,7 @@ impl Operation {
                         Stage::Correct(..) => reads(vec![whole(Pointwise), whole(Global)]),
                     }
                 }
-                Self::TwoScaleNoise(_) | Self::ChannelNoise(_) => RegionRequirements {
+                Self::TwoScaleNoise(_) => RegionRequirements {
                     inputs: global(1),
                     overrides: vec![(1, Pointwise)],
                 },
@@ -301,7 +284,6 @@ impl Operation {
                 Self::SparseRepair(_) => reads(global(2)),
                 Self::Black(_) => reads(global(1)),
                 Self::NoiseContext(_) => reads(global(1)),
-                Self::Pattern { .. } => reads(global(2)),
                 Self::Texture { prepared, .. } => {
                     let slots = 1
                         + usize::from(prepared.needs_base())

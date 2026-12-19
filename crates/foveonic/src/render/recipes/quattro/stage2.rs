@@ -166,7 +166,7 @@ pub(super) fn build_signals(
     blue: usize,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
-    use crate::{graph::Operation, nodes::color::cell_gain};
+    use crate::graph::Operation;
     use std::sync::Arc;
     let selected = rendering.white_balance;
     let mode = rendering.color_mode;
@@ -186,18 +186,7 @@ pub(super) fn build_signals(
             },
             &[calibrated],
         )?;
-        let prepare_blue_gain = if metadata.is_quattro_low() {
-            cell_gain::Prepared::pixels
-        } else {
-            cell_gain::Prepared::new
-        };
-        let blue = graph.add(
-            Operation::CellGain(Arc::new(prepare_blue_gain(
-                metadata.record.extent.stored,
-                compensation_grid(metadata, selected, "B")?,
-            )?)),
-            &[blue],
-        )?;
+        let blue = shade_blue(graph, metadata, blue, selected)?;
         (filtered, calibrated, blue)
     } else {
         (filtered, calibrated, blue)
@@ -232,6 +221,28 @@ pub(super) fn build_signals(
     })
 }
 
+fn shade_blue(
+    graph: &mut crate::graph::Graph,
+    metadata: &Metadata,
+    blue: usize,
+    selected: &str,
+) -> Result<usize> {
+    use crate::nodes::color::cell_gain;
+    let prepare = if metadata.is_quattro_low() {
+        cell_gain::Prepared::pixels
+    } else {
+        cell_gain::Prepared::new
+    };
+    let gain = prepare(
+        metadata.record.extent.stored,
+        compensation_grid(metadata, selected, "B")?,
+    )?;
+    let node = graph.connect(std::sync::Arc::new(gain), "", |ports| {
+        Ok([ports.input().from(blue)])
+    })?;
+    Ok(node.id(node.ports.output())?.index())
+}
+
 /// Native coordinate compensation precedes sensor pooling in small previews.
 pub(super) fn shade_preprocessing(
     graph: &mut crate::graph::Graph,
@@ -240,7 +251,7 @@ pub(super) fn shade_preprocessing(
     blue: usize,
     selected: &str,
 ) -> Result<(usize, usize)> {
-    use crate::{graph::Operation, nodes::color::cell_gain};
+    use crate::graph::Operation;
     use std::sync::Arc;
     if let Some(prepared) = prepare_shading(metadata, selected)? {
         let rgb = graph.add(
@@ -250,18 +261,7 @@ pub(super) fn shade_preprocessing(
             },
             &[rgb],
         )?;
-        let prepare_blue = if metadata.is_quattro_low() {
-            cell_gain::Prepared::pixels
-        } else {
-            cell_gain::Prepared::new
-        };
-        let blue = graph.add(
-            Operation::CellGain(Arc::new(prepare_blue(
-                metadata.record.extent.stored,
-                compensation_grid(metadata, selected, "B")?,
-            )?)),
-            &[blue],
-        )?;
+        let blue = shade_blue(graph, metadata, blue, selected)?;
         Ok((rgb, blue))
     } else {
         Ok((rgb, blue))

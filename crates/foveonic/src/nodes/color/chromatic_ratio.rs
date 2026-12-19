@@ -9,7 +9,7 @@ use crate::{
         Context, ReadGuard,
     },
     profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
@@ -26,8 +26,8 @@ struct Params {
 
 pub(crate) struct Prepared {
     params: Params,
-    coefficients: Vec<[f32; 2]>,
-    intensity: Vec<f32>,
+    coefficients: Shared<[f32; 2]>,
+    intensity: Shared<f32>,
 }
 
 impl Prepared {
@@ -66,17 +66,21 @@ impl Prepared {
                 padding: [0; 2],
                 gains: [gains[0] as f32, gains[1] as f32, gains[2] as f32, 0.],
             },
-            coefficients,
-            intensity,
+            coefficients: coefficients.into(),
+            intensity: intensity.into(),
         })
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.params.extent
     }
+    pub(super) fn account(&self, bytes: &mut RetainedBytes) {
+        self.intensity.account(bytes);
+        self.coefficients.account(bytes);
+    }
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params)
-            .slice(&self.coefficients)
-            .slice(&self.intensity)
+            .with_shared(&self.coefficients)
+            .with_shared(&self.intensity)
     }
 }
 

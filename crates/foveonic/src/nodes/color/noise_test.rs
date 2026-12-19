@@ -71,8 +71,8 @@ fn camera_parameters(metadata: &crate::source::Metadata, p: &Parameters) -> serd
             let p = prepare(metadata, "Sunlight", coupled).unwrap();
             let recipe = couplings(metadata, "Sunlight", coupled).unwrap();
             serde_json::json!({
-                "pattern_thresholds": &pattern.params.thresholds[..3],
-                "pattern_half": pattern.params.shape[3],
+                "pattern_thresholds": &pattern.thresholds[..3],
+                "pattern_half": pattern.half,
                 "scale": p.reduction[0],
                 "fixed_size": p.geometry[2],
                 "despeckle_scale": recipe.despeckle_scale,
@@ -256,6 +256,6 @@ fn pattern_thresholds_extrapolated_below_zero_select_nothing() {
     // The estimated ISO picks the 1600–3200 rows; the capture ISO extrapolates past them.
     params.edge[3] = 2000.;
     let pattern = pattern_parameters(&metadata, params).unwrap();
-    assert_eq!(pattern.params.thresholds, [0., 0., 1., 0.]);
+    assert_eq!(pattern.thresholds, [0., 0., 1., 0.]);
     assert!(!pattern.blends());
 }

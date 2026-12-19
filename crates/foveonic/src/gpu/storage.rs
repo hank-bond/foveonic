@@ -475,6 +475,7 @@ impl fmt::Debug for Allocation {
 }
 impl Drop for Allocation {
     fn drop(&mut self) {
+        trace_buffers!("RELEASE {}.{}", self.id, self.generation);
         // Every GPU method submits its commands before its guards drop, so a
         // later user's commands follow this buffer's last use in queue order.
         if let (Some(recycler), Some(charge)) = (&self.recycler, self.charge.take()) {
@@ -523,12 +524,14 @@ impl ReadGuard {
         charge: Charge,
         label: &str,
     ) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        trace_buffers!("ALLOC {id}.0 {size} {} {label}", buffer.size());
         Self(Arc::new(Allocation {
             buffer,
             size,
             recycler,
             charge: Some(charge),
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id,
             generation: 0,
             label: label.into(),
             last_writer: "allocation/upload",
@@ -609,6 +612,16 @@ impl Allocation {
     }
 }
 impl WriteGuard<'_> {
+    #[cfg(test)]
+    pub(super) fn trace_copy(&self, source: &ReadGuard, bytes: u64) {
+        let (id, generation) = source.identity();
+        trace_buffers!(
+            "COPY {id}.{generation} {}.{} {bytes}",
+            self.0.id,
+            self.0.generation
+        );
+    }
+
     pub(super) fn raw(&self) -> &wgpu::Buffer {
         &self.0.buffer
     }
@@ -616,6 +629,16 @@ impl WriteGuard<'_> {
         self.0.last_writer = stage;
     }
 }
+#[cfg(test)]
+impl fmt::Debug for Binding<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(g) => write!(f, "r{}.{}", g.0.id, g.0.generation),
+            Self::Write(g) => write!(f, "w{}.{}", g.0.id, g.0.generation),
+        }
+    }
+}
+
 impl Binding<'_> {
     pub(super) fn binding(&self) -> wgpu::BindingResource<'_> {
         match self {

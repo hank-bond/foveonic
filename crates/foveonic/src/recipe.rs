@@ -96,7 +96,11 @@ impl<T> Clone for Shared<T> {
 }
 impl<T: Pod + Send + Sync + 'static> Shared<T> {
     pub fn key(&self) -> Key {
-        Key::payload(self.0.clone())
+        Key {
+            parts: Vec::with_capacity(1),
+            ..Key::default()
+        }
+        .with_shared(self)
     }
     pub fn shares_storage(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -200,11 +204,13 @@ impl Key {
             }
         }
     }
-    fn payload(payload: Arc<dyn Payload>) -> Self {
-        Self {
-            fingerprint: combined(0, payload.fingerprint(), 0),
-            parts: vec![Part::Payload(payload)],
-        }
+    fn payload(mut self, payload: Arc<dyn Payload>) -> Self {
+        self.fingerprint = combined(self.fingerprint, payload.fingerprint(), 0);
+        self.parts.push(Part::Payload(payload));
+        self
+    }
+    pub fn with_shared<T: Pod + Send + Sync + 'static>(self, values: &Shared<T>) -> Self {
+        self.payload(values.0.clone())
     }
     pub fn join(mut self, other: Self) -> Self {
         self.fingerprint = combined(self.fingerprint, other.fingerprint, 1);
@@ -217,11 +223,9 @@ impl Key {
     pub fn with<T: Pod>(self, value: &T) -> Self {
         self.slice(std::slice::from_ref(value))
     }
-    pub fn slice<T: Pod>(mut self, values: &[T]) -> Self {
+    pub fn slice<T: Pod>(self, values: &[T]) -> Self {
         let payload: Shared<u8> = bytemuck::cast_slice::<T, u8>(values).to_vec().into();
-        self.fingerprint = combined(self.fingerprint, payload.0.fingerprint, 0);
-        self.parts.push(Part::Payload(payload.0));
-        self
+        self.payload(payload.0)
     }
 }
 

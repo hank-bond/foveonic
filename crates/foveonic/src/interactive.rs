@@ -1448,17 +1448,13 @@ mod tests {
             })
             .unwrap();
         let ratio = ratio.id(&ratio.ports.tiles).unwrap();
-        let prepared =
-            crate::nodes::color::pattern::Prepared::new([64, 64, 1, 0], [0.; 4]).unwrap();
+        let prepared = crate::nodes::color::pattern::Prepared::new(p, 0, [0.; 4]).unwrap();
         let pattern = graph
-            .add(
-                O::Pattern {
-                    params: p,
-                    prepared,
-                },
-                &[ratio.index(), seed.index()],
-            )
+            .connect(prepared, "", |ports| {
+                Ok([ports.original.bind(ratio), ports.seed.bind(seed)])
+            })
             .unwrap();
+        let pattern = pattern.id(&pattern.ports.tiles).unwrap().index();
         let detail = graph
             .add(
                 O::Texture {

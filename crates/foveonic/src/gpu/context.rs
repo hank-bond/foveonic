@@ -442,6 +442,10 @@ impl Context<'_> {
         }
         let (buffer, charge) = match spare {
             Some((buffer, charge)) => {
+                trace_buffers!(
+                    "REUSE {size} {} clear={clear_reused} {label}",
+                    buffer.size()
+                );
                 charge.transfer(owner);
                 if clear_reused {
                     // Callers using `storage` rely on zeroed contents, as a fresh buffer provides.

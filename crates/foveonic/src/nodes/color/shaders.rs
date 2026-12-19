@@ -9,8 +9,8 @@ pub(super) fn modules() -> Vec<Module> {
     let byte_mask = include_str!("../sensor/byte_mask.wgsl");
     vec![
         shader!(blue_guided_reconstruct, precise),
-        shader!(cell_gain, precise),
-        shader!(channel_noise_replace),
+        shader!(cell_gain, precise).bindings(Bindings::Layout),
+        shader!(channel_noise_replace).bindings(Bindings::Layout),
         shader!(chroma),
         shader!(chromatic_ratio, precise),
         shader!(code_gain).bindings(Bindings::Calls),
@@ -28,7 +28,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(noise_luminance, noise_common).bindings(Bindings::Calls),
         shader!(noise_stitch, noise_common),
         shader!(packed_lab, precise),
-        shader!(pattern),
+        shader!(pattern).bindings(Bindings::Layout),
         shader!(purple_fringe, precise),
         shader!(pyramid_resample),
         shader!(range_reconstruction),

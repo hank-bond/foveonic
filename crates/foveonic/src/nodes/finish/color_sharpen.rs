@@ -1,18 +1,22 @@
 //! Sharpens integral RGB channels with wrapped neighborhood sums and signal-dependent thresholds.
 
-use crate::gpu::shader::finish::color_sharpen as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::color_sharpen);
+}
 
 /// Each sample reads its 3x3 neighbourhood.
-pub(crate) const SUPPORT: u32 = 1;
+const SUPPORT: u32 = 1;
+const MAX_SIGNAL: u32 = 16384;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -41,47 +45,71 @@ impl Params {
             controls: [normalization.recip(), amount, 0., 0.],
         })
     }
+}
 
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        [self.shape[0], self.shape[1]]
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(self)
+impl crate::recipe::NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    params: &Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = params.extent();
-    if input.size() != u64::from(w) * u64::from(h) * 12 {
-        return Err("channel sharpening input geometry mismatch".into());
+pub(crate) struct Ports {
+    pub input: In<Self, UnsignedCodeRgb>,
+    pub output: Out<Self, UnsignedCodeRgb>,
+}
+
+impl PreparedNode for Params {
+    fn node_label(&self) -> &'static str {
+        "sharpen individual RGB channels"
     }
-    let table: Vec<f32> = (0..=16384)
-        .map(|i| {
-            // The reference leaves entry 16384 unwritten. Complete the continuous
-            // threshold at its 20-code limit instead of using allocator contents.
-            ((16384 - i) as f32 / 16384.).powf(4.).mul_add(380., 20.)
-        })
-        .collect();
-    let table = gpu.upload("Channel sharpening thresholds", &table)?;
-    let uniform = gpu.uniform(params)?;
-    let mut output = gpu.storage("Channel sharpening", input.size())?;
-    gpu.dispatch_profiled(
-        shader::COLOR_SHARPEN,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&table)),
-            (3, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        profile,
-    )?;
-    Ok(output)
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(
+                UnsignedCodeRgb,
+                SupportRule::Halo {
+                    radius: SUPPORT,
+                    alignment: 1,
+                },
+                Window::Whole,
+            ),
+            output: b.output("color-sharpen.rgb", UnsignedCodeRgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        let [w, h] = ctx.extent;
+        if self.shape[..2] != ctx.extent
+            || input.buffer().size() != u64::from(w) * u64::from(h) * 12
+        {
+            return Err("channel sharpening input geometry mismatch".into());
+        }
+        let table: Vec<f32> = (0..=MAX_SIGNAL)
+            .map(|i| {
+                // The reference leaves entry 16384 unwritten. Complete the continuous
+                // threshold at its 20-code limit instead of using allocator contents.
+                ((MAX_SIGNAL - i) as f32 / MAX_SIGNAL as f32)
+                    .powf(4.)
+                    .mul_add(380., 20.)
+            })
+            .collect();
+
+        let table = ctx.upload_table("Channel sharpening thresholds", &table)?;
+        let params = ctx.uniform(self)?;
+        let mut output = ctx.output(ports.output)?;
+        shader::ColorSharpen {
+            source: input.binding(),
+            p: &params,
+            thresholds: table.binding(),
+            output: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

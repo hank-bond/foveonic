@@ -37,11 +37,13 @@ pub enum Operation {
         white: u32,
     },
     CodeChannelMap(std::sync::Arc<crate::nodes::finish::code_channel_map::Prepared>),
+    #[node]
     ChannelNoise(std::sync::Arc<crate::nodes::color::channel_noise::Prepared>),
     #[node]
     ExtractBlue(crate::nodes::color::extract_blue::Prepared),
     BoxContrast(std::sync::Arc<crate::nodes::finish::box_contrast::Prepared>),
-    ColumnGain(std::sync::Arc<crate::nodes::sensor::column_gain::Prepared>),
+    #[node]
+    ColumnGain(crate::nodes::sensor::column_gain::Prepared),
     CalibratedDefects(std::sync::Arc<crate::nodes::sensor::calibrated_defects::Prepared>),
     Multiscale(std::sync::Arc<crate::nodes::sensor::multiscale::Prepared>),
     ShieldNoise(std::sync::Arc<crate::nodes::sensor::shield_noise::Prepared>),
@@ -58,8 +60,11 @@ pub enum Operation {
     PurpleFringe(std::sync::Arc<crate::nodes::color::purple_fringe::Prepared>),
     PackedLab(crate::nodes::color::packed_lab::Prepared),
     WaveletContrast(std::sync::Arc<crate::nodes::finish::wavelet_contrast::Prepared>),
+    #[node]
     ColorSharpen(crate::nodes::finish::color_sharpen::Params),
-    ProportionalSharpen(std::sync::Arc<crate::nodes::finish::proportional_sharpen::Prepared>),
+    #[node]
+    ProportionalSharpen(crate::nodes::finish::proportional_sharpen::Prepared),
+    #[node]
     CellGain(std::sync::Arc<crate::nodes::color::cell_gain::Prepared>),
     SpatialColorGain {
         prepared: std::sync::Arc<crate::nodes::color::spatial_color_gain::Prepared>,
@@ -87,6 +92,7 @@ pub enum Operation {
     PhaseExtraction(crate::nodes::sensor::phase_extraction::Params),
     #[node]
     PhaseGain(std::sync::Arc<crate::nodes::sensor::phase_gain::Prepared>),
+    #[node]
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
     /// Directional blue repair. It also returns the packed defect map that general repair continues.
@@ -98,7 +104,8 @@ pub enum Operation {
     BlueMismatch(std::sync::Arc<crate::nodes::sensor::blue_mismatch::Prepared>),
     #[node]
     HighlightRestoration(crate::nodes::sensor::highlight_restoration::Prepared),
-    BlueDespeckle(std::sync::Arc<crate::nodes::sensor::blue_despeckle::Prepared>),
+    #[node]
+    BlueDespeckle(crate::nodes::sensor::blue_despeckle::Prepared),
     #[node]
     LumaClusters(std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>),
     SparseRepair(std::sync::Arc<crate::nodes::sensor::sparse_repair::Prepared>),
@@ -175,10 +182,8 @@ pub enum Operation {
     Column(reconstruction::Column),
     #[node]
     Ratio(reconstruction::Ratio),
-    Pattern {
-        params: crate::noise::Parameters,
-        prepared: pattern::Prepared,
-    },
+    #[node]
+    Pattern(pattern::Prepared),
     Texture {
         params: crate::noise::Parameters,
         prepared: crate::nodes::color::texture::Prepared,
@@ -339,6 +344,8 @@ impl Operation {
     pub(crate) fn first_input_alias(&self) -> Option<usize> {
         match self {
             Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => Some(0),
+            Self::CellGain(p) if p.passes_through() => Some(0),
+            Self::ChannelNoise(p) => Some(p.handles().source.output().slot()),
             Self::PoolSignal(p) if p.grid().passes_through() => Some(0),
             Self::ReduceLayers(p) if p.grid().passes_through() => Some(0),
             Self::Texture { prepared, .. } if prepared.returns_raw_layers() => {
@@ -391,9 +398,6 @@ impl Operation {
                 }
                 Self::ColorField(prepared) => {
                     retained.add_bytes(prepared.repairs.capacity() * std::mem::size_of::<u32>());
-                }
-                Self::Pattern { prepared, .. } => {
-                    retained.add_bytes(prepared.offsets.capacity() * std::mem::size_of::<u32>());
                 }
                 Self::ColorDq { table, .. } => {
                     retained.add_bytes(table.values.capacity() * std::mem::size_of::<i32>());
@@ -596,7 +600,7 @@ impl Operation {
             | Self::MonoSharpen { .. }
             | Self::NoiseContext(_)
             | Self::Ratio(_)
-            | Self::Pattern { .. }
+            | Self::Pattern(_)
             | Self::Texture { .. }
             | Self::StitchLayers(_)
             | Self::StitchEdges(_)
@@ -650,7 +654,6 @@ impl Operation {
                 Self::LinearCodeBase => Key::default(),
                 Self::LinearCodeRgb { white, .. } => Key::default().with(white),
                 Self::BoxContrast(p) => p.key(),
-                Self::ColumnGain(p) => p.key(),
                 Self::BluePattern(p) => p.key(),
                 Self::CalibratedDefects(p) => p.key(),
                 Self::Multiscale(p) => p.key(),
@@ -662,10 +665,6 @@ impl Operation {
                 Self::PackedLab(p) => p.key(),
                 Self::WaveletContrast(p) => p.key(),
                 Self::CodeChannelMap(p) => p.key(),
-                Self::ChannelNoise(p) => p.key(),
-                Self::ColorSharpen(p) => p.key(),
-                Self::ProportionalSharpen(p) => p.key(),
-                Self::CellGain(prepared) => prepared.key(),
                 Self::CodeCrop(p) => p.key(),
                 Self::SpatialColorGain { prepared, .. } => prepared.key(),
                 Self::RawColorBlend(prepared) => prepared.key(),
@@ -676,14 +675,12 @@ impl Operation {
                 Self::BlueGuidedReconstruct(p) => p.key(),
                 Self::ResidualRgb { params, .. } => params.rgb_key(),
                 Self::ResidualDetail(p) => p.detail_key(),
-                Self::BlueRefresh(p) => p.key(),
                 Self::HlpCalibration(p) => p.key(),
                 Self::DirectionalBlueRepair(p)
                 | Self::DarkOffsetBlueRepair(p)
                 | Self::GeneralBlueRepair(p) => p.key(),
                 Self::BlueMismatch(p) => p.key(),
                 Self::TwoScaleNoise(p) => p.key(),
-                Self::BlueDespeckle(p) => p.key(),
                 Self::SparseRepair(p) => p.key(),
                 Self::RgbDespeckle(p) => p.key(),
                 Self::ChromaClusters(p) => p.key(),
@@ -726,7 +723,6 @@ impl Operation {
                 } => prepared.key(*stage),
                 Self::MonoSharpen { amount, .. } => Key::pod(amount),
                 Self::NoiseContext(p) => p.full_frame().key(N::Base),
-                Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
                 Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
                 Self::ColorDq { table, .. } => table.key(),
                 Self::Sharpen { amount, .. } => Key::pod(amount),
@@ -788,9 +784,6 @@ impl Operation {
             Self::DirectionalBanding { prepared, .. } if output == "column.layers" => {
                 key.with(&prepared.params().region)
             }
-            Self::Pattern { params, .. } if matches!(output, "detail.ratio" | "pattern.mask") => {
-                key.with(&params.region)
-            }
             Self::Texture { params, .. } if output == "texture.change" => key.with(&params.region),
             _ => key,
         }
@@ -806,9 +799,7 @@ impl Operation {
                 Self::LinearCodeBase => "LinearCodeBase",
                 Self::LinearCodeRgb { .. } => "LinearCodeRgb",
                 Self::CodeChannelMap(_) => "CodeChannelMap",
-                Self::ChannelNoise(_) => "ChannelNoise",
                 Self::BoxContrast(_) => "BoxContrast",
-                Self::ColumnGain(_) => "ColumnGain",
                 Self::CalibratedDefects(_) => "CalibratedDefects",
                 Self::Multiscale(_) => "Multiscale",
                 Self::ShieldNoise(_) => "ShieldNoise",
@@ -820,9 +811,6 @@ impl Operation {
                 Self::PurpleFringe(_) => "PurpleFringe",
                 Self::PackedLab(_) => "PackedLab",
                 Self::WaveletContrast(_) => "WaveletContrast",
-                Self::ColorSharpen(_) => "ColorSharpen",
-                Self::ProportionalSharpen(_) => "ProportionalSharpen",
-                Self::CellGain(_) => "CellGain",
                 Self::SpatialColorGain { .. } => "SpatialColorGain",
                 Self::RawColorBlend(_) => "RawColorBlend",
                 Self::SectorColor(_) => "SectorColor",
@@ -834,13 +822,11 @@ impl Operation {
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
                 Self::CodeCrop(_) => "CodeCrop",
                 Self::TwoScaleNoise(_) => "TwoScaleNoise",
-                Self::BlueRefresh(_) => "BlueRefresh",
                 Self::HlpCalibration(_) => "HlpCalibration",
                 Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
                 Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
                 Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
                 Self::BlueMismatch(_) => "BlueMismatch",
-                Self::BlueDespeckle(_) => "BlueDespeckle",
                 Self::SparseRepair(_) => "SparseRepair",
                 Self::RgbDespeckle(_) => "RgbDespeckle",
                 Self::ChromaClusters(_) => "ChromaClusters",
@@ -869,7 +855,6 @@ impl Operation {
                 Self::MonoTexture { .. } => "MonoTexture",
                 Self::MonoSharpen { .. } => "MonoSharpen",
                 Self::NoiseContext(_) => "NoiseContext",
-                Self::Pattern { .. } => "Pattern",
                 Self::Texture { .. } => "Texture",
                 Self::ColorDq { .. } => "ColorDq",
                 Self::Saturation { .. } => "Saturation",
@@ -920,11 +905,7 @@ impl Operation {
                 },
                 Self::WaveletContrast(_) => "apply wavelet local contrast",
                 Self::CodeChannelMap(_) => "map integral color channels",
-                Self::ChannelNoise(_) => "filter channel noise",
-                Self::ColorSharpen(_) => "sharpen individual RGB channels",
-                Self::ProportionalSharpen(_) => "apply adaptive proportional sharpening",
                 Self::BoxContrast(_) => "apply averaged local contrast",
-                Self::ColumnGain(_) => "correct packed sensor columns",
                 Self::BluePattern(_) => "correct directional blue patterns",
                 Self::CalibratedDefects(_) => "repair calibrated sensor defects",
                 Self::Multiscale(_) => "filter layer color at physical scales",
@@ -934,7 +915,6 @@ impl Operation {
                 Self::FppdMono(_) => "repair paired mono phase-detection pixels",
                 Self::FppdColor(_) => "correct sparse phase gains",
                 Self::PurpleFringe(_) => "correct spatial purple fringes",
-                Self::CellGain(_) => "apply gain to phase cells",
                 Self::SpatialColorGain { .. } => "apply spatial color gain",
                 Self::RawColorBlend(_) => "apply adaptive raw color",
                 Self::SectorColor(_) => "apply chroma-sector matrices",
@@ -942,7 +922,6 @@ impl Operation {
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
                 Self::ImageRegion { .. } => "copy numerical viewport region",
                 Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
-                Self::BlueRefresh(_) => "refresh RGB blue from spatial phases",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
                 Self::MaskImage { .. } => "display byte mask",
                 Self::BlueGuidedReconstruct(p) => {
@@ -959,7 +938,6 @@ impl Operation {
                 Self::GeneralBlueRepair(_) => "repair general blue defects",
                 Self::BlueMismatch(_) => "repair highlight blue mismatch",
                 Self::TwoScaleNoise(_) => "filter RGB at two scales",
-                Self::BlueDespeckle(_) => "filter blue speckles",
                 Self::SparseRepair(_) => "repair sparse highlight samples",
                 Self::ChromaRepair { .. } => "repair ordered RGB defects",
                 Self::RgbDespeckle(_) => "filter camera RGB speckles",
@@ -986,7 +964,6 @@ impl Operation {
                 Self::Monochrome { stage, .. } => stage.label(),
                 Self::MonoSharpen { .. } => "submit monochrome sharpening",
                 Self::NoiseContext(_) => "prepare reduced whole-image noise context",
-                Self::Pattern { .. } => "submit reference pattern conditioning",
                 Self::Texture { .. } => "submit texture restoration",
                 Self::ColorDq { .. } => "submit ColorDQ",
                 Self::Saturation { .. } => "submit saturation",

@@ -3,19 +3,33 @@
 use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
 use crate::gpu::shader::color::channel_noise_replace as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    gpu::Binding::{Read, Write},
+    graph::{
+        contract::{Builder, Image, NodeIdentity, Out, PreparedNode, Rewrite, Run, Sensor},
+        SupportRule::{Global, Pointwise},
+        Window::Whole,
     },
     nodes::sensor::blue_despeckle,
-    profile::Profile,
-    recipe::Key,
+    recipe::{Key, RetainedBytes},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+use std::sync::Arc;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    shape: [u32; 4],
+}
+
+mod layout {
+    use super::Params;
+    crate::gpu::bindings!(color::channel_noise_replace);
+}
 
 pub(crate) struct Prepared {
     extent: [u32; 2],
-    despeckle: blue_despeckle::Prepared,
+    despeckle: blue_despeckle::NeighborRange,
     ratio: chromatic_ratio::Prepared,
     decorrelate: neighborhood_decorrelate::Prepared,
     filter: rgb_prefilter::RangePrepared,
@@ -24,7 +38,7 @@ pub(crate) struct Prepared {
 impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
-        despeckle: blue_despeckle::Prepared,
+        despeckle: blue_despeckle::NeighborRange,
         ratio: chromatic_ratio::Prepared,
         decorrelate: neighborhood_decorrelate::Prepared,
         filter: rgb_prefilter::RangePrepared,
@@ -49,58 +63,89 @@ impl Prepared {
             filter,
         })
     }
+}
 
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
-    }
-    pub(crate) fn key(&self) -> Key {
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
         Key::pod(&self.extent)
             .join(self.despeckle.key())
             .join(self.ratio.key())
             .join(self.decorrelate.key())
             .join(self.filter.key())
     }
-}
 
-pub(crate) struct Output {
-    pub(crate) rgb: ReadGuard,
-    pub(crate) source_after: ReadGuard,
-}
-
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<Output> {
-    let [w, h] = p.extent;
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes * 3 {
-        return Err("channel noise input geometry mismatch".into());
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |p, bytes| {
+            p.ratio.account(bytes);
+            p.decorrelate.account(bytes);
+            p.filter.account(bytes);
+        });
+        Some(())
     }
-    let uniform = gpu.uniform(&[w, h, 0, 0])?;
-    let mut blue = gpu.storage("Extracted blue channel", bytes)?;
-    super::extract_blue::dispatch(gpu, input, &uniform, blue.write(), [w, h], profile)?;
-    let blue = blue_despeckle::apply(gpu, &blue, &p.despeckle, profile)?;
-    let mut replaced = gpu.storage("Nonnegative repaired channels", bytes * 3)?;
-    gpu.dispatch_profiled(
-        shader::CHANNEL_NOISE_REPLACE,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&blue)),
-            (2, Read(&uniform)),
-            (3, Write(replaced.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        profile,
-    )?;
-    let corrected = chromatic_ratio::apply(gpu, &replaced, &p.ratio, profile)?;
-    let corrected = neighborhood_decorrelate::apply(gpu, &corrected, &p.decorrelate, profile)?;
-    let rgb = rgb_prefilter::apply_range(gpu, &corrected, &p.filter, profile)?;
-    // Later reconstruction needs the original calibrated source. The preceding
-    // corrections own fresh storage and leave this shared read claim unchanged.
-    Ok(Output {
-        rgb,
-        source_after: input.clone(),
-    })
+}
+
+pub(crate) struct Ports {
+    pub rgb: Out<Self, Sensor>,
+    pub source: Rewrite<Self, Sensor>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = (Option<Image<Sensor>>, Image<Sensor>);
+
+    fn node_label(&self) -> &'static str {
+        "filter channel noise"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            rgb: b.output_with_support_rule("noise.rgb", Sensor, Fixed(self.extent), Global),
+            source: b.rewrite(
+                "noise.source-after",
+                Sensor,
+                Fixed(self.extent),
+                Pointwise,
+                Whole,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        if ctx.extent != self.extent {
+            return Err("channel noise filter extent mismatch".into());
+        }
+        let source = ctx.forward(ports.source)?;
+        if !ctx.needed(&ports.rgb) {
+            return Ok((None, source));
+        }
+        let input = source.buffer();
+        let gpu = ctx.gpu;
+        let [w, h] = self.extent;
+        let mut channels = {
+            let uniform = gpu.uniform(&Params {
+                shape: [w, h, 0, 0],
+            })?;
+            let mut blue = gpu.storage("Extracted blue channel", input.size() / 3)?;
+            super::extract_blue::dispatch(gpu, input, &uniform, blue.write(), [w, h], ctx.profile)?;
+            let blue = self.despeckle.apply(gpu, blue, ctx.profile)?;
+            let mut replaced = gpu.storage("Nonnegative repaired channels", input.size())?;
+            gpu.dispatch_profiled(
+                shader::CHANNEL_NOISE_REPLACE,
+                &mut [
+                    (0, Read(input)),
+                    (1, Read(&blue)),
+                    (2, Read(&uniform)),
+                    (3, Write(replaced.write())),
+                ],
+                [w.div_ceil(8), h.div_ceil(8)],
+                ctx.profile,
+            )?;
+            replaced
+        };
+        channels = chromatic_ratio::apply(gpu, &channels, &self.ratio, ctx.profile)?;
+        channels = neighborhood_decorrelate::apply(gpu, &channels, &self.decorrelate, ctx.profile)?;
+        let mut rgb = ctx.output(ports.rgb)?;
+        rgb_prefilter::apply_range(gpu, &channels, &self.filter, rgb.write(), ctx.profile)?;
+        Ok((Some(rgb), source))
+    }
 }

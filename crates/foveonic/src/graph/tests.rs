@@ -122,12 +122,14 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     tables.push(2.);
     let mut repairs = Vec::with_capacity(31);
     repairs.push(3);
-    let mut prepared = pattern::Prepared::new([1, 1, 1, 0], [0.; 4]).unwrap();
-    prepared.offsets.reserve(37);
+    let mut geometry: crate::noise::Parameters = Zeroable::zeroed();
+    geometry.tile = [1, 1, 0, 0];
+    geometry.window = [0, 0, 1, 1];
+    let prepared = pattern::Prepared::new(geometry, 0, [0.; 4]).unwrap();
     let mut values = Vec::with_capacity(41);
     values.push(4);
     let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
-        + (repairs.capacity() + prepared.offsets.capacity()) * std::mem::size_of::<u32>()
+        + (repairs.capacity() + 512) * std::mem::size_of::<u32>()
         + values.capacity() * std::mem::size_of::<i32>()
         + std::mem::size_of::<advanced_color::Params>();
     let operations = [
@@ -144,10 +146,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
             repairs,
             grid: None,
         }),
-        Operation::Pattern {
-            params: Zeroable::zeroed(),
-            prepared,
-        },
+        Operation::Pattern(prepared),
         Operation::ColorDq {
             table: color_dq::Table { period: 1, values },
             space: ColorSpace::Srgb,
@@ -237,7 +236,7 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
         .connect(NoiseBase(params), "", |ports| Ok([ports.input.from(raw)]))
         .unwrap();
     let base = noise.id(&noise.ports.tiles).unwrap();
-    let seed = noise.id(&noise.ports.seed).unwrap().index();
+    let seed = noise.id(&noise.ports.seed).unwrap();
     let column = graph
         .connect(
             Column {
@@ -255,29 +254,26 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             Ok([ports.conditioned.bind(conditioned), ports.base.bind(base)])
         })
         .unwrap();
-    let ratio = raw_ratio.id(&raw_ratio.ports.tiles).unwrap().index();
+    let ratio = raw_ratio.id(&raw_ratio.ports.tiles).unwrap();
     let raw_output = raw_ratio.id(&raw_ratio.ports.ratio).unwrap().index();
     let conditioned = conditioned.index();
     let base = base.index();
     let extents = graph.extents([512, 384]);
     assert_eq!(extents[conditioned], [144, 112 * 16]);
-    assert_eq!(extents[ratio], extents[conditioned]);
+    assert_eq!(extents[ratio.index()], extents[conditioned]);
     assert_eq!(extents[layers], [512, 384]);
     assert_eq!(extents[raw_output], extents[layers]);
     assert!(graph.output_id(base, contract::ConditionedTiles).is_err());
     let pattern = graph
-        .add(
-            Operation::Pattern {
-                params,
-                prepared: crate::nodes::color::pattern::Prepared::new(
-                    [40, 40, 1, 4],
-                    [0.025, 0.025, 0., 0.],
-                )
-                .unwrap(),
-            },
-            &[ratio, seed],
+        .connect(
+            crate::nodes::color::pattern::Prepared::new(params, 4, [0.025, 0.025, 0., 0.]).unwrap(),
+            "",
+            |ports| Ok([ports.original.bind(ratio), ports.seed.bind(seed)]),
         )
         .unwrap();
+    let pattern = pattern.id(&pattern.ports.tiles).unwrap().index();
+    let ratio = ratio.index();
+    let seed = seed.index();
     assert_eq!(graph.extents([512, 384])[pattern], extents[ratio]);
     let detail = graph
         .add(

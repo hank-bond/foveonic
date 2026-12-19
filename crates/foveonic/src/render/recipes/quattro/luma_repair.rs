@@ -60,37 +60,34 @@ fn records(
     )
 }
 
-pub(super) fn prepare_despeckle(
-    metadata: &Metadata,
-    stage: blue_despeckle::Stage,
-) -> Result<blue_despeckle::Prepared> {
+const DESPECKLE_THRESHOLD: f32 = 1.;
+const DARK_PAIR_MINIMUM_DIFFERENCE: f32 = 10.;
+
+pub(super) fn dark_pairs(metadata: &Metadata) -> Result<blue_despeckle::Prepared> {
+    blue_despeckle::Prepared::dark_pairs(
+        extent(metadata)?,
+        super::repair::BLUE_NOISE,
+        DESPECKLE_THRESHOLD,
+        DARK_PAIR_MINIMUM_DIFFERENCE,
+    )
+}
+
+pub(super) fn general_despeckle(metadata: &Metadata) -> Result<blue_despeckle::Prepared> {
     let extent = extent(metadata)?;
-    let bounds = if stage == blue_despeckle::Stage::General {
-        let area = super::calibration::recorded_window(metadata)?;
-        // The caller rounds the inclusive rectangle into half-resolution cells;
-        // the high-plane worker doubles those cell coordinates again.
-        [
-            (area[0] / 2) * 2,
-            (area[1] / 2) * 2,
-            area[2].div_ceil(2) * 2,
-            area[3].div_ceil(2) * 2,
-        ]
-    } else {
-        [0, 0, extent[0] - 1, extent[1] - 1]
-    };
-    blue_despeckle::Prepared::new(
+    let area = super::calibration::recorded_window(metadata)?;
+    // The caller rounds the inclusive rectangle into half-resolution cells.
+    // The high-plane worker doubles those cell coordinates again.
+    let bounds = [
+        (area[0] / 2) * 2,
+        (area[1] / 2) * 2,
+        area[2].div_ceil(2) * 2,
+        area[3].div_ceil(2) * 2,
+    ];
+    blue_despeckle::Prepared::general(
         extent,
         super::repair::BLUE_NOISE,
-        1.,
-        if stage == blue_despeckle::Stage::DarkPairs {
-            10.
-        } else {
-            0.
-        },
+        DESPECKLE_THRESHOLD,
         bounds,
-        stage,
-        // Physical bottom margins have no defined native allocation tail.
-        blue_despeckle::MissingContext::Preserve,
     )
 }
 
