@@ -91,18 +91,13 @@ fn pooling_preserves_means_coverage_and_source() {
         for signal in [Signal::Rgb, Signal::Blue, Signal::Mask, Signal::Flags] {
             let p = Prepared::new([16, 16], divisor, Scale::new(divisor).unwrap(), signal).unwrap();
             let components = p.controls[1] as usize;
-            let mask = matches!(signal, Signal::Mask | Signal::Flags);
+            let mask = signal.is_byte_mask();
             let flags = matches!(signal, Signal::Flags);
             let values: Vec<u32> = (0..16 * 16 * components)
                 .map(|i| {
-                    if flags {
+                    if mask {
+                        // The same bytes distinguish maximum coverage from a union of flags.
                         1 << (i % 3)
-                    } else if mask {
-                        if i % 17 == 0 {
-                            255
-                        } else {
-                            0
-                        }
                     } else {
                         (i as f32 - 130.).to_bits()
                     }
@@ -547,4 +542,83 @@ fn layer_pooling_rejects_incompatible_grids_and_layouts_before_insertion() {
     assert!(blue.layers(DataType::SensorLayers).is_err());
     let rgb = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Rgb).unwrap();
     assert!(rgb.layers(DataType::FilteredTiles).is_err());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn padded_pools_dispatch_only_logical_cells_and_clear_recycled_masks() {
+    let gpu = crate::gpu::Gpu::new().unwrap();
+    let _reuse = gpu.reuse_scope();
+    let ctx = gpu.test_context();
+    let source = [1024, 512];
+    // A 1 MiB mask is large enough for the recycler. Fill it before reusing it for flags.
+    let padded = [1024, 1024];
+    let scale = Scale::new(2).unwrap();
+    for (signal, value) in [
+        (Signal::Blue, 3_f32.to_bits()),
+        (Signal::Mask, 255),
+        (Signal::Flags, 0),
+    ] {
+        let grid = Prepared::new(source, scale.divisor(), scale, signal)
+            .unwrap()
+            .with_extent(padded)
+            .unwrap()
+            .with_origin([256, 384]);
+        let input = upload(
+            &ctx,
+            &vec![value; source.into_iter().product::<u32>() as usize],
+            signal,
+            source,
+        );
+        let before = gpu.activity();
+        let output = apply(&ctx, &input, &grid, &mut Profile::default()).unwrap();
+        let activity = gpu.activity().since(before);
+        assert_eq!(activity.dispatches, 1);
+        // The logical dimensions are whole workgroups. Edge cells also write the padding.
+        assert_eq!(gpu.observed().largest_submission().invocations, 512 * 256);
+        if matches!(signal, Signal::Flags) {
+            assert_eq!(activity.reused_bytes, output.size());
+        }
+        assert!(read(&ctx, &output, signal, padded)
+            .iter()
+            .all(|&v| v == value));
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn pooling_times_only_the_kernels_that_run() {
+    use crate::gpu::shader::sensor::{pool, pool_mask};
+
+    let gpu = crate::gpu::Gpu::new().unwrap();
+    let ctx = gpu.test_context();
+    let extent = [8, 8];
+    let input = upload(&ctx, &[0; 64], Signal::Blue, extent);
+    let grid = Prepared::new(extent, 1, Scale::new(1).unwrap(), Signal::Blue).unwrap();
+    let window = gpu.memory_window();
+    let mut profile = Profile::new(crate::profile::Mode::Gpu);
+    let _output = apply(&ctx, &input, &grid, &mut profile).unwrap();
+    let profiling = crate::gpu::Owner::Profiling.category();
+    assert!(!window
+        .report()
+        .owners
+        .iter()
+        .any(|owner| owner.category == profiling && owner.peak_bytes > 0));
+
+    if gpu
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        for signal in [Signal::Blue, Signal::Mask] {
+            let input = upload(&ctx, &[0; 64], signal, extent);
+            let grid = Prepared::new(extent, 2, Scale::new(2).unwrap(), signal).unwrap();
+            apply(&ctx, &input, &grid, &mut profile).unwrap();
+        }
+        let stages: Vec<_> = profile.gpu.iter().map(|t| t.stage).collect();
+        assert_eq!(
+            stages,
+            [pool::POOL_SIGNAL.label(), pool_mask::POOL_MASK.label()]
+        );
+    }
 }

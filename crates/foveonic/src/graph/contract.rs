@@ -620,7 +620,8 @@ impl<'a> Invocation<'a> {
             input: self.input,
             rewrite: self.rewrite,
             required: self.required,
-            local: N::LOCAL_TRACE_PASSES.map(|passes| self.gpu.trace(profile.mode.gpu(), passes)),
+            pending_local_passes: N::LOCAL_TRACE_PASSES,
+            local: None,
             profile,
             trace,
             marker: PhantomData,
@@ -695,6 +696,7 @@ pub(crate) struct Run<'a, 'r, P> {
     required: &'a dyn Fn(usize) -> bool,
     pub(crate) profile: &'r mut Profile,
     trace: &'r mut GpuTrace,
+    pending_local_passes: Option<u32>,
     local: Option<GpuTrace>,
     marker: PhantomData<fn() -> P>,
 }
@@ -820,6 +822,10 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         [x, y]: [u32; 2],
         [w, h]: [u32; 2],
     ) {
+        // A node that forwards its input needs no timestamp queries.
+        if let Some(passes) = self.pending_local_passes.take() {
+            self.local = Some(self.gpu.trace(self.profile.mode.gpu(), passes));
+        }
         self.gpu.dispatch(
             kernel,
             buffers,

@@ -1,6 +1,5 @@
 //! Pools corrected numerical signals with complete edge cells and categorical provenance.
 
-use crate::gpu::shader::sensor::{pool, pool_mask};
 #[cfg(test)]
 use crate::{
     gpu::{Context, ReadGuard},
@@ -16,7 +15,7 @@ use crate::{
     source::Result,
 };
 
-mod layout {
+mod shader {
     use super::Prepared as Params;
     crate::gpu::bindings!(sensor::pool);
     crate::gpu::bindings!(sensor::pool_mask);
@@ -279,6 +278,7 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     }
     type Ports = Ports;
     type Output = Image<Samples>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let name = if LAYERS {
@@ -309,21 +309,27 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
         if !input.matches_grid(self.samples, ctx.extent) || !grid.valid_output_geometry() {
             return Err("corrected-signal pooling input or origin geometry mismatch".into());
         }
-        let uniform = ctx.gpu.uniform(grid)?;
+        let uniform = ctx.uniform(grid)?;
         let mut output = ctx.zeroed(output, "Pooled working signal")?;
         // Each edge cell fills its halo, so dispatch over logical cells.
-        ctx.gpu.dispatch_unary_image(
-            if grid.signal().is_byte_mask() {
-                pool_mask::POOL_MASK
-            } else {
-                pool::POOL_SIGNAL
-            },
-            input.buffer(),
-            &uniform,
-            output.write(),
-            grid.logical_extent(),
-            ctx.profile,
-        )?;
+        let extent = grid.logical_extent();
+        let source = input.binding();
+        let destination = output.binding();
+        if grid.signal().is_byte_mask() {
+            shader::PoolMask {
+                source,
+                p: &uniform,
+                destination,
+            }
+            .dispatch_over(ctx, extent);
+        } else {
+            shader::PoolSignal {
+                source,
+                p: &uniform,
+                destination,
+            }
+            .dispatch_over(ctx, extent);
+        }
         Ok(output)
     }
 }

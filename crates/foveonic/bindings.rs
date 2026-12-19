@@ -299,9 +299,12 @@ fn array_element(module: &Shader, ty: &Type) -> String {
         panic!("expected a runtime-sized storage array")
     };
     let (rust_type, bytes) = match module.types[base].inner {
-        TypeInner::Scalar(element) => (scalar(element).to_owned(), u32::from(element.width)),
+        // Atomic access changes the shader operations, but the storage layout is scalar.
+        TypeInner::Scalar(element) | TypeInner::Atomic(element) => {
+            (scalar(element).to_owned(), u32::from(element.width))
+        }
         TypeInner::Vector { size, scalar } => vector_type(size, scalar),
-        _ => panic!("expected scalar or vector storage elements"),
+        _ => panic!("expected scalar, atomic or vector storage elements"),
     };
     assert_eq!(stride, bytes, "padded storage element");
     rust_type
