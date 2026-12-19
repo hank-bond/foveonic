@@ -273,14 +273,18 @@ fn generate_bindings(
     assert_eq!(z, 1, "{label}: expected an image dispatch");
     writeln!(
         out,
-        "
+        r#"
         pub(super) struct {name}<'a> {{ {fields} }}
         impl<'a> {name}<'a> {{
             pub(super) const WORKGROUP: [u32; 2] = [{x}, {y}];
+            #[allow(dead_code, reason = "a kernel may always run over an explicit grid")]
             pub(super) fn dispatch<P>(self, ctx: &mut $crate::graph::contract::Run<P>) {{
-                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], Self::WORKGROUP);
+                self.dispatch_over(ctx, ctx.extent);
             }}
-        }}"
+            pub(super) fn dispatch_over<P>(self, ctx: &mut $crate::graph::contract::Run<P>, extent: [u32; 2]) {{
+                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], Self::WORKGROUP, extent);
+            }}
+        }}"#
     )
     .unwrap();
 }

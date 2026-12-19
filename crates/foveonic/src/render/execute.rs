@@ -992,15 +992,6 @@ impl Traversal {
             let output = crate::graph::on_nodes!(
                 |p, _k| run_node!(p),
                 match (&node.operation) {
-                    Operation::CodeCrop(prepared) => {
-                        check_extent(prepared.input_extent(), "code crop input extent mismatch")?;
-                        Some(crate::nodes::finish::code_crop::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::ResampleRgb { params, .. } => Some(
                         crate::nodes::finish::resize::apply(
                             gpu,

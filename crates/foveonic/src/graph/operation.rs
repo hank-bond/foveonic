@@ -85,6 +85,7 @@ pub enum Operation {
     SourcePhaseCells {
         extent: [u32; 2],
     },
+    #[node]
     CodeCrop(std::sync::Arc<crate::nodes::finish::code_crop::Prepared>),
     #[node]
     TwoScaleNoise(std::sync::Arc<crate::nodes::color::two_scale_noise::Prepared>),
@@ -640,7 +641,6 @@ impl Operation {
                 Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
                 Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
                 Self::PurpleFringe(p) => p.key(),
-                Self::CodeCrop(p) => p.key(),
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
                 Self::HlpCalibration(p) => p.key(),
@@ -770,7 +770,6 @@ impl Operation {
                 Self::PurpleFringe(_) => "PurpleFringe",
                 Self::Source => "Source",
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
-                Self::CodeCrop(_) => "CodeCrop",
                 Self::HlpCalibration(_) => "HlpCalibration",
                 Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
                 Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
@@ -849,7 +848,6 @@ impl Operation {
                 Self::PurpleFringe(_) => "correct spatial purple fringes",
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
-                Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
                 Self::DirectionalBlueRepair(_) => "repair directional blue defects",
                 Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",

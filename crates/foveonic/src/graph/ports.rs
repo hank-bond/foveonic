@@ -84,12 +84,6 @@ impl RenderNode for Operation {
                 Self::SourcePhaseCells { extent } => {
                     Ports::new(vec![], "sensor.phase-cells", PhaseCells, Fixed(*extent))
                 }
-                Self::CodeCrop(p) => Ports::new(
-                    vec![UnsignedCodeRgb],
-                    "crop.rgb",
-                    UnsignedCodeRgb,
-                    Fixed(p.extent()),
-                ),
                 Self::LinearCodeBase => Ports::new(
                     vec![UnsignedCodeRgb],
                     "base.linear-codes",

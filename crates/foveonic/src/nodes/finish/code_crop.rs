@@ -1,14 +1,19 @@
 //! Crops, rotates and resizes integral RGB codes with fixed-point mapping and source-derived interpolation phases.
-use crate::gpu::shader::finish::code_crop as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::code_crop);
+}
 
 // The reference kernel uses this literal, independently of the standard PI.
 #[allow(clippy::approx_constant)]
@@ -28,7 +33,14 @@ struct Params {
     /// Per-row x/y increments, direct-copy flag and interpolated upper cap.
     row: [u32; 4],
 }
-#[derive(Clone, Debug)]
+
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
     kernel: Shared<f32>,
@@ -108,7 +120,7 @@ impl Prepared {
         })
     }
 
-    pub(crate) fn input_extent(&self) -> [u32; 2] {
+    fn input_extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
     /// Preserve the original Q16 mapping while processing only an aligned source
@@ -177,12 +189,6 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[2], self.params.shape[3]]
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).join(self.kernel.key())
-    }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.kernel.account(retained);
-    }
 }
 
 fn interpolation_kernel(sx: f64, sy: f64) -> Vec<f32> {
@@ -239,36 +245,46 @@ fn interpolation_kernel(sx: f64, sy: f64) -> Vec<f32> {
     kernel
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.input_extent();
-    if input.size() != u64::from(w) * u64::from(h) * 12 {
-        return Err("code crop input geometry mismatch".into());
-    }
-    let [ow, oh] = prepared.extent();
-    let uniform = gpu.uniform(&prepared.params)?;
-    let weights = gpu.upload("Code interpolation phases", &prepared.kernel)?;
-    let mut output = gpu.output_storage(
-        "Cropped integral RGB codes",
-        u64::from(ow) * u64::from(oh) * 12,
-    )?;
-    gpu.dispatch_profiled(
-        shader::CODE_CROP,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&weights)),
-            (3, Write(output.write())),
-        ],
-        [ow.div_ceil(8), oh.div_ceil(8)],
-        profile,
-    )?;
-    Ok(output)
+pub(crate) struct Ports {
+    pub input: In<Self, UnsignedCodeRgb>,
+    pub output: Out<Self, UnsignedCodeRgb>,
 }
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
+
+    fn node_label(&self) -> &'static str {
+        "crop and resample unsigned RGB codes"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(UnsignedCodeRgb, SupportRule::Global, Window::Whole),
+            output: b.output("crop.rgb", UnsignedCodeRgb, Fixed(self.extent())),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        if ctx.extent != self.input_extent() || !input.matches_grid(UnsignedCodeRgb, ctx.extent) {
+            return Err("code crop input geometry mismatch".into());
+        }
+        let uniform = ctx.uniform(&self.params)?;
+        let weights = ctx.upload_table("Code interpolation phases", &self.kernel)?;
+        let mut output = ctx.output(ports.output)?;
+        shader::CodeCrop {
+            source: input.binding(),
+            params: &uniform,
+            weights: weights.binding(),
+            destination: output.binding(),
+        }
+        .dispatch_over(ctx, self.extent());
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 #[path = "code_crop_test.rs"]
 mod tests;

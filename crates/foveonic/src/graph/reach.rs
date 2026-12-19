@@ -246,13 +246,9 @@ impl Operation {
                     reads(global(slots))
                 }
 
-                // Grid changes whose mapping is not declared yet, and tile atlases.
-                Self::HighlightEvidence(_) | Self::CodeCrop(_) => {
-                    reads(global(1))
-                }
-
-                // Whole-image statistics, ordered or recursive scans, fits and tables.
-                Self::BluePattern(_)
+                // Whole-image statistics, scans, fits, tables and changes of grid.
+                Self::HighlightEvidence(_)
+                | Self::BluePattern(_)
                 | Self::FixedPointCalibration(_)
                 | Self::SignedRepair(_)
                 | Self::SignedDespeckle(_)

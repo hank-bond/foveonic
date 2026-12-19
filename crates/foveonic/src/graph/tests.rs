@@ -86,16 +86,14 @@ fn cached_unsupported_prepared_owner_keeps_graph_accounting_incomplete() {
     let source = graph
         .add(
             Operation::RenderedInput {
-                data: DataType::UnsignedCodeRgb,
+                data: DataType::CorrectedSensorBlue,
             },
             &[],
         )
         .unwrap();
-    let crop =
-        crate::nodes::finish::code_crop::Prepared::new([4, 4], [0, 0, 4, 4], [4, 4], 0, false)
-            .unwrap();
+    let blue = crate::nodes::sensor::blue_pattern::Prepared::new([16, 16], 0.5, 100.).unwrap();
     let output = graph
-        .add(Operation::CodeCrop(std::sync::Arc::new(crop)), &[source])
+        .add(Operation::BluePattern(std::sync::Arc::new(blue)), &[source])
         .unwrap();
     assert_eq!(
         graph.required_until(&[output], &[false, true]).unwrap(),

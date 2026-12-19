@@ -4,7 +4,7 @@ use super::Engine;
 use crate::{
     nodes::{
         color::{log_reconstruction, weighted_white_balance},
-        finish::{code_crop, code_response, signed_response},
+        finish::{code_response, signed_response},
         sensor::{
             calibration, camera_repair, chroma_clusters, chroma_repair, defect_set::DefectSet,
             fppd, highlight, hlp_calibration, ordered_blue_repair,
@@ -87,11 +87,6 @@ impl Preparation for weighted_white_balance::Prepared {}
 impl Preparation for calibration::Calibration {
     fn account(&self, retained: &mut RetainedBytes) {
         self.grid_values.account(retained);
-    }
-}
-impl Preparation for code_crop::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        code_crop::Prepared::account(self, retained);
     }
 }
 impl Preparation for DefectSet {

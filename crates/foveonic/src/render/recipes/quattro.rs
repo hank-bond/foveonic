@@ -1054,24 +1054,26 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened.index()])?;
+    let node = graph.connect(crop, "", |p| Ok([p.input.bind(sharpened)]))?;
+    let cropped = node.id(&node.ports.output)?;
     // The shared edits after the crop plan how much of the photograph a
     // patch needs around its rectangle.
     if regional_origin.is_some() {
-        graph.mark_patch_input(cropped);
+        graph.mark_patch_input(cropped.index());
     }
-    finish!(cropped);
+    finish!(cropped.index());
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {
         let node = graph.connect(
             code_channel_map::Prepared::mix([params.output[0], params.output[1]], [1., 0., 0.])?,
             "mono-response-channel",
-            |p| Ok([p.input.from(cropped)]),
+            |p| Ok([p.input.bind(cropped)]),
         )?;
-        node.id(&node.ports.output)?.index()
+        node.id(&node.ports.output)?
     } else {
         cropped
-    };
+    }
+    .index();
     if dng {
         // The reconstruction and Lab conversion operate on linear-light codes.
         // Keep their 16384-code nominal white for the export basis to interpret.

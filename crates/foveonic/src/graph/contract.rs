@@ -818,8 +818,8 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         kernel: Kernel,
         buffers: &mut [(u32, Binding<'_>)],
         [x, y]: [u32; 2],
+        [w, h]: [u32; 2],
     ) {
-        let [w, h] = self.extent;
         self.gpu.dispatch(
             kernel,
             buffers,
