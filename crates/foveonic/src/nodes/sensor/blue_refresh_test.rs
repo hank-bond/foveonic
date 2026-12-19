@@ -24,18 +24,20 @@ fn refresh_uses_the_doubled_grid_and_preserves_red_and_green() {
             &[10_f32, 20., 30., 40., 50., 60., 70., 80.],
         )
         .unwrap();
-    let refresh = |grid| {
+    let refresh = |rgb, rgb_grid, blue_grid| {
         crate::graph::contract::run_for_test_with_grids(
             gpu.executor(),
             "BlueRefresh",
             &params,
             params.extent(),
-            &[(&rgb, params.extent()), (&blue, grid)],
+            &[(rgb, rgb_grid), (&blue, blue_grid)],
             &mut Default::default(),
         )
     };
-    assert!(refresh([2, 4]).is_err());
-    let output = refresh([4, 2]).unwrap();
+    assert!(refresh(&rgb, params.extent(), [2, 4]).is_err());
+    assert!(refresh(&rgb, [1, 2], [4, 2]).is_err());
+    assert!(refresh(&blue, params.extent(), [4, 2]).is_err());
+    let output = refresh(&rgb, params.extent(), [4, 2]).unwrap();
     assert_eq!(
         gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&[1., 2., 35., 4., 5., 55.])

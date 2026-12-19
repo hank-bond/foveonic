@@ -108,12 +108,9 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let detail = ctx.read(ports.detail);
-        let [w, h] = ctx.extent;
-        let cells = u64::from(w) * u64::from(h);
         if self.params.shape[..2] != ctx.extent
-            || detail.extent() != ctx.extent
-            || rgb.buffer().size() != cells * 12
-            || detail.buffer().size() != cells * 4
+            || !rgb.matches_grid(UnsignedCodeRgb, ctx.extent)
+            || !detail.matches_grid(Detail, ctx.extent)
         {
             return Err("proportional sharpening input geometry mismatch".into());
         }

@@ -130,8 +130,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let [w, h] = ctx.extent;
-        if self.extent() != ctx.extent || input.buffer().size() != u64::from(w) * u64::from(h) * 4 {
+        if self.extent() != ctx.extent || !input.matches_grid(CorrectedSensorBlue, ctx.extent) {
             return Err("phase gain input does not match its extent".into());
         }
         let mut output = ctx.zeroed(ports.output, "Phase gain corrected blue")?;

@@ -36,7 +36,7 @@ impl PreparedNode for Prepared {
         let [w, h] = ctx.extent;
         if self.0 != ctx.extent
             || ctx.extent.contains(&0)
-            || input.buffer().size() != u64::from(w) * u64::from(h) * 12
+            || !input.matches_grid(Sensor, ctx.extent)
         {
             return Err("blue-channel extraction input geometry mismatch".into());
         }

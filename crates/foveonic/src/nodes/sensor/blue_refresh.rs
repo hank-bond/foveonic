@@ -76,13 +76,11 @@ impl PreparedNode for Params {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let blue = ctx.read(ports.blue);
-        if self.extent() != ctx.extent || blue.extent() != ctx.extent.map(|d| d * 2) {
+        if self.extent() != ctx.extent
+            || !rgb.matches_grid(Sensor, ctx.extent)
+            || !blue.matches_grid(CorrectedSensorBlue, ctx.extent.map(|d| d * 2))
+        {
             return Err("blue refresh requires RGB cells and a doubled blue plane".into());
-        }
-        let [width, height] = ctx.extent;
-        let cells = u64::from(width) * u64::from(height);
-        if rgb.buffer().size() != cells * 12 || blue.buffer().size() != cells * 16 {
-            return Err("blue refresh inputs do not match their extents".into());
         }
         let mut output = ctx.output(ports.output)?;
         shader::BlueRefresh {

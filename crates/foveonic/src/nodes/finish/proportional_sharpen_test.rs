@@ -17,18 +17,19 @@ fn proportional_sharpen_reads_signed_detail_on_the_rgb_grid() {
     let signal = [400_f32, 4., -4., 400., 4.];
     let rgb = gpu.upload("RGB codes", &source).unwrap();
     let detail = gpu.upload("Quarter-code detail", &signal).unwrap();
-    let run = |grid| {
+    let run = |rgb_grid, detail_grid| {
         run_for_test_with_grids(
             gpu.executor(),
             "ProportionalSharpen",
             &prepared,
             extent,
-            &[(&rgb, extent), (&detail, grid)],
+            &[(&rgb, rgb_grid), (&detail, detail_grid)],
             &mut Default::default(),
         )
     };
-    assert!(run([1, 5]).is_err());
-    let output = run(extent).unwrap();
+    assert!(run(extent, [1, 5]).is_err());
+    assert!(run([1, 5], extent).is_err());
+    let output = run(extent, extent).unwrap();
     let expected = [48_f32, 101., 99., 60., 65534.].map(|v| [v; 3]);
     assert_eq!(
         gpu.readback(output.buffer()).unwrap(),

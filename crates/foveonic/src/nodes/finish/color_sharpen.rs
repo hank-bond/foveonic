@@ -82,10 +82,7 @@ impl PreparedNode for Params {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let [w, h] = ctx.extent;
-        if self.shape[..2] != ctx.extent
-            || input.buffer().size() != u64::from(w) * u64::from(h) * 12
-        {
+        if self.shape[..2] != ctx.extent || !input.matches_grid(UnsignedCodeRgb, ctx.extent) {
             return Err("channel sharpening input geometry mismatch".into());
         }
         let table: Vec<f32> = (0..=MAX_SIGNAL)
