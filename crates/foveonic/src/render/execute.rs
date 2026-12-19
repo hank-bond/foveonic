@@ -189,17 +189,6 @@ impl std::fmt::Display for SourceRequired {
 }
 impl std::error::Error for SourceRequired {}
 
-fn check_residual_extents(
-    params: &crate::nodes::color::residual_finish::Params,
-    inherited: [u32; 2],
-    gain: &Value,
-) -> Result<()> {
-    if inherited != params.extent() || gain.description.map(|d| d.extent) != Some(inherited) {
-        return Err("residual finishing requires matching RGB and gain extents".into());
-    }
-    Ok(())
-}
-
 fn copy_reason(
     values: &[Option<Value>],
     consumers: &[usize],
@@ -950,25 +939,19 @@ impl Traversal {
                 gpu.dispatch(kernel, buffers, groups, trace)
             };
             let mut copy = None;
-            let mut take_for_rewrite =
-                |input: usize, output: usize, values: &mut [Option<Value>]| {
-                    let id = node.inputs[input];
-                    let buffer = last_read_or_share(values, consumers, id);
-                    if profile.mode.enabled() {
-                        let reason =
-                            copy_reason(values, consumers, targets, execution, id, &buffer);
-                        copy = Some((
-                            node.outputs[output],
-                            buffer.identity().0,
-                            crate::profile::ForcedCopy {
-                                stage: node.operation.label(),
-                                bytes: buffer.size(),
-                                reason,
-                            },
-                        ));
-                    }
-                    buffer
-                };
+            let mut take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
+                let id = node.inputs[input];
+                let buffer = last_read_or_share(values, consumers, id);
+                if profile.mode.enabled() {
+                    let reason = copy_reason(values, consumers, targets, execution, id, &buffer);
+                    copy = Some(crate::profile::ForcedCopy {
+                        stage: node.operation.label(),
+                        bytes: buffer.size(),
+                        reason,
+                    });
+                }
+                buffer
+            };
             macro_rules! run_node {
                 ($prepared:expr) => {{
                     use crate::graph::contract::PreparedNode as _;
@@ -978,7 +961,7 @@ impl Traversal {
                         if extents[node.inputs[pair.input]] != extents[node.outputs[pair.output]] {
                             return Err("rewrite input and output extents differ".into());
                         }
-                        Some(take_for_rewrite(pair.input, pair.output, values))
+                        Some(take_for_rewrite(pair.input, values))
                     } else {
                         None
                     };
@@ -1004,6 +987,15 @@ impl Traversal {
                         });
                     None
                 }};
+            }
+            // The native lookahead can leave reconstruction scratch in flight.
+            if matches!(&node.operation, Operation::ResidualRgb(p) if p.wait_for_reconstruction)
+                && node.inputs.iter().any(|&id| !cached[id])
+            {
+                if let Some(last) = engine.gpu.last_submission() {
+                    engine.gpu.wait_until(last, "reconstruction-scratch")?;
+                }
+                execution.check()?;
             }
             let output = crate::graph::on_nodes!(
                 |p, _k| run_node!(p),
@@ -1207,35 +1199,6 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::ResidualRgb {
-                        params,
-                        wait_for_reconstruction,
-                    } => {
-                        check_residual_extents(params, inherited, input(1))?;
-                        // The native lookahead can leave reconstruction scratch in flight.
-                        if *wait_for_reconstruction && node.inputs.iter().any(|&id| !cached[id]) {
-                            if let Some(last) = engine.gpu.last_submission() {
-                                engine.gpu.wait_until(last, "reconstruction-scratch")?;
-                            }
-                            execution.check()?;
-                        }
-                        let source = last_read_or_share(values, consumers, node.inputs[0]);
-                        let gain = &values[node.inputs[1]].as_ref().unwrap().buffer;
-                        Some(crate::nodes::color::residual_finish::rgb(
-                            gpu, source, gain, params, profile,
-                        )?)
-                    }
-                    Operation::ResidualDetail(params) => {
-                        check_residual_extents(params, inherited, input(1))?;
-                        Some(crate::nodes::color::residual_finish::detail(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            &input(2).buffer,
-                            params,
-                            profile,
-                        )?)
-                    }
                     Operation::RgbDespeckle(prepared) => {
                         check_extent(
                             prepared.extent(),
@@ -1253,7 +1216,7 @@ impl Traversal {
                             prepared.extent(),
                             "RGB cluster extent does not match its input",
                         )?;
-                        let source = take_for_rewrite(0, 0, values);
+                        let source = take_for_rewrite(0, values);
                         Some(crate::nodes::sensor::chroma_clusters::apply(
                             gpu, source, prepared, profile,
                         )?)
@@ -1263,7 +1226,7 @@ impl Traversal {
                             prepared.extent(),
                             "chroma repair extent does not match its input",
                         )?;
-                        let source = take_for_rewrite(0, 0, values);
+                        let source = take_for_rewrite(0, values);
                         Some(crate::nodes::sensor::chroma_repair::apply(
                             gpu, source, prepared, *stage, profile,
                         )?)
@@ -1895,13 +1858,8 @@ impl Traversal {
                     }
                 }
             }
-            if let Some((id, allocation, event)) = copy {
-                if values[id]
-                    .as_ref()
-                    .is_some_and(|value| value.buffer.identity().0 != allocation)
-                {
-                    profile.copies.push(event);
-                }
+            if let Some(event) = copy.filter(|_| node_gpu.copied_input()) {
+                profile.copies.push(event);
             }
             execution.store_checkpoints(graph, &node.outputs, values);
             let learned = node_gpu.learn();
@@ -4115,6 +4073,37 @@ mod observation_tests {
                 names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
             check_partial_hits(&engine, input.context(), graph, targets);
         }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn inspecting_reconstruction_alongside_residual_rgb_needs_no_copy() {
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &["reconstruction.rgb", "residual.rgb"],
+                &mut profile,
+            )
+            .unwrap();
+        let rgb = profile
+            .nodes
+            .iter()
+            .find(|node| node.operation == "ResidualRgb")
+            .unwrap();
+        let activity = rgb.activity.as_ref().unwrap();
+        assert_eq!(activity.dispatches, 1);
+        assert_eq!(activity.device_copy_bytes, 0);
+        assert!(!profile
+            .copies
+            .iter()
+            .any(|copy| copy.stage == "finish reconstruction residual"));
     }
 
     #[test]

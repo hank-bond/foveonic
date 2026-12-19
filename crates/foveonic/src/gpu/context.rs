@@ -38,6 +38,7 @@ struct NodeRun<'a> {
     returned_bytes: std::cell::Cell<u64>,
     /// Whether it returned storage that was not its own.
     passed_on: std::cell::Cell<bool>,
+    copied_input: std::cell::Cell<bool>,
 }
 
 pub(crate) struct Context<'a> {
@@ -78,6 +79,7 @@ impl Gpu {
                 input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
                 returned_bytes: Default::default(),
                 passed_on: Default::default(),
+                copied_input: Default::default(),
             }),
         }
     }
@@ -500,7 +502,16 @@ impl Context<'_> {
         }
         let mut copy = self.output_storage(label, input.size())?;
         self.copy(&input, copy.write(), input.size());
+        if let Some(node) = &self.node {
+            node.copied_input.set(true);
+        }
         Ok(copy)
+    }
+
+    pub(crate) fn copied_input(&self) -> bool {
+        self.node
+            .as_ref()
+            .is_some_and(|node| node.copied_input.get())
     }
 
     pub(crate) fn copy(&self, source: &ReadGuard, target: WriteGuard<'_>, size: u64) {

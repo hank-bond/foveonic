@@ -95,10 +95,8 @@ impl Operation {
                 | Self::LinearBrightness { .. }
                 | Self::LinearWhiteBalance { .. }
                 | Self::PerceptualGrade { .. } => reads(vec![kept(Pointwise)]),
-                Self::ResidualRgb { .. }
-                | Self::MonoSharpen { .. }
-                | Self::Sharpen { .. }
-                | Self::AdvancedColor { .. } => reads(vec![whole(Pointwise); 2]),
+                Self::MonoSharpen { .. } | Self::Sharpen { .. } | Self::AdvancedColor { .. } =>
+                    reads(vec![whole(Pointwise); 2]),
                 Self::TransferLinearGain { .. } => reads(vec![whole(Pointwise); 3]),
                 Self::FixedPointColor(_) => reads(vec![whole(Pointwise)]),
                 Self::FppdMono(_) =>
@@ -137,15 +135,6 @@ impl Operation {
                 Self::PurpleFringe(_) => reads(vec![whole(halo(
                     crate::nodes::color::purple_fringe::SUPPORT,
                 ))]),
-                Self::ResidualDetail(p) => {
-                    let detail = whole(halo(crate::nodes::color::residual_finish::SUPPORT));
-                    let mask = whole(if p.half_size_mask() {
-                        Global
-                    } else {
-                        Pointwise
-                    });
-                    reads(vec![detail, detail, mask])
-                }
                 Self::LinearUniversalSharpen { params, .. } => {
                     reads(vec![whole(halo(photographic::sharpen::support(params)))])
                 }

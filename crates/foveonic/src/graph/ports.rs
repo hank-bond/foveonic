@@ -57,18 +57,6 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     Inherited,
                 ),
-                Self::ResidualRgb { .. } => Ports::new(
-                    vec![UnsignedCodeRgb, LuminanceRatio],
-                    "residual.rgb",
-                    UnsignedCodeRgb,
-                    Inherited,
-                ),
-                Self::ResidualDetail(_) => Ports::new(
-                    vec![UnsignedCodeRgb, LuminanceRatio, HighlightMask],
-                    "reconstruction.detail",
-                    SignedDetail,
-                    Inherited,
-                ),
                 Self::Source => Ports::new(vec![], "sensor.layers", SensorLayers, Inherited),
                 Self::CalibratedDefects(p) => {
                     Ports::new(vec![SensorLayers], p.output(), SensorLayers, Inherited)

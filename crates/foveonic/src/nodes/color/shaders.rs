@@ -35,7 +35,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(raw_color_blend_chroma, precise, uv_shared).bindings(Bindings::Calls),
         shader!(raw_color_blend_neutralize, precise, byte_mask).bindings(Bindings::Calls),
         shader!(raw_color_blend_response, precise).bindings(Bindings::Calls),
-        shader!(residual_finish, precise, byte_mask),
+        shader!(residual_finish, precise, byte_mask).bindings(Bindings::Calls),
         shader!(rgb_prefilter_blend, precise),
         shader!(rgb_prefilter_gain),
         shader!(rgb_prefilter_range, precise),

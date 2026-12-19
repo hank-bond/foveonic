@@ -494,6 +494,27 @@ impl<T: Kind> Image<T> {
     }
 }
 
+/// A full overwrite can read the original directly when another reader keeps it.
+pub(crate) struct RewriteTarget<T> {
+    pub output: Image<T>,
+    source: Option<ReadGuard>,
+}
+
+impl<T: Kind> RewriteTarget<T> {
+    pub(crate) fn bindings(
+        &mut self,
+    ) -> (
+        Option<ReadBinding<'_, T::Element>>,
+        WriteBinding<'_, T::Element>,
+    ) {
+        let source = self
+            .source
+            .as_ref()
+            .map(|buffer| ReadBinding(buffer, PhantomData));
+        (source, self.output.binding())
+    }
+}
+
 /// A temporary plane can supply shader arguments but has no output slot.
 pub(crate) struct Scratch<T>(ReadGuard, PhantomData<T>);
 
@@ -732,6 +753,18 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
 
     pub(crate) fn forward<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {
         self.take_rewrite(port).map(|(image, _)| image)
+    }
+
+    /// Use when a kernel can write every output sample from a separate source.
+    pub(crate) fn rewrite_or_output<T>(&mut self, port: Rewrite<P, T>) -> Result<RewriteTarget<T>> {
+        let mut output = self.forward(port)?;
+        let source = if self.gpu.take_for_rewrite(&output.buffer) {
+            None
+        } else {
+            let fresh = self.gpu.output(output.slot)?;
+            Some(std::mem::replace(&mut output.buffer, fresh))
+        };
+        Ok(RewriteTarget { output, source })
     }
 
     pub(crate) fn rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {

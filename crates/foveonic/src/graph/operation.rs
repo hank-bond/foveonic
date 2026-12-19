@@ -80,10 +80,9 @@ pub enum Operation {
     MaskImage(crate::nodes::finish::mask_image::Prepared),
     #[node]
     BlueGuidedReconstruct(std::sync::Arc<crate::nodes::color::blue_guided_reconstruct::Prepared>),
-    ResidualRgb {
-        params: crate::nodes::color::residual_finish::Params,
-        wait_for_reconstruction: bool,
-    },
+    #[node]
+    ResidualRgb(crate::nodes::color::residual_finish::Rgb),
+    #[node]
     ResidualDetail(crate::nodes::color::residual_finish::Params),
     Source,
     SourcePhaseCells {
@@ -540,7 +539,7 @@ impl Operation {
             | Self::SectorColor(_)
             | Self::MaskImage(_)
             | Self::BlueGuidedReconstruct(_)
-            | Self::ResidualRgb { .. }
+            | Self::ResidualRgb(_)
             | Self::ResidualDetail(_)
             | Self::Source
             | Self::SourcePhaseCells { .. }
@@ -656,8 +655,6 @@ impl Operation {
                 Self::CodeCrop(p) => p.key(),
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
-                Self::ResidualRgb { params, .. } => params.rgb_key(),
-                Self::ResidualDetail(p) => p.detail_key(),
                 Self::HlpCalibration(p) => p.key(),
                 Self::DirectionalBlueRepair(p)
                 | Self::DarkOffsetBlueRepair(p)
@@ -784,8 +781,6 @@ impl Operation {
                 Self::FppdMono(_) => "FppdMono",
                 Self::FppdColor(_) => "FppdColor",
                 Self::PurpleFringe(_) => "PurpleFringe",
-                Self::ResidualRgb { .. } => "ResidualRgb",
-                Self::ResidualDetail(_) => "ResidualDetail",
                 Self::Source => "Source",
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
                 Self::CodeCrop(_) => "CodeCrop",
@@ -870,8 +865,6 @@ impl Operation {
                 Self::ImageRegion { .. } => "copy numerical viewport region",
                 Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-                Self::ResidualRgb { .. } => "finish reconstruction residual",
-                Self::ResidualDetail(_) => "derive signed residual detail",
                 Self::DirectionalBlueRepair(_) => "repair directional blue defects",
                 Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
                 Self::GeneralBlueRepair(_) => "repair general blue defects",

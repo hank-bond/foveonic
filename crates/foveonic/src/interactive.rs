@@ -1797,10 +1797,10 @@ mod tests {
             .unwrap();
         let finished = graph
             .add(
-                O::ResidualRgb {
+                O::ResidualRgb(residual_finish::Rgb {
                     params: params(1.),
                     wait_for_reconstruction: false,
-                },
+                }),
                 &[reconstructed, residual],
             )
             .unwrap();

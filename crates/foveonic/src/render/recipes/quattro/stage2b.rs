@@ -1,7 +1,7 @@
 //! Prepares Quattro reconstruction, luminance filtering and residual detail on native or preview grids.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::Graph,
     nodes::color::{blue_guided_reconstruct, histogram_bilateral, residual_finish},
     render::ProcessingQuality,
     source::{Metadata, Result},
@@ -332,26 +332,32 @@ pub(super) fn build(
             p.blue.from(signals.blue),
         ])
     })?;
-    let reconstructed = node.id(&node.ports.rgb)?.index();
-    let residual = node.id(&node.ports.residual)?.index();
-    graph.set_view(reconstructed, view);
-    graph.set_view(residual, view);
+    let reconstructed = node.id(&node.ports.rgb)?;
+    let residual = node.id(&node.ports.residual)?;
+    graph.set_view(reconstructed.index(), view);
+    graph.set_view(residual.index(), view);
     let detail_params = if double_mask {
         prepared.finish.with_half_size_mask()
     } else {
         prepared.finish
     };
-    let detail = graph.add(
-        Operation::ResidualDetail(detail_params),
-        &[reconstructed, residual, highlight_mask],
-    )?;
-    let rgb = graph.add(
-        Operation::ResidualRgb {
+    let node = graph.connect(detail_params, "", |p| {
+        Ok([
+            p.rgb.bind(reconstructed),
+            p.gain.bind(residual),
+            p.mask.from(highlight_mask),
+        ])
+    })?;
+    let detail = node.id(&node.ports.output)?.index();
+    let node = graph.connect(
+        residual_finish::Rgb {
             params: prepared.finish,
             wait_for_reconstruction,
         },
-        &[reconstructed, residual],
+        "",
+        |p| Ok([p.rgb.input().bind(reconstructed), p.gain.bind(residual)]),
     )?;
+    let rgb = node.id(node.ports.rgb.output())?.index();
     graph.set_view(detail, view);
     graph.set_view(rgb, view);
     Ok((rgb, detail))
