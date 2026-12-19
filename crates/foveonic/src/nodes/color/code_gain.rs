@@ -34,14 +34,6 @@ impl Prepared {
             shape: [extent[0], extent[1], (gain * Q12_UNIT) as u32, 0],
         })
     }
-
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.contains(&0) {
-            return Err("invalid signed code gain extent".into());
-        }
-        self.shape[..2].copy_from_slice(&extent);
-        Ok(self)
-    }
 }
 
 pub(crate) struct Ports {
@@ -71,12 +63,13 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.shape[..2] != ctx.extent {
+        let input = ctx.read(ports.input);
+        if self.shape[..2] != ctx.extent || !input.matches_grid(NormalizedCodeRgb, ctx.extent) {
             return Err("signed code gain extent mismatch".into());
         }
         let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
         shader::Main {
-            source: ctx.read(ports.input).binding(),
+            source: input.binding(),
             params: &ctx.uniform(self)?,
             destination: gained.binding(),
         }

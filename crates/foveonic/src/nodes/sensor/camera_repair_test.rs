@@ -732,3 +732,45 @@ fn independent_cluster_batches_match_ordered_dispatches() {
     let concurrent = run(&clusters, &batches);
     assert_eq!(serial, concurrent);
 }
+
+#[test]
+#[ignore = "gpu"]
+fn repair_requires_original_and_calibrated_layers_on_the_record_grid() {
+    use crate::graph::contract::run_for_test_with_grids;
+
+    let (metadata, _) = fixture();
+    let repair = std::sync::Arc::new(prepare(&metadata, Threshold::Manual(2)).unwrap());
+    let [width, height, ..] = repair.params.source;
+    let extent = [width, height];
+    let other = [width * 2, height / 2];
+    let samples = (width * height * 3) as usize;
+    let gpu = Context::test();
+    let calibrated = gpu
+        .upload("Calibrated layers", &vec![1_f32; samples])
+        .unwrap();
+    let original = gpu
+        .upload("Original layers", &vec![1_f32; samples])
+        .unwrap();
+    let extra = gpu
+        .upload("Extra sensor pixel", &vec![1_f32; samples + 3])
+        .unwrap();
+    for (grid, raw, raw_grid) in [
+        (extent, &original, other),
+        (other, &original, other),
+        (extent, &extra, extent),
+    ] {
+        let result = run_for_test_with_grids(
+            gpu.executor(),
+            "Repair",
+            &repair,
+            grid,
+            &[(&calibrated, grid), (raw, raw_grid)],
+            &mut Profile::default(),
+        );
+        assert!(
+            result.is_err(),
+            "accepted {grid:?} and {raw_grid:?} with {} original bytes",
+            raw.size()
+        );
+    }
+}

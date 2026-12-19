@@ -259,11 +259,10 @@ fn disabled_fir_keeps_native_coefficients_and_marks_direct_output() {
         reconstructed.transform.params.matrix
     );
     assert_eq!(direct.transform.tables, reconstructed.transform.tables);
-    assert!(
-        prepare_reconstruction_gain(&metadata, direct.matrix_green_sum, direct.digital_gain)
-            .unwrap()
-            .is_none()
-    );
+    let settings = Settings::new("Sunlight", "Standard");
+    assert!(!super::super::route::Route::new(&metadata, &settings)
+        .restore_gain()
+        .unwrap());
 }
 
 #[test]

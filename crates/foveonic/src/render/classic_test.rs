@@ -163,11 +163,28 @@ fn classic_gain_inspection_stops_before_root_detail() {
     let engine = Engine::test_executor();
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.reconstruction = None;
-    let inspect =
-        |name| engine.render_artifacts(&source, &settings, &[name], &mut Profile::default());
-    let gained = inspect("color.gained-codes").unwrap();
-    assert_eq!(gained[0].name, "color.gained-codes");
-    let error = inspect("root.rgb")
+    for divisor in [1, 4] {
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        let gained = engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &["color.codes", "color.gained-codes"],
+                &mut Profile::default(),
+            )
+            .unwrap();
+        let codes = gained[0].content.image().unwrap();
+        let output = gained[1].content.image().unwrap();
+        assert_eq!(gained[1].name, "color.gained-codes");
+        assert_eq!(output.description().extent, codes.description().extent);
+        assert_eq!(
+            output.settings().parameters.working_scale,
+            settings.parameters.working_scale
+        );
+    }
+    settings.parameters.working_scale = Scale::NATIVE;
+    let error = engine
+        .render_artifacts(&source, &settings, &["root.rgb"], &mut Profile::default())
         .err()
         .expect("expected invalid GreenWeight");
     assert!(error.to_string().contains("GreenWeight"), "{error}");

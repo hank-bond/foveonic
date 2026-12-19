@@ -261,6 +261,7 @@ fn compose(
     } else {
         graph.retain_as_sensor_data(final_id);
     }
+    let color_extent = prepared.color.extent.map(|v| v as u32);
     let mut dehaze_matrix = None;
     let gained = if route.high_iso()? {
         if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
@@ -271,7 +272,7 @@ fn compose(
             )?);
         }
         let reconstruction = crate::nodes::color::range_reconstruction::Prepared::new(
-            prepared.color.extent.map(|value| value as u32),
+            color_extent,
             range_controls.unwrap(),
         )?;
         final_id = graph.add(
@@ -350,24 +351,13 @@ fn compose(
                 finish!();
             }
         }
-        let gain = if route.restore_gain()? {
-            prepare::prepare_reconstruction_gain(
-                metadata,
+        if route.restore_gain()? {
+            // When spatial filtering is off, restore the gain normally fused into reconstruction.
+            let gain = prepare::prepare_reconstruction_gain(
+                color_extent,
                 color.matrix_green_sum,
                 color.digital_gain,
-            )?
-        } else {
-            None
-        };
-        if let Some(gain) = gain {
-            // The filtered reference path fuses this required color gain into
-            // its final integer reconstruction. Bypassing spatial filtering
-            // must retain that gain without changing enabled-path rounding.
-            let gain = if let Some(grid) = &preview {
-                gain.with_extent(grid.extent())?
-            } else {
-                gain
-            };
+            )?;
             let node = graph.connect(gain, "", |p| Ok([p.input.from(final_id)]))?;
             let codes = node.id(&node.ports.output)?;
             finish!(codes.index());

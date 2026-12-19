@@ -43,3 +43,30 @@ fn signed_ramps_match_wide_integer_gain() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn gain_requires_the_declared_rgb_grid() {
+    use crate::graph::contract::run_for_test_with_grids;
+
+    let gpu = crate::gpu::Context::test();
+    let extent = [3, 2];
+    let gain = Prepared::new(extent, 1.).unwrap();
+    let input = gpu.upload("Signed codes", &[1_f32; 18]).unwrap();
+    let extra = gpu.upload("Extra RGB pixel", &[1_f32; 21]).unwrap();
+    for (buffer, grid) in [(&input, [2, 3]), (&extra, extent)] {
+        let result = run_for_test_with_grids(
+            gpu.executor(),
+            "CodeGain",
+            &gain,
+            extent,
+            &[(buffer, grid)],
+            &mut Default::default(),
+        );
+        assert!(
+            result.is_err(),
+            "accepted {grid:?} with {} bytes",
+            buffer.size()
+        );
+    }
+}

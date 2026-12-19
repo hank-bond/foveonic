@@ -99,19 +99,15 @@ pub(crate) fn prepare_recursive_chroma(
     )?))
 }
 
-/// Preserve the reference color normalization when spatial filtering is bypassed.
 pub(crate) fn prepare_reconstruction_gain(
-    metadata: &Metadata,
+    extent: [u32; 2],
     matrix_green_sum: f32,
     digital_gain: f32,
-) -> Result<Option<crate::nodes::color::code_gain::Prepared>> {
-    if scalar(metadata, "FIR_DisableStep", 0.)? != 0. {
-        return Ok(None);
-    }
-    Ok(Some(crate::nodes::color::code_gain::Prepared::new(
-        metadata.record.extent.stored,
+) -> Result<crate::nodes::color::code_gain::Prepared> {
+    crate::nodes::color::code_gain::Prepared::new(
+        extent,
         log_reconstruction::output_gain(matrix_green_sum, digital_gain),
-    )?))
+    )
 }
 
 pub(crate) fn prepare_reconstruction(
