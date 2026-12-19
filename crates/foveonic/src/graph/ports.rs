@@ -227,12 +227,6 @@ impl RenderNode for Operation {
                     LinearCodeRgb,
                     Inherited,
                 ),
-                Self::CodeResponse { space, .. } => Ports::new(
-                    vec![UnsignedCodeRgb],
-                    "tone.rgb",
-                    ToneMappedRgb(*space),
-                    Inherited,
-                ),
                 Self::Black(_) => {
                     use crate::nodes::sensor::calibration::{BLACK_CHANNELS, HISTOGRAM_BINS};
                     Ports::new(
@@ -421,12 +415,6 @@ impl RenderNode for Operation {
                     vec![LinearCodeRgb],
                     "linear.codes",
                     LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::LinearCodeResponse { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "tone.rgb",
-                    ToneMappedRgb(*space),
                     Inherited,
                 ),
                 Self::LinearUniversalSharpen { space, .. } => Ports::new(

@@ -140,14 +140,10 @@ pub enum Operation {
     SignedPhotographic(crate::nodes::finish::signed_response::Photographic),
     #[node]
     LinearSignedResponse(std::sync::Arc<crate::nodes::finish::signed_response::Prepared>),
-    LinearCodeResponse {
-        prepared: std::sync::Arc<crate::nodes::finish::code_response::Prepared>,
-        space: ColorSpace,
-    },
-    CodeResponse {
-        prepared: std::sync::Arc<crate::nodes::finish::code_response::Prepared>,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearCodeResponse(crate::nodes::finish::code_response::LinearResponse),
+    #[node]
+    CodeResponse(crate::nodes::finish::code_response::UnsignedResponse),
     Black(calibration::CalibrationParams),
     Calibrate(Calibration),
     Color {
@@ -573,8 +569,8 @@ impl Operation {
             | Self::SignedLinearDetail(_)
             | Self::SignedPhotographic(_)
             | Self::LinearSignedResponse(_)
-            | Self::LinearCodeResponse { .. }
-            | Self::CodeResponse { .. }
+            | Self::LinearCodeResponse(_)
+            | Self::CodeResponse(_)
             | Self::Black(_)
             | Self::Calibrate(_)
             | Self::Repair(_)
@@ -671,8 +667,6 @@ impl Operation {
                 Self::SignedRepair(p) => p.key(),
                 Self::SignedDespeckle(p) => p.key(),
                 Self::RedDetail(p) => Key::pod(p),
-                Self::LinearCodeResponse { prepared, .. } => prepared.key(),
-                Self::CodeResponse { prepared, space } => prepared.key().with(&(*space as u32)),
                 Self::Black(p) => Key::pod(p),
                 Self::Calibrate(p) => p.key(),
                 Self::Color {
@@ -789,8 +783,6 @@ impl Operation {
                 Self::HighlightStream(_) => "HighlightStream",
                 Self::LogReconstruct(_) => "LogReconstruct",
                 Self::RangeReconstruct(_) => "RangeReconstruct",
-                Self::LinearCodeResponse { .. } => "LinearCodeResponse",
-                Self::CodeResponse { .. } => "CodeResponse",
                 Self::Black(_) => "Black",
                 Self::Calibrate(_) => "Calibrate",
                 Self::Color { .. } => "Color",
@@ -835,7 +827,6 @@ impl Operation {
                 Self::ResampleRgb { .. } => "frame linear photograph preview",
                 Self::LinearCodeBase => "retain linear RGB code base",
                 Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
-                Self::LinearCodeResponse { .. } => "linear code photographic response",
                 Self::LinearUniversalSharpen { .. } => "linear.sharpen",
                 Self::BluePattern(_) => "correct directional blue patterns",
                 Self::CalibratedDefects(_) => "repair calibrated sensor defects",
@@ -867,7 +858,6 @@ impl Operation {
                 Self::SignedRepair(_) => "submit ordered signed defect repair",
                 Self::SignedDespeckle(_) => "submit ordered signed despeckle",
                 Self::RedDetail(_) => "submit red-layer detail",
-                Self::CodeResponse { .. } => "submit unsigned photographic response",
                 Self::Black(_) => "submit black",
                 Self::Calibrate(_) => "submit calibration",
                 Self::Color { .. } => "submit color",

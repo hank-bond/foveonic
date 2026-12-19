@@ -81,11 +81,8 @@ impl Operation {
             |p, _k| p.regions(),
             match (self) {
                 // Pointwise on one input, with no window yet.
-                Self::LinearCodeBase
-                | Self::LinearCodeRgb { .. }
-                | Self::LinearCodeResponse { .. }
-                | Self::CodeResponse { .. }
-                | Self::LinearBasis { .. } => reads(vec![whole(Pointwise)]),
+                Self::LinearCodeBase | Self::LinearCodeRgb { .. } | Self::LinearBasis { .. } =>
+                    reads(vec![whole(Pointwise)]),
                 Self::Color {
                     rectangle: None, ..
                 } => reads(vec![whole(Pointwise)]),

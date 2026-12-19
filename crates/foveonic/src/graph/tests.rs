@@ -613,6 +613,41 @@ fn image_signals_round_trip_with_their_canonical_layout_and_extent() {
 }
 
 #[test]
+fn code_responses_share_the_table_and_preserve_their_input_contracts_and_keys() {
+    use crate::{
+        nodes::finish::code_response::{LinearResponse, Prepared, UnsignedResponse},
+        recipe::{RetainedBytes, Shared},
+    };
+    use std::sync::Arc;
+
+    let tables: Shared<f32> = vec![0.; 3 * 65536].into();
+    let prepared = Arc::new(Prepared::new(tables.clone()).unwrap());
+    let space = ColorSpace::AdobeRgb;
+    let direct: Operation = UnsignedResponse::new(prepared.clone(), space).into();
+    let linear: Operation = LinearResponse::new(prepared, space).into();
+    assert_eq!(direct.ports().inputs, [DataType::UnsignedCodeRgb]);
+    assert_eq!(linear.ports().inputs, [DataType::LinearRgb(space)]);
+    assert_eq!(direct.key("tone.rgb"), tables.key().with(&(space as u32)));
+    assert_eq!(linear.key("tone.rgb"), tables.key());
+
+    let mut retained = RetainedBytes::default();
+    for operation in [direct, linear] {
+        let ports = operation.ports();
+        let [output] = ports.outputs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(output.name, "tone.rgb");
+        assert_eq!(output.data, DataType::ToneMappedRgb(space));
+        assert_eq!(output.geometry.resolve([5, 3]), [5, 3]);
+        operation.account(&mut retained).unwrap();
+        assert_eq!(
+            retained.bytes(),
+            size_of::<Prepared>() + std::mem::size_of_val(&tables[..])
+        );
+    }
+}
+
+#[test]
 fn linear_code_base_requires_an_explicit_unsigned_code_input() {
     let mut graph = Graph::default();
     let codes = graph

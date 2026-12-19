@@ -813,8 +813,8 @@ impl Cache {
                         | crate::graph::Operation::TonalRanges { .. }
                         | crate::graph::Operation::SignedPhotographic(_)
                         | crate::graph::Operation::LinearSignedResponse(_)
-                        | crate::graph::Operation::LinearCodeResponse { .. }
-                        | crate::graph::Operation::CodeResponse { .. }
+                        | crate::graph::Operation::LinearCodeResponse(_)
+                        | crate::graph::Operation::CodeResponse(_)
                 ) && required[node.outputs[0]]
             })
             .flat_map(|node| {

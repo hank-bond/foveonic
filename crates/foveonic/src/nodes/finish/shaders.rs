@@ -50,7 +50,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(box_contrast_horizontal).bindings(Bindings::Calls),
         shader!(code_channel_map, precise).bindings(Bindings::Calls),
         shader!(code_crop).bindings(Bindings::Calls),
-        shader!(code_response),
+        shader!(code_response).bindings(Bindings::Calls),
         shader!(
             color_editor,
             boundary,

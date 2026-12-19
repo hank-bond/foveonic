@@ -24,7 +24,7 @@ Linear gain transfer accepts a reference pair related by scalar brightness multi
 - **[box_contrast.rs](./box_contrast.rs)** Applies ordered box-mean local contrast to integral RGB codes with explicit noise and gain bounds.
 - **[code_channel_map.rs](./code_channel_map.rs)** Mixes integral RGB codes with normalized channel weights or copies selected channels.
 - **[code_crop.rs](./code_crop.rs)** Crops, rotates and resizes integral RGB codes with fixed-point mapping and source-derived interpolation phases.
-- **[code_response.rs](./code_response.rs)** Maps unsigned integral RGB codes through supplied linear photographic response tables.
+- **[code_response.rs](./code_response.rs)** Maps unsigned RGB codes and linear edits through the same photographic response tables.
 - **[color_editor.rs](./color_editor.rs)** Edits linear Hue, Saturation and Lightness and picks subject ranges from the same cleaned color guide.
 - **[color_sharpen.rs](./color_sharpen.rs)** Sharpens integral RGB channels with wrapped neighborhood sums and signal-dependent thresholds.
 - **[dehaze.rs](./dehaze.rs)** Estimates dark-channel haze and applies bounded correction in recipe-supplied camera RGB.

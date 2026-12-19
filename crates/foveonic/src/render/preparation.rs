@@ -4,7 +4,7 @@ use super::Engine;
 use crate::{
     nodes::{
         color::{log_reconstruction, weighted_white_balance},
-        finish::{code_response, signed_response},
+        finish::signed_response,
         sensor::{
             calibration, camera_repair, chroma_clusters, chroma_repair, defect_set::DefectSet,
             fppd, highlight, hlp_calibration, ordered_blue_repair,
@@ -41,11 +41,6 @@ impl<T: Preparation> Preparation for Option<T> {
         if let Some(prepared) = self {
             prepared.account(retained);
         }
-    }
-}
-impl Preparation for code_response::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        code_response::Prepared::account(self, retained);
     }
 }
 impl<T: NodeParameters + Send + Sync + 'static> Preparation for T {

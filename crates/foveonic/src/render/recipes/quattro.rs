@@ -1072,13 +1072,12 @@ fn compose(
         node.id(&node.ports.output)?
     } else {
         cropped
-    }
-    .index();
+    };
     if dng {
         // The reconstruction and Lab conversion operate on linear-light codes.
         // Keep their 16384-code nominal white for the export basis to interpret.
         // The unsigned precision does not imply a photographic transfer curve.
-        let final_id = graph.add(Operation::LinearCodeBase, &[response_input])?;
+        let final_id = graph.add(Operation::LinearCodeBase, &[response_input.index()])?;
         return Ok(BuiltRecipe {
             sampling: None,
             graph,
@@ -1095,13 +1094,20 @@ fn compose(
     let [width, height] = [params.output[0], params.output[1]];
     params.source[..3].copy_from_slice(&[width, height, 0]);
     params.crop = [0, 0, width, height];
+    let space = ColorSpace::Srgb;
+    let response = CodeResponse {
+        engine,
+        metadata,
+        settings,
+        color_mode,
+        white_balance,
+    };
     if super::linear_edits::active(settings)
         || names
             .iter()
             .any(|n| super::linear_edits::requested_output(n))
     {
-        let codes = graph.add(Operation::LinearCodeBase, &[response_input])?;
-        let space = crate::color_space::ColorSpace::Srgb;
+        let codes = graph.add(Operation::LinearCodeBase, &[response_input.index()])?;
         let id = graph.add(
             Operation::LinearCodeRgb {
                 space,
@@ -1131,13 +1137,7 @@ fn compose(
                     .min(params.output[1] as f32 / native.output[1] as f32)
             },
             thumb_scale: crate::render::Family::thumb_scale(&Quattro),
-            response: CodeResponse {
-                engine,
-                metadata,
-                settings,
-                color_mode,
-                white_balance,
-            },
+            response,
             resize: None,
             reference_saturation: true,
             patch_view: false,
@@ -1146,21 +1146,13 @@ fn compose(
             engine, source, settings, names, handover, profile, execution,
         );
     }
-    let response = appearance::response(
-        engine,
-        metadata,
-        (!settings.is_monochrome()).then_some(color_mode),
-        f64::from(settings.exposure),
-        settings.tone,
+    let node = graph.connect(
+        code_response::UnsignedResponse::new(response.authored()?, space),
+        "",
+        |p| Ok([p.input.bind(response_input)]),
     )?;
-    let final_id = graph.add(
-        Operation::CodeResponse {
-            prepared: response,
-            space: crate::color_space::ColorSpace::Srgb,
-        },
-        &[response_input],
-    )?;
-    let final_id = super::saturation(&mut graph, final_id, ColorSpace::Srgb, settings)?;
+    let final_id = node.id(&node.ports.output)?.index();
+    let final_id = super::saturation(&mut graph, final_id, space, settings)?;
     Ok(BuiltRecipe {
         sampling: None,
         graph,
@@ -1217,13 +1209,12 @@ impl super::handover::Response for CodeResponse<'_> {
 
     fn append(self, recipe: &mut BuiltRecipe, space: ColorSpace, _: &mut Profile) -> Result<()> {
         // The store returns the response `pivot` prepared.
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearCodeResponse {
-                prepared: self.authored()?,
-                space,
-            },
-            &[recipe.final_id],
+        let node = recipe.graph.connect(
+            code_response::LinearResponse::new(self.authored()?, space),
+            "",
+            |p| Ok([p.input.from(recipe.final_id)]),
         )?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         Ok(())
     }
 }

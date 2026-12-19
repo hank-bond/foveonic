@@ -1341,16 +1341,6 @@ impl Traversal {
                     Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
                         Some(input(0).buffer.clone())
                     }
-                    Operation::CodeResponse { prepared, .. }
-                    | Operation::LinearCodeResponse { prepared, .. } => {
-                        Some(crate::nodes::finish::code_response::apply(
-                            gpu,
-                            &input(0).buffer,
-                            inherited,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::Black(params) => {
                         let mut histogram = gpu.zeroed_output(1, "Dark-shield histogram")?;
                         let uniform = gpu.uniform(params)?;
