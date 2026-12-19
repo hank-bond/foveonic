@@ -415,7 +415,7 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     assert_eq!(window.output, Some(requested));
     let copy = window.crop([2448, 2448]).unwrap().unwrap();
     assert_eq!(copy.extent(), [480, 480]);
-    assert_eq!(copy.input_bounds(None).unwrap(), [984, 984, 1464, 1464]);
+    assert_eq!(copy.input_bounds(), [984, 984, 1464, 1464]);
     assert_eq!(graph.outputs[tone].view.unwrap().crop, [0, 0, 480, 480]);
 }
 
@@ -479,12 +479,7 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
     assert!(window.input.is_none());
     assert_eq!(window.output, Some(requested));
     assert_eq!(
-        window
-            .crop([4096, 3072])
-            .unwrap()
-            .unwrap()
-            .input_bounds(None)
-            .unwrap(),
+        window.crop([4096, 3072]).unwrap().unwrap().input_bounds(),
         requested
     );
 }
@@ -554,12 +549,14 @@ fn extraction_requests_its_complete_authored_rect_until_it_can_materialize_a_sub
     let (mut graph, adaptive, _, _, _) = finishing_graph();
     let extract = graph
         .add(
-            Operation::ImageRegion {
-                prepared: image_region::Prepared::new([4096, 3072], [1200, 800, 2600, 2200], 3)
-                    .unwrap(),
-                data: DataType::LinearRgb(ColorSpace::Srgb),
-                output: "regional.extraction",
-            },
+            image_region::Region::new(
+                DataType::LinearRgb(ColorSpace::Srgb),
+                [4096, 3072],
+                [1200, 800, 2600, 2200],
+                "regional.extraction",
+            )
+            .unwrap()
+            .into(),
             &[adaptive],
         )
         .unwrap();
@@ -571,13 +568,12 @@ fn extraction_requests_its_complete_authored_rect_until_it_can_materialize_a_sub
         )
         .unwrap();
     assert_eq!(demands[adaptive], Demand::Region([1200, 800, 2600, 2200]));
-    let Operation::ImageRegion { prepared, .. } =
-        graph.nodes[graph.outputs[extract].producer].operation
-    else {
-        panic!("extract")
-    };
-    assert_eq!(prepared.extent(), [1400, 1400]);
-    assert_eq!(prepared.input_bounds(None).unwrap(), [0, 0, 1400, 1400]);
+    let op = &graph.nodes[graph.outputs[extract].producer].operation;
+    assert_eq!(graph.extents([4096, 3072])[extract], [1400, 1400]);
+    assert_eq!(
+        op.region_requirements().inputs[0].support_rule,
+        SupportRule::Fixed([0, 0, 1400, 1400])
+    );
 }
 
 #[test]

@@ -2,8 +2,8 @@
 
 use super::stage2::Signals;
 use crate::{
-    graph::{contract::Sensor, Graph, Operation},
-    nodes::finish::{code_crop, image_region},
+    graph::{contract::Sensor, Graph},
+    nodes::finish::code_crop,
     source::{Metadata, Result},
 };
 
@@ -57,33 +57,16 @@ impl Prepared {
         let high = metadata.record.extent.stored;
         let low = high.map(|v| v / 2);
         let rect = self.physical.map(|v| v / 2);
-        let mut extract = |input: usize, prepared, output: &'static str| {
-            // The immediate whole-frame continuation can restart here instead
-            // of repeating calibration, repair and global color preparation.
+        let mut extract = |input, source, rect, output| {
+            // The whole-frame continuation can restart here after global color preparation.
             graph.retain_for_session(input);
-            graph.add(
-                Operation::ImageRegion {
-                    prepared,
-                    data: graph.outputs[input].data,
-                    output,
-                },
-                &[input],
-            )
+            super::super::extract_region(graph, input, source, rect, output)
         };
-        let rgb = || image_region::Prepared::new(low, rect, 3);
-        let filtered = extract(signals.filtered.index(), rgb()?, "region.filtered")?;
-        let calibrated = extract(signals.calibrated.index(), rgb()?, "region.calibrated")?;
-        let processed = extract(signals.processed.index(), rgb()?, "region.processed")?;
-        let blue = extract(
-            signals.blue,
-            image_region::Prepared::new(high, self.physical, 1)?,
-            "region.blue",
-        )?;
-        let mask = extract(
-            mask,
-            image_region::Prepared::byte_mask(low, rect)?,
-            "region.mask",
-        )?;
+        let filtered = extract(signals.filtered.index(), low, rect, "region.filtered")?;
+        let calibrated = extract(signals.calibrated.index(), low, rect, "region.calibrated")?;
+        let processed = extract(signals.processed.index(), low, rect, "region.processed")?;
+        let blue = extract(signals.blue, high, self.physical, "region.blue")?;
+        let mask = extract(mask, low, rect, "region.mask")?;
         Ok((
             Signals {
                 filtered: graph.output_id(filtered, Sensor)?,

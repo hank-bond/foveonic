@@ -178,6 +178,19 @@ pub(super) fn family_recipe_of(
     Ok(family_recipe(metadata.record.family))
 }
 
+fn extract_region(
+    graph: &mut Graph,
+    input: usize,
+    source: [u32; 2],
+    rect: [u32; 4],
+    output: &'static str,
+) -> Result<usize> {
+    use crate::nodes::finish::image_region::Region;
+    let region = Region::new(graph.outputs[input].data, source, rect, output)?;
+    let node = graph.connect(region, "", |ports| Ok([ports.input.from(input)]))?;
+    Ok(node.id(&node.ports.output)?.index())
+}
+
 pub(super) struct BuiltRecipe {
     pub(super) graph: Graph,
     pub(super) final_id: usize,
@@ -206,17 +219,12 @@ impl BuiltRecipe {
     /// samples must lie on the sensor's axes, as every camera grid's do.
     pub(super) fn cut(&mut self, rectangle: [u32; 4]) -> Result<()> {
         let [left, top, right, bottom] = rectangle;
-        self.final_id = self.graph.add(
-            crate::graph::Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    self.rgb_extent,
-                    rectangle,
-                    3,
-                )?,
-                data: self.graph.outputs[self.final_id].data,
-                output: "frame.rgb",
-            },
-            &[self.final_id],
+        self.final_id = extract_region(
+            &mut self.graph,
+            self.final_id,
+            self.rgb_extent,
+            rectangle,
+            "frame.rgb",
         )?;
         let inside = |bounds: [u32; 4]| {
             [

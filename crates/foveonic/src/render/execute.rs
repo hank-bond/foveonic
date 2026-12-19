@@ -825,9 +825,7 @@ impl Traversal {
                         inherited_view.map(|view| {
                             crate::nodes::finish::image_region::map_view(
                                 view,
-                                prepared
-                                    .input_bounds(None)
-                                    .expect("validated regional crop"),
+                                prepared.input_bounds(),
                             )
                         })
                     } else {
@@ -1021,9 +1019,6 @@ impl Traversal {
                     Operation::HighlightEvidence(prepared) => {
                         Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                     }
-                    Operation::ImageRegion { prepared, .. } => Some(
-                        crate::nodes::finish::image_region::apply(gpu, &input(0).buffer, prepared)?,
-                    ),
                     Operation::Source | Operation::SourcePhaseCells { .. } => {
                         let Input::Source(source) = &context else {
                             return Err("sensor input context required".into());
@@ -2057,6 +2052,36 @@ mod observation_tests {
         render::{Scale, Settings},
     };
     use std::sync::Arc;
+
+    #[test]
+    #[ignore = "gpu"]
+    fn region_copy_rejects_a_transposed_source_with_the_same_byte_count() {
+        let engine = Engine::test_executor();
+        let image = rendered(&engine, [8, 12], Space::UnsignedCodeRgb, &[1., 2., 3.]);
+        let mut graph = Graph::default();
+        let data = DataType::UnsignedCodeRgb;
+        let input = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
+        let region = crate::nodes::finish::image_region::Region::new(
+            data,
+            [12, 8],
+            [0, 0, 4, 4],
+            "test.rgb",
+        )
+        .unwrap();
+        let target = graph.add(region.into(), &[input]).unwrap();
+        let result = engine.run_graph(
+            Input::Rendered(&image),
+            &graph,
+            &[target],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        );
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("numerical region input geometry mismatch"));
+    }
 
     fn resumable_fixture(engine: &Engine) -> (RenderedImage, Graph, usize) {
         fixture_at(engine, [2, 2])

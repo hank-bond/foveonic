@@ -312,16 +312,14 @@ fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
     let source = graph.add_scoped(Operation::Source, &[], scope).unwrap();
     let region = graph
         .add_scoped(
-            Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    [16, 16],
-                    [0, 0, width, 16],
-                    3,
-                )
-                .unwrap(),
-                data: DataType::SensorLayers,
-                output: "sensor.input",
-            },
+            crate::nodes::finish::image_region::Region::new(
+                DataType::SensorLayers,
+                [16, 16],
+                [0, 0, width, 16],
+                "sensor.input",
+            )
+            .unwrap()
+            .into(),
             &[source],
             scope,
         )

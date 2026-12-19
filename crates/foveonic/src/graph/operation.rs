@@ -24,11 +24,8 @@ pub enum Operation {
         params: EncodeParams,
         space: ColorSpace,
     },
-    ImageRegion {
-        prepared: crate::nodes::finish::image_region::Prepared,
-        data: DataType,
-        output: &'static str,
-    },
+    #[node]
+    ImageRegion(crate::nodes::finish::image_region::Region),
     /// Publish a recipe-established linear-light interpretation without changing its codes.
     LinearCodeBase,
     /// Attach declared primaries to pre-curve linear codes without changing units.
@@ -407,7 +404,6 @@ impl Operation {
                 | Self::RenderedInput { .. }
                 | Self::Black(_)
                 | Self::ResampleRgb { .. }
-                | Self::ImageRegion { .. }
                 | Self::LinearCodeBase
                 | Self::LinearCodeRgb { .. }
                 | Self::Color { .. }
@@ -470,7 +466,7 @@ impl Operation {
         };
         match self {
             Self::ToneMask { guide, .. } => *guide = guide.with_input_bounds(bounds)?,
-            Self::ImageRegion { prepared, .. } => *prepared = prepared.with_input_bounds(bounds)?,
+            Self::ImageRegion(region) => region.rebase(bounds)?,
             Self::TonalRanges {
                 window, sampling, ..
             } => {
@@ -632,14 +628,6 @@ impl Operation {
             match (self) {
                 Self::HighlightEvidence(p) => p.key(),
                 Self::ResampleRgb { params, space } => Key::pod(params).with(&(*space as u32)),
-                Self::ImageRegion {
-                    prepared,
-                    data,
-                    output,
-                } => prepared
-                    .key()
-                    .slice(format!("{data:?}").as_bytes())
-                    .slice(output.as_bytes()),
                 Self::LinearBasis { rows, .. } => Key::pod(rows),
                 Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
                 Self::LinearCodeBase => Key::default(),
@@ -769,7 +757,6 @@ impl Operation {
             match (self) {
                 Self::HighlightEvidence(_) => "HighlightEvidence",
                 Self::ResampleRgb { .. } => "ResampleRgb",
-                Self::ImageRegion { .. } => "ImageRegion",
                 Self::LinearCodeBase => "LinearCodeBase",
                 Self::LinearCodeRgb { .. } => "LinearCodeRgb",
                 Self::CalibratedDefects(_) => "CalibratedDefects",
@@ -862,7 +849,6 @@ impl Operation {
                 Self::PurpleFringe(_) => "correct spatial purple fringes",
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
-                Self::ImageRegion { .. } => "copy numerical viewport region",
                 Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
                 Self::DirectionalBlueRepair(_) => "repair directional blue defects",

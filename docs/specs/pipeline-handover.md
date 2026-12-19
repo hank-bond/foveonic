@@ -28,7 +28,7 @@ All three families call the one shared list of edits, `linear_edits::build`. Wha
 - the response node;
 - Reference saturation after the response.
 
-The cut to the photograph is also built differently: Classic uses `BuiltRecipe::cut`, Merrill builds its `ImageRegion` by hand at two sites, and Quattro crops with `CodeCrop` before the boundary.
+Classic and Merrill use `BuiltRecipe::cut` to frame the photograph. Quattro crops with `CodeCrop` before the boundary. [Region extraction](../../crates/foveonic/src/render/recipes/mod.rs) also serves monochrome and guide inputs independently of framing.
 
 Shared edits also call back into the family. Adaptive Tone builds a whole-photo image at another scale, the Color Editor builds a neutral color guide, and the DNG bake builds a reference of the edits. Each goes through `build_camera`, which looks the family up from X3F metadata. The color guide sets Foveon-only fields itself: reconstruction, ColorDQ, despeckle sharpening and the color mode preset.
 

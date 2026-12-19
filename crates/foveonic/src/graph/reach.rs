@@ -223,12 +223,6 @@ impl Operation {
                     rectangle: Some(rectangle),
                     ..
                 } => reads(vec![read(SupportRule::Fixed(*rectangle))]),
-                // Extraction materializes its complete authored rectangle.
-                Self::ImageRegion { prepared, .. } => reads(vec![read(SupportRule::Fixed(
-                    prepared
-                        .input_bounds(None)
-                        .expect("validated extraction rectangle"),
-                ))]),
                 Self::DirectionalBanding { stage, .. } => {
                     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
                     match stage {

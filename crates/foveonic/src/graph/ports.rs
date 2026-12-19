@@ -28,11 +28,6 @@ impl RenderNode for Operation {
                     LinearRgb(*space),
                     Fixed([params.output[0], params.output[1]]),
                 ),
-                Self::ImageRegion {
-                    prepared,
-                    data,
-                    output,
-                } => Ports::new(vec![*data], output, *data, Fixed(prepared.extent())),
                 Self::FppdMono(_) => Ports::new(
                     vec![CorrectedSensorBlue],
                     "phase-detection.blue",

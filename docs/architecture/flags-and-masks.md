@@ -44,7 +44,7 @@ A byte mask holds one value from 0 to 255 for each pixel, four pixels to a 32-bi
 
 - Neighbouring pixels share a word, so a shader that writes one pixel per invocation sets its byte with `atomicOr` into storage that starts zeroed: allocate it with `gpu.storage`, not `output_storage`, and skip zero values. A node with one writer per word could store whole words instead.
 - Readers unpack with `byte_value`. They never read the padding at a row's end.
-- A copied region must start on a word, so its rows copy as whole words (`image_region::Prepared::byte_mask`).
+- A copied region must start on a word, so its rows copy as whole words (see [ImageRegion](../../crates/foveonic/src/nodes/finish/image_region.rs)).
 - A value wider than a byte needs its own layout. Keep a word per pixel only for values that need it.
 
 ## Grid-indexed buffers

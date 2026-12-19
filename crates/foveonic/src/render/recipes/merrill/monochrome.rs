@@ -130,18 +130,7 @@ pub(super) fn build(
             if patch {
                 recipe.graph.retain_for_session(input);
             }
-            recipe.graph.add(
-                Operation::ImageRegion {
-                    prepared: crate::nodes::finish::image_region::Prepared::new(
-                        source,
-                        region.physical,
-                        1,
-                    )?,
-                    data: crate::graph::DataType::Monochrome,
-                    output,
-                },
-                &[input],
-            )
+            super::super::extract_region(&mut recipe.graph, input, source, region.physical, output)
         };
         let local_mono = extract(mono, "region.mono")?;
         let local_neighbors = if mono == neighbors {

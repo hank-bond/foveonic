@@ -989,17 +989,12 @@ fn aligned_color_guide(
     )
     .ok_or("Color Editor guide framing mismatch")?;
     if window != [0, 0, guide.rgb_extent[0], guide.rgb_extent[1]] {
-        guide.final_id = guide.graph.add(
-            Operation::ImageRegion {
-                prepared: crate::nodes::finish::image_region::Prepared::new(
-                    guide.rgb_extent,
-                    window,
-                    3,
-                )?,
-                data: guide.graph.outputs[guide.final_id].data,
-                output: "color-editor.guide-window",
-            },
-            &[guide.final_id],
+        guide.final_id = super::extract_region(
+            &mut guide.graph,
+            guide.final_id,
+            guide.rgb_extent,
+            window,
+            "color-editor.guide-window",
         )?;
     }
     // The guide now lies on the main image's grid.

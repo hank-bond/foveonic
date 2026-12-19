@@ -503,7 +503,7 @@ fn gpu_mapped_hdr_guide_preserves_identity_and_overlapping_sections() {
         "identity guide changed HDR"
     );
     for bounds in [[16, 16, 64, 48], [24, 16, 72, 48]] {
-        let prepared = image_region::Prepared::new(extent, bounds, 3).unwrap();
+        let prepared = image_region::Prepared::rgb(extent, bounds).unwrap();
         let local = image_region::apply(&gpu, &input, &prepared).unwrap();
         let local_extent = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
         let result = apply(
@@ -598,7 +598,7 @@ fn gpu_scaled_hdr_guide_clamps_padding_and_keeps_fractional_phase() {
         "inactive padding affected HDR"
     );
     let bounds = [4, 4, 20, 16];
-    let prepared = image_region::Prepared::new(extent, bounds, 3).unwrap();
+    let prepared = image_region::Prepared::rgb(extent, bounds).unwrap();
     let local = image_region::apply(&gpu, &input, &prepared).unwrap();
     let local_extent = [16, 12];
     let result = apply(
