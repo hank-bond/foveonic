@@ -1283,7 +1283,7 @@ mod tests {
     use super::*;
     use crate::{
         graph::contract::FilteredTiles,
-        nodes::color::reconstruction::{NoiseBase, Stitch},
+        nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch},
     };
     #[test]
     fn diagnostic_identity_is_lazy_and_follows_cache_replacement() {
@@ -1373,7 +1373,7 @@ mod tests {
         else {
             panic!("base node")
         };
-        params.0.filter[0] += 0.1;
+        params.0.filtering[0] += 0.1;
         assert!(!cache.contains_output(&changed_parent, root));
         cache.bind_source(&crate::source::SourceOrigin::default());
         assert!(
@@ -1429,18 +1429,25 @@ mod tests {
         let noise = graph
             .connect(NoiseBase(p), "", |ports| Ok([ports.input.from(input)]))
             .unwrap();
-        let base = noise.id(&noise.ports.tiles).unwrap().index();
-        let seed = noise.id(&noise.ports.seed).unwrap().index();
-        let raw = graph
-            .add(
-                O::Column {
+        let base = noise.id(&noise.ports.tiles).unwrap();
+        let seed = noise.id(&noise.ports.seed).unwrap();
+        let column = graph
+            .connect(
+                Column {
                     params: p,
                     enabled: true,
                 },
-                &[input],
+                "",
+                |ports| Ok([ports.input.from(input)]),
             )
             .unwrap();
-        let ratio = graph.add(O::Ratio(p), &[raw, base]).unwrap();
+        let raw = column.id(&column.ports.tiles).unwrap();
+        let ratio = graph
+            .connect(Ratio(p), "", |ports| {
+                Ok([ports.conditioned.bind(raw), ports.base.bind(base)])
+            })
+            .unwrap();
+        let ratio = ratio.id(&ratio.ports.tiles).unwrap();
         let prepared =
             crate::nodes::color::pattern::Prepared::new([64, 64, 1, 0], [0.; 4]).unwrap();
         let pattern = graph
@@ -1449,7 +1456,7 @@ mod tests {
                     params: p,
                     prepared,
                 },
-                &[ratio, seed],
+                &[ratio.index(), seed.index()],
             )
             .unwrap();
         let detail = graph
@@ -1469,7 +1476,7 @@ mod tests {
                     )
                     .unwrap(),
                 },
-                &[raw, base, pattern],
+                &[raw.index(), base.index(), pattern],
             )
             .unwrap();
         (graph, detail)
@@ -1824,7 +1831,7 @@ mod tests {
         use bytemuck::Zeroable;
         let a = Parameters::zeroed();
         let mut b = a;
-        b.filter[3] = 0.9;
+        b.filtering[3] = 0.9;
         assert!(a.key(S::Base) != b.key(S::Base));
         assert!(a.key(S::Column) == b.key(S::Column));
         b = a;

@@ -58,7 +58,7 @@ impl Grid {
         params.sampling = [divisor, 32_u32.div_ceil(divisor).max(1), 0, 0];
         // One working-grid step spans d native steps. Keep the recursive mean's
         // flat-field decay distance in native pixels rather than preview pixels.
-        params.filter[3] = params.filter[3].powf(divisor as f32);
+        params.filtering[3] = params.filtering[3].powf(divisor as f32);
         // The native-code signal mean is unchanged by pooling. Only coefficients
         // representing its independent sensor noise change: layer models are
         // variances, while the luminance diffusion polynomial is a sigma.

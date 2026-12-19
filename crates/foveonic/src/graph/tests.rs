@@ -5,7 +5,7 @@ use crate::color_space::ColorSpace;
 use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
 use crate::{
     graph::contract::{EdgeTiles, FilteredTiles},
-    nodes::color::reconstruction::{NoiseBase, Stitch},
+    nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch},
 };
 
 #[test]
@@ -233,24 +233,38 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             &[],
         )
         .unwrap();
-    let base = graph
-        .add(Operation::NoiseBase(NoiseBase(params)), &[raw])
+    let noise = graph
+        .connect(NoiseBase(params), "", |ports| Ok([ports.input.from(raw)]))
         .unwrap();
-    let conditioned = graph
-        .add(
-            Operation::Column {
+    let base = noise.id(&noise.ports.tiles).unwrap();
+    let seed = noise.id(&noise.ports.seed).unwrap().index();
+    let column = graph
+        .connect(
+            Column {
                 params,
                 enabled: true,
             },
-            &[raw],
+            "",
+            |ports| Ok([ports.input.from(raw)]),
         )
         .unwrap();
-    let ratio = graph
-        .add(Operation::Ratio(params), &[conditioned, base])
+    let conditioned = column.id(&column.ports.tiles).unwrap();
+    let layers = column.id(&column.ports.layers).unwrap().index();
+    let raw_ratio = graph
+        .connect(Ratio(params), "", |ports| {
+            Ok([ports.conditioned.bind(conditioned), ports.base.bind(base)])
+        })
         .unwrap();
-    let seed = graph
-        .named_output(base, "noise.pattern-seed-tiles")
-        .unwrap();
+    let ratio = raw_ratio.id(&raw_ratio.ports.tiles).unwrap().index();
+    let raw_output = raw_ratio.id(&raw_ratio.ports.ratio).unwrap().index();
+    let conditioned = conditioned.index();
+    let base = base.index();
+    let extents = graph.extents([512, 384]);
+    assert_eq!(extents[conditioned], [144, 112 * 16]);
+    assert_eq!(extents[ratio], extents[conditioned]);
+    assert_eq!(extents[layers], [512, 384]);
+    assert_eq!(extents[raw_output], extents[layers]);
+    assert!(graph.output_id(base, contract::ConditionedTiles).is_err());
     let pattern = graph
         .add(
             Operation::Pattern {
@@ -264,6 +278,7 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             &[ratio, seed],
         )
         .unwrap();
+    assert_eq!(graph.extents([512, 384])[pattern], extents[ratio]);
     let detail = graph
         .add(
             Operation::Texture {
@@ -314,7 +329,6 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let masks = graph.required(&[mask]).unwrap();
     assert!(masks[ratio] && masks[seed]);
     assert!(!masks[pattern] && !masks[detail]);
-    let raw_output = graph.named_output(ratio, "detail.raw-ratio").unwrap();
     let raw_ratio = graph.required(&[raw_output]).unwrap();
     assert!(raw_ratio[base] && raw_ratio[conditioned]);
     assert!(!raw_ratio[pattern] && !raw_ratio[seed] && !raw_ratio[detail]);
@@ -755,7 +769,7 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
 
 #[test]
 fn each_data_type_plans_its_own_layout() {
-    use super::OutputBytes::{Estimated, Exact};
+    use super::OutputBytes::Exact;
     let extent = [17, 3];
     assert_eq!(
         DataType::SensorRgb.byte_len(extent),
@@ -769,12 +783,16 @@ fn each_data_type_plans_its_own_layout() {
     let tiles = DataType::FilteredTiles.byte_len(extent).unwrap();
     assert_eq!(tiles, Exact(17 * 3 * 12));
     assert_eq!(tiles.exact(), Some(17 * 3 * 12));
-    for scalar in [DataType::EdgeTiles, DataType::PatternSeedTiles] {
+    for scalar in [
+        DataType::EdgeTiles,
+        DataType::PatternSeedTiles,
+        DataType::RatioTiles,
+    ] {
         assert_eq!(scalar.byte_len(extent), Some(Exact(17 * 3 * 4)));
     }
     assert_eq!(
-        DataType::RatioTiles.byte_len(extent),
-        Some(Estimated(17 * 3 * 16))
+        DataType::ConditionedTiles.byte_len(extent),
+        Some(Exact(17 * 3 * 12))
     );
     for data in [
         DataType::FilteredTiles,
@@ -1063,6 +1081,29 @@ fn moving_noise_projection_only_changes_the_projected_output_keys() {
     let key =
         |p| Operation::StitchEdges(Stitch::new(p, EdgeTiles, "noise.edges")).key("noise.edges");
     assert_ne!(key(whole), key(params));
+    let column = |params| {
+        Operation::Column(Column {
+            params,
+            enabled: true,
+        })
+    };
+    let ratio = |p| Operation::Ratio(Ratio(p));
+    assert_eq!(
+        column(whole).key("column.tiles"),
+        column(params).key("column.tiles")
+    );
+    assert_ne!(
+        column(whole).key("column.layers"),
+        column(params).key("column.layers")
+    );
+    assert_eq!(
+        ratio(whole).key("detail.raw-ratio-tiles"),
+        ratio(params).key("detail.raw-ratio-tiles")
+    );
+    assert_ne!(
+        ratio(whole).key("detail.raw-ratio"),
+        ratio(params).key("detail.raw-ratio")
+    );
     assert_eq!(full.key("noise.edge-tiles"), region.key("noise.edge-tiles"));
     for output in ["noise.tiles", "noise.pattern-seed-tiles"] {
         assert_eq!(full.key(output), region.key(output));

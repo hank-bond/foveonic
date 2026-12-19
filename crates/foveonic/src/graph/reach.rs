@@ -263,10 +263,6 @@ impl Operation {
                         Some(_) => vec![kept(aligned(cell, cell)), whole(Global)],
                     })
                 }
-                Self::Column { params, .. } => RegionRequirements {
-                    inputs: vec![read(SupportRule::Fixed(params.required_sensor_bounds()))],
-                    overrides: vec![(1, Global)],
-                },
                 Self::Encode { params, .. } if super::operation::native_encoding(params) => {
                     reads(vec![read(SupportRule::Fixed(params.crop))])
                 }
@@ -305,7 +301,6 @@ impl Operation {
                 Self::SparseRepair(_) => reads(global(2)),
                 Self::Black(_) => reads(global(1)),
                 Self::NoiseContext(_) => reads(global(1)),
-                Self::Ratio(_) => reads(global(2)),
                 Self::Pattern { .. } => reads(global(2)),
                 Self::Texture { prepared, .. } => {
                     let slots = 1

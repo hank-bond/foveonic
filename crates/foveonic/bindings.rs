@@ -323,20 +323,36 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) {
     for field in members {
         let name = field.name.as_deref().expect("named field");
         let offset = field.offset;
+        let (vector, array) = match module.types[field.ty].inner {
+            TypeInner::Array {
+                base,
+                size: ArraySize::Constant(count),
+                stride,
+            } => (&module.types[base], Some((count, stride))),
+            _ => (&module.types[field.ty], None),
+        };
         let TypeInner::Vector {
             size,
             scalar: element,
-        } = module.types[field.ty].inner
+        } = vector.inner
         else {
             panic!("unsupported shader field {host}.{name}")
         };
-        let element = scalar(element);
         let width = size as u8;
+        let mut rust_type = format!("[{}; {width}]", scalar(element));
+        if let Some((count, stride)) = array {
+            assert_eq!(
+                stride,
+                u32::from(width) * u32::from(element.width),
+                "padded shader field {host}.{name}"
+            );
+            rust_type = format!("[{rust_type}; {count}]");
+        }
         writeln!(
             out,
             "
             const _: () = assert!(std::mem::offset_of!({host}, {name}) == {offset});
-            const _: fn(&{host}) -> &[{element}; {width}] = |p| &p.{name};"
+            const _: fn(&{host}) -> &{rust_type} = |p| &p.{name};"
         )
         .unwrap();
     }

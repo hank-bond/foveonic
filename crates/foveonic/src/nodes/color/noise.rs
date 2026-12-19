@@ -29,7 +29,7 @@ pub(crate) struct Parameters {
     pub source: [u32; 4], // Full sensor width/height and processing tile columns/rows.
     pub tile: [u32; 4],   // Tile width/height, context, bilateral window.
     pub area: [u32; 4],   // Half-open working rectangle.
-    pub filter: [f32; 4], // Range scale, source blend, edge strength, mean decay.
+    pub filtering: [f32; 4], // Range scale, source blend, edge strength, mean decay.
     pub edge: [f32; 4],   // Edge scale, linear shift, ratio epsilon, effective ISO.
     pub weights: [f32; 4],
     pub model: [[f32; 4]; 3], // Constant, linear, and quadratic variance by sensor layer.
@@ -181,7 +181,7 @@ impl Parameters {
                 .with(&self.input_bounds)
                 .with(&self.tile[3])
                 .with(&self.area)
-                .with(&self.filter)
+                .with(&self.filtering)
                 .with(&[self.edge[0], self.edge[1], self.edge[3]])
                 .with(&self.model)
                 .with(&self.reduction)
@@ -642,7 +642,7 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
             if iso <= 400. { 11 } else { 21 },
         ],
         area,
-        filter: [
+        filtering: [
             mixed[4] as f32,
             1.,
             (strength as f32).clamp(0., 0.99),
@@ -682,7 +682,7 @@ pub(crate) fn prepare(metadata: &Metadata, wb: &str, controls: Controls) -> Resu
             0.,
         ],
     };
-    if params.filter[0] <= 0.
+    if params.filtering[0] <= 0.
         || params.edge[0] <= 0.
         || params.edge[2] <= 0.
         || params.diffusion[2] <= 0.

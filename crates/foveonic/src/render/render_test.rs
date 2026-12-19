@@ -1087,7 +1087,13 @@ fn noise_inspections_match_standalone_requests_alongside_the_edit_input() {
             .render_artifacts(&source, &settings, names, &mut Profile::default())
             .unwrap()
     };
-    let names = ["finish.base", "noise.edges", "noise.layers"];
+    let names = [
+        "finish.base",
+        "noise.edges",
+        "noise.layers",
+        "column.layers",
+        "detail.raw-ratio",
+    ];
     let joint = render(&names);
     assert_eq!(joint.len(), names.len());
     for (name, artifact) in names.into_iter().zip(joint) {
@@ -1113,11 +1119,22 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
         "noise.tiles",
         "noise.edge-tiles",
         "noise.pattern-seed-tiles",
+        "column.tiles",
+        "detail.raw-ratio-tiles",
+        "detail.ratio-tiles",
     ] {
         let before = engine.gpu.activity();
-        assert!(engine
-            .render_artifacts(&source, &settings, &[name], &mut Profile::default())
-            .is_err());
+        // Request Pattern so its packed output exists even with blending disabled.
+        let error = engine
+            .render_artifacts(
+                &source,
+                &settings,
+                &[name, "detail.ratio"],
+                &mut Profile::default(),
+            )
+            .err()
+            .expect("packed tiles cannot be inspected directly");
+        assert_eq!(error.to_string(), "unsupported diagnostic output", "{name}");
         let work = engine.gpu.activity().since(before);
         assert_eq!((work.dispatches, work.readback_bytes), (0, 0));
     }
@@ -1181,6 +1198,10 @@ fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
         .iter()
         .any(|t| t.stage.starts_with("color::pattern::")
             || t.stage == shader::color::texture::MIX_TEXTURE.label()));
+    assert!(profile.gpu.windows(2).any(|pair| {
+        pair[0].stage == shader::color::noise_luminance::RATIO.label()
+            && pair[1].stage == shader::color::noise_stitch::STITCH.label()
+    }));
     drop(raw);
     profile = Profile::new(crate::profile::Mode::Gpu);
     let mask = engine

@@ -117,16 +117,14 @@ impl DataType {
             Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
             Self::DefectMap => Storage::DefectMap,
             Self::HighlightMask => Storage::HighlightMask,
-            Self::FilteredTiles => Storage::PerPixel(12),
-            Self::EdgeTiles | Self::PatternSeedTiles => Storage::PerPixel(4),
+            Self::FilteredTiles | Self::ConditionedTiles => Storage::PerPixel(12),
+            Self::EdgeTiles | Self::PatternSeedTiles | Self::RatioTiles => Storage::PerPixel(4),
             Self::HighlightEvidence
             | Self::PackedLabCodes
             | Self::BrightnessGuide
             | Self::ShadowColorGuide
             | Self::DehazeAnalysis
-            | Self::ConditionedTiles
-            | Self::BandEstimates
-            | Self::RatioTiles => Storage::LegacyEstimate,
+            | Self::BandEstimates => Storage::LegacyEstimate,
         }
     }
 

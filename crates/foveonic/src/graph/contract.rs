@@ -16,12 +16,12 @@ use std::marker::PhantomData;
 /// Most nodes use the same parameter visit for cache identity and retained storage.
 /// A shared preparation also charges its owner once, even across multiple operations.
 pub(crate) trait NodeIdentity {
-    fn node_key(&self) -> Key;
+    fn node_key(&self, output: &str) -> Key;
     fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()>;
 }
 
 impl<N: NodeParameters> NodeIdentity for N {
-    fn node_key(&self) -> Key {
+    fn node_key(&self, _: &str) -> Key {
         self.parameter_key()
     }
     fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
@@ -31,7 +31,7 @@ impl<N: NodeParameters> NodeIdentity for N {
 }
 
 impl<N: NodeParameters + Send + Sync + 'static> NodeIdentity for std::sync::Arc<N> {
-    fn node_key(&self) -> Key {
+    fn node_key(&self, _: &str) -> Key {
         self.as_ref().parameter_key()
     }
     fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
@@ -117,6 +117,9 @@ fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
 fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
 fixed_kind!(FilteredTiles, FilteredTiles, f32);
+fixed_kind!(ConditionedTiles, ConditionedTiles, f32);
+fixed_kind!(RatioTiles, RatioTiles, f32);
+fixed_kind!(LuminanceRatio, LuminanceRatio, f32);
 fixed_kind!(EdgeTiles, EdgeTiles, f32);
 fixed_kind!(PatternSeedTiles, PatternSeedTiles, f32);
 fixed_kind!(ScalarField, ScalarField, f32);
@@ -351,6 +354,14 @@ pub(crate) fn ordered_inputs<P, V, const K: usize>(mut links: [Link<P, V>; K]) -
 }
 
 impl Graph {
+    /// Recover a typed connection where a recipe also accepts a legacy producer.
+    pub(crate) fn output_id<T: Kind>(&self, index: usize, kind: T) -> Result<OutputId<T>> {
+        if self.outputs.get(index).map(|o| o.data) != Some(kind.data()) {
+            return Err("output does not match the requested type".into());
+        }
+        Ok(OutputId(index, PhantomData))
+    }
+
     pub(crate) fn connect<N: PreparedNode + Into<crate::graph::Operation>, const K: usize>(
         &mut self,
         node: N,
@@ -395,6 +406,10 @@ impl<T> Image<T> {
 }
 
 impl<T: Kind> Image<T> {
+    pub(crate) fn read(&self) -> ReadBinding<'_, T::Element> {
+        ReadBinding(&self.buffer, PhantomData)
+    }
+
     pub(crate) fn binding(&mut self) -> WriteBinding<'_, T::Element> {
         WriteBinding(self.write(), PhantomData)
     }
@@ -505,22 +520,19 @@ impl<'a> Invocation<'a> {
         profile: &mut Profile,
         trace: &mut GpuTrace,
     ) -> Result<N::Output> {
-        let mut local =
-            N::LOCAL_TRACE_PASSES.map(|passes| self.gpu.trace(profile.mode.gpu(), passes));
         let mut ctx = Run {
             gpu: self.gpu,
             extent: self.extent,
             input: self.input,
             rewrite: self.rewrite,
             required: self.required,
+            local: N::LOCAL_TRACE_PASSES.map(|passes| self.gpu.trace(profile.mode.gpu(), passes)),
             profile,
-            trace: local.as_mut().unwrap_or(trace),
+            trace,
             marker: PhantomData,
         };
         let result = node.execute(&mut ctx, ports)?;
-        if let Some(trace) = local {
-            self.gpu.finish_trace(&trace, profile)?;
-        }
+        ctx.finish_local_trace()?;
         Ok(result)
     }
 }
@@ -576,6 +588,7 @@ pub(crate) struct Run<'a, 'r, P> {
     required: &'a dyn Fn(usize) -> bool,
     pub(crate) profile: &'r mut Profile,
     trace: &'r mut GpuTrace,
+    local: Option<GpuTrace>,
     marker: PhantomData<fn() -> P>,
 }
 
@@ -668,6 +681,14 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         })
     }
 
+    /// Finish a group of generated calls before a separately profiled pass.
+    pub(crate) fn finish_local_trace(&mut self) -> Result<()> {
+        if let Some(trace) = self.local.take() {
+            self.gpu.finish_trace(&trace, self.profile)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn dispatch(
         &mut self,
         kernel: Kernel,
@@ -675,8 +696,12 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         [x, y]: [u32; 2],
     ) {
         let [w, h] = self.extent;
-        self.gpu
-            .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)], self.trace)
+        self.gpu.dispatch(
+            kernel,
+            buffers,
+            [w.div_ceil(x), h.div_ceil(y)],
+            self.local.as_mut().unwrap_or(self.trace),
+        )
     }
 }
 

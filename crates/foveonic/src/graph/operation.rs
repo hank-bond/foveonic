@@ -171,11 +171,10 @@ pub enum Operation {
     NoiseContext(crate::noise::Parameters),
     #[node]
     NoiseBase(reconstruction::NoiseBase),
-    Column {
-        params: crate::noise::Parameters,
-        enabled: bool,
-    },
-    Ratio(crate::noise::Parameters),
+    #[node]
+    Column(reconstruction::Column),
+    #[node]
+    Ratio(reconstruction::Ratio),
     Pattern {
         params: crate::noise::Parameters,
         prepared: pattern::Prepared,
@@ -414,8 +413,6 @@ impl Operation {
                 | Self::LinearCodeRgb { .. }
                 | Self::Color { .. }
                 | Self::NoiseContext(_)
-                | Self::Column { .. }
-                | Self::Ratio(_)
                 | Self::Texture { .. }
                 | Self::Saturation { .. }
                 | Self::Sharpen { .. }
@@ -512,7 +509,7 @@ impl Operation {
                 params.crop = std::array::from_fn(|i| params.crop[i] - bounds[i % 2]);
             }
             Self::NoiseBase(node) => node.set_input_bounds(bounds)?,
-            Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
+            Self::Column(node) => node.set_input_bounds(bounds)?,
             // The rest keep their input's rectangle, or take none.
             Self::Color {
                 rectangle: None, ..
@@ -636,7 +633,7 @@ impl Operation {
     pub(crate) fn key(&self, output: &str) -> crate::recipe::Key {
         use crate::{noise::RecipeStage as N, recipe::Key};
         let key = crate::graph::on_nodes!(
-            |p, _k| p.node_key(),
+            |p, _k| p.node_key(output),
             match (self) {
                 Self::HighlightEvidence(p) => p.key(),
                 Self::ResampleRgb { params, space } => Key::pod(params).with(&(*space as u32)),
@@ -729,9 +726,6 @@ impl Operation {
                 } => prepared.key(*stage),
                 Self::MonoSharpen { amount, .. } => Key::pod(amount),
                 Self::NoiseContext(p) => p.full_frame().key(N::Base),
-                Self::Column { params, enabled } =>
-                    params.key(N::Column).with(&u32::from(*enabled)),
-                Self::Ratio(p) => p.key(N::Ratio),
                 Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
                 Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
                 Self::ColorDq { table, .. } => table.key(),
@@ -791,11 +785,9 @@ impl Operation {
         // Compact tile buffers depend on their window. Only projected images
         // also depend on the physical output rectangle within those tiles.
         match self {
-            Self::Column { params, .. } if output == "column.layers" => key.with(&params.region),
             Self::DirectionalBanding { prepared, .. } if output == "column.layers" => {
                 key.with(&prepared.params().region)
             }
-            Self::Ratio(p) if output == "detail.raw-ratio" => key.with(&p.region),
             Self::Pattern { params, .. } if matches!(output, "detail.ratio" | "pattern.mask") => {
                 key.with(&params.region)
             }
@@ -877,8 +869,6 @@ impl Operation {
                 Self::MonoTexture { .. } => "MonoTexture",
                 Self::MonoSharpen { .. } => "MonoSharpen",
                 Self::NoiseContext(_) => "NoiseContext",
-                Self::Column { .. } => "Column",
-                Self::Ratio(_) => "Ratio",
                 Self::Pattern { .. } => "Pattern",
                 Self::Texture { .. } => "Texture",
                 Self::ColorDq { .. } => "ColorDq",
@@ -996,9 +986,6 @@ impl Operation {
                 Self::Monochrome { stage, .. } => stage.label(),
                 Self::MonoSharpen { .. } => "submit monochrome sharpening",
                 Self::NoiseContext(_) => "prepare reduced whole-image noise context",
-                Self::Column { enabled: true, .. } => "submit reference column conditioning",
-                Self::Column { enabled: false, .. } => "pack sensor tiles",
-                Self::Ratio(_) => "submit reference luminance ratio",
                 Self::Pattern { .. } => "submit reference pattern conditioning",
                 Self::Texture { .. } => "submit texture restoration",
                 Self::ColorDq { .. } => "submit ColorDQ",

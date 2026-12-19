@@ -444,7 +444,7 @@ impl<T: Kind> Ports<T> {
 }
 
 impl crate::graph::contract::NodeIdentity for Photographic {
-    fn node_key(&self) -> crate::recipe::Key {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
         self.response.response_key(Some(&self.detail))
     }
     fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
@@ -530,7 +530,7 @@ impl PreparedNode for LinearDetail {
 }
 
 impl crate::graph::contract::NodeIdentity for Arc<Prepared> {
-    fn node_key(&self) -> crate::recipe::Key {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
         self.response_key(None)
     }
     fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {

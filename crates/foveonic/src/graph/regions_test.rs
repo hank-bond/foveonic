@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     graph::contract::FilteredTiles,
-    nodes::color::reconstruction::{NoiseBase, Stitch},
+    nodes::color::reconstruction::{Column, NoiseBase, Stitch},
 };
 use crate::{
     graph::{DataType, Operation},
@@ -74,15 +74,21 @@ fn demands_union_branches_before_propagating_to_shared_inputs() {
     let a = graph
         .add(Operation::NoiseBase(NoiseBase(p)), &[rows])
         .unwrap();
-    let b = graph
-        .add(
-            Operation::Column {
+    let column = graph
+        .connect(
+            Column {
                 params: q,
                 enabled: true,
             },
-            &[rows],
+            "",
+            |p| Ok([p.input.from(rows)]),
         )
         .unwrap();
+    let b = column.id(&column.ports.tiles).unwrap().index();
+    let image = column.id(&column.ports.layers).unwrap().index();
+    let sizes = graph.extents([512, 384]);
+    assert_eq!(sizes[b], [144, 112]);
+    assert_eq!(sizes[image], [20, 20]);
     let demands = graph
         .demands(&[(a, Demand::Whole), (b, Demand::Whole)], [512, 384])
         .unwrap();

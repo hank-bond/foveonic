@@ -25,7 +25,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(neighborhood_decorrelate_stats, precise),
         shader!(noise_base, noise_common),
         shader!(noise_column, noise_common),
-        shader!(noise_luminance, noise_common),
+        shader!(noise_luminance, noise_common).bindings(Bindings::Calls),
         shader!(noise_stitch, noise_common),
         shader!(packed_lab, precise),
         shader!(pattern),

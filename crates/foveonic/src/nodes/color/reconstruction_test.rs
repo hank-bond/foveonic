@@ -37,12 +37,49 @@ fn base(gpu: &Context, input: &ReadGuard, p: Parameters, profile: &mut Profile) 
     )
 }
 
+fn column(
+    gpu: &Context,
+    input: &ReadGuard,
+    params: Parameters,
+    enabled: bool,
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    let [left, top, right, bottom] = params.input_bounds;
+    let (tiles, _) = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Column",
+        &Column { params, enabled },
+        [right - left, bottom - top],
+        &[input],
+        profile,
+    )?;
+    Ok(tiles.unwrap().buffer().clone())
+}
+
+fn ratio(
+    gpu: &Context,
+    input: &ReadGuard,
+    base: &ReadGuard,
+    params: Parameters,
+    profile: &mut Profile,
+) -> Result<ReadGuard> {
+    let (tiles, _) = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Ratio",
+        &Ratio(params),
+        params.atlas_extent(),
+        &[input, base],
+        profile,
+    )?;
+    Ok(tiles.unwrap().buffer().clone())
+}
+
 fn parameters() -> Parameters {
     Parameters {
         source: [80, 72, 1, 1],
         tile: [80, 72, 0, 11],
         area: [0, 0, 80, 72],
-        filter: [0.08, 1., 0.6, 0.92],
+        filtering: [0.08, 1., 0.6, 0.92],
         edge: [1., 10., 5., 100.],
         weights: [1. / 3., 1. / 3., 1. / 3., 0.],
         model: [
@@ -72,7 +109,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     // Fixture path, output and tolerance.
     let mut outputs: Vec<([&str; 2], Vec<f32>, f32)> = Vec::new();
     let mut p = parameters();
-    p.filter = [0.08, 0.8, 0.6, 0.95];
+    p.filtering = [0.08, 0.8, 0.6, 0.95];
     p.geometry = [4, 0, 21, 1];
     p.tile[3] = 21;
     let mut bilateral = gpu
@@ -104,7 +141,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
-        p.filter = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
+        p.filtering = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
         p.reduction[0] = scale;
         let base = base(&gpu, &input, p, &mut Profile::default()).unwrap();
         outputs.push((
@@ -164,7 +201,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     }
     // Compact reduced B ends in zeroed native scratch, never the following tile.
     let mut p = parameters();
-    p.filter = [0.08, 0.8, 0.6, 0.92];
+    p.filtering = [0.08, 0.8, 0.6, 0.92];
     p.reduction[0] = 0.75;
     let first = base(&gpu, &input, p, &mut Profile::default()).unwrap();
     let first = gpu
@@ -214,7 +251,7 @@ fn all_column_banding_presets_keep_their_windows_and_coefficients() {
         p.column_area = [0, 8, 80, 104];
         p.column[0] = row["coefficient"].as_f64().unwrap() as f32;
         p.column[1] = row["window"].as_f64().unwrap() as f32;
-        let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
+        let result = column(&gpu, &input, p, true, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
         assert!(actual.iter().all(|v| v.is_finite()));
         if !test_fixtures::updating() {
@@ -276,7 +313,7 @@ fn column_conditioning_keeps_blocks_borders_gain_and_clamps() {
         }
         let scaled: Vec<f32> = source.iter().map(|v| v * gain).collect();
         let input = gpu.upload("Column component source", &scaled).unwrap();
-        let result = column(&gpu, &input, p, &mut Profile::default()).unwrap();
+        let result = column(&gpu, &input, p, true, &mut Profile::default()).unwrap();
         let actual = floats(&gpu, &result);
         if test_fixtures::updating() {
             assert!(actual.iter().all(|v| v.is_finite()));
@@ -529,7 +566,7 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
         let mut profile = Profile::default();
         let base = base(&gpu, &input, p, &mut profile).unwrap();
         let base_tiles = base.tiles.as_ref().unwrap().buffer();
-        let conditioned = column(&gpu, &input, p, &mut profile).unwrap();
+        let conditioned = column(&gpu, &input, p, true, &mut profile).unwrap();
         let ratio = ratio(&gpu, &conditioned, base_tiles, p, &mut profile).unwrap();
         let prepared = crate::nodes::color::pattern::Prepared::new(
             [p.tile[0], p.tile[1], p.tile_count(), 4],
@@ -725,13 +762,8 @@ fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
         let local = gpu.upload("Compact sensor storage", &compact).unwrap();
         let compact_params = params.with_input_bounds(bounds).unwrap();
         for filter in [false, true] {
-            let apply = |input, params| {
-                if filter {
-                    column(&gpu, input, params, &mut Profile::default())
-                } else {
-                    raw_tiles(&gpu, input, params, &mut Profile::default())
-                }
-            };
+            let apply =
+                |input, params| column(&gpu, input, params, filter, &mut Profile::default());
             let a = apply(&whole, params).unwrap();
             let b = apply(&local, compact_params).unwrap();
             assert_eq!(

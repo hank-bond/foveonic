@@ -246,7 +246,7 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
             params.column[2] = 40.;
             params.model = [[2.; 4], [3.; 4], [4.; 4]];
             params.mono = [2., 3., 4., 0.];
-            params.filter = [2., 3., 4., 0.9];
+            params.filtering = [2., 3., 4., 0.9];
             params.edge = [2., 3., 4., 100.];
             params.reduction[0] = reduction;
             let working = grid.noise(params).unwrap();
@@ -258,11 +258,15 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
                 assert_eq!(actual, native.map(|v| v * (std * std)));
             }
             assert_eq!(working.mono, [2. * std, 3. * std, 4. * std, 0.]);
-            assert_eq!(working.filter[..3], params.filter[..3]);
-            assert_eq!(working.filter[3], params.filter[3].powf(divisor as f32));
+            assert_eq!(working.filtering[..3], params.filtering[..3]);
+            assert_eq!(
+                working.filtering[3],
+                params.filtering[3].powf(divisor as f32)
+            );
             if divisor <= 64 {
                 assert!(
-                    (working.filter[3].powf(1. / divisor as f32) - params.filter[3]).abs() < 1e-6
+                    (working.filtering[3].powf(1. / divisor as f32) - params.filtering[3]).abs()
+                        < 1e-6
                 );
             }
             assert_eq!(

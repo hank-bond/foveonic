@@ -81,7 +81,7 @@ fn camera_parameters(metadata: &crate::source::Metadata, p: &Parameters) -> serd
         })
         .collect::<Vec<_>>();
     serde_json::json!({
-        "filter": p.filter,
+        "filter": p.filtering,
         "edge": p.edge,
         "weights": &p.weights[..3],
         "mono": &p.mono[..3],

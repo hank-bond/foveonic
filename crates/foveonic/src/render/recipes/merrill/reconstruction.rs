@@ -81,8 +81,8 @@ pub(super) fn append(
     } else {
         native_params
     };
-    use crate::graph::contract::{EdgeTiles, FilteredTiles};
-    use crate::nodes::color::reconstruction::{NoiseBase, Stitch};
+    use crate::graph::contract::{ConditionedTiles, EdgeTiles, FilteredTiles};
+    use crate::nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch};
     let node = NoiseBase(params);
     let noise = if params.uses_global_context() {
         let context = graph.add(Operation::NoiseContext(params.full_frame()), &[calibrated])?;
@@ -153,7 +153,7 @@ pub(super) fn append(
         }
         // Bands cover the whole sensor's tiles. Select a rectangle's tiles
         // only when it does not keep them all.
-        if request.region.is_some() && column_params.window != native_columns.window {
+        let id = if request.region.is_some() && column_params.window != native_columns.window {
             graph.add(
                 Operation::DirectionalBanding {
                     stage: crate::nodes::color::directional_banding::Stage::Window,
@@ -168,22 +168,28 @@ pub(super) fn append(
             )?
         } else {
             bands
-        }
+        };
+        graph.output_id(id, ConditionedTiles)?
     } else {
-        graph.add(
-            Operation::Column {
+        let column = graph.connect(
+            Column {
                 params: column_params,
                 enabled: effects.noise && request.settings.reference_banding_selected(),
             },
-            &[calibrated],
-        )?
+            "",
+            |ports| Ok([ports.input.from(calibrated)]),
+        )?;
+        column.id(&column.ports.tiles)?
     };
-    show(graph, conditioned, request.view);
+    show(graph, conditioned.index(), request.view);
     checkpoint!();
     let inspected = |name| request.names.contains(&name);
     let inspect_pattern = inspected("detail.ratio") || inspected("pattern.mask");
     let ratio = if effects.strength[2] != 0. || inspect_pattern || inspected("detail.raw-ratio") {
-        let ratio = graph.add(Operation::Ratio(params), &[conditioned, base])?;
+        let node = graph.connect(Ratio(params), "", |ports| {
+            Ok([ports.conditioned.bind(conditioned), ports.base.bind(tiles)])
+        })?;
+        let ratio = node.id(&node.ports.tiles)?.index();
         show(graph, ratio, request.view);
         checkpoint!();
         let prepared = profile.measure("prepare pattern recipe", || {
@@ -217,7 +223,7 @@ pub(super) fn append(
         request.settings.parameters.working_scale.factor(),
         texture_color,
     )?;
-    let mut texture_inputs = vec![conditioned];
+    let mut texture_inputs = vec![conditioned.index()];
     if prepared.needs_base() {
         texture_inputs.push(base);
     }

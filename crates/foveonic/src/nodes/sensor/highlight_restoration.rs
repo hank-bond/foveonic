@@ -341,7 +341,7 @@ impl Returned for Output {
 }
 
 impl crate::graph::contract::NodeIdentity for Prepared {
-    fn node_key(&self) -> crate::recipe::Key {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
         self.key()
     }
     fn account_node(&self, _bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {

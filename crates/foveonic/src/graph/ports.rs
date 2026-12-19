@@ -494,17 +494,6 @@ impl RenderNode for Operation {
                     )
                     .with_output("noise.global-edges", ScalarField, geometry)
                 }
-                Self::Column { params, .. } => Ports::new(
-                    vec![CalibratedLayers],
-                    "column.tiles",
-                    ConditionedTiles,
-                    Inherited,
-                )
-                .with_output(
-                    "column.layers",
-                    CalibratedLayers,
-                    Fixed(params.output_extent()),
-                ),
                 Self::DirectionalBanding { prepared, stage } => {
                     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
                     let (inputs, data) = match stage {
@@ -515,35 +504,30 @@ impl RenderNode for Operation {
                             (vec![ConditionedTiles, BandEstimates], ConditionedTiles)
                         }
                     };
-                    let ports = Ports::new(inputs, stage.output(), data, Inherited);
+                    let params = prepared.params();
+                    let extent = match stage {
+                        // The legacy offset estimate scales with the working image.
+                        Stage::Measure(..) => params.output_extent(),
+                        _ => params.atlas_extent(),
+                    };
+                    let ports = Ports::new(inputs, stage.output(), data, Fixed(extent));
                     if matches!(stage, Stage::Correct(Band::Coarse, Axis::Rows)) {
                         ports.with_output(
                             "column.layers",
                             CalibratedLayers,
-                            Fixed(prepared.params().output_extent()),
+                            Fixed(params.output_extent()),
                         )
                     } else {
                         ports
                     }
                 }
-                Self::Ratio(p) => Ports::new(
-                    vec![ConditionedTiles, FilteredTiles],
-                    "detail.raw-ratio-tiles",
-                    RatioTiles,
-                    Inherited,
-                )
-                .with_output(
-                    "detail.raw-ratio",
-                    LuminanceRatio,
-                    Fixed(p.output_extent())
-                ),
                 Self::Pattern { params, .. } => {
                     let geometry = Fixed(params.output_extent());
                     Ports::new(
                         vec![RatioTiles, PatternSeedTiles],
                         "detail.ratio-tiles",
                         RatioTiles,
-                        Inherited,
+                        Fixed(params.atlas_extent()),
                     )
                     .with_output("detail.ratio", LuminanceRatio, geometry)
                     .with_output("pattern.mask", ScalarField, geometry)

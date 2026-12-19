@@ -243,7 +243,7 @@ impl<const LAYERS: bool> Pool<LAYERS> {
 }
 
 impl<const LAYERS: bool> crate::graph::contract::NodeIdentity for Pool<LAYERS> {
-    fn node_key(&self) -> Key {
+    fn node_key(&self, _: &str) -> Key {
         let key = self.grid.key();
         if LAYERS {
             key.slice(format!("{:?}", self.samples.0).as_bytes())

@@ -1669,38 +1669,6 @@ impl Traversal {
                         }
                         required[index].then_some(tiles)
                     }
-                    Operation::Column { params, enabled } => {
-                        let tiles = if *enabled {
-                            reconstruction::column(gpu, &input(0).buffer, *params, profile)?
-                        } else {
-                            reconstruction::raw_tiles(gpu, &input(0).buffer, *params, profile)?
-                        };
-                        let projected = node.outputs[1];
-                        if required[projected] {
-                            values[projected] = Some(output_value(
-                                projected,
-                                reconstruction::project(gpu, &tiles, *params, 3, profile)?,
-                            ));
-                        }
-                        required[index].then_some(tiles)
-                    }
-                    Operation::Ratio(params) => {
-                        let ratio = reconstruction::ratio(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            *params,
-                            profile,
-                        )?;
-                        let projected = node.outputs[1];
-                        if required[projected] {
-                            values[projected] = Some(output_value(
-                                projected,
-                                reconstruction::project(gpu, &ratio, *params, 1, profile)?,
-                            ));
-                        }
-                        required[index].then_some(ratio)
-                    }
                     Operation::Pattern { params, prepared } => {
                         let projected = node.outputs[1];
                         let mask = node.outputs[2];
@@ -2624,7 +2592,8 @@ mod observation_tests {
             (DataType::BlackLevels, Some(12), 12),
             (DataType::Histogram, Some(49_152), 49_152),
             (DataType::FilteredTiles, Some(5 * 3 * 12), 5 * 3 * 12),
-            (DataType::RatioTiles, None, 5 * 3 * 16),
+            (DataType::ConditionedTiles, Some(5 * 3 * 12), 5 * 3 * 12),
+            (DataType::RatioTiles, Some(5 * 3 * 4), 5 * 3 * 4),
         ] {
             let mut graph = Graph::default();
             let id = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
