@@ -116,6 +116,7 @@ fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
 fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
 fixed_kind!(UnsignedCodeRgb, UnsignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
+fixed_kind!(ShadowColorGuide, ShadowColorGuide, f32);
 fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
 fixed_kind!(FilteredTiles, FilteredTiles, f32);
 fixed_kind!(ConditionedTiles, ConditionedTiles, f32);
@@ -172,6 +173,53 @@ impl<P, T> Rewrite<P, T> {
 
     pub(crate) fn output(&self) -> &Out<P, T> {
         &self.output
+    }
+}
+
+/// One input and output of the same kind. A prepared pass-through shares the
+/// input, while an active operation writes a separate output.
+pub(crate) enum Unary<T> {
+    Pass(Rewrite<Self, T>),
+    Compute {
+        input: In<Self, T>,
+        output: Out<Self, T>,
+    },
+}
+
+impl<T> Unary<T> {
+    pub(crate) fn input(&self) -> &In<Self, T> {
+        match self {
+            Self::Pass(pair) => pair.input(),
+            Self::Compute { input, .. } => input,
+        }
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, T> {
+        match self {
+            Self::Pass(pair) => pair.output(),
+            Self::Compute { output, .. } => output,
+        }
+    }
+}
+
+impl<T: Kind + Copy> Builder<Unary<T>> {
+    pub(crate) fn unary(
+        &mut self,
+        name: &'static str,
+        kind: T,
+        geometry: Geometry,
+        support_rule: SupportRule,
+        window: Window,
+        passes_through: bool,
+    ) -> Unary<T> {
+        if passes_through {
+            Unary::Pass(self.rewrite(name, kind, geometry, support_rule, window))
+        } else {
+            Unary::Compute {
+                input: self.input(kind, support_rule, window),
+                output: self.output(name, kind, geometry),
+            }
+        }
     }
 }
 
@@ -386,6 +434,15 @@ pub(crate) struct Read<'a, T> {
 }
 
 impl<'a, T: Kind> Read<'a, T> {
+    pub(crate) fn matches_grid(&self, kind: T, extent: [u32; 2]) -> bool {
+        self.extent == extent
+            && kind
+                .data()
+                .byte_len(extent)
+                .and_then(super::OutputBytes::exact)
+                == Some(self.buffer.size())
+    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.extent
     }
@@ -426,6 +483,12 @@ impl<T: Kind> Image<T> {
 
 /// A temporary plane can supply shader arguments but has no output slot.
 pub(crate) struct Scratch<T>(ReadGuard, PhantomData<T>);
+
+impl<T, const N: usize> Scratch<[T; N]> {
+    pub(crate) fn flatten(self) -> Scratch<T> {
+        Scratch(self.0, PhantomData)
+    }
+}
 
 impl<T> Scratch<T> {
     pub(crate) fn write(&mut self) -> WriteBinding<'_, T> {

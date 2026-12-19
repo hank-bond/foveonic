@@ -113,7 +113,9 @@ impl DataType {
             Self::BlackLevels => Storage::Fixed(calibration::BLACK_LEVELS_BYTES),
             Self::Histogram => Storage::Fixed(calibration::HISTOGRAM_BYTES),
             Self::AdaptiveToneFit => Storage::Fixed(adaptive_tone::FIT_BYTES),
-            Self::RowTable => Storage::PerPixel(size_of::<[f32; 4]>() as u64),
+            Self::RowTable | Self::ShadowColorGuide => {
+                Storage::PerPixel(size_of::<[f32; 4]>() as u64)
+            }
             Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
             Self::DefectMap => Storage::DefectMap,
             Self::HighlightMask => Storage::HighlightMask,
@@ -122,7 +124,6 @@ impl DataType {
             Self::HighlightEvidence
             | Self::PackedLabCodes
             | Self::BrightnessGuide
-            | Self::ShadowColorGuide
             | Self::DehazeAnalysis
             | Self::BandEstimates => Storage::LegacyEstimate,
         }

@@ -21,10 +21,22 @@ fn array(v: &Value) -> Vec<f32> {
 fn base(gpu: &Context, input: &ReadGuard, p: Parameters, profile: &mut Profile) -> Result<Base> {
     let context = p
         .uses_global_context()
-        .then(|| global_context(gpu, input, p, profile))
+        .then(|| {
+            crate::graph::contract::run_for_test(
+                gpu.executor(),
+                "NoiseContext",
+                &NoiseContext::new(p)?,
+                [p.source[0], p.source[1]],
+                &[input],
+                profile,
+            )
+        })
         .transpose()?;
     let (extent, inputs) = match &context {
-        Some(c) => (context_extent(p), vec![&c.layers, &c.edges]),
+        Some((Some(layers), Some(edges))) => {
+            (context_extent(p), vec![layers.buffer(), edges.buffer()])
+        }
+        Some(_) => panic!("missing whole-image noise outputs"),
         None => ([p.source[0], p.source[1]], vec![input]),
     };
     crate::graph::contract::run_for_test(
@@ -99,6 +111,71 @@ fn parameters() -> Parameters {
         input_bounds: [0, 0, 80, 72],
     }
 }
+impl NoiseContext {
+    pub(crate) fn half_scale_fixture() -> Self {
+        let mut p = parameters();
+        p.reduction[0] = 0.5;
+        Self::new(p).unwrap()
+    }
+}
+
+#[test]
+fn whole_sensor_context_ignores_the_downstream_tile_partition() {
+    let mut p = parameters();
+    p.reduction[0] = 0.5;
+    let key = |p| {
+        NoiseContext::new(p)
+            .unwrap()
+            .node_key("noise.global-context")
+    };
+    let whole = key(p);
+    p.source[2..].copy_from_slice(&[2, 2]);
+    p.tile[..3].copy_from_slice(&[56, 52, 8]);
+    assert_eq!(key(p), whole);
+    p.filtering[0] *= 2.;
+    assert_ne!(key(p), whole);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn reduced_noise_context_requires_matching_layer_and_edge_grids() {
+    use crate::graph::contract::{run_for_test, run_for_test_with_grids};
+
+    let gpu = Context::test();
+    let fixture = fixture!("reduced-filters.json");
+    let input = gpu
+        .upload("Reduced fixture", &array(&fixture["input"]))
+        .unwrap();
+    let mut p = parameters();
+    p.reduction[0] = 0.5;
+    let (layers, edges) = run_for_test(
+        gpu.executor(),
+        "NoiseContext",
+        &NoiseContext::new(p).unwrap(),
+        [80, 72],
+        &[&input],
+        &mut Profile::default(),
+    )
+    .unwrap();
+    let layers = layers.unwrap();
+    let edges = edges.unwrap();
+    assert_eq!(layers.buffer().size(), 40 * 36 * 12);
+    assert_eq!(edges.buffer().size(), 40 * 36 * 4);
+    let reduced = [40, 36];
+    let transposed = [36, 40];
+    for (a, b) in [(reduced, transposed), (transposed, reduced)] {
+        let result = run_for_test_with_grids(
+            gpu.executor(),
+            "NoiseBase",
+            &NoiseBase(p),
+            reduced,
+            &[(layers.buffer(), a), (edges.buffer(), b)],
+            &mut Profile::default(),
+        );
+        assert!(result.is_err());
+    }
+}
+
 #[test]
 #[ignore = "gpu"]
 fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {

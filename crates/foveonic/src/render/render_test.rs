@@ -1,32 +1,10 @@
 //! Checks control preparation, retained GPU image lifetimes, scratch branches, and texture/export consumers.
 
-use super::recipes::saturation;
 use super::*;
 use crate::color_space::ColorSpace;
 use crate::gpu::shader;
+use crate::nodes::finish::reference_saturation::Prepared as Saturation;
 use crate::{graph::DataType, image::View, nodes::sensor::calibration, source::Metadata};
-
-#[test]
-fn saturation_matrices_preserve_gray() {
-    let apply = |params: calibration::ColorParams, rgb: [f32; 3]| -> [f32; 3] {
-        params
-            .matrix
-            .map(|row| (0..3).map(|c| row[c] * rgb[c]).sum())
-    };
-    assert_eq!(
-        apply(saturation([1, 1, 0, 0], 1., false), [1., 0.25, 0.5]),
-        [1., 0.25, 0.5]
-    );
-    assert_eq!(
-        apply(saturation([1, 1, 0, 0], 0., false), [1., 0., 0.]),
-        [0.299; 3]
-    );
-    for factor in [0., 1., 2.] {
-        for value in apply(saturation([1, 1, 0, 0], factor, false), [0.42; 3]) {
-            assert!((value - 0.42).abs() < 1e-6);
-        }
-    }
-}
 
 #[test]
 #[ignore = "gpu"]
@@ -758,14 +736,6 @@ fn image(engine: &Engine, pixels: &[f32]) -> RenderedImage {
 fn retained_results_survive_storage_recycling() {
     // Large enough for the recycler to keep its storage as spare.
     const EXTENT: [u32; 2] = [320, 300];
-    let scale_rgb = |factor| calibration::ColorParams {
-        source: [0; 4],
-        matrix: [
-            [factor, 0., 0., 0.],
-            [0., factor, 0., 0.],
-            [0., 0., factor, 0.],
-        ],
-    };
     let engine = Engine::new().unwrap();
     let original: Vec<f32> = (0..EXTENT[0] * EXTENT[1] * 3)
         .map(|index| (index % 251) as f32 / 251.)
@@ -801,10 +771,7 @@ fn retained_results_survive_storage_recycling() {
     let mut scaled = |factor, input| {
         graph
             .add(
-                Operation::Saturation {
-                    params: scale_rgb(factor),
-                    space: ColorSpace::Srgb,
-                },
+                Operation::Saturation(Saturation::scale_rgb(factor)),
                 &[input],
             )
             .unwrap()
@@ -842,14 +809,6 @@ fn retained_results_survive_storage_recycling() {
 #[test]
 #[ignore = "gpu"]
 fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
-    let scale_rgb = |factor| calibration::ColorParams {
-        source: [99, 99, 0, 0],
-        matrix: [
-            [factor, 0., 0., 0.],
-            [0., factor, 0., 0.],
-            [0., 0., factor, 0.],
-        ],
-    };
     let engine = Engine::new().unwrap();
     let original = [
         [0_f32, 0., 0.],
@@ -871,31 +830,13 @@ fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
         )
         .unwrap();
     let a = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(2.),
-                space: ColorSpace::Srgb,
-            },
-            &[root],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(2.)), &[root])
         .unwrap();
     let b = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(3.),
-                space: ColorSpace::Srgb,
-            },
-            &[a],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(3.)), &[a])
         .unwrap();
     let c = graph
-        .add(
-            Operation::Saturation {
-                params: scale_rgb(0.5),
-                space: ColorSpace::Srgb,
-            },
-            &[b],
-        )
+        .add(Operation::Saturation(Saturation::scale_rgb(0.5)), &[b])
         .unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     // Retain two roots while later nodes execute, preserving a while c is written.
@@ -1335,9 +1276,19 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
         .unwrap()
         .1
         .min(recipe.color_dq_limit);
+    let color_dq_dispatches = |profile: &Profile| {
+        profile
+            .nodes
+            .iter()
+            .filter(|node| node.operation == "ColorDq" && node.executed)
+            .map(|node| node.activity.as_ref().unwrap().dispatches)
+            .sum::<u64>()
+    };
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
     let auto = engine
-        .render_artifacts(&source, &s, &["color-dq.rgb"], &mut Profile::default())
+        .render_artifacts(&source, &s, &["color-dq.rgb"], &mut profile)
         .unwrap();
+    assert_eq!(color_dq_dispatches(&profile), 1);
     let crate::inspection::Content::Image(auto) = &auto[0].content else {
         panic!()
     };
@@ -1365,14 +1316,11 @@ fn automatic_color_dq_matches_native_gain_manual_override_and_preserves_source()
         "automatic and explicit native gain differ"
     );
     s.color_dq_gain = Some(0.);
-    let mut profile = Profile::new(crate::profile::Mode::Gpu);
+    let mut profile = Profile::new(crate::profile::Mode::Wall);
     engine
         .render_artifacts(&source, &s, &["reconstruction.rgb"], &mut profile)
         .unwrap();
-    assert!(!profile
-        .gpu
-        .iter()
-        .any(|t| t.stage == shader::color::color_dq::MAIN.label()));
+    assert_eq!(color_dq_dispatches(&profile), 0);
     assert!(
         engine.gpu.readback(&auto.buffer).unwrap() == before,
         "manual/off route changed retained auto image"

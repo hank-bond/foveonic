@@ -136,6 +136,8 @@ flowchart LR
 
 Tone, RootDetail, LumaClusters, Repair, PhaseGain and ExtractBlue use [`#[derive(NodeParameters)]`](../crates/foveonic-derive/src/lib.rs) to visit their prepared fields. The [processor](../crates/foveonic/src/recipe.rs) uses those visits independently for exact parameter keys and retained CPU storage. RootDetail and Repair build tables locally, then share each immutable table and its fingerprint with the keys. Repair writes detections and mask updates to separate GPU uploads. Equal values can occupy separate allocations. The inventory counts each shared owner once across preparation, graph and keys. The [interactive cache](../crates/foveonic/src/interactive.rs) also checks the output role, data type, view and upstream versions.
 
+[ColorDQ](../crates/foveonic/src/nodes/color/color_dq.rs) and [spatial shading](../crates/foveonic/src/nodes/color/spatial_color_gain.rs) share their prepared tables with their keys through `NodeIdentity`. The key stores each table directly to preserve the existing field order and boundaries. [Merrill noise context](../crates/foveonic/src/nodes/color/reconstruction.rs) prepares its whole-sensor grid before key construction so regional consumers can reuse it across tile windows.
+
 Disk and memory caches retain different representations. They cannot be treated as equivalent hits.
 
 | Retained data | Owner and validity | Release or admission policy |

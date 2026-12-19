@@ -138,12 +138,8 @@ mod tests {
     #[ignore = "gpu"]
     fn gpu_reference_guard_matches_profile_samples_in_both_modes() {
         use crate::{
-            gpu::{
-                Binding::{Read, Write},
-                Context,
-            },
-            nodes::sensor::calibration::ColorParams,
-            profile::Profile,
+            color_space::ColorSpace, gpu::Context, graph::contract::run_for_test,
+            nodes::finish::reference_saturation::Prepared,
         };
         let gpu = Context::test();
         let samples = [
@@ -157,41 +153,19 @@ mod tests {
         let input = gpu.upload("saturation guard samples", &values).unwrap();
         for protect in [false, true] {
             for factor in [0.5_f32, 1., 2.] {
-                let params = ColorParams {
-                    source: [
-                        samples.len() as u32,
-                        1,
-                        u32::from(protect && factor > 1.),
-                        0,
-                    ],
-                    matrix: std::array::from_fn(|r| {
-                        std::array::from_fn(|c| {
-                            if c == 3 {
-                                0.
-                            } else {
-                                [0.299, 0.587, 0.114][c] * (1. - factor)
-                                    + if r == c { factor } else { 0. }
-                            }
-                        })
-                    }),
-                };
-                let uniform = gpu.uniform(&params).unwrap();
-                let mut output = gpu
-                    .storage("saturation guard result", input.size())
-                    .unwrap();
-                let mut trace = gpu.trace(false, 1);
-                gpu.dispatch(
-                    crate::gpu::shader::finish::reference_saturation::MAIN,
-                    &mut [
-                        (0, Read(&input)),
-                        (1, Read(&uniform)),
-                        (2, Write(output.write())),
-                    ],
-                    [1, 1],
-                    &mut trace,
-                );
-                gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
-                let bytes = gpu.readback(&output).unwrap();
+                let extent = [samples.len() as u32, 1];
+                let prepared = Prepared::new(ColorSpace::Srgb, factor, protect);
+                let output = run_for_test(
+                    gpu.executor(),
+                    "Saturation",
+                    &prepared,
+                    extent,
+                    &[&input],
+                    &mut Default::default(),
+                )
+                .unwrap();
+                let bytes = gpu.readback(output.buffer()).unwrap();
+                assert_eq!(bytes.len(), samples.len() * 12);
                 let actual: &[f32] = bytemuck::cast_slice(&bytes);
                 for (i, sample) in samples.into_iter().enumerate() {
                     let expected = Reference {

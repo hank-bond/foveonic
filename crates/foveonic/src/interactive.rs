@@ -1838,7 +1838,9 @@ mod tests {
 
     #[test]
     fn regional_keys_separate_global_context_tiles_and_projected_views() {
-        use crate::{graph::Operation as O, noise::Parameters};
+        use crate::{
+            graph::Operation as O, nodes::color::reconstruction::NoiseContext, noise::Parameters,
+        };
         use bytemuck::Zeroable;
         let mut p = Parameters::zeroed();
         p.source = [256, 256, 4, 4];
@@ -1849,8 +1851,8 @@ mod tests {
         let b = p.for_region([20, 20, 30, 30]).unwrap();
         let distant = p.for_region([200, 200, 210, 210]).unwrap();
         assert!(
-            O::NoiseContext(a).key("noise.global-context")
-                == O::NoiseContext(distant).key("noise.global-context")
+            O::NoiseContext(NoiseContext::new(a).unwrap()).key("noise.global-context")
+                == O::NoiseContext(NoiseContext::new(distant).unwrap()).key("noise.global-context")
         );
         assert!(
             O::NoiseBase(NoiseBase(a)).key("noise.tiles")

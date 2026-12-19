@@ -92,12 +92,6 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     Inherited,
                 ),
-                Self::SpatialColorGain { output, .. } => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    output,
-                    CorrectedSensorRgb,
-                    Inherited,
-                ),
                 Self::SectorColor(_) => Ports::new(
                     vec![CorrectedSensorRgb],
                     "sector-color.rgb",
@@ -188,12 +182,6 @@ impl RenderNode for Operation {
                     vec![UnsignedCodeRgb],
                     "base.linear-codes",
                     LinearCodeRgb,
-                    Inherited,
-                ),
-                Self::BlueMismatch(_) => Ports::new(
-                    vec![CorrectedSensorBlue],
-                    "blue-mismatch.blue",
-                    CorrectedSensorBlue,
                     Inherited,
                 ),
                 Self::DirectionalBlueRepair(_) => Ports::new(
@@ -423,16 +411,6 @@ impl RenderNode for Operation {
                     LinearRgb(*space),
                     Inherited,
                 ),
-                Self::NoiseContext(p) => {
-                    let geometry = Fixed(crate::nodes::color::reconstruction::context_extent(*p));
-                    Ports::new(
-                        vec![CalibratedLayers],
-                        "noise.global-context",
-                        CalibratedLayers,
-                        geometry,
-                    )
-                    .with_output("noise.global-edges", ScalarField, geometry)
-                }
                 Self::DirectionalBanding { prepared, stage } => {
                     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
                     let (inputs, data) = match stage {
@@ -480,33 +458,9 @@ impl RenderNode for Operation {
                         Fixed(params.output_extent()),
                     )
                 }
-                Self::ColorDq { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "color-dq.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::Saturation { space, .. } => Ports::new(
-                    vec![ToneMappedRgb(*space)],
-                    "saturation.rgb",
-                    ToneMappedRgb(*space),
-                    Inherited,
-                ),
                 Self::Sharpen { space, .. } => Ports::new(
                     vec![LinearRgb(*space), SignedDetail],
                     "sharpen.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::ShadowNeutralGuide { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "shadow-neutralize.guide",
-                    ShadowColorGuide,
-                    Inherited,
-                ),
-                Self::ShadowNeutralize { space, .. } => Ports::new(
-                    vec![LinearRgb(*space), ShadowColorGuide],
-                    "shadow-neutralize.rgb",
                     LinearRgb(*space),
                     Inherited,
                 ),

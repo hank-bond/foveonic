@@ -1,4 +1,4 @@
-//! Checks optional GPU repairs, unsharp masking, cropped resizing, and ColorDQ conditioning.
+//! Checks optional GPU repairs, unsharp masking, and cropped resizing.
 
 use crate::gpu::shader;
 use crate::gpu::Binding::{Read, Write};
@@ -213,66 +213,6 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     }
                 }
             }
-        }
-    }
-}
-
-#[test]
-#[ignore = "gpu"]
-fn shader_color_dq_matches_signed_lookup_math() {
-    let gpu = Gpu::test_executor();
-    let table = crate::nodes::color::color_dq::table([8., 12., 16.]).unwrap();
-    let pixels = [
-        [0_f32, 0., 0.],
-        [16., 16., 16.],
-        [16., -2., 0.],
-        [-20., -40., 60.],
-        [1000., 1800., 2000.],
-        [-0.5, 0.5, 10.5],
-    ]
-    .concat();
-    let input = gpu.test_context().upload("ColorDQ input", &pixels).unwrap();
-    let lookup = gpu
-        .test_context()
-        .upload("ColorDQ lookup", &table.values)
-        .unwrap();
-    let uniform = gpu
-        .test_context()
-        .uniform(&[6_u32, 1, table.period, 0])
-        .unwrap();
-    let mut output = gpu
-        .test_context()
-        .storage("ColorDQ output", pixels.len() as u64 * 4)
-        .unwrap();
-    gpu.dispatch(
-        shader::color::color_dq::MAIN,
-        &mut [
-            (0, Read(&input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-        ],
-        [1, 1],
-        &mut Default::default(),
-    );
-    let result = floats(&gpu, &output);
-    let mask = table.period as i32 - 1;
-    for (actual, original) in result
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(pixels.as_chunks::<3>().0)
-    {
-        let residual: [i32; 3] = std::array::from_fn(|c| {
-            let n = (original[c] + 0.5).floor() as i32;
-            n - table.values[(n & mask) as usize * 3 + c]
-        });
-        let mean = (residual[0] + 2 * residual[1] + residual[2]) >> 2;
-        for c in 0..3 {
-            assert_eq!(
-                actual[c],
-                original[c] - table.values[((residual[c] - mean) & mask) as usize * 3 + c] as f32
-            );
         }
     }
 }

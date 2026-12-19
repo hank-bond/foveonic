@@ -8,7 +8,7 @@ use crate::{
 };
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Kind, Out, PreparedNode, Rewrite, Run},
+        contract::{Builder, Image, Kind, PreparedNode, Run, Unary},
         DataType, SupportRule, Window,
     },
     recipe::Key,
@@ -267,29 +267,7 @@ impl Kind for Samples {
     }
 }
 
-pub(crate) enum Ports {
-    Pass(Rewrite<Self, Samples>),
-    Compute {
-        input: In<Self, Samples>,
-        output: Out<Self, Samples>,
-    },
-}
-
-impl Ports {
-    pub(crate) fn input(&self) -> &In<Self, Samples> {
-        match self {
-            Self::Pass(pair) => pair.input(),
-            Self::Compute { input, .. } => input,
-        }
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, Samples> {
-        match self {
-            Self::Pass(pair) => pair.output(),
-            Self::Compute { output, .. } => output,
-        }
-    }
-}
+type Ports = Unary<Samples>;
 
 impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     fn node_label(&self) -> &'static str {
@@ -303,21 +281,20 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     type Output = Image<Samples>;
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        let samples = self.samples;
         let name = if LAYERS {
             "preview.layers"
         } else {
             "preview.corrected"
         };
         let geometry = foveonic_engine::Geometry::Fixed(self.grid.output_extent());
-        if self.grid.passes_through() {
-            Ports::Pass(b.rewrite(name, samples, geometry, SupportRule::Global, Window::Whole))
-        } else {
-            Ports::Compute {
-                input: b.input(samples, SupportRule::Global, Window::Whole),
-                output: b.output(name, samples, geometry),
-            }
-        }
+        b.unary(
+            name,
+            self.samples,
+            geometry,
+            SupportRule::Global,
+            Window::Whole,
+            self.grid.passes_through(),
+        )
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
@@ -329,12 +306,7 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
             Ports::Pass(pair) => return ctx.forward(pair),
             Ports::Compute { input, output } => (ctx.read(input), output),
         };
-        let bytes = self
-            .samples
-            .data()
-            .byte_len(ctx.extent)
-            .and_then(crate::graph::OutputBytes::exact);
-        if bytes != Some(input.buffer().size()) || !grid.valid_output_geometry() {
+        if !input.matches_grid(self.samples, ctx.extent) || !grid.valid_output_geometry() {
             return Err("corrected-signal pooling input or origin geometry mismatch".into());
         }
         let uniform = ctx.gpu.uniform(grid)?;

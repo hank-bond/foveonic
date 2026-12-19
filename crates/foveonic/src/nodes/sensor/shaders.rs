@@ -21,7 +21,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(banding),
         shader!(black),
         shader!(blue_despeckle, precise).bindings(Bindings::Layout),
-        shader!(blue_mismatch),
+        shader!(blue_mismatch).bindings(Bindings::Layout),
         shader!(blue_pattern, precise),
         shader!(blue_refresh).bindings(Bindings::Calls),
         shader!(calibrate, calibration_common),

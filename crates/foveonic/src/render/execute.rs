@@ -1109,27 +1109,6 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::BlueMismatch(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "blue mismatch extent does not match its input",
-                        )?;
-                        Some(crate::nodes::sensor::blue_mismatch::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
-                    Operation::SpatialColorGain { prepared, .. } => {
-                        check_extent(prepared.extent(), "spatial color-gain extent mismatch")?;
-                        Some(crate::nodes::color::spatial_color_gain::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::BoxContrast(prepared) => {
                         check_extent(prepared.extent(), "box contrast extent mismatch")?;
                         Some(crate::nodes::finish::box_contrast::apply(
@@ -1581,16 +1560,6 @@ impl Traversal {
                             gpu, *stage, &inputs, prepared, profile,
                         )?)
                     }
-                    Operation::NoiseContext(params) => {
-                        let context = reconstruction::global_context(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            profile,
-                        )?;
-                        publish(1, context.edges, values);
-                        Some(context.layers)
-                    }
                     Operation::DirectionalBanding { stage, prepared } => {
                         let params = prepared.params();
                         let estimates = node.inputs.get(1).map(|_| &input(1).buffer);
@@ -1714,58 +1683,6 @@ impl Traversal {
                             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
                         );
                         Some(output)
-                    }
-                    Operation::Saturation { params, .. } => {
-                        let mut output = gpu.output(0)?;
-                        let mut params = *params;
-                        params.source[..2].copy_from_slice(&inherited);
-                        let uniform = gpu.uniform(&params)?;
-                        dispatch(
-                            shader::finish::reference_saturation::MAIN,
-                            &mut [
-                                (0, Read(&input(0).buffer)),
-                                (1, Read(&uniform)),
-                                (2, Write(output.write())),
-                            ],
-                            groups,
-                        );
-                        Some(output)
-                    }
-                    Operation::ColorDq { table, .. } => {
-                        let mut output = gpu.output(0)?;
-                        let lookup = gpu.upload("ColorDQ lookup", &table.values)?;
-                        let uniform =
-                            gpu.uniform(&[inherited[0], inherited[1], table.period, 0])?;
-                        dispatch(
-                            shader::color::color_dq::MAIN,
-                            &mut [
-                                (0, Read(&input(0).buffer)),
-                                (1, Read(&lookup)),
-                                (2, Read(&uniform)),
-                                (3, Write(output.write())),
-                            ],
-                            groups,
-                        );
-                        Some(output)
-                    }
-                    Operation::ShadowNeutralGuide { params, .. } => {
-                        Some(crate::nodes::finish::shadow_neutralize::prepare_guide(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
-                    Operation::ShadowNeutralize { params, .. } => {
-                        Some(crate::nodes::finish::shadow_neutralize::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
                     }
                     Operation::LinearColorEditor { params, .. } => {
                         Some(crate::nodes::finish::color_editor::apply(
@@ -2815,6 +2732,77 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
+    fn identity_shading_keeps_a_cached_input_after_learning_active_shading() {
+        use crate::nodes::color::spatial_color_gain::{Grid, Prepared};
+
+        let engine = Engine::test_executor();
+        let extent = [17, 13];
+        let image = rendered(
+            &engine,
+            extent,
+            Space::CorrectedSensorRgb,
+            &[120., 240., 360.],
+        );
+        let context = Input::Rendered(&image);
+        let grid = |gain| Grid {
+            extent: [3, 3],
+            values: vec![gain; 9],
+        };
+        for gain in [2., 1.] {
+            let mut graph = Graph::default();
+            let source = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::CorrectedSensorRgb,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let prepared = Prepared::new(extent, grid(gain), grid(1.)).unwrap();
+            let shaded = graph
+                .connect(prepared.named("shading.rgb"), "", |p| {
+                    Ok([p.input().from(source)])
+                })
+                .unwrap();
+            let target = shaded.id(shaded.ports.output()).unwrap().index();
+            let mut profile = Profile::default();
+            let source_image = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[source],
+                    &mut profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+                .remove(0);
+            let mut cache = Cache::holding(&graph, vec![(source, source_image)]);
+            let costs = planned_costs(&engine, &graph, context, &[target], Some(&mut cache));
+            let cost = &costs[graph.outputs[target].producer];
+            assert_eq!(cost.released_bytes, 0);
+            assert_eq!(
+                cost.allocation == crate::render::allocation::GpuAllocation::default(),
+                gain == 1.
+            );
+            let value = engine
+                .run_graph(
+                    context,
+                    &graph,
+                    &[target],
+                    &mut profile,
+                    &mut Execution {
+                        cache: Some(&mut cache),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .remove(0);
+            assert_eq!(value.buffer.shares_storage(&image.buffer), gain == 1.);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
     fn zero_sharpen_keeps_its_input_after_learning_a_nonzero_run() {
         use crate::{color_space::ColorSpace, nodes::finish::sharpen::SharpSignal};
 
@@ -3492,7 +3480,7 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu"]
     fn every_render_allocation_is_charged_and_outputs_belong_to_their_declared_names() {
-        use crate::{gpu_memory::Owner, nodes::sensor::calibration::ColorParams};
+        use crate::{gpu_memory::Owner, nodes::finish::reference_saturation::Prepared};
         // A fresh device, so its books hold only this test.
         let engine = Engine::new().unwrap();
         let (image, graph, gain) = resumable_fixture(&engine);
@@ -3513,16 +3501,7 @@ mod observation_tests {
             )
             .unwrap();
         let saturated = tone_graph
-            .add(
-                Operation::Saturation {
-                    params: ColorParams {
-                        source: [0; 4],
-                        matrix: [[2., 0., 0., 0.], [0., 2., 0., 0.], [0., 0., 2., 0.]],
-                    },
-                    space: crate::color_space::ColorSpace::Srgb,
-                },
-                &[root],
-            )
+            .add(Operation::Saturation(Prepared::scale_rgb(2.)), &[root])
             .unwrap();
         let declared = |graph: &Graph, id: usize| Owner::Output {
             node: graph.nodes[graph.outputs[id].producer].operation.kind(),
@@ -4133,6 +4112,56 @@ mod observation_tests {
             (0, 0, 0)
         );
         check_partial_hits(&engine, input.context(), graph, targets);
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn noise_context_skips_mean_passes_for_edges_and_preserves_cached_siblings() {
+        use crate::nodes::color::reconstruction::NoiseContext;
+        let engine = Engine::test_executor();
+        let image = rendered(
+            &engine,
+            [80, 72],
+            Space::CalibratedLayers,
+            &[100., 220., 350.],
+        );
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CalibratedLayers,
+                },
+                &[],
+            )
+            .unwrap();
+        let node = graph
+            .connect(NoiseContext::half_scale_fixture(), "", |p| {
+                Ok([p.input.from(source)])
+            })
+            .unwrap();
+        let layers = node.id(&node.ports.layers).unwrap().index();
+        let edges = node.id(&node.ports.edges).unwrap().index();
+        assert_eq!(graph.outputs[layers].name, "noise.global-context");
+        assert_eq!(graph.outputs[edges].name, "noise.global-edges");
+        let input = Input::Rendered(&image);
+        let mut profile = Profile::new(Mode::Wall);
+        engine
+            .run_graph(
+                input,
+                &graph,
+                &[edges],
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let work = profile
+            .nodes
+            .iter()
+            .find(|n| n.operation == "NoiseContext")
+            .unwrap();
+        // Tile, reduce, filter, take cross medians and compute edges.
+        assert_eq!(work.activity.as_ref().unwrap().dispatches, 5);
+        check_partial_hits(&engine, input, graph, [layers, edges]);
     }
 
     fn check_partial_hits(

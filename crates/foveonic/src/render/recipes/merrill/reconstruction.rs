@@ -82,21 +82,24 @@ pub(super) fn append(
         native_params
     };
     use crate::graph::contract::{ConditionedTiles, EdgeTiles, FilteredTiles};
-    use crate::nodes::color::reconstruction::{Column, NoiseBase, Ratio, Stitch};
+    use crate::nodes::color::reconstruction::{Column, NoiseBase, NoiseContext, Ratio, Stitch};
     let node = NoiseBase(params);
     let noise = if params.uses_global_context() {
-        let context = graph.add(Operation::NoiseContext(params.full_frame()), &[calibrated])?;
-        let edges = graph.named_output(context, "noise.global-edges")?;
+        let context = graph.connect(NoiseContext::new(params)?, "", |p| {
+            Ok([p.input.from(calibrated)])
+        })?;
+        let layers = context.id(&context.ports.layers)?;
+        let edges = context.id(&context.ports.edges)?;
         if patch {
-            graph.retain_for_session(context);
-            graph.retain_for_session(edges);
+            graph.retain_for_session(layers.index());
+            graph.retain_for_session(edges.index());
         }
         graph.connect(node, "", |ports| {
             let edge_input = ports
                 .context_edges
                 .as_ref()
                 .ok_or("missing global noise input")?;
-            Ok([ports.input.from(context), edge_input.from(edges)])
+            Ok([ports.input.bind(layers), edge_input.bind(edges)])
         })?
     } else {
         graph.connect(node, "", |ports| Ok([ports.input.from(calibrated)]))?

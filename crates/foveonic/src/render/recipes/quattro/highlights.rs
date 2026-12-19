@@ -13,7 +13,7 @@ fn rectangle(metadata: &Metadata) -> Result<[u32; 4]> {
         area[3].div_ceil(divisor),
     ])
 }
-pub(super) fn prepare_blue(metadata: &Metadata) -> Result<blue_mismatch::Prepared> {
+pub(super) fn prepare_blue(metadata: &Metadata) -> Result<blue_mismatch::Params> {
     if !super::defects::supported(metadata) || super::tiger::supported(metadata) {
         return Err("blue mismatch requires the ordinary Quattro route".into());
     }
@@ -26,7 +26,7 @@ pub(super) fn prepare_blue(metadata: &Metadata) -> Result<blue_mismatch::Prepare
     } else {
         13995.
     };
-    blue_mismatch::Prepared::new(
+    blue_mismatch::Params::new(
         [
             u32::try_from(metadata.width())?,
             u32::try_from(metadata.height())?,

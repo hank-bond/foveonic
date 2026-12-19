@@ -1,6 +1,7 @@
 //! Prepares Quattro and Tiger color shading, masked raw response and chroma sectors.
 
 use crate::{
+    graph::contract::{OutputId, Sensor},
     nodes::color::raw_color_blend::{Controls, Prepared},
     source::{Metadata, Result},
 };
@@ -170,24 +171,13 @@ pub(super) fn build_signals(
     use std::sync::Arc;
     let selected = rendering.white_balance;
     let mode = rendering.color_mode;
-    let compensation = prepare_shading(metadata, selected)?.map(Arc::new);
-    let (filtered, calibrated, blue) = if let Some(prepared) = compensation {
-        let filtered = graph.add(
-            Operation::SpatialColorGain {
-                prepared: prepared.clone(),
-                output: "shading.rgb",
-            },
-            &[filtered],
-        )?;
-        let calibrated = graph.add(
-            Operation::SpatialColorGain {
-                prepared,
-                output: "shading.source-after",
-            },
-            &[calibrated],
-        )?;
+    let (filtered, calibrated, blue) = if let Some(gain) = prepare_shading(metadata, selected)? {
+        let filtered = graph.output_id(filtered, Sensor)?;
+        let calibrated = graph.output_id(calibrated, Sensor)?;
+        let filtered = shade_rgb(graph, gain.clone().named("shading.rgb"), filtered, "")?;
+        let calibrated = shade_rgb(graph, gain.named("shading.source-after"), calibrated, "")?;
         let blue = shade_blue(graph, metadata, blue, selected)?;
-        (filtered, calibrated, blue)
+        (filtered.index(), calibrated.index(), blue)
     } else {
         (filtered, calibrated, blue)
     };
@@ -221,6 +211,16 @@ pub(super) fn build_signals(
     })
 }
 
+pub(super) fn shade_rgb(
+    graph: &mut crate::graph::Graph,
+    gain: crate::nodes::color::spatial_color_gain::Named,
+    rgb: OutputId<Sensor>,
+    scope: &str,
+) -> Result<OutputId<Sensor>> {
+    let node = graph.connect(gain, scope, |p| Ok([p.input().bind(rgb)]))?;
+    node.id(node.ports.output())
+}
+
 fn shade_blue(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
@@ -247,24 +247,16 @@ fn shade_blue(
 pub(super) fn shade_preprocessing(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    rgb: usize,
+    rgb: OutputId<Sensor>,
     blue: usize,
     selected: &str,
 ) -> Result<(usize, usize)> {
-    use crate::graph::Operation;
-    use std::sync::Arc;
     if let Some(prepared) = prepare_shading(metadata, selected)? {
-        let rgb = graph.add(
-            Operation::SpatialColorGain {
-                prepared: Arc::new(prepared),
-                output: "preview.shaded-rgb",
-            },
-            &[rgb],
-        )?;
+        let rgb = shade_rgb(graph, prepared.named("preview.shaded-rgb"), rgb, "")?;
         let blue = shade_blue(graph, metadata, blue, selected)?;
-        Ok((rgb, blue))
+        Ok((rgb.index(), blue))
     } else {
-        Ok((rgb, blue))
+        Ok((rgb.index(), blue))
     }
 }
 

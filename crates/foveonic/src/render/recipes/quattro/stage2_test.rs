@@ -122,15 +122,20 @@ fn identity_shading_keeps_rgb_history_and_blue_samples_exact() {
         .test_context()
         .upload("Unchanged shading history", &rgb)
         .unwrap();
-    let output = spatial_color_gain::apply(
-        &gpu.test_context(),
-        &input,
-        &spatial_color_gain::Prepared::new([17, 13], grid(), grid()).unwrap(),
+    let output = crate::graph::contract::run_for_test(
+        &gpu,
+        "SpatialColorGain",
+        &spatial_color_gain::Prepared::new([17, 13], grid(), grid())
+            .unwrap()
+            .named("shading.source-after"),
+        [17, 13],
+        &[&input],
         &mut Default::default(),
     )
     .unwrap();
+    assert!(output.buffer().shares_storage(&input));
     assert_eq!(
-        gpu.readback(&output).unwrap(),
+        gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&rgb)
     );
     let blue: Vec<f32> = (0..34 * 26)

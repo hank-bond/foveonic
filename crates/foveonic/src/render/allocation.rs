@@ -236,11 +236,7 @@ pub(super) fn estimate(
             output_bytes,
             uploaded_bytes::<calibration::ColorUniform>(1)?,
         ),
-        (Operation::ColorDq { table, .. }, [true]) => GpuAllocation::new(
-            output_bytes,
-            uploaded_bytes::<[u32; 4]>(1)?
-                .checked_add(uploaded_bytes::<i32>(table.values.len())?)?,
-        ),
+        (Operation::ColorDq(node), [true]) => node.allocation(output_bytes),
         (Operation::StitchLayers(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::StitchEdges(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),

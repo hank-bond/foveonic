@@ -114,13 +114,9 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
     let part = single_output(&color(Some([2, 1, 126, 95])));
     assert_eq!(part.output_bytes, 124 * 94 * 12);
 
-    let lookup = Operation::ColorDq {
-        table: crate::nodes::color::color_dq::Table {
-            period: 512,
-            values: vec![0; 512 * 3],
-        },
-        space: ColorSpace::Srgb,
-    };
+    let lookup = Operation::ColorDq(
+        crate::nodes::color::color_dq::prepare(ColorSpace::Srgb, [8.; 3], 1.).unwrap(),
+    );
     let bound = single_output(&lookup);
     assert_eq!(bound.output_bytes, 128 * 96 * 12);
     assert_eq!(bound.temporary_bytes, 16 + 512 * 3 * 4);

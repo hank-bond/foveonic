@@ -126,11 +126,10 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     geometry.tile = [1, 1, 0, 0];
     geometry.window = [0, 0, 1, 1];
     let prepared = pattern::Prepared::new(geometry, 0, [0.; 4]).unwrap();
-    let mut values = Vec::with_capacity(41);
-    values.push(4);
+    let lookup = color_dq::prepare(ColorSpace::Srgb, [8.; 3], 1.).unwrap();
     let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
         + (repairs.capacity() + 512) * std::mem::size_of::<u32>()
-        + values.capacity() * std::mem::size_of::<i32>()
+        + 512 * 3 * std::mem::size_of::<i32>()
         + std::mem::size_of::<advanced_color::Params>();
     let operations = [
         Operation::Calibrate(Calibration {
@@ -147,10 +146,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
             grid: None,
         }),
         Operation::Pattern(prepared),
-        Operation::ColorDq {
-            table: color_dq::Table { period: 1, values },
-            space: ColorSpace::Srgb,
-        },
+        Operation::ColorDq(lookup),
         Operation::AdvancedColor {
             params: Box::new(Zeroable::zeroed()),
             space: ColorSpace::Srgb,
@@ -406,9 +402,8 @@ fn rejects_wrong_space_and_forward_dependencies() {
             &[linear, source]
         )
         .is_err());
-    let color_dq = |space| Operation::ColorDq {
-        table: crate::nodes::color::color_dq::table([8.; 3]).unwrap(),
-        space,
+    let color_dq = |space| {
+        Operation::ColorDq(crate::nodes::color::color_dq::prepare(space, [8.; 3], 1.).unwrap())
     };
     assert!(graph
         .add(color_dq(ColorSpace::Srgb), &[calibrated])

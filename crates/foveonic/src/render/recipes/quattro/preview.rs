@@ -89,7 +89,7 @@ pub(super) fn build(
             clipping.unfiltered.from(unfiltered),
         ])
     })?;
-    let restored = node.id(&node.ports.rgb)?.index();
+    let restored = node.id(&node.ports.rgb)?;
     let highlight_mask = node.id(&node.ports.mask)?.index();
     let recovery_mask = node
         .ports
@@ -99,12 +99,10 @@ pub(super) fn build(
         .transpose()?
         .map(|id| id.index());
     let rgb = if let Some(prepared) = stage2::prepare_shading(metadata, white_balance)? {
-        graph.add_scoped(
-            Operation::SpatialColorGain {
-                prepared: Arc::new(prepared.on_grid(geometry)?),
-                output: "preview.shaded-rgb",
-            },
-            &[restored],
+        stage2::shade_rgb(
+            graph,
+            prepared.on_grid(geometry)?.named("preview.shaded-rgb"),
+            restored,
             "working-grid",
         )?
     } else {
@@ -113,8 +111,9 @@ pub(super) fn build(
     let node = graph.connect(
         crate::nodes::color::extract_blue::Prepared(geometry.extent),
         "",
-        |p| Ok([p.input.from(rgb)]),
+        |p| Ok([p.input.bind(rgb)]),
     )?;
+    let rgb = rgb.index();
     let blue = node.id(&node.ports.output)?.index();
     for input in [rgb, blue, highlight_mask].into_iter().chain(recovery_mask) {
         graph.retain_for_session(input);

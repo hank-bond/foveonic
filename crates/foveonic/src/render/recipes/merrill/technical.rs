@@ -302,10 +302,11 @@ pub(super) fn build(
                 .1
                 .min(recipe.color_dq_limit)
         };
-        let table = profile.measure("prepare ColorDQ", || {
-            color_dq::prepare(source.metadata(), gain)
+        let prepared = profile.measure("prepare ColorDQ", || {
+            color_dq::prepare(space, source.metadata().fixed("ColorDQCamRGB")?, gain)
         })?;
-        linear = graph.add(Operation::ColorDq { table, space }, &[linear])?;
+        let node = graph.connect(prepared, "", |ports| Ok([ports.input.from(linear)]))?;
+        linear = node.id(&node.ports.output)?.index();
         if let Some(view) = framed {
             reconstruction::show(&mut graph, linear, view);
         }
@@ -346,7 +347,12 @@ pub(super) fn build(
             } = framed;
         }
     }
-    if !settings.neutralize_shadows.is_neutral() {
+    let scale = if region.is_some() {
+        1.
+    } else {
+        settings.parameters.working_scale.factor()
+    };
+    if let Some(prepared) = settings.neutralize_shadows.prepare(space, scale) {
         linear = graph.add(
             Operation::ImageAlias {
                 dehaze_basis: None,
@@ -356,29 +362,12 @@ pub(super) fn build(
             &[linear],
         )?;
         finish!();
-        let prepared = crate::nodes::finish::shadow_neutralize::Params::new(
-            settings.neutralize_shadows,
-            space,
-            if region.is_some() {
-                1.
-            } else {
-                settings.parameters.working_scale.factor()
-            },
-        );
-        let guide = graph.add(
-            Operation::ShadowNeutralGuide {
-                params: prepared,
-                space,
-            },
-            &[linear],
-        )?;
-        linear = graph.add(
-            Operation::ShadowNeutralize {
-                params: prepared,
-                space,
-            },
-            &[linear, guide],
-        )?;
+        let guide = graph.connect(prepared.guide(), "", |p| Ok([p.input.from(linear)]))?;
+        let guide = guide.id(&guide.ports.output)?;
+        let node = graph.connect(prepared, "", |p| {
+            Ok([p.rgb.from(linear), p.guide.bind(guide)])
+        })?;
+        linear = node.id(&node.ports.output)?.index();
         finish!();
     }
     // Final sharpening uses the actual reconstructed RGB, independently of

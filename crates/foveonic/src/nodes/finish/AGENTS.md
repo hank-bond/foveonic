@@ -36,6 +36,7 @@ Linear gain transfer accepts a reference pair related by scalar brightness multi
 - **[perceptual_grade.rs](./perceptual_grade.rs)** Shapes gamut-relative colorfulness with saturation, saturation contrast and three overlapping tonal bands.
 - **[photographic.rs](./photographic.rs)** Defines shared photographic controls and luminance-scaled GPU finishing parameters.
 - **[proportional_sharpen.rs](./proportional_sharpen.rs)** Sharpens integral RGB codes from signed quarter-code detail and an adaptive amount table.
+- **[reference_saturation.rs](./reference_saturation.rs)** Applies camera saturation after tone mapping with optional clipping protection.
 - **[resample.rs](./resample.rs)** Prepares camera resampling weights and leaves image calculations on the GPU.
 - **[resize.rs](./resize.rs)** Prepares reference photographic resize kernels and samples owned floating RGB on the GPU.
 - **[root_detail.rs](./root_detail.rs)** Maps signed linear codes into root space and extracts detail with a signed separable filter.

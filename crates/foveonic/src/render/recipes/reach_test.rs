@@ -47,13 +47,18 @@ struct NoiseLayout {
 }
 
 /// The layout of an input of `data` over `extent`, for the data a noise input
-/// can stand in for: images of floats and packed Lab codes.
+/// can stand in for, including non-displayable per-pixel buffers.
 fn layout(data: DataType, extent: [u32; 2]) -> Option<NoiseLayout> {
-    if data == DataType::PackedLabCodes {
+    let packed = match data {
+        DataType::PackedLabCodes => Some((3, (0., 65535.))),
+        DataType::ShadowColorGuide => Some((4, (-0.125, 0.125))),
+        _ => None,
+    };
+    if let Some((components, range)) = packed {
         return Some(NoiseLayout {
             extent,
-            components: 3,
-            range: (0., 65535.),
+            components,
+            range,
             description: None,
         });
     }
@@ -78,6 +83,24 @@ fn layout(data: DataType, extent: [u32; 2]) -> Option<NoiseLayout> {
         range,
         description: Some(description),
     })
+}
+
+#[test]
+fn shadow_guide_noise_fits_the_declared_grid() {
+    let extent = [5, 3];
+    let data = DataType::ShadowColorGuide;
+    let guide = layout(data, extent).unwrap();
+    let mut slot = Slot {
+        layout: guide,
+        samples: vec![0.; 15 * guide.components],
+    };
+    redraw(&mut slot, [1, 1, 4, 2], &mut Noise(1));
+    assert_eq!(
+        data.byte_len(extent).unwrap().exact(),
+        Some(std::mem::size_of_val(slot.samples.as_slice()) as u64)
+    );
+    assert!(slot.samples[0] != 0.);
+    assert_eq!(&slot.samples[24..36], &[0.; 12]);
 }
 
 /// One input slot: its layout and noise.

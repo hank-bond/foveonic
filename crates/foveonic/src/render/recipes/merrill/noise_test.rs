@@ -832,10 +832,8 @@ fn neutralize_shadows_cached_switches_and_neutral_bypass_match_fresh() {
         &mut Execution::default(),
     )
     .unwrap();
-    let index = position(&photo, |op| {
-        matches!(op, Operation::ShadowNeutralize { .. })
-    });
-    let other = position(&dng, |op| matches!(op, Operation::ShadowNeutralize { .. }));
+    let index = position(&photo, |op| matches!(op, Operation::ShadowNeutralize(_)));
+    let other = position(&dng, |op| matches!(op, Operation::ShadowNeutralize(_)));
     assert!(
         photo.graph.nodes[index].operation.key("shared")
             == dng.graph.nodes[other].operation.key("shared")

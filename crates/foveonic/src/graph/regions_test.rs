@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     graph::contract::FilteredTiles,
-    nodes::color::reconstruction::{Column, NoiseBase, Stitch},
+    nodes::color::reconstruction::{Column, NoiseBase, NoiseContext, Stitch},
 };
 use crate::{
     graph::{DataType, Operation},
@@ -213,7 +213,10 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
 fn global_context_and_unconverted_consumers_require_whole_storage() {
     let (mut graph, source, rows) = graph();
     let context = graph
-        .add(Operation::NoiseContext(parameters()), &[rows])
+        .add(
+            Operation::NoiseContext(NoiseContext::new(parameters()).unwrap()),
+            &[rows],
+        )
         .unwrap();
     let demands = graph
         .resolve_regions(&[(context, Demand::Whole)], [512, 384], |_, _| false)

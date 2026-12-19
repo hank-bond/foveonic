@@ -600,26 +600,22 @@ fn build_dng(
     Ok(recipe)
 }
 
-pub(in crate::render) fn saturation(
-    mut dimensions: [u32; 4],
-    factor: f32,
-    protect: bool,
-) -> calibration::ColorParams {
-    // Fixed reference saturation weights are independent of the working primaries.
-    let saturation_weights = [0.299, 0.587, 0.114];
-    dimensions[2] = u32::from(protect && factor > 1.);
-    calibration::ColorParams {
-        source: dimensions,
-        matrix: std::array::from_fn(|row| {
-            std::array::from_fn(|col| {
-                if col == 3 {
-                    0.
-                } else {
-                    (1. - factor) * saturation_weights[col] + if row == col { factor } else { 0. }
-                }
-            })
-        }),
+fn saturation(
+    graph: &mut Graph,
+    input: usize,
+    space: crate::color_space::ColorSpace,
+    settings: &Settings,
+) -> Result<usize> {
+    use crate::nodes::finish::reference_saturation;
+    let factor = settings.reference_saturation();
+    // Inspection resolves names before graph pruning. A neutral stage offers no image.
+    if reference_saturation::is_identity(factor) {
+        return Ok(input);
     }
+    let prepared =
+        reference_saturation::Prepared::new(space, factor, settings.prevent_color_clipping);
+    let node = graph.connect(prepared, "", |ports| Ok([ports.input.from(input)]))?;
+    Ok(node.id(&node.ports.output)?.index())
 }
 
 /// Resolve camera interpretation once before the numerical DNG fitter.

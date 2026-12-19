@@ -85,19 +85,16 @@ impl Operation {
                 | Self::LinearCodeRgb { .. }
                 | Self::CodeChannelMap(_)
                 | Self::PackedLab(_)
-                | Self::SpatialColorGain { .. }
                 | Self::SectorColor(_)
                 | Self::MaskImage { .. }
                 | Self::LinearCodeResponse { .. }
                 | Self::CodeResponse { .. }
-                | Self::ColorDq { .. }
                 | Self::LinearBasis { .. } => reads(vec![whole(Pointwise)]),
                 Self::Color {
                     rectangle: None, ..
                 } => reads(vec![whole(Pointwise)]),
                 // Pointwise and run on whatever rectangle they are given.
                 Self::ImageAlias { .. }
-                | Self::Saturation { .. }
                 | Self::PhotographicTone { .. }
                 | Self::LinearBrightness { .. }
                 | Self::LinearWhiteBalance { .. }
@@ -105,7 +102,6 @@ impl Operation {
                 Self::ResidualRgb { .. }
                 | Self::MonoSharpen { .. }
                 | Self::Sharpen { .. }
-                | Self::ShadowNeutralize { .. }
                 | Self::AdvancedColor { .. } => reads(vec![whole(Pointwise); 2]),
                 Self::TransferLinearGain { .. } => reads(vec![whole(Pointwise); 3]),
                 Self::FixedPointColor(_) => reads(vec![whole(Pointwise)]),
@@ -164,9 +160,6 @@ impl Operation {
                 Self::LinearUniversalSharpen { params, .. } => {
                     reads(vec![whole(halo(photographic::sharpen::support(params)))])
                 }
-                Self::ShadowNeutralGuide { params, .. } => {
-                    reads(vec![whole(halo(params.guide_radius()))])
-                }
                 Self::LinearLocalContrast { params, .. } => reads(vec![whole(halo(
                     photographic::local_contrast::support(params),
                 ))]),
@@ -174,10 +167,6 @@ impl Operation {
                     reads(vec![whole(halo(crate::nodes::sensor::red_detail::SUPPORT))])
                 }
                 Self::RgbDespeckle(p) => reads(vec![whole(halo(p.radius()))]),
-                Self::BlueMismatch(_) => reads(vec![whole(aligned(
-                    crate::nodes::sensor::blue_mismatch::SUPPORT,
-                    crate::nodes::sensor::blue_mismatch::PHASE,
-                ))]),
                 // Compact despeckle reads rings up to its maximum radius. Native
                 // extrema repair runs in order and replays its repairs.
                 Self::Despeckle(p) => reads(match p.needs_sensor_codes() {
@@ -283,7 +272,6 @@ impl Operation {
                 Self::DarkOffsetBlueRepair(_) => reads(global(1)),
                 Self::SparseRepair(_) => reads(global(2)),
                 Self::Black(_) => reads(global(1)),
-                Self::NoiseContext(_) => reads(global(1)),
                 Self::Texture { prepared, .. } => {
                     let slots = 1
                         + usize::from(prepared.needs_base())

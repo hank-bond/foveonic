@@ -354,7 +354,7 @@ impl PreparedNode for NoiseBase {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Base> {
         let p = self.0;
-        let input = ctx.read(ports.input).buffer();
+        let input = ctx.read(ports.input);
         let need_tiles = ctx.needed(&ports.tiles);
         let need_edges = ctx.needed(&ports.edges);
         let need_seed = ctx.needed(&ports.seed);
@@ -363,7 +363,7 @@ impl PreparedNode for NoiseBase {
         let scale = p.reduction[0];
         let size = p.reduced_tile_extent()?;
         if scale == 1. {
-            let raw = raw_tiles(gpu, input, p, ctx.profile)?;
+            let raw = raw_tiles(gpu, input.buffer(), p, ctx.profile)?;
             // The edge map reads bilateral RGB even on an edge-only request.
             let mut tiles = ctx.zeroed(ports.tiles, "Bilateral base tiles")?;
             let mut edges = ctx.zeroed(ports.edges, "Noise edge weights")?;
@@ -382,11 +382,19 @@ impl PreparedNode for NoiseBase {
         reduced.tile[2] = (p.tile[2] as f32 * scale) as u32;
         let up = resample::Prepared::new(size, native, p.tile_count(), 1. / scale)?;
         if let Some(context_edges) = ports.context_edges {
-            let context_edges = ctx.read(context_edges).buffer();
-            reduced.source[..2].copy_from_slice(&context_extent(p));
+            let edges = ctx.read(context_edges);
+            let extent = context_extent(p);
+            if !input.matches_grid(CalibratedLayers, extent)
+                || !edges.matches_grid(ScalarField, extent)
+            {
+                return Err("noise context inputs require the reduced sensor grid".into());
+            }
+            let context_edges = edges.buffer();
+            reduced.source[..2].copy_from_slice(&extent);
             reduced.geometry[3] = 1;
             if need_tiles {
-                let tiles = global_tiles::<FilteredTiles>(gpu, input, reduced, ctx.profile)?;
+                let tiles =
+                    global_tiles::<FilteredTiles>(gpu, input.buffer(), reduced, ctx.profile)?;
                 result.tiles = Some(restore(ctx, ports.tiles, &tiles, &up)?);
             }
             if need_edges {
@@ -399,7 +407,7 @@ impl PreparedNode for NoiseBase {
                 result.seed = Some(seed(ctx, ports.seed, context_edges, seed_params)?);
             }
         } else {
-            let raw = raw_tiles(gpu, input, p, ctx.profile)?;
+            let raw = raw_tiles(gpu, input.buffer(), p, ctx.profile)?;
             let down = resample::Prepared::new(native, size, p.tile_count(), scale)?;
             let raw = resample::apply(gpu, raw, &down, ctx.profile)?;
             let mut tiles = gpu.storage("Bilateral base tiles", reduced.atlas_pixels() * 12)?;
@@ -451,10 +459,6 @@ fn seed(
     Ok(out)
 }
 
-pub(crate) struct GlobalContext {
-    pub layers: crate::gpu::ReadGuard,
-    pub edges: crate::gpu::ReadGuard,
-}
 pub(crate) fn raw_tiles(
     gpu: &Context,
     input: &crate::gpu::ReadGuard,
@@ -528,37 +532,85 @@ pub(crate) fn pattern_seed(
         profile,
     )
 }
-/// The low-scale branch filters the reduced whole sensor before tile extraction.
-/// Keep this immutable context independent of the requested tile window.
-pub(crate) fn global_context(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    p: Parameters,
-    profile: &mut Profile,
-) -> Result<GlobalContext> {
-    p.reduced_tile_extent()?;
-    let mut whole = p.full_frame();
-    whole.source[2..].copy_from_slice(&[1, 1]);
-    whole.window = [0, 0, 1, 1];
-    whole.tile = [p.source[0], p.source[1], 0, p.geometry[2]];
-    whole.geometry = [4, 0, p.geometry[2], 1];
-    let raw = raw_tiles(gpu, input, whole, profile)?;
-    let size = context_extent(p);
-    let raw = resample::apply(
-        gpu,
-        raw,
-        &resample::Prepared::new([p.source[0], p.source[1]], size, 1, p.reduction[0])?,
-        profile,
-    )?;
-    whole.source[..2].copy_from_slice(&size);
-    whole.tile[..2].copy_from_slice(&size);
-    let mut layers = gpu.storage("Bilateral base tiles", whole.atlas_pixels() * 12)?;
-    let mut edges = gpu.storage("Noise edge weights", whole.atlas_pixels() * 4)?;
-    filter(gpu, raw, whole, &mut layers, &mut edges, true, profile)?;
-    Ok(GlobalContext { layers, edges })
+
+/// Whole-sensor filtering is independent of the tile window used by later requests.
+#[derive(Clone, Copy)]
+pub(crate) struct NoiseContext(Parameters);
+
+impl NoiseContext {
+    pub(crate) fn new(mut p: Parameters) -> Result<Self> {
+        p.reduced_tile_extent()?;
+        // The context is one sensor-wide tile, even when its consumers use a patch.
+        p.source[2..].fill(1);
+        p.tile = [p.source[0], p.source[1], 0, p.geometry[2]];
+        p.geometry = [4, 0, p.geometry[2], 1];
+        Ok(Self(p.full_frame()))
+    }
 }
 
-pub(crate) fn context_extent(p: Parameters) -> [u32; 2] {
+pub(crate) struct ContextPorts {
+    pub input: In<Self, CalibratedLayers>,
+    pub layers: Out<Self, CalibratedLayers>,
+    pub edges: Out<Self, ScalarField>,
+}
+
+impl NodeIdentity for NoiseContext {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.0.key(crate::noise::RecipeStage::Base)
+    }
+    fn account_node(&self, _: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        Some(())
+    }
+}
+
+impl PreparedNode for NoiseContext {
+    type Ports = ContextPorts;
+    type Output = (Option<Image<CalibratedLayers>>, Option<Image<ScalarField>>);
+
+    fn node_label(&self) -> &'static str {
+        "prepare reduced whole-image noise context"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<ContextPorts>) -> ContextPorts {
+        let grid = Geometry::Fixed(context_extent(self.0));
+        ContextPorts {
+            input: b.input(CalibratedLayers, Global, Whole),
+            layers: b.output("noise.global-context", CalibratedLayers, grid),
+            edges: b.output("noise.global-edges", ScalarField, grid),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<ContextPorts>, ports: ContextPorts) -> Result<Self::Output> {
+        let mut whole = self.0;
+        let native = [whole.source[0], whole.source[1]];
+        let size = context_extent(whole);
+        let input = ctx.read(ports.input);
+        if !input.matches_grid(CalibratedLayers, native) {
+            return Err("noise context requires the whole sensor grid".into());
+        }
+        let raw = raw_tiles(ctx.gpu, input.buffer(), whole, ctx.profile)?;
+        let down = resample::Prepared::new(native, size, 1, whole.reduction[0])?;
+        let raw = resample::apply(ctx.gpu, raw, &down, ctx.profile)?;
+        whole.source[..2].copy_from_slice(&size);
+        whole.tile[..2].copy_from_slice(&size);
+        let need_layers = ctx.needed(&ports.layers);
+        let need_edges = ctx.needed(&ports.edges);
+        let mut layers = ctx.zeroed(ports.layers, "Bilateral base tiles")?;
+        let mut edges = ctx.zeroed(ports.edges, "Noise edge weights")?;
+        filter(
+            ctx.gpu,
+            raw,
+            whole,
+            &mut layers,
+            &mut edges,
+            need_layers,
+            ctx.profile,
+        )?;
+        Ok((need_layers.then_some(layers), need_edges.then_some(edges)))
+    }
+}
+
+fn context_extent(p: Parameters) -> [u32; 2] {
     [p.source[0], p.source[1]].map(|v| (v as f32 * p.reduction[0]) as u32)
 }
 

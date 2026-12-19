@@ -16,6 +16,10 @@ Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs)
 
 For a same-grid rewrite, declare the input and output together with `builder.rewrite`. Connect the pair through `.input()` and `.output()` in the recipe. Call `ctx.rewrite` before changing pixels, or `ctx.forward` to return an unchanged input. See [blue cluster repair](../../crates/foveonic/src/nodes/sensor/luma_cluster.rs).
 
+For a single input and output of the same kind, use `builder.unary` when preparation decides between forwarding and allocating a separate result. [SpatialColorGain](../../crates/foveonic/src/nodes/color/spatial_color_gain.rs) forwards identity gains and computes active ones. Use the same predicate in [`Operation::first_input_alias`](../../crates/foveonic/src/graph/operation.rs). Check a cached input before and after learning an active run. The forward should reserve no additional storage and release no cached bytes.
+
+When two inputs must cover the same grid, check each against the expected extent with `Read::matches_grid`. It checks dimensions and logical bytes using the declared layout. Include a transposed grid with the same byte count in the test. For example, [NoiseBase](../../crates/foveonic/src/nodes/color/reconstruction.rs) checks both reduced context inputs against the scaled sensor dimensions.
+
 The last reader of a graph value may still share the GPU allocation with a cache entry or another value. The engine checks the allocation guard before granting write access. Budget for a possible copy of the logical bytes. A successful transfer owns the allocation’s full capacity, while an unchanged input keeps its previous owner.
 
 Check the [node contract](../specs/render-nodes.md#conformance) for every output. Use shared checks for recurring rules. Record the following evidence with the slice.

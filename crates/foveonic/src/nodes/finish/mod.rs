@@ -6,6 +6,7 @@ pub(crate) mod mask_image;
 
 pub(crate) mod adaptive_tone;
 pub(crate) mod base_response;
+pub(crate) mod reference_saturation;
 pub(crate) mod resample;
 pub(crate) mod resize;
 pub(crate) mod saturation_guard;

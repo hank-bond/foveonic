@@ -5,9 +5,7 @@ use crate::gpu::shader::color::cell_gain as shader;
 use crate::{
     gpu::Binding::{Read, Write},
     graph::{
-        contract::{
-            Builder, CorrectedSensorBlue, Image, In, NodeIdentity, Out, PreparedNode, Rewrite, Run,
-        },
+        contract::{Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, Unary},
         SupportRule::Pointwise,
         Window::Whole,
     },
@@ -134,29 +132,7 @@ impl NodeIdentity for Arc<Prepared> {
     }
 }
 
-pub(crate) enum Ports {
-    Pass(Rewrite<Self, CorrectedSensorBlue>),
-    Compute {
-        input: In<Self, CorrectedSensorBlue>,
-        output: Out<Self, CorrectedSensorBlue>,
-    },
-}
-
-impl Ports {
-    pub(crate) fn input(&self) -> &In<Self, CorrectedSensorBlue> {
-        match self {
-            Self::Pass(pair) => pair.input(),
-            Self::Compute { input, .. } => input,
-        }
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, CorrectedSensorBlue> {
-        match self {
-            Self::Pass(pair) => pair.output(),
-            Self::Compute { output, .. } => output,
-        }
-    }
-}
+type Ports = Unary<CorrectedSensorBlue>;
 
 impl PreparedNode for Arc<Prepared> {
     type Ports = Ports;
@@ -167,14 +143,14 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        let name = "shading.blue";
-        if self.passes_through() {
-            return Ports::Pass(b.rewrite(name, CorrectedSensorBlue, Inherited, Pointwise, Whole));
-        }
-        Ports::Compute {
-            input: b.input(CorrectedSensorBlue, Pointwise, Whole),
-            output: b.output(name, CorrectedSensorBlue, Inherited),
-        }
+        b.unary(
+            "shading.blue",
+            CorrectedSensorBlue,
+            Inherited,
+            Pointwise,
+            Whole,
+            self.passes_through(),
+        )
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
@@ -185,7 +161,7 @@ impl PreparedNode for Arc<Prepared> {
             Ports::Pass(pair) => return ctx.forward(pair),
             Ports::Compute { input, output } => (ctx.read(input), output),
         };
-        if input.buffer().size() != u64::from(self.extent[0]) * u64::from(self.extent[1]) * 4 {
+        if !input.matches_grid(CorrectedSensorBlue, ctx.extent) {
             return Err("cell gain input extent mismatch".into());
         }
 

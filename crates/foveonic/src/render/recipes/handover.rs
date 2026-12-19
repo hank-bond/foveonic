@@ -4,7 +4,6 @@ use super::linear_edits::{self, Adaptive, Context};
 use super::{requested, BuiltRecipe, RecipeInput};
 use crate::{
     color_space::ColorSpace,
-    graph::Operation,
     interactive::Execution,
     nodes::finish::dehaze::Basis,
     profile::Profile,
@@ -153,20 +152,8 @@ pub(super) fn finish<R: Response>(
     if requested(&recipe.graph, names) {
         return Ok(recipe);
     }
-    if reference_saturation && !settings.is_monochrome() && settings.reference_saturation() != 1. {
-        // Execution takes the extent from the input image.
-        let dimensions = [recipe.params.source[0], recipe.params.source[1], 0, 0];
-        recipe.final_id = recipe.graph.add(
-            Operation::Saturation {
-                params: super::saturation(
-                    dimensions,
-                    settings.reference_saturation(),
-                    settings.prevent_color_clipping,
-                ),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
+    if reference_saturation {
+        recipe.final_id = super::saturation(&mut recipe.graph, recipe.final_id, space, settings)?;
         execution.check()?;
     }
     Ok(recipe)

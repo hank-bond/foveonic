@@ -580,15 +580,15 @@ fn compose(
             luma_repair::prepare_clusters(metadata)
         })?;
         let repair = graph.connect(prepared, "", |p| Ok([p.blue.input().bind(filtered)]))?;
-        let clusters = repair.id(repair.ports.blue.output())?.index();
-        finish!(clusters);
+        let clusters = repair.id(repair.ports.blue.output())?;
+        finish!(clusters.index());
         if !is_tiger && (calibration::normalization(metadata)? - 1.).abs() < f32::EPSILON {
-            graph.add(
-                Operation::BlueMismatch(std::sync::Arc::new(highlights::prepare_blue(metadata)?)),
-                &[clusters],
-            )?
+            let node = graph.connect(highlights::prepare_blue(metadata)?, "", |p| {
+                Ok([p.input.bind(clusters)])
+            })?;
+            node.id(&node.ports.output)?.index()
         } else {
-            clusters
+            clusters.index()
         }
     };
     finish!(mismatch);
@@ -693,7 +693,7 @@ fn compose(
         let (shaded, blue) = stage2::shade_preprocessing(
             &mut graph,
             metadata,
-            restored,
+            restored_id,
             mismatch,
             small_white_balance.as_deref().expect("reduced balance"),
         )?;
@@ -1155,26 +1155,14 @@ fn compose(
         f64::from(settings.exposure),
         settings.tone,
     )?;
-    let mut final_id = graph.add(
+    let final_id = graph.add(
         Operation::CodeResponse {
             prepared: response,
             space: crate::color_space::ColorSpace::Srgb,
         },
         &[response_input],
     )?;
-    if settings.reference_saturation() != 1. && !settings.is_monochrome() {
-        final_id = graph.add(
-            Operation::Saturation {
-                params: super::saturation(
-                    [params.output[0], params.output[1], 0, 0],
-                    settings.reference_saturation(),
-                    settings.prevent_color_clipping,
-                ),
-                space: crate::color_space::ColorSpace::Srgb,
-            },
-            &[final_id],
-        )?;
-    }
+    let final_id = super::saturation(&mut graph, final_id, ColorSpace::Srgb, settings)?;
     Ok(BuiltRecipe {
         sampling: None,
         graph,

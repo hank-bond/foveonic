@@ -10,6 +10,31 @@ use crate::{
 use std::sync::Arc;
 
 #[test]
+fn saturation_inspection_requires_an_active_stage() {
+    use crate::{color_space::ColorSpace, graph::Graph};
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.photographic.saturation_method = Method::Reference;
+    let mut graph = Graph::default();
+    let space = ColorSpace::Srgb;
+    let input = graph
+        .add(
+            Operation::RenderedInput {
+                data: DataType::ToneMappedRgb(space),
+            },
+            &[],
+        )
+        .unwrap();
+    let neutral = super::super::saturation(&mut graph, input, space, &settings).unwrap();
+    assert_eq!(neutral, input);
+    assert!(!super::super::requested(&graph, &["saturation.rgb"]));
+
+    settings.saturation = 1.5;
+    let active = super::super::saturation(&mut graph, input, space, &settings).unwrap();
+    assert_eq!(graph.outputs[active].name, "saturation.rgb");
+    assert_eq!(graph.outputs[active].data, DataType::ToneMappedRgb(space));
+}
+
+#[test]
 fn tone_selection_bypasses_inactive_controls_without_overwriting_them() {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.tone.shadows = 0.4;
