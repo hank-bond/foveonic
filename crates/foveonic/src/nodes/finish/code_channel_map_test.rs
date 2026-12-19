@@ -85,7 +85,7 @@ fn integral_map_uses_the_fixed_rgb_grid_and_normalized_coefficients() {
     assert_eq!(port.name, "channel-map.rgb");
     let extent = port.geometry.resolve([1, 1]);
     assert_eq!(extent, [5, 3]);
-    assert_eq!(port.data.byte_len(extent).unwrap().exact(), Some(180));
+    assert_eq!(port.data.byte_len(extent), Some(180));
     let red = [[1_f32, 0.], [0., 0.], [0., 0.]];
     assert_eq!(
         op.key(port.name),

@@ -447,11 +447,7 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             .unwrap();
         let resolved = recipe.graph.extents(source.metadata.record.extent.stored)[sector];
         assert_eq!(resolved, extent);
-        let bytes = recipe.graph.outputs[sector]
-            .data
-            .byte_len(resolved)
-            .unwrap()
-            .exact();
+        let bytes = recipe.graph.outputs[sector].data.byte_len(resolved);
         assert_eq!(
             bytes,
             Some(u64::from(extent[0]) * u64::from(extent[1]) * 12)

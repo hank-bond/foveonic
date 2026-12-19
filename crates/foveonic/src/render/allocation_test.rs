@@ -55,7 +55,7 @@ fn single_output(op: &Operation) -> GpuAllocation {
     use crate::graph::RenderNode;
     let port = &op.ports().outputs[0];
     let extent = port.geometry.resolve([128, 96]);
-    let bytes = port.data.byte_len(extent).unwrap().planned();
+    let bytes = port.data.byte_len(extent).unwrap();
     estimate(op, &[true], bytes).unwrap()
 }
 

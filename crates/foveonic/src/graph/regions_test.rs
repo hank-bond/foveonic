@@ -132,10 +132,7 @@ fn whole_table_demand_does_not_become_a_photographic_rectangle() {
     assert_eq!(extents[table], [1, 384]);
     let data = graph.outputs[table].data;
     assert_eq!(data, DataType::RowTable);
-    assert_eq!(
-        data.byte_len(extents[table]).unwrap().exact(),
-        Some(384 * 16)
-    );
+    assert_eq!(data.byte_len(extents[table]), Some(384 * 16));
     graph
         .resolve_regions(
             &[(image, Demand::Whole), (table, Demand::Whole)],

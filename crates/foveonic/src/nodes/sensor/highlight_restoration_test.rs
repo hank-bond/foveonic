@@ -613,3 +613,56 @@ fn apply(
         profile,
     )
 }
+
+#[test]
+#[ignore = "gpu"]
+fn pooled_restoration_checks_the_grid_of_each_input() {
+    use crate::graph::contract::{ordered_inputs, run_for_test_with_grids};
+
+    let gpu = Context::test();
+    let native = [64, 96];
+    let grid = crate::render::WorkingGrid::new(native, Scale::new(4).unwrap(), 8).unwrap();
+    let prepared = Prepared::new(
+        native,
+        [1, 1, 63, 95],
+        1.,
+        [1.; 3],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    )
+    .unwrap()
+    .on_grid(grid)
+    .unwrap();
+    let [w, h] = grid.extent;
+    assert_ne!(w, h);
+    let cells = (w * h) as usize;
+    let rgb = gpu
+        .upload("Restoration RGB", &vec![[1000_f32; 3]; cells])
+        .unwrap();
+    let evidence = gpu
+        .upload("Restoration evidence", &vec![[0_f32; 8]; cells])
+        .unwrap();
+    let ports = prepared.handles();
+    let clipping = ports.clipping.unwrap();
+    let inputs = ordered_inputs([
+        ports.input.from((&rgb, grid.extent)),
+        clipping.controls.from((&evidence, grid.extent)),
+        clipping.unfiltered.from((&rgb, grid.extent)),
+    ])
+    .unwrap();
+    let run = |inputs: &[(&ReadGuard, [u32; 2])]| {
+        run_for_test_with_grids(
+            gpu.executor(),
+            "HighlightRestoration",
+            &prepared,
+            grid.extent,
+            inputs,
+            &mut Profile::default(),
+        )
+    };
+    run(&inputs).unwrap();
+    for slot in 0..inputs.len() {
+        let mut wrong = inputs;
+        wrong[slot].1 = [h, w];
+        assert!(run(&wrong).is_err(), "accepted transposed input {slot}");
+    }
+}

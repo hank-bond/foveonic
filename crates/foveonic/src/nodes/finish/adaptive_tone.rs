@@ -219,7 +219,7 @@ impl Samples<'_> {
             geometry.sampling[0]
         };
         if self.rgb.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12
-            || self.mask.size()
+            || Some(self.mask.size())
                 != tone_equalizer::guide_storage_bytes(geometry.guide_extent(), step)
         {
             return Err("adaptive RGB or compact brightness guide has an unexpected size".into());

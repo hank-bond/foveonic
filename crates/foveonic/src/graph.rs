@@ -15,10 +15,6 @@ pub(crate) use reach::{SupportRule, Window};
 pub(crate) use regions::{input_demand, lcm};
 pub(crate) use regions::{Demand, StoredRegion};
 
-/// Outputs with no layout of their own, such as evidence tables, are planned
-/// at the widest image layout: RGBA32 float.
-const UNDESCRIBED_BYTES_PER_PIXEL: u64 = 16;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataType {
     /// Six original codes per cell: R, G and four spatial blue phases.
@@ -80,7 +76,7 @@ enum Storage {
     PerPixel(u64),
     DefectMap,
     HighlightMask,
-    LegacyEstimate,
+    BrightnessGuide,
 }
 
 impl DataType {
@@ -119,14 +115,16 @@ impl DataType {
             Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
             Self::DefectMap => Storage::DefectMap,
             Self::HighlightMask => Storage::HighlightMask,
-            Self::PackedLabCodes | Self::FilteredTiles | Self::ConditionedTiles => {
-                Storage::PerPixel(12)
-            }
+            Self::PackedLabCodes
+            | Self::FilteredTiles
+            | Self::ConditionedTiles
+            | Self::BandEstimates => Storage::PerPixel(12),
             Self::EdgeTiles | Self::PatternSeedTiles | Self::RatioTiles => Storage::PerPixel(4),
-            Self::HighlightEvidence
-            | Self::BrightnessGuide
-            | Self::DehazeAnalysis
-            | Self::BandEstimates => Storage::LegacyEstimate,
+            Self::HighlightEvidence => Storage::PerPixel(
+                crate::nodes::sensor::highlight_restoration::EVIDENCE_BYTES_PER_CELL,
+            ),
+            Self::DehazeAnalysis => Storage::Fixed(crate::nodes::finish::dehaze::ANALYSIS_BYTES),
+            Self::BrightnessGuide => Storage::BrightnessGuide,
         }
     }
 
@@ -139,9 +137,9 @@ impl DataType {
         Some(crate::image::Description::new(extent, space))
     }
 
-    /// Logical storage at this extent. Only planning may use an estimate.
+    /// Logical storage at this extent.
     /// Returns None on overflow.
-    pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<OutputBytes> {
+    pub(crate) fn byte_len(self, extent: [u32; 2]) -> Option<u64> {
         use crate::nodes::sensor::{byte_mask, defect_set};
 
         let pixels = u64::from(extent[0]) * u64::from(extent[1]);
@@ -153,34 +151,12 @@ impl DataType {
             Storage::PerPixel(bytes) => pixels.checked_mul(bytes)?,
             Storage::DefectMap => defect_set::map_bytes(extent),
             Storage::HighlightMask => byte_mask::bytes(extent),
-            Storage::LegacyEstimate => {
-                return Some(OutputBytes::Estimated(
-                    pixels.checked_mul(UNDESCRIBED_BYTES_PER_PIXEL)?,
-                ))
+            Storage::BrightnessGuide => {
+                use crate::nodes::finish::tone_equalizer::{guide_storage_bytes, GUIDE_SCALE};
+                guide_storage_bytes(extent, GUIDE_SCALE)?
             }
         };
-        Some(OutputBytes::Exact(bytes))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputBytes {
-    Exact(u64),
-    Estimated(u64),
-}
-
-impl OutputBytes {
-    pub(crate) fn planned(self) -> u64 {
-        match self {
-            Self::Exact(bytes) | Self::Estimated(bytes) => bytes,
-        }
-    }
-
-    pub(crate) fn exact(self) -> Option<u64> {
-        match self {
-            Self::Exact(bytes) => Some(bytes),
-            Self::Estimated(_) => None,
-        }
+        Some(bytes)
     }
 }
 

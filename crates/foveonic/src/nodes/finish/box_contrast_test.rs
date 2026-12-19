@@ -25,10 +25,7 @@ fn ordered_boxes_read_both_radii_and_preserve_the_input_grid() {
     assert_eq!(port.name, "local-contrast.rgb");
     assert_eq!(port.data, DataType::UnsignedCodeRgb);
     assert_eq!(
-        port.data
-            .byte_len(port.geometry.resolve([29, 17]))
-            .unwrap()
-            .exact(),
+        port.data.byte_len(port.geometry.resolve([29, 17])),
         Some(29 * 17 * 12)
     );
     let read = &op.region_requirements().inputs[0];

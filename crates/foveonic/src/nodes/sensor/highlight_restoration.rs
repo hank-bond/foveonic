@@ -201,7 +201,22 @@ pub struct Evidence {
     grid: crate::nodes::sensor::pool::Prepared,
 }
 
+pub(crate) const EVIDENCE_BYTES_PER_CELL: u64 = 32;
+
 impl Evidence {
+    fn row_bytes(&self) -> u64 {
+        if self.grid.largest_cell_area() <= 65_536 {
+            return 0;
+        }
+        u64::from(self.grid.logical_extent()[0]) * u64::from(self.grid.extent()[1]) * 48
+    }
+
+    pub(crate) fn scratch_bytes(&self) -> u64 {
+        self.row_bytes()
+            + (size_of::<Params>() + size_of_val(&self.grid) + size_of_val(self.matrix.as_slice()))
+                as u64
+    }
+
     pub(crate) fn grid(&self) -> crate::nodes::sensor::pool::Prepared {
         self.grid
     }
@@ -221,7 +236,7 @@ impl Evidence {
         let [w, h] = self.grid.output_extent();
         let mut output = gpu.storage(
             "Pooled original highlight evidence",
-            u64::from(w) * u64::from(h) * 32,
+            u64::from(w) * u64::from(h) * EVIDENCE_BYTES_PER_CELL,
         )?;
         let params = gpu.uniform(&self.params)?;
         let grid = gpu.uniform(&self.grid)?;
@@ -229,13 +244,10 @@ impl Evidence {
         let [logical_width, logical_height] = self.grid.logical_extent();
         // Large native cells need bounded per-invocation work. Ordinary cells
         // keep the single pass. Large cells retain ordered row and column means.
-        let split = self.grid.largest_cell_area() > 65_536;
-        let mut trace = gpu.trace(profile.mode.gpu(), if split { 2 } else { 1 });
-        if split {
-            let mut rows = gpu.storage(
-                "Original highlight evidence rows",
-                u64::from(logical_width) * u64::from(native[1]) * 48,
-            )?;
+        let rows_bytes = self.row_bytes();
+        let mut trace = gpu.trace(profile.mode.gpu(), if rows_bytes != 0 { 2 } else { 1 });
+        if rows_bytes != 0 {
+            let mut rows = gpu.storage("Original highlight evidence rows", rows_bytes)?;
             gpu.dispatch(
                 evidence::HIGHLIGHT_EVIDENCE_ROWS,
                 &mut [
@@ -377,17 +389,20 @@ impl PreparedNode for Prepared {
         }
         let [w, h] = self.extent();
         let cells = u64::from(w) * u64::from(h);
-        let input = ctx.read(ports.input).buffer();
-        if input.size() != cells * 12 {
+        let source = ctx.read(ports.input);
+        if !source.matches_grid(Sensor, ctx.extent) {
             return Err("highlight RGB geometry mismatch".into());
         }
+        let input = source.buffer();
         let (evidence, unfiltered) = if let Some(c) = ports.clipping {
-            let evidence = ctx.read(c.controls).buffer();
-            let original = ctx.read(c.unfiltered).buffer();
-            if evidence.size() != cells * 32 || original.size() != input.size() {
+            let evidence = ctx.read(c.controls);
+            let original = ctx.read(c.unfiltered);
+            if !evidence.matches_grid(Clipping, ctx.extent)
+                || !original.matches_grid(Sensor, ctx.extent)
+            {
                 return Err("highlight clipping evidence geometry mismatch".into());
             }
-            (evidence, original)
+            (evidence.buffer(), original.buffer())
         } else {
             (input, input)
         };

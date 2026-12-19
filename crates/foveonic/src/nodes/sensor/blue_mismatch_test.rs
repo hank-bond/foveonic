@@ -64,10 +64,7 @@ fn odd_blue_plane_keeps_its_size_and_aligned_support() {
     let port = &op.ports().outputs[0];
     assert_eq!(port.name, "blue-mismatch.blue");
     assert_eq!(
-        port.data
-            .byte_len(port.geometry.resolve(extent))
-            .unwrap()
-            .exact(),
+        port.data.byte_len(port.geometry.resolve(extent)),
         Some(1596)
     );
     assert!(op.key(port.name) == crate::recipe::Key::pod(&params));

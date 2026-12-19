@@ -509,7 +509,7 @@ fn pooling_declares_exact_odd_rows_and_global_support() {
         assert_eq!(extent, [5, 3]);
         assert_eq!(port.name, name);
         assert_eq!(port.data, schema.inputs[0]);
-        assert_eq!(port.data.byte_len(extent).unwrap().exact(), Some(bytes));
+        assert_eq!(port.data.byte_len(extent), Some(bytes));
         let regions = op.region_requirements();
         assert_eq!(regions.inputs[0].support_rule, SupportRule::Global);
         assert_eq!(regions.inputs[0].window, Window::Whole);

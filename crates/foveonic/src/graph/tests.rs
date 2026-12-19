@@ -760,35 +760,29 @@ fn brightness_guides_are_distinct_from_expanded_scalar_inspections() {
 
 #[test]
 fn each_data_type_plans_its_own_layout() {
-    use super::OutputBytes::Exact;
     let extent = [17, 3];
-    assert_eq!(
-        DataType::SensorRgb.byte_len(extent),
-        Some(Exact(17 * 3 * 12))
-    );
-    assert_eq!(DataType::DefectMap.byte_len(extent), Some(Exact(2 * 3 * 4)));
-    assert_eq!(
-        DataType::HighlightMask.byte_len(extent),
-        Some(Exact(5 * 3 * 4))
-    );
-    let tiles = DataType::FilteredTiles.byte_len(extent).unwrap();
-    assert_eq!(tiles, Exact(17 * 3 * 12));
-    assert_eq!(tiles.exact(), Some(17 * 3 * 12));
+    assert_eq!(DataType::SensorRgb.byte_len(extent), Some(17 * 3 * 12));
+    assert_eq!(DataType::DefectMap.byte_len(extent), Some(2 * 3 * 4));
+    assert_eq!(DataType::HighlightMask.byte_len(extent), Some(5 * 3 * 4));
+    assert_eq!(DataType::FilteredTiles.byte_len(extent), Some(17 * 3 * 12));
     for scalar in [
         DataType::EdgeTiles,
         DataType::PatternSeedTiles,
         DataType::RatioTiles,
     ] {
-        assert_eq!(scalar.byte_len(extent), Some(Exact(17 * 3 * 4)));
+        assert_eq!(scalar.byte_len(extent), Some(17 * 3 * 4));
     }
     assert_eq!(
         DataType::ConditionedTiles.byte_len(extent),
-        Some(Exact(17 * 3 * 12))
+        Some(17 * 3 * 12)
     );
     for data in [
         DataType::FilteredTiles,
         DataType::SensorRgb,
         DataType::PhaseCells,
+        DataType::BrightnessGuide,
+        DataType::HighlightEvidence,
+        DataType::BandEstimates,
     ] {
         assert_eq!(data.byte_len([u32::MAX; 2]), None);
     }
@@ -796,13 +790,12 @@ fn each_data_type_plans_its_own_layout() {
 
 #[test]
 fn fixed_fits_and_phase_cells_use_their_stored_lengths() {
-    use super::OutputBytes::Exact;
     for extent in [[2944, 1836], [1472, 918]] {
-        assert_eq!(DataType::AdaptiveToneFit.byte_len(extent), Some(Exact(60)));
+        assert_eq!(DataType::AdaptiveToneFit.byte_len(extent), Some(60));
         let [width, height] = extent.map(u64::from);
         assert_eq!(
             DataType::PhaseCells.byte_len(extent),
-            Some(Exact(width * height * 24))
+            Some(width * height * 24)
         );
     }
 }
@@ -858,10 +851,7 @@ mod typed_ports {
             ] {
                 let extent = port.geometry.resolve([5, 3]);
                 assert_eq!(extent, grid);
-                assert_eq!(
-                    port.data.byte_len(extent),
-                    Some(OutputBytes::Exact(expected))
-                );
+                assert_eq!(port.data.byte_len(extent), Some(expected));
             }
         }
     }
@@ -1182,13 +1172,7 @@ fn signed_response_profiles_share_tables_and_keep_distinct_ports() {
         };
         assert_eq!(port.name, "tone.rgb");
         assert_eq!(port.data, DataType::ToneMappedRgb(ColorSpace::ProPhotoRgb));
-        assert_eq!(
-            port.data
-                .byte_len(port.geometry.resolve([5, 3]))
-                .unwrap()
-                .exact(),
-            Some(180)
-        );
+        assert_eq!(port.data.byte_len(port.geometry.resolve([5, 3])), Some(180));
         operation.account(&mut retained).unwrap();
         assert_eq!(retained.bytes(), bytes);
         let key = operation.key("tone.rgb");

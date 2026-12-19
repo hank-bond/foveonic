@@ -186,10 +186,7 @@ pub(super) fn node_allocation(
         if !required_outputs[slot] && required_outputs.contains(&true) {
             use crate::graph::RenderNode;
             let image = &node.ports().outputs[slot];
-            let image_bytes = image
-                .data
-                .byte_len(image.geometry.resolve(input_extent))?
-                .exact()?;
+            let image_bytes = image.data.byte_len(image.geometry.resolve(input_extent))?;
             let allocation =
                 GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
             return Some((allocation, Basis::Generic));
@@ -217,7 +214,28 @@ pub(super) fn estimate(
     required_outputs: &[bool],
     output_bytes: u64,
 ) -> Option<GpuAllocation> {
+    use crate::nodes::color::directional_banding::Stage;
     match (operation, required_outputs) {
+        (Operation::HighlightEvidence(evidence), [true]) => {
+            GpuAllocation::new(output_bytes, evidence.scratch_bytes())
+        }
+        (
+            Operation::AdaptiveToneGuide { guide, .. } | Operation::ToneMask { guide, .. },
+            [true],
+        ) => GpuAllocation::new(output_bytes, guide.scratch_bytes()),
+        (Operation::DehazeEstimate { params, .. }, [true]) => {
+            GpuAllocation::new(output_bytes, params.scratch_bytes()?)
+        }
+        (
+            Operation::DirectionalBanding {
+                stage: Stage::Measure(kind, axis),
+                prepared,
+            },
+            [true],
+        ) => GpuAllocation::new(
+            output_bytes,
+            prepared.measurement_scratch(*kind, *axis, output_bytes)?,
+        ),
         (operation, [true]) if operation.first_input_alias() == Some(0) => {
             Some(GpuAllocation::default())
         }

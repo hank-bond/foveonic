@@ -152,6 +152,37 @@ fn band_measurements_keep_fine_and_coarse_independent_of_strength() {
     );
 }
 
+#[test]
+fn measured_bands_declare_the_offset_grid_even_when_inactive() {
+    use crate::graph::{Operation, RenderNode};
+    let p = parameters();
+    let mut controls = controls();
+    controls.columns.bands[1].strength = 1.;
+    controls.rows.bands[1].strength = 0.;
+    let prepared = std::sync::Arc::new(Prepared::new(p, [4, 4, 124, 92], controls).unwrap());
+    for (band, axis, grid) in [
+        (Band::Fine, Axis::Columns, [256, 5]),
+        (Band::Fine, Axis::Rows, [224, 6]),
+        (Band::Coarse, Axis::Columns, [256, 7]),
+        (Band::Coarse, Axis::Rows, [1, 1]),
+    ] {
+        let node = Operation::DirectionalBanding {
+            stage: Stage::Measure(band, axis),
+            prepared: prepared.clone(),
+        };
+        let port = &node.ports().outputs[0];
+        assert_eq!(port.geometry.resolve(p.atlas_extent()), grid);
+        let bytes = port.data.byte_len(grid).unwrap();
+        let scratch = prepared.measurement_scratch(band, axis, bytes).unwrap();
+        assert_eq!(bytes, u64::from(grid[0]) * u64::from(grid[1]) * 12);
+        if grid == [1, 1] {
+            assert_eq!(scratch, 0)
+        } else {
+            assert!(scratch >= p.atlas_pixels() * 12)
+        }
+    }
+}
+
 fn apply(
     gpu: &Context,
     input: &ReadGuard,
@@ -169,6 +200,11 @@ fn apply(
                 Stage::Measure(band, axis),
                 profile,
             )?;
+            let grid = prepared.estimate_extent(band, axis);
+            assert_eq!(
+                crate::graph::DataType::BandEstimates.byte_len(grid),
+                Some(estimates.size())
+            );
             tiles = apply_stage(
                 gpu,
                 &tiles,

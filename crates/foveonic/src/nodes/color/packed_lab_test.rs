@@ -123,10 +123,7 @@ fn packed_lab_rewrites_exact_code_triples_in_both_directions() {
         let port = &ports.outputs[0];
         assert_eq!((port.name, port.data), (name, output));
         assert_eq!(
-            port.data
-                .byte_len(port.geometry.resolve([10, 20]))
-                .unwrap()
-                .exact(),
+            port.data.byte_len(port.geometry.resolve([10, 20])),
             Some(7 * 5 * 12)
         );
         let read = &op.region_requirements().inputs[0];

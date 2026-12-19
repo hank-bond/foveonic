@@ -231,7 +231,7 @@ fn an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
         name: "rewritten",
-        bytes: None,
+        bytes: MIB,
     }];
     let node = gpu.node_context("rewrite", &outputs, 0, [1, 1]);
     let input = gpu.test_context().storage("input", MIB).unwrap();
@@ -311,7 +311,7 @@ fn a_finished_node_run_is_learned_for_its_declared_outputs_and_input_pixels() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
         name: "out",
-        bytes: Some(MIB),
+        bytes: MIB,
     }];
     let run = |learn: bool| {
         let node = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);
@@ -346,7 +346,7 @@ fn a_run_that_passes_an_input_on_is_not_learned() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
         name: "out",
-        bytes: Some(MIB),
+        bytes: MIB,
     }];
     let input = gpu.test_context().storage("input", MIB).unwrap();
     // As a sharpen at zero returns its input.
@@ -372,7 +372,7 @@ fn a_run_that_rewrites_its_only_input_is_learned_as_writing_its_output() {
     let gpu = Gpu::new().unwrap();
     let outputs = [crate::gpu::DeclaredOutput {
         name: "out",
-        bytes: Some(MIB),
+        bytes: MIB,
     }];
     let input = gpu.test_context().storage("input", MIB).unwrap();
     let node = gpu.node_context("probe", &outputs, MIB, MEGAPIXEL);

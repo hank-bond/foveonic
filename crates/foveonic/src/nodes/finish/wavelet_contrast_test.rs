@@ -51,10 +51,7 @@ fn regional_wavelet_keeps_padded_work_out_of_the_packed_output() {
         assert_eq!(port.name, "local-contrast.filtered-lab");
         assert_eq!(port.data, DataType::PackedLabCodes);
         assert_eq!(
-            port.data
-                .byte_len(port.geometry.resolve([167, 139]))
-                .unwrap()
-                .exact(),
+            port.data.byte_len(port.geometry.resolve([167, 139])),
             Some(103 * 75 * 12)
         );
         let read = &op.region_requirements().inputs[0];

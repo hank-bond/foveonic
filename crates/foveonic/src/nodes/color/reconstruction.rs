@@ -27,9 +27,11 @@ mod luminance {
     crate::gpu::bindings!(color::noise_luminance);
 }
 
+pub(super) const TABLE_ENTRIES: usize = 4096;
+
 pub(super) fn tables(params: Parameters) -> Vec<f32> {
     let normalization = 1. / (1. - params.filtering[2] as f64);
-    (0..4096)
+    (0..TABLE_ENTRIES)
         .map(|i| {
             if i < 2048 {
                 (i as f32 * f32::from_bits(0xbb801002)).exp()

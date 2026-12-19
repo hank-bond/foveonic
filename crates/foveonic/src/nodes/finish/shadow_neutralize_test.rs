@@ -93,7 +93,7 @@ fn shadow_outputs_inherit_the_linear_grid() {
         let port = &schema.outputs[0];
         let extent = port.geometry.resolve([5, 3]);
         assert_eq!(extent, [5, 3]);
-        assert_eq!(port.data.byte_len(extent).unwrap().exact(), Some(expected));
+        assert_eq!(port.data.byte_len(extent), Some(expected));
     }
 }
 

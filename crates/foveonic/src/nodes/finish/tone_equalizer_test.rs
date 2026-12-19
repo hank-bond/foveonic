@@ -429,7 +429,7 @@ fn gpu_compact_guide_expands_exactly_over_odd_edges() {
         let input = gpu.upload("Compact guide odd-edge fixture", &data).unwrap();
         let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
         let compact = build_guide(&gpu, &input, guide, &mut Profile::default()).unwrap();
-        assert_eq!(compact.size(), guide_storage_bytes(extent, 2));
+        assert_eq!(Some(compact.size()), guide_storage_bytes(extent, 2));
         let expanded = expand_mask(&gpu, &compact, guide, &mut Profile::default()).unwrap();
         assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
         let compact = gpu.readback(&compact).unwrap();
@@ -630,7 +630,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
     let full = create(radius_for_scale(1.));
     assert_eq!(full.storage_extent(), [129, 97]);
     assert_eq!(full.cell_step(), 2);
-    assert_eq!(guide_storage_bytes([257, 193], 2), 129 * 97 * 4);
+    assert_eq!(guide_storage_bytes([257, 193], 2), Some(129 * 97 * 4));
     assert_eq!(
         full.stages(),
         vec![

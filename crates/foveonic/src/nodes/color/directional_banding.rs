@@ -209,6 +209,24 @@ impl Prepared {
             key.with(&band.strength)
         }
     }
+    pub(crate) fn estimate_extent(&self, kind: Band, axis: Axis) -> [u32; 2] {
+        let direction = axis.index();
+        let band = self.uniform(direction, kind);
+        band.estimate_extent(self.params, kind)
+    }
+
+    pub(crate) fn measurement_scratch(&self, kind: Band, axis: Axis, output: u64) -> Option<u64> {
+        if self.uniform(axis.index(), kind).strength == 0. {
+            return Some(0);
+        }
+        let smooth = crate::render::allocation::image_bytes(self.params.atlas_extent(), 3)?;
+        let parameters = size_of::<Parameters>()
+            + size_of::<BandParams>()
+            + super::reconstruction::TABLE_ENTRIES * size_of::<f32>();
+        let raw = if kind == Band::Coarse { output } else { 0 };
+        smooth.checked_add(parameters as u64)?.checked_add(raw)
+    }
+
     fn uniform(&self, axis: usize, kind: Band) -> BandParams {
         let selected = self.working_controls(axis).bands[kind.index()];
         BandParams {
@@ -231,18 +249,25 @@ impl Prepared {
     }
 }
 
-fn block_capacity(p: Parameters, direction: usize, kind: Band, block_size: u32) -> u32 {
-    match kind {
-        Band::Fine => p.tile[1 - direction] / block_size,
-        Band::Coarse => p.tile[1 - direction].div_ceil(block_size) + 1,
+impl BandParams {
+    fn estimate_extent(self, p: Parameters, kind: Band) -> [u32; 2] {
+        if self.strength == 0. {
+            return [1, 1];
+        }
+        let direction = self.axis as usize;
+        let length = p.tile[1 - direction];
+        let blocks = match kind {
+            Band::Fine => length / self.block_size,
+            Band::Coarse => length.div_ceil(self.block_size) + 1,
+        };
+        [p.tile[direction], blocks * p.tile_count()]
     }
 }
 
-fn delta_bytes(p: Parameters, direction: usize, kind: Band, block_size: u32) -> u64 {
-    u64::from(block_capacity(p, direction, kind, block_size))
-        * u64::from(p.tile[direction])
-        * u64::from(p.tile_count())
-        * COMPONENT_BYTES
+fn offset_bytes(extent: [u32; 2]) -> Result<u64> {
+    crate::graph::DataType::BandEstimates
+        .byte_len(extent)
+        .ok_or_else(|| "band offset size overflow".into())
 }
 
 fn measure_axis(
@@ -255,8 +280,10 @@ fn measure_axis(
 ) -> Result<ReadGuard> {
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
+    let [width, height] = band.estimate_extent(p, kind);
+    let bytes = offset_bytes([width, height])?;
     if band.strength == 0. {
-        return gpu.storage("Inactive directional band estimates", COMPONENT_BYTES);
+        return gpu.storage("Inactive directional band estimates", bytes);
     }
     if kind == Band::Coarse && p.window != p.full_frame().window {
         return Err("Coarse band measurement requires full working context".into());
@@ -265,10 +292,7 @@ fn measure_axis(
         "Directional neighborhoods",
         p.atlas_pixels() * COMPONENT_BYTES,
     )?;
-    let mut raw = gpu.storage(
-        "Measured band offsets",
-        delta_bytes(p, direction, kind, band.block_size),
-    )?;
+    let mut raw = gpu.storage("Measured band offsets", bytes)?;
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
     let lookup = gpu.upload(
@@ -288,10 +312,7 @@ fn measure_axis(
         p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
         &mut trace,
     );
-    let groups = [
-        p.tile[direction].div_ceil(DELTA_WORKGROUP),
-        block_capacity(p, direction, kind, band.block_size) * p.tile_count(),
-    ];
+    let groups = [width.div_ceil(DELTA_WORKGROUP), height];
     gpu.dispatch(
         shader::BLOCK_DELTAS,
         &mut [
@@ -339,7 +360,7 @@ fn correct_axis(
     if band.strength == 0. {
         return Ok(input.clone());
     }
-    if estimates.size() != delta_bytes(p, direction, kind, band.block_size) {
+    if estimates.size() != offset_bytes(band.estimate_extent(p, kind))? {
         return Err("Band estimates do not match working tile geometry".into());
     }
     let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;

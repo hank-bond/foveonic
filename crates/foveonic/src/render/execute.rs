@@ -136,19 +136,13 @@ fn trace_graph_outputs(
 const IMAGE_LABEL: &str = "Image output";
 pub(crate) const TICK_WAIT_STAGE: &str = "complete graph tick";
 
-struct PlannedOutput {
-    bytes: u64,
-    declaration: crate::gpu::DeclaredOutput,
-}
-
-fn planned_output(output: &crate::graph::Output, extent: [u32; 2]) -> Option<PlannedOutput> {
-    let size = output.data.byte_len(extent)?;
-    Some(PlannedOutput {
-        bytes: size.planned(),
-        declaration: crate::gpu::DeclaredOutput {
-            name: output.name,
-            bytes: size.exact(),
-        },
+fn planned_output(
+    output: &crate::graph::Output,
+    extent: [u32; 2],
+) -> Option<crate::gpu::DeclaredOutput> {
+    Some(crate::gpu::DeclaredOutput {
+        name: output.name,
+        bytes: output.data.byte_len(extent)?,
     })
 }
 
@@ -907,7 +901,7 @@ impl Traversal {
             for &id in &node.outputs {
                 let output = planned_output(&graph.outputs[id], extents[id])
                     .ok_or("output size overflow")?;
-                declared.push(output.declaration);
+                declared.push(output);
                 if required[id] {
                     planned_bytes = planned_bytes
                         .checked_add(output.bytes)
@@ -2300,21 +2294,24 @@ mod observation_tests {
     }
 
     #[test]
-    fn only_exact_output_lengths_reach_the_gpu() {
-        for (data, declared, planned) in [
-            (DataType::HighlightMask, Some(24), 24),
-            (DataType::AdaptiveToneFit, Some(60), 60),
-            (DataType::BlackLevels, Some(12), 12),
-            (DataType::Histogram, Some(49_152), 49_152),
-            (DataType::FilteredTiles, Some(5 * 3 * 12), 5 * 3 * 12),
-            (DataType::ConditionedTiles, Some(5 * 3 * 12), 5 * 3 * 12),
-            (DataType::RatioTiles, Some(5 * 3 * 4), 5 * 3 * 4),
+    fn the_planner_and_allocator_share_the_output_length() {
+        for (data, bytes) in [
+            (DataType::HighlightMask, 24),
+            (DataType::AdaptiveToneFit, 60),
+            (DataType::BlackLevels, 12),
+            (DataType::Histogram, 49_152),
+            (DataType::FilteredTiles, 5 * 3 * 12),
+            (DataType::ConditionedTiles, 5 * 3 * 12),
+            (DataType::RatioTiles, 5 * 3 * 4),
+            (DataType::HighlightEvidence, 5 * 3 * 32),
+            (DataType::BandEstimates, 5 * 3 * 12),
+            (DataType::BrightnessGuide, 3 * 2 * 4),
+            (DataType::DehazeAnalysis, 32),
         ] {
             let mut graph = Graph::default();
             let id = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
             let output = planned_output(&graph.outputs[id], [5, 3]).unwrap();
-            assert_eq!(output.declaration.bytes, declared);
-            assert_eq!(output.bytes, planned);
+            assert_eq!(output.bytes, bytes);
         }
     }
 
@@ -2340,6 +2337,71 @@ mod observation_tests {
             .unwrap()
             .allocation_plan(&engine.gpu, graph, context)
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn compact_outputs_reserve_their_working_buffers_on_first_use() {
+        use crate::{
+            color_space::ColorSpace,
+            nodes::finish::{dehaze, tone_equalizer::Guide},
+            render::{allocation::Basis, ProcessingQuality},
+        };
+        let engine = Engine::new().unwrap();
+        let extent = [257, 193];
+        let space = ColorSpace::Srgb;
+        let image = rendered(&engine, extent, Space::LinearRgb(space), &[0.25, 0.5, 0.75]);
+        let input = Input::Rendered(&image);
+        let guide = Guide::new(extent, 384, space).unwrap();
+        let params = dehaze::Estimate::new(
+            extent,
+            dehaze::Basis::monochrome(),
+            1.,
+            false,
+            [0, 0, extent[0], extent[1]],
+            ProcessingQuality::Quality,
+        );
+        for op in [
+            Operation::DehazeEstimate { params, space },
+            Operation::ToneMask { guide, space },
+            Operation::AdaptiveToneGuide { guide, space },
+        ] {
+            let kind = op.kind();
+            let mut graph = Graph::default();
+            let source = graph
+                .add(
+                    Operation::RenderedInput {
+                        data: DataType::LinearRgb(space),
+                    },
+                    &[],
+                )
+                .unwrap();
+            let id = graph.add(op, &[source]).unwrap();
+            let seed =
+                planned_costs(&engine, &graph, input, &[id], None)[graph.outputs[id].producer];
+            assert_eq!(seed.basis, Basis::Audited);
+            let window = engine.gpu_memory_window();
+            let values = engine
+                .run_graph(
+                    input,
+                    &graph,
+                    &[id],
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let peak = window.report().node(kind).unwrap().peak_bytes;
+            assert_eq!(
+                seed.allocation.output_bytes,
+                values[0].buffer.size(),
+                "{kind}"
+            );
+            let reserved = seed.allocation.output_bytes + seed.allocation.temporary_bytes;
+            assert!(
+                reserved >= peak,
+                "{kind} reserved {reserved} for a {peak} byte peak"
+            );
+        }
     }
 
     #[test]

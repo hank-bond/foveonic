@@ -13,11 +13,11 @@ use crate::{profile::Profile, source::Result};
 
 const UNIFORM_LABEL: &str = "Node parameters";
 
-/// A named output and its exact byte length when the layout is known.
+/// A named output and its exact logical byte length.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DeclaredOutput {
     pub(crate) name: &'static str,
-    pub(crate) bytes: Option<u64>,
+    pub(crate) bytes: u64,
 }
 
 enum Held<'a> {
@@ -136,23 +136,20 @@ impl Context<'_> {
     /// the node returns it. Its contents are undefined: the node writes all
     /// of it before any read.
     pub(crate) fn output(&self, slot: usize) -> Result<ReadGuard> {
-        let (name, bytes) = self.declared_output(slot)?;
+        let DeclaredOutput { name, bytes } = self.declared_output(slot);
         self.output_storage(name, bytes)
     }
 
     /// Packed masks and histograms accumulate into recycled words and need a clear first.
     pub(crate) fn zeroed_output(&self, slot: usize, label: &str) -> Result<ReadGuard> {
-        let (_, bytes) = self.declared_output(slot)?;
-        self.storage(label, bytes)
+        self.storage(label, self.declared_output(slot).bytes)
     }
 
-    pub(crate) fn declared_output(&self, slot: usize) -> Result<(&'static str, u64)> {
-        let node = self.node.as_ref().expect("only nodes declare outputs");
-        let output = node.outputs[slot];
-        Ok((
-            output.name,
-            output.bytes.ok_or("the output declares no byte length")?,
-        ))
+    pub(crate) fn declared_output(&self, slot: usize) -> DeclaredOutput {
+        self.node
+            .as_ref()
+            .expect("only nodes declare outputs")
+            .outputs[slot]
     }
 
     /// The node returned `buffer` as its output in `slot`. Storage this run

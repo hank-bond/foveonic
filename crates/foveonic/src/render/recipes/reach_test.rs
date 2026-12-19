@@ -96,7 +96,7 @@ fn shadow_guide_noise_fits_the_declared_grid() {
     };
     redraw(&mut slot, [1, 1, 4, 2], &mut Noise(1));
     assert_eq!(
-        data.byte_len(extent).unwrap().exact(),
+        data.byte_len(extent),
         Some(std::mem::size_of_val(slot.samples.as_slice()) as u64)
     );
     assert!(slot.samples[0] != 0.);

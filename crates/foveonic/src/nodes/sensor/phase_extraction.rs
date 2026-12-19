@@ -201,12 +201,7 @@ impl PreparedNode for Params {
             return Err("phase extraction extent does not match source cells".into());
         }
         let source = ctx.read(ports.input);
-        let bytes = self
-            .input_kind()
-            .data()
-            .byte_len(ctx.extent)
-            .and_then(crate::graph::OutputBytes::exact);
-        if bytes != Some(source.buffer().size()) {
+        if !source.matches_grid(self.input_kind(), self.extent()) {
             return Err("sensor input size does not match its extraction layout".into());
         }
         let mut rgb = ctx.zeroed(ports.rgb, "Extracted RGB codes")?;

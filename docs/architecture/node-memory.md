@@ -8,11 +8,13 @@ read_when: "Read when adding a node, changing its allocations or investigating a
 
 The node describes its work. The engine measures allocations, learns from completed runs and decides which jobs fit together. Start with what the graph already knows. Stop when the estimate works across the requests the node serves.
 
+For example, Dehaze returns a fixed 32-byte analysis. Its first-run scratch estimate includes buffers for the selected analysis resolution and method. A small result can still require an image-sized working set.
+
 The [current engine](../specs/render-nodes.md#memory) learns by node kind. It scales returned capacity by declared output bytes and scratch by input pixels. The order below guides design decisions. Alternative working sizes, allocation tags and learning peak memory directly are still experimental.
 
 ## Before marking a node migrated
 
-Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs). Declare each output once, then request storage with its handle. The same declaration supplies the size to the planner and allocator. The [port builder](../../crates/foveonic/src/graph/contract.rs) rejects estimated output layouts when building the schema. It cannot tell whether the declared grid matches the algorithm. If the node has to repeat the byte calculation or modify a shared check to get an ordinary output through, investigate the [interface](./principles.md#justify-each-design-choice) before adding a workaround.
+Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs). Declare each output once, then request storage with its handle. The same declaration supplies the size to the planner and allocator. The exhaustive [storage layout](../../crates/foveonic/src/graph.rs) gives each data type an exact logical length at the resolved grid. Only overflow prevents sizing it. The layout cannot tell whether the declared grid matches the algorithm. If the node has to repeat the byte calculation or modify a shared check to get an ordinary output through, investigate the [interface](./principles.md#justify-each-design-choice) before adding a workaround.
 
 For a same-grid rewrite, declare the input and output together with `builder.rewrite`. Connect the pair through `.input()` and `.output()` in the recipe. Call `ctx.rewrite` before changing pixels, or `ctx.forward` to return an unchanged input. See [blue cluster repair](../../crates/foveonic/src/nodes/sensor/luma_cluster.rs).
 

@@ -11,7 +11,7 @@ Agreed with the owner on 2026-12-04. The terms pipeline, step, method, node and 
 
 ## Why
 
-Many nodes still rely on a central execution match and shared registration code. Some outputs still inherit an estimated storage size while the node calculates the allocation independently. The aim is that adding a node, eventually including one a user contributes, means writing one module.
+Many nodes still rely on a central execution match and shared registration code. Every graph output has a logical byte length. Some older nodes still allocate their own buffers. The aim is that adding a node, eventually including one a user contributes, means writing one module.
 
 ## Requirements
 
@@ -125,7 +125,7 @@ Use the [node memory guide](../architecture/node-memory.md) to check declaration
 
 ## Conformance
 
-A migrated node **must** declare the exact logical size of every output it offers, including optional outputs when present. An input from an older producer can still have an estimated size during migration. New output storage **must** come from the declared port. A test checks the requested logical length for each layout. A recycled allocation can have greater capacity. A shared output can require no new allocation.
+Every graph output **must** have an exact logical byte length for its resolved grid, including optional outputs when present. A migrated node **must** obtain new output storage from the declared port. A test checks the requested logical length for each layout. A recycled allocation can have greater capacity. A shared output can require no new allocation.
 
 Profile the whole graph throughout migration. Evaluate peak prediction primarily on nodes with verified declarations and ownership. Investigate a miss for incorrect declarations, unexpected allocation or release, and estimator error. Prediction accuracy alone does not determine whether a node has migrated. The engine owns prediction.
 

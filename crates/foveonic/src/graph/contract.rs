@@ -4,7 +4,7 @@ use crate::{
     gpu::{Binding, Context, GpuTrace, Kernel, ReadGuard, WriteGuard},
     graph::{
         reach::{Input, RegionRequirements, SupportRule, Window},
-        DataType, Graph, Ports, Storage,
+        DataType, Graph, Ports,
     },
     profile::Profile,
     recipe::{Key, NodeParameters, RetainedBytes},
@@ -249,18 +249,6 @@ pub(crate) struct Builder<P> {
     marker: PhantomData<fn() -> P>,
 }
 
-fn typed_output(name: &'static str, data: DataType, geometry: Geometry) -> OutputPort<DataType> {
-    assert!(
-        !matches!(data.storage(), Storage::LegacyEstimate),
-        "output {name} has no exact layout for {data:?}"
-    );
-    OutputPort {
-        name,
-        data,
-        geometry,
-    }
-}
-
 impl<P> Builder<P> {
     fn new(mode: Mode) -> Self {
         Self {
@@ -304,7 +292,11 @@ impl<P> Builder<P> {
         let slot = self.output_count;
         self.output_count += 1;
         if matches!(self.mode, Mode::Schema) {
-            self.outputs.push(typed_output(name, t.data(), geometry));
+            self.outputs.push(OutputPort {
+                name,
+                data: t.data(),
+                geometry,
+            });
         }
         Out(slot, PhantomData)
     }
@@ -448,12 +440,7 @@ pub(crate) struct Read<'a, T> {
 
 impl<'a, T: Kind> Read<'a, T> {
     pub(crate) fn matches_grid(&self, kind: T, extent: [u32; 2]) -> bool {
-        self.extent == extent
-            && kind
-                .data()
-                .byte_len(extent)
-                .and_then(super::OutputBytes::exact)
-                == Some(self.buffer.size())
+        self.extent == extent && kind.data().byte_len(extent) == Some(self.buffer.size())
     }
 
     pub(crate) fn extent(&self) -> [u32; 2] {
@@ -675,13 +662,13 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         .into_iter()
         .map(|p| crate::gpu::DeclaredOutput {
             name: p.name,
-            bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap().exact(),
+            bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap(),
         })
         .collect();
     let node = gpu.node_context(
         kind,
         &declared,
-        declared.iter().map(|d| d.bytes.unwrap()).sum(),
+        declared.iter().map(|d| d.bytes).sum(),
         extent,
     );
     let (ports, rewrite) = prepared.bindings();
@@ -737,7 +724,7 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
     fn take_rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<(Image<T>, &'static str)> {
         let slot = port.output.slot();
         let buffer = self.rewrite.take().expect("declared rewrite input");
-        let (name, bytes) = self.gpu.declared_output(slot)?;
+        let crate::gpu::DeclaredOutput { name, bytes } = self.gpu.declared_output(slot);
         if buffer.size() != bytes {
             return Err("rewrite input length differs from the declared output".into());
         }
@@ -839,28 +826,5 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
             [w.div_ceil(x), h.div_ceil(y)],
             self.local.as_mut().unwrap_or(self.trace),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
-    fn rejects_estimated_output() {
-        Builder::<()>::new(Mode::Schema).output("clipping", Clipping, Geometry::Inherited);
-    }
-
-    #[test]
-    #[should_panic(expected = "output clipping has no exact layout for HighlightEvidence")]
-    fn rejects_estimated_output_with_support_rule() {
-        let mut builder = Builder::<()>::new(Mode::Schema);
-        builder.output_with_support_rule(
-            "clipping",
-            Clipping,
-            Geometry::Inherited,
-            SupportRule::Global,
-        );
     }
 }

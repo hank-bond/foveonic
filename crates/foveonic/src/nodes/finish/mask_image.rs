@@ -102,9 +102,9 @@ mod tests {
         let ports = op.ports();
         let port = &ports.outputs[0];
         assert_eq!(port.name, "inspection");
-        assert_eq!(ports.inputs[0].byte_len(extent).unwrap().exact(), Some(80));
+        assert_eq!(ports.inputs[0].byte_len(extent), Some(80));
         assert_eq!(port.geometry, Inherited);
-        assert_eq!(port.data.byte_len(extent).unwrap().exact(), Some(260));
+        assert_eq!(port.data.byte_len(extent), Some(260));
         assert_eq!(op.key(port.name), Key::pod(&[13_u32, 5, 0, 0]));
         let input = &op.region_requirements().inputs[0];
         assert_eq!(input.support_rule, SupportRule::Pointwise);

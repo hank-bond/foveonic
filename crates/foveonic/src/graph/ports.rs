@@ -328,8 +328,7 @@ impl RenderNode for Operation {
                     };
                     let params = prepared.params();
                     let extent = match stage {
-                        // The legacy offset estimate scales with the working image.
-                        Stage::Measure(..) => params.output_extent(),
+                        Stage::Measure(kind, axis) => prepared.estimate_extent(*kind, *axis),
                         _ => params.atlas_extent(),
                     };
                     let ports = Ports::new(inputs, stage.output(), data, Fixed(extent));

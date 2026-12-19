@@ -27,7 +27,7 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
     let bytes = owned.size();
     let outputs = [DeclaredOutput {
         name: "residual.rgb",
-        bytes: Some(bytes),
+        bytes,
     }];
     let run = |input| {
         let node = gpu

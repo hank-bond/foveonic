@@ -243,22 +243,25 @@ impl Guide {
 }
 
 /// One encoded Float32 cell represents each covered image block.
-pub(crate) fn guide_storage_bytes(extent: [u32; 2], step: u32) -> u64 {
-    u64::from(extent[0].div_ceil(step)) * u64::from(extent[1].div_ceil(step)) * 4
+pub(crate) fn guide_storage_bytes(extent: [u32; 2], step: u32) -> Option<u64> {
+    let [w, h] = extent.map(|n| u64::from(n.div_ceil(step)));
+    (w * h).checked_mul(size_of::<f32>() as u64)
 }
 
 /// The scalar base is initialized by fine reduction, updated in place, and
 /// finally encoded in the same buffer. Only moment filters need vec4 storage.
 struct GuideStorage {
+    stages: Vec<(u32, u32)>,
     mask: u64,
     moments: u64,
     coarse_moments: Option<u64>,
 }
 impl GuideStorage {
     fn new(guide: Guide) -> Self {
-        let mask = guide_storage_bytes(guide.extent(), guide.cell_step());
-        let coarse_moments = guide
-            .stages()
+        let mask =
+            guide_storage_bytes(guide.extent(), guide.cell_step()).expect("validated guide extent");
+        let stages = guide.stages();
+        let coarse_moments = stages
             .iter()
             .any(|&(radius, _)| radius / GUIDE_SCALE > COARSE_THRESHOLD)
             .then(|| {
@@ -268,10 +271,24 @@ impl GuideStorage {
                     * 16
             });
         Self {
+            stages,
             mask,
             moments: mask * 4,
             coarse_moments,
         }
+    }
+
+    fn passes(&self) -> u32 {
+        2 + u32::from(self.coarse_moments.is_some()) + PASSES_PER_SCALE * self.stages.len() as u32
+    }
+}
+
+impl Guide {
+    pub(crate) fn scratch_bytes(self) -> u64 {
+        let s = GuideStorage::new(self);
+        3 * s.moments
+            + s.coarse_moments.unwrap_or(0)
+            + u64::from(s.passes()) * size_of::<Guide>() as u64
     }
 }
 
@@ -288,10 +305,8 @@ pub(crate) fn build_guide(
     let storage = GuideStorage::new(guide);
     let mut output = gpu.output_storage("Compact HDR brightness base", storage.mask)?;
     let fine_groups = [guide.shape[2].div_ceil(8), guide.shape[3].div_ceil(8)];
-    let stages = guide.stages();
-    let passes =
-        2 + u32::from(storage.coarse_moments.is_some()) + PASSES_PER_SCALE * stages.len() as u32;
-    let mut trace = gpu.trace(profile.mode.gpu(), passes);
+    let mut trace = gpu.trace(profile.mode.gpu(), storage.passes());
+    let stages = storage.stages;
     let mut fine = gpu.output_storage("HDR original fine guide", storage.moments)?;
     let coarse_guide = guide.at_scale(true, 8, 0, 0, false);
     let mut coarse = storage
@@ -529,7 +544,7 @@ pub(crate) fn apply_with_white(
     let pixels = u64::from(extent[0]) * u64::from(extent[1]);
     if extent.contains(&0)
         || input.size() != pixels * 12
-        || mask.size()
+        || Some(mask.size())
             != guide_storage_bytes(
                 sampling.map_or(extent, GuideSampling::extent),
                 sampling.map_or(GUIDE_SCALE, GuideSampling::cell_step),

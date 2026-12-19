@@ -14,8 +14,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) const ANALYSIS_BYTES: u64 = 32;
 const ESTIMATE_PARTITIONS: u32 = 16;
 const HISTOGRAM_BINS: u32 = 256;
+const BRIGHTNESS_BYTES: u64 = HISTOGRAM_BINS as u64 * 3 * 4;
 // Each histogram workgroup lane clears and flushes one bin and reads one column,
 // so a workgroup covers HISTOGRAM_BINS columns and HISTOGRAM_ROWS rows.
 const HISTOGRAM_ROWS: u32 = 16;
@@ -229,6 +231,35 @@ impl Estimate {
         params.partitions[1] = 0;
         params
     }
+    fn partition_bytes(self) -> [u64; 3] {
+        let partitions = u64::from(self.partitions[0]);
+        let bins = partitions * u64::from(HISTOGRAM_BINS);
+        let heaps = if self.partitions[1] != 0 {
+            bins * 32
+        } else {
+            (partitions + 1) * u64::from(self.selection[2]).max(1) * 16
+        };
+        [heaps, bins * 16, partitions * 4]
+    }
+
+    fn offsets(self) -> Option<Vec<u32>> {
+        let radius = self.selection[0];
+        (radius > EXPANDED_MINIMUM_RADIUS).then(|| minimum_offsets(radius))
+    }
+
+    pub(crate) fn scratch_bytes(self) -> Option<u64> {
+        let params = size_of::<Self>() as u64;
+        if !self.estimates_color() {
+            return Some(params + BRIGHTNESS_BYTES);
+        }
+        // One RGBA image and two scalar minima can still be in flight at selection.
+        let images = crate::render::allocation::image_bytes([self.shape[2], self.shape[3]], 6)?;
+        let steps = self
+            .offsets()
+            .map_or(0, |v| v.len() * size_of::<[u32; 4]>());
+        images.checked_add(params + steps as u64 + self.partition_bytes().into_iter().sum::<u64>())
+    }
+
     pub fn estimates_color(self) -> bool {
         self.normalization[1] == 0.
     }
@@ -279,9 +310,7 @@ pub(crate) fn estimate(
         return Err("Dehaze analysis geometry mismatch".into());
     }
     if p.estimates_color() {
-        let radius = p.selection[0];
-        let offsets = (radius > EXPANDED_MINIMUM_RADIUS).then(|| minimum_offsets(radius));
-        estimate_color(gpu, input, p, offsets.as_deref(), profile)
+        estimate_color(gpu, input, p, p.offsets().as_deref(), profile)
     } else {
         estimate_brightness(gpu, input, p, profile)
     }
@@ -294,11 +323,8 @@ fn estimate_brightness(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let uniform = gpu.uniform(&p)?;
-    let mut output = gpu.storage("Dehaze estimate", 32)?;
-    let mut histogram = gpu.storage(
-        "Dehaze brightness histogram",
-        u64::from(HISTOGRAM_BINS) * 3 * 4,
-    )?;
+    let mut output = gpu.storage("Dehaze estimate", ANALYSIS_BYTES)?;
+    let mut histogram = gpu.storage("Dehaze brightness histogram", BRIGHTNESS_BYTES)?;
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         estimate::DEHAZE_BRIGHTNESS_HISTOGRAM,
@@ -357,7 +383,7 @@ fn estimate_color(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let uniform = gpu.uniform(&p)?;
-    let mut output = gpu.storage("Dehaze estimate", 32)?;
+    let mut output = gpu.storage("Dehaze estimate", ANALYSIS_BYTES)?;
     let minimum_passes = offsets.map_or(2, |steps| steps.len() as u32);
     let mut trace = gpu.trace(profile.mode.gpu(), 3 + minimum_passes);
     let pixels = prepare_analysis_pixels(gpu, input, p, &uniform, &mut trace)?;
@@ -366,17 +392,10 @@ fn estimate_color(
         let partitions = p.partitions[0];
         let tail_average = p.partitions[1] != 0;
         // Tail bins store a count and a two-word sum for each RGB channel.
-        let mut heaps = gpu.storage(
-            "haze candidate selection",
-            if tail_average {
-                u64::from(partitions) * 256 * 32
-            } else {
-                (u64::from(partitions) + 1) * u64::from(p.selection[2]).max(1) * 16
-            },
-        )?;
-        let mut histograms =
-            gpu.storage("haze partial histograms", u64::from(partitions) * 256 * 16)?;
-        let mut counts = gpu.storage("haze candidate counts", u64::from(partitions) * 4)?;
+        let [selection, hist, totals] = p.partition_bytes();
+        let mut heaps = gpu.storage("haze candidate selection", selection)?;
+        let mut histograms = gpu.storage("haze partial histograms", hist)?;
+        let mut counts = gpu.storage("haze candidate counts", totals)?;
         let mut partition_bindings = [
             (1, Read(&uniform)),
             (2, Read(&pixels)),
@@ -513,7 +532,7 @@ pub(crate) fn apply(
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if p.shape[..2] != extent || input.size() != bytes || analysis.size() != 32 {
+    if p.shape[..2] != extent || input.size() != bytes || analysis.size() != ANALYSIS_BYTES {
         return Err("Dehaze correction geometry mismatch".into());
     }
     let uniform = gpu.uniform(&p)?;

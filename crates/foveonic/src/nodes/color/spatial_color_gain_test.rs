@@ -105,10 +105,7 @@ fn named_histories_share_the_tables_and_keep_the_established_key() {
         let port = &op.ports().outputs[0];
         assert_eq!(port.name, name);
         assert_eq!(
-            port.data
-                .byte_len(port.geometry.resolve(extent))
-                .unwrap()
-                .exact(),
+            port.data.byte_len(port.geometry.resolve(extent)),
             Some(2652)
         );
         let key = op.key(name);
