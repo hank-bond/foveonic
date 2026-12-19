@@ -5,6 +5,8 @@ use crate::{
     source::Metadata,
 };
 
+pub(super) const RECOVERY_MASK: &str = "highlight-restoration.recovery-mask";
+
 const DECODED: [ImageOutput; 2] = [
     ImageOutput {
         name: "sensor.rgb",
@@ -238,7 +240,7 @@ pub(crate) fn outputs(metadata: Option<&Metadata>) -> Vec<ImageOutput> {
         }
         if super::tiger::supported(metadata) {
             outputs.push(ImageOutput {
-                name: "highlight-restoration.recovery-mask",
+                name: RECOVERY_MASK,
                 channels: Channels::Scalar,
             });
         }

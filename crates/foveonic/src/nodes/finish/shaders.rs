@@ -46,9 +46,9 @@ pub(super) fn modules() -> Vec<Module> {
             perceptual_color,
             perceptual_saturation
         ),
-        shader!(box_contrast_apply, precise),
-        shader!(box_contrast_horizontal),
-        shader!(code_channel_map, precise),
+        shader!(box_contrast_apply, precise).bindings(Bindings::Calls),
+        shader!(box_contrast_horizontal).bindings(Bindings::Calls),
+        shader!(code_channel_map, precise).bindings(Bindings::Calls),
         shader!(code_crop),
         shader!(code_response),
         shader!(
@@ -68,7 +68,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(encode, sample),
         shader!(linear_basis),
         shader!(linear_gain),
-        shader!(mask_image, byte_mask),
+        shader!(mask_image, byte_mask).bindings(Bindings::Calls),
         shader!(perceptual_grade, perceptual_color, perceptual_saturation),
         shader!(proportional_sharpen, precise).bindings(Bindings::Calls),
         shader!(reference_saturation, saturation_guard).bindings(Bindings::Calls),

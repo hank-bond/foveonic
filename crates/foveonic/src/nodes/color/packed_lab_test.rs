@@ -1,6 +1,7 @@
 //! Checks control validation, neutral Lab coordinates and the forward/inverse round trip.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::run_for_test};
 
 /// Linear sRGB to XYZ under D65; rows sum to the D65 white point.
 const SRGB_TO_XYZ: [f64; 9] = [
@@ -24,20 +25,28 @@ fn inverse(m: [f64; 9]) -> [f64; 9] {
     ]
 }
 
-fn convert(gpu: &Context, input: &[f32], direction: Direction, matrix: [f64; 9]) -> Vec<f32> {
-    let prepared = Prepared::new([input.len() as u32 / 3, 1], direction, matrix).unwrap();
-    assert_eq!(prepared.direction(), direction);
+fn convert(gpu: &Context, input: &[f32], destination: Codes, matrix: [f64; 9]) -> Vec<f32> {
+    let prepared = Prepared::new([input.len() as u32 / 3, 1], destination, matrix).unwrap();
+    assert_eq!(prepared.destination(), destination);
     let source = gpu.upload("Packed Lab input", input).unwrap();
-    let output = apply(gpu, source, &prepared, &mut Profile::default()).unwrap();
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    let output = run_for_test(
+        gpu.executor(),
+        "PackedLab",
+        &prepared,
+        prepared.extent(),
+        &[&source],
+        &mut Default::default(),
+    )
+    .unwrap();
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 #[test]
 fn rejects_empty_extent_and_non_finite_matrix() {
-    assert!(Prepared::new([0, 1], Direction::Forward, SRGB_TO_XYZ).is_err());
+    assert!(Prepared::new([0, 1], Codes::Lab, SRGB_TO_XYZ).is_err());
     let mut matrix = SRGB_TO_XYZ;
     matrix[4] = f64::NAN;
-    assert!(Prepared::new([1, 1], Direction::Inverse, matrix).is_err());
+    assert!(Prepared::new([1, 1], Codes::Rgb, matrix).is_err());
 }
 
 #[test]
@@ -48,7 +57,7 @@ fn neutral_codes_have_centered_chroma_and_increasing_lightness() {
         .iter()
         .flat_map(|v| [*v; 3])
         .collect();
-    let lab = convert(&gpu, &grays, Direction::Forward, SRGB_TO_XYZ);
+    let lab = convert(&gpu, &grays, Codes::Lab, SRGB_TO_XYZ);
     let mut lightness = 0.;
     for pixel in lab.as_chunks::<3>().0 {
         assert!(pixel[0] > lightness, "lightness must increase: {lab:?}");
@@ -72,8 +81,8 @@ fn inverse_restores_rgb_codes_converted_forward() {
         })
         .map(f32::floor)
         .collect();
-    let lab = convert(&gpu, &rgb, Direction::Forward, SRGB_TO_XYZ);
-    let restored = convert(&gpu, &lab, Direction::Inverse, inverse(SRGB_TO_XYZ));
+    let lab = convert(&gpu, &rgb, Codes::Lab, SRGB_TO_XYZ);
+    let restored = convert(&gpu, &lab, Codes::Rgb, inverse(SRGB_TO_XYZ));
     let error = restored
         .iter()
         .zip(&rgb)
@@ -81,4 +90,47 @@ fn inverse_restores_rgb_codes_converted_forward() {
         .fold(0., f32::max);
     // Packed codes hold a* in steps of 1/27.3 and b* in steps of 1/54.6.
     assert!(error <= 8., "largest round-trip difference {error}");
+}
+
+#[test]
+fn packed_lab_rewrites_exact_code_triples_in_both_directions() {
+    use crate::{
+        graph::{Operation, RenderNode},
+        recipe::Key,
+    };
+    for (destination, input, name, output) in [
+        (
+            Codes::Lab,
+            DataType::UnsignedCodeRgb,
+            "local-contrast.lab",
+            DataType::PackedLabCodes,
+        ),
+        (
+            Codes::Rgb,
+            DataType::PackedLabCodes,
+            "local-contrast.rgb",
+            DataType::UnsignedCodeRgb,
+        ),
+    ] {
+        let prepared = Prepared::new([7, 5], destination, SRGB_TO_XYZ).unwrap();
+        let rewrite = prepared.bindings().1.unwrap();
+        assert_eq!((rewrite.input, rewrite.output), (0, 0));
+        let op = Operation::from(prepared);
+        assert_eq!(op.first_input_alias(), None);
+        assert_eq!(op.key(name), Key::pod(&prepared));
+        let ports = op.ports();
+        assert_eq!(ports.inputs, [input]);
+        let port = &ports.outputs[0];
+        assert_eq!((port.name, port.data), (name, output));
+        assert_eq!(
+            port.data
+                .byte_len(port.geometry.resolve([10, 20]))
+                .unwrap()
+                .exact(),
+            Some(7 * 5 * 12)
+        );
+        let read = &op.region_requirements().inputs[0];
+        assert_eq!(read.support_rule, SupportRule::Pointwise);
+        assert_eq!(read.window, Window::Whole);
+    }
 }

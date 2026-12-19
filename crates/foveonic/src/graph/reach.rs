@@ -83,10 +83,6 @@ impl Operation {
                 // Pointwise on one input, with no window yet.
                 Self::LinearCodeBase
                 | Self::LinearCodeRgb { .. }
-                | Self::CodeChannelMap(_)
-                | Self::PackedLab(_)
-                | Self::SectorColor(_)
-                | Self::MaskImage { .. }
                 | Self::LinearCodeResponse { .. }
                 | Self::CodeResponse { .. }
                 | Self::LinearBasis { .. } => reads(vec![whole(Pointwise)]),
@@ -155,8 +151,6 @@ impl Operation {
                     });
                     reads(vec![detail, detail, mask])
                 }
-                Self::BoxContrast(p) => reads(vec![whole(halo(p.support()))]),
-                Self::WaveletContrast(p) => reads(vec![whole(aligned(p.support(), p.alignment()))]),
                 Self::LinearUniversalSharpen { params, .. } => {
                     reads(vec![whole(halo(photographic::sharpen::support(params)))])
                 }

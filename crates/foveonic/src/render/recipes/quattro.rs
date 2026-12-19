@@ -43,7 +43,7 @@ use crate::{
     graph::{Graph, Operation},
     interactive::Execution,
     nodes::{
-        finish::code_response,
+        finish::{code_channel_map, code_response, mask_image},
         sensor::{calibration::EncodeParams, phase_extraction},
     },
     profile::Profile,
@@ -607,24 +607,18 @@ fn compose(
     let restored_id = node.id(&node.ports.rgb)?;
     let restored = restored_id.index();
     let native_highlight_mask = node.id(&node.ports.mask)?.index();
-    let native_recovery_mask = node
-        .ports
-        .flags
-        .as_ref()
-        .map(|h| node.id(h))
-        .transpose()?
-        .map(|id| id.index());
-    if is_tiger && names.contains(&"highlight-restoration.recovery-mask") {
+    let native_recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
+    if is_tiger && names.contains(&inspection::RECOVERY_MASK) {
         let flags = native_recovery_mask.ok_or("missing recovery flags")?;
-        let mask = graph.add(
-            Operation::MaskImage {
-                params: crate::nodes::finish::mask_image::Params::new([width, height])?,
-                output: "highlight-restoration.recovery-mask",
-            },
-            &[flags],
+        let mask = graph.connect(
+            mask_image::Prepared::new([width, height], inspection::RECOVERY_MASK)?,
+            "",
+            |p| Ok([p.input.bind(flags)]),
         )?;
-        finish!(mask);
+        let mask = mask.id(&mask.ports.output)?;
+        finish!(mask.index());
     }
+    let native_recovery_mask = native_recovery_mask.map(|id| id.index());
     finish!(restored);
     let mismatch = if low {
         let node = graph.connect(
@@ -805,7 +799,7 @@ fn compose(
         response
     };
     let signals = (if reduced {
-        stage2::build_reduced_signals
+        stage2::build_shaded_signals
     } else {
         stage2::build_signals
     })(
@@ -927,20 +921,18 @@ fn compose(
     finish!(reconstructed);
     let extent = [params.source[0], params.source[1]];
     let spatial_input = if settings.is_monochrome() {
-        graph.add_scoped(
-            Operation::CodeChannelMap(std::sync::Arc::new(
-                crate::nodes::finish::code_channel_map::Prepared::mix(
-                    extent,
-                    if settings.monochrome.mix == crate::render::MonochromeControls::default().mix {
-                        [1.; 3]
-                    } else {
-                        settings.monochrome.mix.map(f64::from)
-                    },
-                )?,
-            )),
-            &[reconstructed],
+        let weights = if settings.monochrome.mix == crate::render::MonochromeControls::default().mix
+        {
+            [1.; 3]
+        } else {
+            settings.monochrome.mix.map(f64::from)
+        };
+        let node = graph.connect(
+            code_channel_map::Prepared::mix(extent, weights)?,
             "mono-mix",
-        )?
+            |p| Ok([p.input.from(reconstructed)]),
+        )?;
+        node.id(&node.ports.output)?.index()
     } else {
         reconstructed
     };
@@ -996,19 +988,18 @@ fn compose(
             amount,
         )?;
         let node = graph.connect(params, "", |p| Ok([p.input.bind(sharpened)]))?;
-        node.id(&node.ports.output)?.index()
+        node.id(&node.ports.output)?
     } else {
-        sharpened.index()
+        sharpened
     };
-    finish!(sharpened);
+    finish!(sharpened.index());
     let sharpened = if settings.is_monochrome() {
-        graph.add_scoped(
-            Operation::CodeChannelMap(std::sync::Arc::new(
-                crate::nodes::finish::code_channel_map::Prepared::copy_red_to_blue(extent)?,
-            )),
-            &[sharpened],
+        let node = graph.connect(
+            code_channel_map::Prepared::copy_red_to_blue(extent)?,
             "mono-detail-channel",
-        )?
+            |p| Ok([p.input.bind(sharpened)]),
+        )?;
+        node.id(&node.ports.output)?
     } else {
         sharpened
     };
@@ -1054,7 +1045,7 @@ fn compose(
             rgb_to_native[axis][2] -= 0.5;
         }
     }
-    let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened])?;
+    let cropped = graph.add(Operation::CodeCrop(crop), &[sharpened.index()])?;
     // The shared edits after the crop plan how much of the photograph a
     // patch needs around its rectangle.
     if regional_origin.is_some() {
@@ -1063,16 +1054,12 @@ fn compose(
     finish!(cropped);
     validate_photographic(settings)?;
     let response_input = if settings.is_monochrome() {
-        graph.add_scoped(
-            Operation::CodeChannelMap(std::sync::Arc::new(
-                crate::nodes::finish::code_channel_map::Prepared::mix(
-                    [params.output[0], params.output[1]],
-                    [1., 0., 0.],
-                )?,
-            )),
-            &[cropped],
+        let node = graph.connect(
+            code_channel_map::Prepared::mix([params.output[0], params.output[1]], [1., 0., 0.])?,
             "mono-response-channel",
-        )?
+            |p| Ok([p.input.from(cropped)]),
+        )?;
+        node.id(&node.ports.output)?.index()
     } else {
         cropped
     };

@@ -210,11 +210,12 @@ pub(super) fn uses_box_contrast(metadata: &Metadata) -> Result<bool> {
     Ok(capture_iso_gain(metadata)? >= 8.)
 }
 
-pub(super) fn prepare_box_contrast(
+fn prepare_box_contrast(
     metadata: &Metadata,
-    level: usize,
-    grid: WorkingGrid,
+    controls: Controls,
+    extent: [u32; 2],
 ) -> Result<crate::nodes::finish::box_contrast::Prepared> {
+    let level = controls.contrast_level;
     if level > 6 {
         return Err("unsupported local contrast level".into());
     }
@@ -224,9 +225,9 @@ pub(super) fn prepare_box_contrast(
     } else {
         HIGH_BOX_RADII
     };
-    let radii = native.map(|radius| radius.div_ceil(grid.divisor()).max(1));
+    let radii = native.map(|radius| radius.div_ceil(controls.grid.divisor()).max(1));
     crate::nodes::finish::box_contrast::Prepared::new(
-        extent(metadata, grid)?,
+        extent,
         std::array::from_fn(|i| (radii[i], control * BOX_STRENGTHS[i])),
         capture_iso_gain(metadata)?,
     )
@@ -268,31 +269,23 @@ pub(super) fn build_contrast(
     mode: &str,
     controls: Controls,
 ) -> Result<usize> {
-    use crate::{
-        graph::Operation,
-        nodes::color::packed_lab::{Direction, Prepared},
-    };
+    use crate::nodes::color::packed_lab::{Codes, Prepared};
+    use std::sync::Arc;
+    let full = extent(metadata, controls.grid)?;
     let extent = if let Some(rect) = controls.region {
         [rect[2] - rect[0], rect[3] - rect[1]]
     } else {
-        extent(metadata, controls.grid)?
+        full
     };
     let converted = if uses_box_contrast(metadata)? {
-        let prepared = prepare_box_contrast(metadata, controls.contrast_level, controls.grid)?;
-        let prepared = if controls.region.is_some() {
-            prepared.with_extent(extent)?
-        } else {
-            prepared
-        };
-        graph.add(
-            Operation::BoxContrast(std::sync::Arc::new(prepared)),
-            &[rgb],
-        )?
+        let prepared = prepare_box_contrast(metadata, controls, extent)?;
+        let node = graph.connect(prepared, "", |p| Ok([p.input.from(rgb)]))?;
+        node.id(&node.ports.output)?.index()
     } else {
-        let lab = graph.add(
-            Operation::PackedLab(Prepared::new(extent, Direction::Forward, RGB_TO_XYZ)?),
-            &[rgb],
-        )?;
+        let node = graph.connect(Prepared::new(extent, Codes::Lab, RGB_TO_XYZ)?, "", |p| {
+            Ok([p.codes.input().from(rgb)])
+        })?;
+        let lab = node.id(node.ports.codes.output())?;
         let prepared = prepare_lce(
             metadata,
             controls.contrast_level,
@@ -305,14 +298,12 @@ pub(super) fn build_contrast(
         } else {
             prepared
         };
-        let adjusted = graph.add(
-            Operation::WaveletContrast(std::sync::Arc::new(prepared)),
-            &[lab],
-        )?;
-        graph.add(
-            Operation::PackedLab(Prepared::new(extent, Direction::Inverse, XYZ_TO_RGB)?),
-            &[adjusted],
-        )?
+        let node = graph.connect(Arc::new(prepared), "", |p| Ok([p.input.bind(lab)]))?;
+        let adjusted = node.id(&node.ports.output)?;
+        let node = graph.connect(Prepared::new(extent, Codes::Rgb, XYZ_TO_RGB)?, "", |p| {
+            Ok([p.codes.input().bind(adjusted)])
+        })?;
+        node.id(node.ports.codes.output())?.index()
     };
     Ok(converted)
 }
@@ -325,7 +316,7 @@ mod tests {
     fn packed_lab_ports_require_explicit_conversion() {
         use crate::{
             graph::{DataType, Graph, Operation},
-            nodes::color::packed_lab::{Direction, Prepared},
+            nodes::color::packed_lab::{Codes, Prepared},
         };
         let mut graph = Graph::default();
         let rgb = graph
@@ -338,26 +329,20 @@ mod tests {
             .unwrap();
         assert!(graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Inverse, XYZ_TO_RGB).unwrap()
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Rgb, XYZ_TO_RGB).unwrap()),
                 &[rgb]
             )
             .is_err());
         let lab = graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Forward, RGB_TO_XYZ).unwrap(),
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Lab, RGB_TO_XYZ).unwrap()),
                 &[rgb],
             )
             .unwrap();
         assert_eq!(graph.outputs[lab].data, DataType::PackedLabCodes);
         assert!(graph
             .add(
-                Operation::PackedLab(
-                    Prepared::new([128, 128], Direction::Forward, RGB_TO_XYZ).unwrap()
-                ),
+                Operation::PackedLab(Prepared::new([128, 128], Codes::Lab, RGB_TO_XYZ).unwrap()),
                 &[lab]
             )
             .is_err());

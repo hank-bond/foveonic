@@ -167,10 +167,7 @@ pub(super) fn build_signals(
     blue: usize,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
-    use crate::graph::Operation;
-    use std::sync::Arc;
     let selected = rendering.white_balance;
-    let mode = rendering.color_mode;
     let (filtered, calibrated, blue) = if let Some(gain) = prepare_shading(metadata, selected)? {
         let filtered = graph.output_id(filtered, Sensor)?;
         let calibrated = graph.output_id(calibrated, Sensor)?;
@@ -181,34 +178,7 @@ pub(super) fn build_signals(
     } else {
         (filtered, calibrated, blue)
     };
-    let inputs = if rendering.response.requires_highlight_mask() {
-        vec![
-            filtered,
-            rendering
-                .recovery_mask
-                .ok_or("missing recovered-channel mask")?,
-        ]
-    } else {
-        vec![filtered]
-    };
-    let response = graph.add(
-        Operation::RawColorBlend(Arc::new(rendering.response)),
-        &inputs,
-    )?;
-    let processed = if super::mcc::enabled(metadata) {
-        graph.add(
-            Operation::SectorColor(Arc::new(super::mcc::prepare(metadata, mode)?)),
-            &[response],
-        )?
-    } else {
-        response
-    };
-    Ok(Signals {
-        processed,
-        filtered,
-        calibrated,
-        blue,
-    })
+    build_shaded_signals(graph, metadata, filtered, calibrated, blue, rendering)
 }
 
 pub(super) fn shade_rgb(
@@ -260,7 +230,7 @@ pub(super) fn shade_preprocessing(
     }
 }
 
-pub(super) fn build_reduced_signals(
+pub(super) fn build_shaded_signals(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
     filtered: usize,
@@ -270,7 +240,6 @@ pub(super) fn build_reduced_signals(
 ) -> Result<Signals> {
     use crate::graph::Operation;
     use std::sync::Arc;
-    let extent = rendering.response.extent();
     // Both histories have already received selected-WB shading on their grid.
     let inputs = if rendering.response.requires_highlight_mask() {
         vec![
@@ -287,12 +256,9 @@ pub(super) fn build_reduced_signals(
         &inputs,
     )?;
     let processed = if super::mcc::enabled(metadata) {
-        graph.add(
-            Operation::SectorColor(Arc::new(
-                super::mcc::prepare(metadata, rendering.color_mode)?.with_extent(extent)?,
-            )),
-            &[response],
-        )?
+        let prepared = super::mcc::prepare(metadata, rendering.color_mode)?;
+        let node = graph.connect(prepared, "", |p| Ok([p.input.from(response)]))?;
+        node.id(&node.ports.output)?.index()
     } else {
         response
     };

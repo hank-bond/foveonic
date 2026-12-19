@@ -1,17 +1,22 @@
 //! Applies ordered box-mean local contrast to integral RGB codes with explicit noise and gain bounds.
 
-use crate::gpu::shader::finish::{
-    box_contrast_apply as apply, box_contrast_horizontal as horizontal,
-};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{
+            Builder, Image, In, Out, PreparedNode, ReadBinding, Run, Uniform, UnsignedCodeRgb,
+            WriteBinding,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::box_contrast_apply);
+    crate::gpu::bindings!(finish::box_contrast_horizontal);
+}
 
 // Largest supported radius is seven. Keep both edges and a nonempty interior.
 const MAX_RADIUS: u32 = 7;
@@ -56,73 +61,81 @@ impl Prepared {
             }),
         })
     }
-    /// Two passes one after the other, each a box of its radius. Samples
-    /// within a radius of the edge keep their source.
-    pub(crate) fn support(&self) -> u32 {
-        self.passes.iter().map(|pass| pass.shape[2]).sum()
-    }
+
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.passes[0].shape[0], self.passes[0].shape[1]]
     }
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.iter().any(|&v| v < MIN_SIDE)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-        {
-            return Err("invalid regional local contrast extent".into());
-        }
-        for pass in &mut self.passes {
-            pass.shape[..2].copy_from_slice(&extent);
-        }
-        Ok(self)
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.passes)
+}
+
+impl crate::recipe::NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.passes);
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = prepared.extent();
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 4;
-    if input.size() != bytes * 3 {
-        return Err("box local-contrast input extent mismatch".into());
+pub(crate) struct Ports {
+    pub input: In<Self, UnsignedCodeRgb>,
+    pub output: Out<Self, UnsignedCodeRgb>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(4);
+
+    fn node_label(&self) -> &'static str {
+        "apply averaged local contrast"
     }
-    let mut horizontal = gpu.storage("Rounded horizontal luma mean", bytes)?;
-    let mut result = None;
-    for params in &prepared.passes {
-        let source = result.as_ref().unwrap_or(input);
-        let uniform = gpu.uniform(params)?;
-        let mut output = gpu.storage("Box local-contrast RGB", bytes * 3)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 2);
-        gpu.dispatch(
-            horizontal::BOX_CONTRAST_HORIZONTAL,
-            &mut [
-                (0, Read(source)),
-                (1, Read(&uniform)),
-                (2, Write(horizontal.write())),
-            ],
-            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut trace,
-        );
-        gpu.dispatch(
-            apply::BOX_CONTRAST_APPLY,
-            &mut [
-                (0, Read(source)),
-                (1, Read(&horizontal)),
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-            ],
-            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
-        result = Some(output);
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(
+                UnsignedCodeRgb,
+                // At the last legal center the horizontal kernel can sample column
+                // zero of the next row. That column passes through the earlier box.
+                SupportRule::Rows {
+                    radius: self.passes.iter().map(|pass| pass.shape[2]).sum::<u32>() + 1,
+                },
+                Window::Whole,
+            ),
+            output: b.output("local-contrast.rgb", UnsignedCodeRgb, Inherited),
+        }
     }
-    Ok(result.unwrap())
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        if !input.matches_grid(UnsignedCodeRgb, self.extent()) {
+            return Err("box local-contrast input extent mismatch".into());
+        }
+        let mut horizontal = ctx.scratch_plane("Rounded horizontal luma mean")?;
+        let mut pass = |ctx: &mut Run<Ports>,
+                        params: &Uniform<Params>,
+                        source: ReadBinding<f32>,
+                        destination: WriteBinding<f32>| {
+            shader::BoxContrastHorizontal {
+                source,
+                params,
+                destination: horizontal.write(),
+            }
+            .dispatch(ctx);
+            shader::BoxContrastApply {
+                source,
+                horizontal: horizontal.read(),
+                params,
+                destination,
+            }
+            .dispatch(ctx);
+        };
+        let params = ctx.uniform(&self.passes[0])?;
+        let mut first = ctx
+            .scratch_plane::<[f32; 3]>("Box local-contrast RGB")?
+            .flatten();
+        pass(ctx, &params, input.binding(), first.write());
+        let params = ctx.uniform(&self.passes[1])?;
+        let mut output = ctx.output(ports.output)?;
+        pass(ctx, &params, first.read(), output.binding());
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

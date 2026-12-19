@@ -36,12 +36,14 @@ pub enum Operation {
         space: ColorSpace,
         white: u32,
     },
-    CodeChannelMap(std::sync::Arc<crate::nodes::finish::code_channel_map::Prepared>),
+    #[node]
+    CodeChannelMap(crate::nodes::finish::code_channel_map::Prepared),
     #[node]
     ChannelNoise(std::sync::Arc<crate::nodes::color::channel_noise::Prepared>),
     #[node]
     ExtractBlue(crate::nodes::color::extract_blue::Prepared),
-    BoxContrast(std::sync::Arc<crate::nodes::finish::box_contrast::Prepared>),
+    #[node]
+    BoxContrast(crate::nodes::finish::box_contrast::Prepared),
     #[node]
     ColumnGain(crate::nodes::sensor::column_gain::Prepared),
     CalibratedDefects(std::sync::Arc<crate::nodes::sensor::calibrated_defects::Prepared>),
@@ -58,7 +60,9 @@ pub enum Operation {
     /// Sparse phase-detection gains on the RGB layers.
     FppdColor(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
     PurpleFringe(std::sync::Arc<crate::nodes::color::purple_fringe::Prepared>),
+    #[node]
     PackedLab(crate::nodes::color::packed_lab::Prepared),
+    #[node]
     WaveletContrast(std::sync::Arc<crate::nodes::finish::wavelet_contrast::Prepared>),
     #[node]
     ColorSharpen(crate::nodes::finish::color_sharpen::Params),
@@ -69,11 +73,10 @@ pub enum Operation {
     #[node]
     SpatialColorGain(crate::nodes::color::spatial_color_gain::Named),
     RawColorBlend(std::sync::Arc<crate::nodes::color::raw_color_blend::Prepared>),
-    SectorColor(std::sync::Arc<crate::nodes::color::sector_color::Prepared>),
-    MaskImage {
-        params: crate::nodes::finish::mask_image::Params,
-        output: &'static str,
-    },
+    #[node]
+    SectorColor(crate::nodes::color::sector_color::Prepared),
+    #[node]
+    MaskImage(crate::nodes::finish::mask_image::Prepared),
     BlueGuidedReconstruct(std::sync::Arc<crate::nodes::color::blue_guided_reconstruct::Prepared>),
     ResidualRgb {
         params: crate::nodes::color::residual_finish::Params,
@@ -532,7 +535,7 @@ impl Operation {
             | Self::SpatialColorGain(_)
             | Self::RawColorBlend(_)
             | Self::SectorColor(_)
-            | Self::MaskImage { .. }
+            | Self::MaskImage(_)
             | Self::BlueGuidedReconstruct(_)
             | Self::ResidualRgb { .. }
             | Self::ResidualDetail(_)
@@ -639,7 +642,6 @@ impl Operation {
                 Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
                 Self::LinearCodeBase => Key::default(),
                 Self::LinearCodeRgb { white, .. } => Key::default().with(white),
-                Self::BoxContrast(p) => p.key(),
                 Self::BluePattern(p) => p.key(),
                 Self::CalibratedDefects(p) => p.key(),
                 Self::Multiscale(p) => p.key(),
@@ -648,15 +650,10 @@ impl Operation {
                 Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
                 Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
                 Self::PurpleFringe(p) => p.key(),
-                Self::PackedLab(p) => p.key(),
-                Self::WaveletContrast(p) => p.key(),
-                Self::CodeChannelMap(p) => p.key(),
                 Self::CodeCrop(p) => p.key(),
                 Self::RawColorBlend(prepared) => prepared.key(),
-                Self::SectorColor(prepared) => prepared.key(),
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
-                Self::MaskImage { params, .. } => params.key(),
                 Self::BlueGuidedReconstruct(p) => p.key(),
                 Self::ResidualRgb { params, .. } => params.rgb_key(),
                 Self::ResidualDetail(p) => p.detail_key(),
@@ -778,8 +775,6 @@ impl Operation {
                 Self::ImageRegion { .. } => "ImageRegion",
                 Self::LinearCodeBase => "LinearCodeBase",
                 Self::LinearCodeRgb { .. } => "LinearCodeRgb",
-                Self::CodeChannelMap(_) => "CodeChannelMap",
-                Self::BoxContrast(_) => "BoxContrast",
                 Self::CalibratedDefects(_) => "CalibratedDefects",
                 Self::Multiscale(_) => "Multiscale",
                 Self::ShieldNoise(_) => "ShieldNoise",
@@ -789,11 +784,7 @@ impl Operation {
                 Self::FppdMono(_) => "FppdMono",
                 Self::FppdColor(_) => "FppdColor",
                 Self::PurpleFringe(_) => "PurpleFringe",
-                Self::PackedLab(_) => "PackedLab",
-                Self::WaveletContrast(_) => "WaveletContrast",
                 Self::RawColorBlend(_) => "RawColorBlend",
-                Self::SectorColor(_) => "SectorColor",
-                Self::MaskImage { .. } => "MaskImage",
                 Self::BlueGuidedReconstruct(_) => "BlueGuidedReconstruct",
                 Self::ResidualRgb { .. } => "ResidualRgb",
                 Self::ResidualDetail(_) => "ResidualDetail",
@@ -868,17 +859,6 @@ impl Operation {
                 Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
                 Self::LinearCodeResponse { .. } => "linear code photographic response",
                 Self::LinearUniversalSharpen { .. } => "linear.sharpen",
-                Self::PackedLab(p) => match p.direction() {
-                    crate::nodes::color::packed_lab::Direction::Forward => {
-                        "convert RGB codes to packed Lab"
-                    }
-                    crate::nodes::color::packed_lab::Direction::Inverse => {
-                        "convert packed Lab to RGB codes"
-                    }
-                },
-                Self::WaveletContrast(_) => "apply wavelet local contrast",
-                Self::CodeChannelMap(_) => "map integral color channels",
-                Self::BoxContrast(_) => "apply averaged local contrast",
                 Self::BluePattern(_) => "correct directional blue patterns",
                 Self::CalibratedDefects(_) => "repair calibrated sensor defects",
                 Self::Multiscale(_) => "filter layer color at physical scales",
@@ -889,13 +869,11 @@ impl Operation {
                 Self::FppdColor(_) => "correct sparse phase gains",
                 Self::PurpleFringe(_) => "correct spatial purple fringes",
                 Self::RawColorBlend(_) => "apply adaptive raw color",
-                Self::SectorColor(_) => "apply chroma-sector matrices",
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
                 Self::ImageRegion { .. } => "copy numerical viewport region",
                 Self::CodeCrop(_) => "crop and resample unsigned RGB codes",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-                Self::MaskImage { .. } => "display byte mask",
                 Self::BlueGuidedReconstruct(p) => {
                     if p.output_extent() == p.extent() {
                         "reconstruct same-resolution color"

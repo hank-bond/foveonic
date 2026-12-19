@@ -1087,37 +1087,6 @@ impl Traversal {
                             gpu, blue, map, prepared, profile,
                         )?)
                     }
-                    Operation::PackedLab(prepared) => {
-                        let source = last_read_or_share(values, consumers, node.inputs[0]);
-                        Some(crate::nodes::color::packed_lab::apply(
-                            gpu, source, prepared, profile,
-                        )?)
-                    }
-                    Operation::WaveletContrast(prepared) => {
-                        Some(crate::nodes::finish::wavelet_contrast::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
-                    Operation::CodeChannelMap(p) => {
-                        Some(crate::nodes::finish::code_channel_map::apply(
-                            gpu,
-                            &input(0).buffer,
-                            p,
-                            profile,
-                        )?)
-                    }
-                    Operation::BoxContrast(prepared) => {
-                        check_extent(prepared.extent(), "box contrast extent mismatch")?;
-                        Some(crate::nodes::finish::box_contrast::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::BluePattern(prepared) => {
                         check_extent(prepared.extent(), "blue-pattern extent mismatch")?;
                         Some(crate::nodes::sensor::blue_pattern::apply(
@@ -1238,15 +1207,6 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::SectorColor(prepared) => {
-                        check_extent(prepared.extent(), "chroma-sector extent mismatch")?;
-                        Some(crate::nodes::color::sector_color::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::RawColorBlend(prepared) => {
                         check_extent(prepared.extent(), "raw-color extent mismatch")?;
                         Some(crate::nodes::color::raw_color_blend::apply(
@@ -1267,15 +1227,6 @@ impl Traversal {
                         )?;
                         publish(1, output.source_after, values);
                         Some(output.rgb)
-                    }
-                    Operation::MaskImage { params, .. } => {
-                        check_extent(params.extent(), "mask inspection extent mismatch")?;
-                        Some(crate::nodes::finish::mask_image::apply(
-                            gpu,
-                            &input(0).buffer,
-                            params,
-                            profile,
-                        )?)
                     }
                     Operation::BlueGuidedReconstruct(prepared) => {
                         if inherited != prepared.extent()
@@ -3164,15 +3115,14 @@ mod observation_tests {
             .unwrap();
         let pool = Prepared::new(extent, 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
         let half = graph.add(pool.corrected().into(), &[mask]).unwrap();
-        let inspect = graph
-            .add(
-                Operation::MaskImage {
-                    params: mask_image::Params::new([5, 3]).unwrap(),
-                    output: "inspection",
-                },
-                &[half],
+        let node = graph
+            .connect(
+                mask_image::Prepared::new([5, 3], "inspection").unwrap(),
+                "",
+                |p| Ok([p.input.from(half)]),
             )
             .unwrap();
+        let inspect = node.id(&node.ports.output).unwrap().index();
         graph.retain_for_session(half);
         assert_eq!(graph.extents(extent)[inspect], [5, 3]);
 
@@ -3595,8 +3545,119 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
+    fn packed_lab_plans_and_copies_only_the_retained_inputs() {
+        use crate::{
+            nodes::{
+                color::packed_lab::{Codes, Prepared},
+                finish::wavelet_contrast::{BandControl, Prepared as Wavelet},
+            },
+            render::allocation::Basis,
+        };
+
+        let engine = Engine::new().unwrap();
+        let extent = [103, 75];
+        let bytes = 103 * 75 * 12;
+        let image = rendered(&engine, extent, Space::UnsignedCodeRgb, &[120., 240., 360.]);
+        let context = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::UnsignedCodeRgb,
+                },
+                &[],
+            )
+            .unwrap();
+        let matrix = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+        let conversion =
+            |codes| Operation::PackedLab(Prepared::new(extent, codes, matrix).unwrap());
+        let lab = graph.add(conversion(Codes::Lab), &[source]).unwrap();
+        let wavelet = Wavelet::new(
+            extent,
+            [128, 128],
+            [0, 0, 103, 75],
+            [BandControl {
+                gain: 1.2,
+                limit: 0.5,
+                slope: 0.5,
+            }; 6],
+            [1.; 9],
+            0.5,
+        )
+        .unwrap();
+        let filtered = graph
+            .add(Operation::WaveletContrast(Arc::new(wavelet)), &[lab])
+            .unwrap();
+        let rgb = graph.add(conversion(Codes::Rgb), &[filtered]).unwrap();
+
+        let render = |targets: &[usize], cache: Option<&mut Cache>| {
+            engine
+                .run_graph(
+                    context,
+                    &graph,
+                    targets,
+                    &mut Profile::new(Mode::Wall),
+                    &mut Execution {
+                        cache,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        let hold = |id| Cache::holding(&graph, vec![(id, render(&[id], None).remove(0))]);
+        let mut cache = hold(source);
+        let mut expected = None;
+        for (targets, basis, copies) in [
+            (&[rgb][..], Basis::Generic, 1),
+            (&[lab, filtered, rgb][..], Basis::Learned, 2),
+            (&[rgb][..], Basis::Learned, 1),
+        ] {
+            let costs = planned_costs(&engine, &graph, context, targets, Some(&mut cache));
+            for (input, output) in [(source, lab), (lab, filtered), (filtered, rgb)] {
+                let cost = costs[graph.outputs[output].producer];
+                assert_eq!(cost.basis, basis);
+                assert_eq!(cost.allocation.output_bytes, bytes);
+                let retained = input == source || targets.contains(&input);
+                assert_eq!(cost.released_bytes, if retained { 0 } else { bytes });
+            }
+            let before = engine.gpu_activity();
+            let values = render(targets, Some(&mut cache));
+            assert_eq!(
+                engine.gpu_activity().since(before).device_copy_bytes,
+                copies * bytes
+            );
+            for value in &values {
+                assert_eq!(value.buffer.size(), bytes);
+            }
+            let result = engine.gpu.readback(&values.last().unwrap().buffer).unwrap();
+            if let Some(previous) = &expected {
+                assert_eq!(&result, previous);
+            } else {
+                expected = Some(result);
+            }
+        }
+
+        let mut cache = hold(filtered);
+        let costs = planned_costs(&engine, &graph, context, &[rgb], Some(&mut cache));
+        for id in [lab, filtered] {
+            assert_eq!(costs[graph.outputs[id].producer].input_extent, None);
+        }
+        let inverse = costs[graph.outputs[rgb].producer];
+        assert_eq!(inverse.released_bytes, 0);
+        assert_eq!(inverse.allocation.output_bytes, bytes);
+        let before = engine.gpu_activity();
+        let result = render(&[rgb], Some(&mut cache)).remove(0);
+        assert_eq!(engine.gpu_activity().since(before).device_copy_bytes, bytes);
+        assert_eq!(
+            engine.gpu.readback(&result.buffer).unwrap(),
+            expected.unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
     fn packed_lab_preserves_the_requested_intermediate_and_reuses_the_last_read() {
-        use crate::nodes::color::packed_lab::{Direction, Prepared};
+        use crate::nodes::color::packed_lab::{Codes, Prepared};
         let engine = Engine::new().unwrap();
         let (mut image, _, _) = resumable_fixture(&engine);
         let extent = image.description.extent;
@@ -3616,13 +3677,13 @@ mod observation_tests {
                 &[],
             )
             .unwrap();
-        let convert = |direction| {
+        let convert = |destination| {
             Operation::PackedLab(
-                Prepared::new(extent, direction, [1., 0., 0., 0., 1., 0., 0., 0., 1.]).unwrap(),
+                Prepared::new(extent, destination, [1., 0., 0., 0., 1., 0., 0., 0., 1.]).unwrap(),
             )
         };
-        let lab = graph.add(convert(Direction::Forward), &[source]).unwrap();
-        let rgb = graph.add(convert(Direction::Inverse), &[lab]).unwrap();
+        let lab = graph.add(convert(Codes::Lab), &[source]).unwrap();
+        let rgb = graph.add(convert(Codes::Rgb), &[lab]).unwrap();
         let render = |roots: &[usize]| {
             let before = engine.gpu_activity();
             let values = engine

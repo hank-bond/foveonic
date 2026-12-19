@@ -438,10 +438,27 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
         } else {
             native = Some(histories);
         }
+        let extent = color_grid(&source.metadata, quality).unwrap().extent;
+        let sector = recipe
+            .graph
+            .outputs
+            .iter()
+            .position(|o| o.name == "sector-color.rgb")
+            .unwrap();
+        let resolved = recipe.graph.extents(source.metadata.record.extent.stored)[sector];
+        assert_eq!(resolved, extent);
+        let bytes = recipe.graph.outputs[sector]
+            .data
+            .byte_len(resolved)
+            .unwrap()
+            .exact();
+        assert_eq!(
+            bytes,
+            Some(u64::from(extent[0]) * u64::from(extent[1]) * 12)
+        );
         if quality == Scale::NATIVE {
             continue;
         }
-        let extent = color_grid(&source.metadata, quality).unwrap().extent;
         let blue_extent = output_grid(&source.metadata, quality).unwrap().extent;
         let pools: Vec<_> = recipe
             .graph
@@ -479,7 +496,6 @@ fn small_color_grids_preserve_native_histories_and_requested_controls() {
             match &node.operation {
                 Operation::TwoScaleNoise(p) => assert_eq!(p.extent(), extent),
                 Operation::RawColorBlend(p) => assert_eq!(p.extent(), extent),
-                Operation::SectorColor(p) => assert_eq!(p.extent(), extent),
                 Operation::BlueGuidedReconstruct(p) => {
                     assert_eq!(p.extent(), extent);
                     assert_eq!(p.blue_extent(), blue_extent);

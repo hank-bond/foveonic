@@ -22,23 +22,22 @@ fn sectors() -> [Sector; 20] {
 
 #[test]
 fn rejects_invalid_quadrants_bins_and_boundaries() {
-    assert!(Prepared::new([2, 2], CHROMA, BOUNDARIES, sectors()).is_ok());
+    assert!(Prepared::new(CHROMA, BOUNDARIES, sectors()).is_ok());
     let mut invalid = sectors();
     invalid[3].quadrant = 5;
-    assert!(Prepared::new([2, 2], CHROMA, BOUNDARIES, invalid).is_err());
+    assert!(Prepared::new(CHROMA, BOUNDARIES, invalid).is_err());
     let mut invalid = sectors();
     invalid[3].bin = 0;
-    assert!(Prepared::new([2, 2], CHROMA, BOUNDARIES, invalid).is_err());
+    assert!(Prepared::new(CHROMA, BOUNDARIES, invalid).is_err());
     let mut rising = BOUNDARIES;
     rising.swap(1, 2);
-    assert!(Prepared::new([2, 2], CHROMA, rising, sectors()).is_err());
-    assert!(Prepared::new([0, 2], CHROMA, BOUNDARIES, sectors()).is_err());
+    assert!(Prepared::new(CHROMA, rising, sectors()).is_err());
 }
 
 #[test]
 #[ignore = "gpu"]
 fn each_pixel_uses_the_matrix_of_its_chroma_quadrant_and_ratio_bin() {
-    let gpu = Context::test();
+    let gpu = crate::gpu::Context::test();
     // Odd quadrants bin by |u| and even ones by |v|, each as a share of
     // |u| + |v| scaled to 2048.
     let cases: [([f32; 3], f32); 7] = [
@@ -51,10 +50,18 @@ fn each_pixel_uses_the_matrix_of_its_chroma_quadrant_and_ratio_bin() {
         ([250.75, 250.75, 250.75], 0.),
     ];
     let input: Vec<f32> = cases.iter().flat_map(|(rgb, _)| *rgb).collect();
-    let prepared = Prepared::new([cases.len() as u32, 1], CHROMA, BOUNDARIES, sectors()).unwrap();
+    let prepared = Prepared::new(CHROMA, BOUNDARIES, sectors()).unwrap();
     let source = gpu.upload("Sector input", &input).unwrap();
-    let output = apply(&gpu, &source, &prepared, &mut Profile::default()).unwrap();
-    let output = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+    let output = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "SectorColor",
+        &prepared,
+        [cases.len() as u32, 1],
+        &[&source],
+        &mut Default::default(),
+    )
+    .unwrap();
+    let output = bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec();
     let expected: Vec<f32> = cases
         .iter()
         .flat_map(|(rgb, scale)| match scale {

@@ -1,15 +1,25 @@
 //! Applies prepared chroma-sector matrices without selecting a camera or color mode.
 
-use crate::gpu::shader::color::sector_color as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor},
+        SupportRule, Window,
     },
-    profile::Profile,
-    recipe::Key,
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    shape: [u32; 4],
+}
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::sector_color);
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sector {
@@ -18,21 +28,18 @@ pub(crate) struct Sector {
     pub bin: u32,
 }
 
-pub(crate) struct Prepared {
-    extent: [u32; 2],
-    tables: Vec<f32>,
+#[derive(NodeParameters)]
+pub struct Prepared {
+    tables: Shared<f32>,
 }
 
 impl Prepared {
     pub(crate) fn new(
-        extent: [u32; 2],
         chroma: [f32; 9],
         boundaries: [f32; 6],
         sectors: [Sector; 20],
     ) -> Result<Self> {
-        if extent.contains(&0)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-            || chroma.iter().chain(&boundaries).any(|v| !v.is_finite())
+        if chroma.iter().chain(&boundaries).any(|v| !v.is_finite())
             || boundaries.windows(2).any(|v| v[0] < v[1])
             || sectors.iter().any(|s| {
                 !(1..=4).contains(&s.quadrant)
@@ -40,7 +47,7 @@ impl Prepared {
                     || s.matrix.iter().any(|v| !v.is_finite())
             })
         {
-            return Err("invalid chroma-sector geometry or matrices".into());
+            return Err("invalid chroma-sector matrices".into());
         }
         let mut tables = chroma.to_vec();
         tables.extend(boundaries);
@@ -49,50 +56,54 @@ impl Prepared {
             tables.push(f32::from_bits(sector.quadrant));
             tables.push(f32::from_bits(sector.bin));
         }
-        Ok(Self { extent, tables })
-    }
-    pub(crate) fn with_extent(mut self, extent: [u32; 2]) -> Result<Self> {
-        if extent.contains(&0)
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / 3
-        {
-            return Err("invalid color working extent".into());
-        }
-        self.extent = extent;
-        Ok(self)
-    }
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
-    }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.extent).slice(&self.tables)
+        Ok(Self {
+            tables: tables.into(),
+        })
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    source: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = prepared.extent;
-    if source.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
-        return Err("chroma-sector input geometry differs".into());
+pub(crate) struct Ports {
+    pub input: In<Self, Sensor>,
+    pub output: Out<Self, Sensor>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
+
+    fn node_label(&self) -> &'static str {
+        "apply chroma-sector matrices"
     }
-    let params = gpu.uniform(&[extent[0], extent[1], 0_u32, 0])?;
-    let tables = gpu.upload("Prepared chroma-sector matrices", &prepared.tables)?;
-    let mut output = gpu.storage("Chroma-sector corrected RGB", source.size())?;
-    gpu.dispatch_profiled(
-        shader::SECTOR_COLOR,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&params)),
-            (2, Read(&tables)),
-            (3, Write(output.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )?;
-    Ok(output)
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
+            output: b.output("sector-color.rgb", Sensor, Inherited),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.input);
+        if ctx.extent.contains(&0)
+            || u64::from(ctx.extent[0]) * u64::from(ctx.extent[1]) > u64::from(u32::MAX) / 3
+            || !source.matches_grid(Sensor, ctx.extent)
+        {
+            return Err("chroma-sector input geometry differs".into());
+        }
+        let [w, h] = ctx.extent;
+        let params = ctx.uniform(&Params {
+            shape: [w, h, 0, 0],
+        })?;
+        let tables = ctx.upload_table("Prepared chroma-sector matrices", &self.tables)?;
+        let mut output = ctx.output(ports.output)?;
+        shader::SectorColor {
+            source: source.binding(),
+            params: &params,
+            tables: tables.binding(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

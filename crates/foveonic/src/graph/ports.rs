@@ -33,41 +33,6 @@ impl RenderNode for Operation {
                     data,
                     output,
                 } => Ports::new(vec![*data], output, *data, Fixed(prepared.extent())),
-                Self::PackedLab(p) => {
-                    use crate::nodes::color::packed_lab::Direction;
-                    match p.direction() {
-                        Direction::Forward => Ports::new(
-                            vec![UnsignedCodeRgb],
-                            "local-contrast.lab",
-                            PackedLabCodes,
-                            Fixed(p.extent()),
-                        ),
-                        Direction::Inverse => Ports::new(
-                            vec![PackedLabCodes],
-                            "local-contrast.rgb",
-                            UnsignedCodeRgb,
-                            Fixed(p.extent()),
-                        ),
-                    }
-                }
-                Self::BoxContrast(_) => Ports::new(
-                    vec![UnsignedCodeRgb],
-                    "local-contrast.rgb",
-                    UnsignedCodeRgb,
-                    Inherited,
-                ),
-                Self::WaveletContrast(p) => Ports::new(
-                    vec![PackedLabCodes],
-                    "local-contrast.filtered-lab",
-                    PackedLabCodes,
-                    Fixed(p.extent()),
-                ),
-                Self::CodeChannelMap(p) => Ports::new(
-                    vec![UnsignedCodeRgb],
-                    "channel-map.rgb",
-                    UnsignedCodeRgb,
-                    Fixed(p.extent()),
-                ),
                 Self::FppdMono(_) => Ports::new(
                     vec![CorrectedSensorBlue],
                     "phase-detection.blue",
@@ -92,12 +57,6 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     Inherited,
                 ),
-                Self::SectorColor(_) => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    "sector-color.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
-                ),
                 Self::RawColorBlend(p) => {
                     let inputs = if p.requires_highlight_mask() {
                         vec![CorrectedSensorRgb, HighlightMask]
@@ -105,9 +64,6 @@ impl RenderNode for Operation {
                         vec![CorrectedSensorRgb]
                     };
                     Ports::new(inputs, "raw-color.rgb", CorrectedSensorRgb, Inherited)
-                }
-                Self::MaskImage { output, .. } => {
-                    Ports::new(vec![HighlightMask], output, SensorMask, Inherited)
                 }
                 Self::BlueGuidedReconstruct(p) => {
                     let geometry = Fixed(p.output_extent());

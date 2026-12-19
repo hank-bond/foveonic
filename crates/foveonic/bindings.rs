@@ -252,7 +252,7 @@ fn generate_bindings(
                             "const _: () = assert!(std::mem::size_of::<{name}>() == {stride});"
                         )
                         .unwrap();
-                        name
+                        name.to_owned()
                     }
                     _ => array_element(module, ty),
                 };
@@ -285,7 +285,7 @@ fn generate_bindings(
     .unwrap();
 }
 
-fn array_element(module: &Shader, ty: &Type) -> &'static str {
+fn array_element(module: &Shader, ty: &Type) -> String {
     let TypeInner::Array {
         base,
         stride,
@@ -294,11 +294,19 @@ fn array_element(module: &Shader, ty: &Type) -> &'static str {
     else {
         panic!("expected a runtime-sized storage array")
     };
-    let TypeInner::Scalar(element) = module.types[base].inner else {
-        panic!("expected scalar storage elements")
+    let (rust_type, bytes) = match module.types[base].inner {
+        TypeInner::Scalar(element) => (scalar(element).to_owned(), u32::from(element.width)),
+        TypeInner::Vector { size, scalar } => vector_type(size, scalar),
+        _ => panic!("expected scalar or vector storage elements"),
     };
-    assert_eq!(stride, u32::from(element.width));
-    scalar(element)
+    assert_eq!(stride, bytes, "padded storage element");
+    rust_type
+}
+
+fn vector_type(size: naga::VectorSize, element: Scalar) -> (String, u32) {
+    let width = size as u8;
+    let bytes = u32::from(width) * u32::from(element.width);
+    (format!("[{}; {width}]", scalar(element)), bytes)
 }
 
 fn scalar(element: Scalar) -> &'static str {
@@ -338,14 +346,9 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) {
         else {
             panic!("unsupported shader field {host}.{name}")
         };
-        let width = size as u8;
-        let mut rust_type = format!("[{}; {width}]", scalar(element));
+        let (mut rust_type, bytes) = vector_type(size, element);
         if let Some((count, stride)) = array {
-            assert_eq!(
-                stride,
-                u32::from(width) * u32::from(element.width),
-                "padded shader field {host}.{name}"
-            );
+            assert_eq!(stride, bytes, "padded shader field {host}.{name}");
             rust_type = format!("[{rust_type}; {count}]");
         }
         writeln!(

@@ -130,6 +130,7 @@ fixed_kind!(SensorLayers, SensorLayers, f32);
 fixed_kind!(CorrectedSensorBlue, CorrectedSensorBlue, f32);
 fixed_kind!(Sensor, CorrectedSensorRgb, f32);
 fixed_kind!(Mask, HighlightMask, u32);
+fixed_kind!(SensorMask, SensorMask, f32);
 fixed_kind!(Clipping, HighlightEvidence, [f32; 4]);
 
 #[derive(Clone, Copy)]
@@ -316,9 +317,21 @@ impl<P> Builder<P> {
         support_rule: SupportRule,
         window: Window,
     ) -> Rewrite<P, T> {
+        self.rewrite_as(name, kind, kind, geometry, support_rule, window)
+    }
+
+    pub(crate) fn rewrite_as<T: Kind>(
+        &mut self,
+        name: &'static str,
+        source: T,
+        destination: T,
+        geometry: Geometry,
+        support_rule: SupportRule,
+        window: Window,
+    ) -> Rewrite<P, T> {
         assert!(self.rewrite.is_none(), "only one rewrite per node");
-        let input = self.input(kind, support_rule, window);
-        let output = self.output(name, kind, geometry);
+        let input = self.input(source, support_rule, window);
+        let output = self.output(name, destination, geometry);
         self.rewrite = Some(RewriteSlots {
             input: input.0,
             output: output.0,
@@ -549,6 +562,7 @@ impl<T> Table<T> {
 pub(crate) struct Uniform<T>(ReadGuard, PhantomData<T>);
 
 // Only the generated shader call needs to erase the element types.
+#[derive(Clone, Copy)]
 pub(crate) struct ReadBinding<'a, T>(&'a ReadGuard, PhantomData<T>);
 pub(crate) struct WriteBinding<'a, T>(WriteGuard<'a>, PhantomData<T>);
 

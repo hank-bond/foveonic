@@ -11,9 +11,10 @@ use crate::{
 // another 64 for lowest-band filtering. 512 also covers reconstruction,
 // bilateral filtering, signed-detail support, sharpening and final resampling.
 pub(super) const CAMERA_SUPPORT: u32 = 512;
-// Doubled reconstruction reaches six native pixels (blue repair plus the
-// bilateral radius). Residual RGB is pointwise, box passes reach 7 + 3,
-// and the final crop samples at most two more pixels in either direction.
+// Reconstruction needs six pixels and the final crop needs two. The two
+// boxes need up to 7 + 3 pixels and can wrap to the next row at the grid
+// edge. Keep artificial edges outside the visible crop. BoxContrast declares
+// full rows on the supplied grid to cover that wrap.
 pub(super) const BOX_CAMERA_SUPPORT: u32 = 32;
 // Preserve six-level lifting phase and the ordinary 128-pixel padding origin.
 const GRID_ALIGNMENT: u32 = 128;

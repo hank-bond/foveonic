@@ -3,12 +3,19 @@ use crate::gpu::shader::finish::wavelet_contrast as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        GpuTrace, ReadGuard,
     },
-    profile::Profile,
-    recipe::Key,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run},
+        SupportRule, Window,
+    },
+    nodes::color::packed_lab::Codes,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
+use std::sync::Arc;
+
 const LEVELS: u32 = 6;
 const TRANSFORM_DIVISOR: u32 = 1 << LEVELS;
 #[repr(C)]
@@ -156,123 +163,133 @@ impl Prepared {
         }
         Ok(self)
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
-            .slice(&self.gains)
-            .slice(&self.kernel)
+}
+
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.params);
+        visitor.scalar(&self.gains);
+        visitor.scalar(&self.kernel);
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    if input.size() != u64::from(w) * u64::from(h) * 12 {
-        return Err("wavelet contrast packed geometry mismatch".into());
+
+pub(crate) struct Ports {
+    pub input: In<Self, Codes>,
+    pub output: Out<Self, Codes>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<Codes>;
+
+    fn node_label(&self) -> &'static str {
+        "apply wavelet local contrast"
     }
-    let [pw, ph, _, _] = prepared.params.shape;
-    let bytes = u64::from(pw) * u64::from(ph) * 4;
-    let mut a = gpu.storage("Wavelet first plane", bytes)?;
-    let mut b = gpu.storage("Wavelet second plane", bytes)?;
-    let params = gpu.uniform(&prepared.params)?;
-    let gains = gpu.upload("Wavelet detail gains", &prepared.gains)?;
-    let kernel = gpu.upload("Lowest-band sharpening kernel", &prepared.kernel)?;
-    let levels = prepared.params.levels[0];
-    let mut trace = gpu.trace(profile.mode.gpu(), 4 * levels + 3);
-    gpu.dispatch(
-        shader::DWT_EXTRACT,
-        &mut [(0, Read(input)), (1, Read(&params)), (3, Write(a.write()))],
-        [pw.div_ceil(8), ph.div_ceil(8)],
-        &mut trace,
-    );
-    // Columns precede rows. Each destination writes only the active low/low area;
-    // coefficients outside it remain in the persistent first plane.
-    for level in 0..levels {
-        let width = pw >> level;
-        let height = ph >> level;
-        let column = gpu.uniform(&[width, height, 1_u32, 0])?;
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            input: b.input(
+                Codes::Lab,
+                SupportRule::Halo {
+                    radius: self.support(),
+                    alignment: self.alignment(),
+                },
+                Window::Whole,
+            ),
+            output: b.output(
+                "local-contrast.filtered-lab",
+                Codes::Lab,
+                Fixed(self.extent()),
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input);
+        if !input.matches_grid(Codes::Lab, self.extent()) {
+            return Err("wavelet contrast packed geometry mismatch".into());
+        }
+        let [w, h] = self.extent();
+        let input = input.buffer();
+        let gpu = ctx.gpu;
+        let [pw, ph, _, _] = self.params.shape;
+        let bytes = u64::from(pw) * u64::from(ph) * 4;
+        let mut a = gpu.storage("Wavelet first plane", bytes)?;
+        let mut b = gpu.storage("Wavelet second plane", bytes)?;
+        let params = gpu.uniform(&self.params)?;
+        let gains = gpu.upload("Wavelet detail gains", &self.gains)?;
+        let kernel = gpu.upload("Lowest-band sharpening kernel", &self.kernel)?;
+        let levels = self.params.levels[0];
+        let mut trace = gpu.trace(ctx.profile.mode.gpu(), 4 * levels + 3);
         gpu.dispatch(
-            shader::DWT_FORWARD,
+            shader::DWT_EXTRACT,
+            &mut [(0, Read(input)), (1, Read(&params)), (3, Write(a.write()))],
+            [pw.div_ceil(8), ph.div_ceil(8)],
+            &mut trace,
+        );
+        const COLUMN: u32 = 1;
+        const ROW: u32 = 0;
+        let lift = |kernel,
+                    level: u32,
+                    axis: u32,
+                    source: &ReadGuard,
+                    target: &mut ReadGuard,
+                    trace: &mut GpuTrace|
+         -> Result<()> {
+            let width = pw >> level;
+            let height = ph >> level;
+            let step = gpu.uniform(&[width, height, axis, 0])?;
+            gpu.dispatch(
+                kernel,
+                &mut [
+                    (1, Read(&params)),
+                    (2, Read(source)),
+                    (3, Write(target.write())),
+                    (4, Read(&step)),
+                ],
+                [width.div_ceil(8), height.div_ceil(8)],
+                trace,
+            );
+            Ok(())
+        };
+        // Only the low/low area shrinks. The first plane keeps completed bands.
+        for level in 0..levels {
+            lift(shader::DWT_FORWARD, level, COLUMN, &a, &mut b, &mut trace)?;
+            lift(shader::DWT_FORWARD, level, ROW, &b, &mut a, &mut trace)?;
+        }
+        gpu.dispatch(
+            shader::DWT_GAIN,
             &mut [
                 (1, Read(&params)),
                 (2, Read(&a)),
                 (3, Write(b.write())),
-                (4, Read(&column)),
+                (5, Read(&gains)),
+                (6, Read(&kernel)),
             ],
-            [width.div_ceil(8), height.div_ceil(8)],
+            [pw.div_ceil(8), ph.div_ceil(8)],
             &mut trace,
         );
-        let row = gpu.uniform(&[width, height, 0_u32, 0])?;
+        // Reconstruct in reverse order with completed bands in the second plane.
+        for level in (0..levels).rev() {
+            lift(shader::DWT_INVERSE, level, ROW, &b, &mut a, &mut trace)?;
+            lift(shader::DWT_INVERSE, level, COLUMN, &a, &mut b, &mut trace)?;
+        }
+        drop(a);
+        let mut output = ctx.output(ports.output)?;
         gpu.dispatch(
-            shader::DWT_FORWARD,
+            shader::DWT_COPYBACK,
             &mut [
+                (0, Read(input)),
                 (1, Read(&params)),
                 (2, Read(&b)),
-                (3, Write(a.write())),
-                (4, Read(&row)),
+                (3, Write(output.write())),
             ],
-            [width.div_ceil(8), height.div_ceil(8)],
+            [w.div_ceil(8), h.div_ceil(8)],
             &mut trace,
         );
+        gpu.finish_trace(&trace, ctx.profile)?;
+        Ok(output)
     }
-    gpu.dispatch(
-        shader::DWT_GAIN,
-        &mut [
-            (1, Read(&params)),
-            (2, Read(&a)),
-            (3, Write(b.write())),
-            (5, Read(&gains)),
-            (6, Read(&kernel)),
-        ],
-        [pw.div_ceil(8), ph.div_ceil(8)],
-        &mut trace,
-    );
-    // Inverse rows precede columns. The second plane now retains completed bands.
-    for level in (0..levels).rev() {
-        let width = pw >> level;
-        let height = ph >> level;
-        let row = gpu.uniform(&[width, height, 0_u32, 0])?;
-        gpu.dispatch(
-            shader::DWT_INVERSE,
-            &mut [
-                (1, Read(&params)),
-                (2, Read(&b)),
-                (3, Write(a.write())),
-                (4, Read(&row)),
-            ],
-            [width.div_ceil(8), height.div_ceil(8)],
-            &mut trace,
-        );
-        let column = gpu.uniform(&[width, height, 1_u32, 0])?;
-        gpu.dispatch(
-            shader::DWT_INVERSE,
-            &mut [
-                (1, Read(&params)),
-                (2, Read(&a)),
-                (3, Write(b.write())),
-                (4, Read(&column)),
-            ],
-            [width.div_ceil(8), height.div_ceil(8)],
-            &mut trace,
-        );
-    }
-    drop(a);
-    let mut output = gpu.storage("Wavelet local contrast", input.size())?;
-    gpu.dispatch(
-        shader::DWT_COPYBACK,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&params)),
-            (2, Read(&b)),
-            (3, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
 }
 #[cfg(test)]
 #[path = "wavelet_contrast_test.rs"]
@@ -389,7 +406,7 @@ mod preview_grid_tests {
                 6_u32.saturating_sub(divisor.ilog2())
             );
             assert_eq!(small.gains[0], [1.2, 100. / divisor as f32, 0.5, 0.]);
-            assert!(p.key() != small.key());
+            assert!(p.parameter_key() != small.parameter_key());
         }
         assert_eq!(p.params.levels[0], 6);
     }
