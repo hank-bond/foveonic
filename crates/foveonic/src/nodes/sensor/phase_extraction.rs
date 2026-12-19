@@ -116,7 +116,7 @@ impl Params {
         self.shape[3] == 3
     }
 
-    fn input_kind(&self) -> Cells {
+    pub(crate) fn input_kind(&self) -> Cells {
         Cells {
             triplets: self.is_triplets(),
         }

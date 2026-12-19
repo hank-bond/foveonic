@@ -40,7 +40,10 @@ mod stage3;
 use super::{requested, BuiltRecipe, FamilyRecipe};
 use crate::{
     color_space::ColorSpace,
-    graph::{Graph, Operation},
+    graph::{
+        contract::{CorrectedSensorBlue, Sensor},
+        Graph, Operation,
+    },
     interactive::Execution,
     nodes::{
         finish::{code_channel_map, code_response, mask_image},
@@ -315,30 +318,24 @@ fn compose(
     }
     let [width, height] = calibration::color_extent(metadata)?;
     let mut graph = Graph::default();
-    let input = graph.add(
-        if low {
-            Operation::Source
-        } else {
+    let raw_params = phase_extraction::Params::new(width, height)?;
+    let (source_op, raw_params) = if low {
+        (Operation::Source, raw_params.with_triplets())
+    } else {
+        (
             Operation::SourcePhaseCells {
                 extent: [width, height],
-            }
-        },
-        &[],
-    )?;
+            },
+            raw_params,
+        )
+    };
+    let input = graph.add(source_op, &[])?;
+    let cells = graph.output_id(input, raw_params.input_kind())?;
     // Native regional requests can reuse the original sensor cells.
     if names == ["final"] && fast_available(metadata) && !reduced {
         graph.retain_for_session(input);
     }
-    let raw_params = phase_extraction::Params::new(width, height)?;
-    let pair = graph.connect(
-        if low {
-            raw_params.with_triplets()
-        } else {
-            raw_params
-        },
-        "",
-        |p| Ok([p.input.from(input)]),
-    )?;
+    let pair = graph.connect(raw_params, "", |p| Ok([p.input.bind(cells)]))?;
     let raw = pair.id(&pair.ports.rgb)?.index();
     let raw_blue = pair.id(&pair.ports.blue)?.index();
     let sensor_view = |extent: [u32; 2]| crate::image::View {
@@ -390,13 +387,13 @@ fn compose(
         calibration::column_gain(metadata)
     })?;
     let calibrated_input = if let Some(prepared) = column_gain.as_ref() {
-        let gain = graph.connect(prepared.clone(), "", |p| Ok([p.input.from(input)]))?;
-        gain.id(&gain.ports.output)?.index()
+        let gain = graph.connect(prepared.clone(), "", |p| Ok([p.input.bind(cells)]))?;
+        gain.id(&gain.ports.output)?
     } else {
-        input
+        cells
     };
     let pair = graph.connect(calibration::extraction(metadata)?, "", |p| {
-        Ok([p.input.from(calibrated_input)])
+        Ok([p.input.bind(calibrated_input)])
     })?;
     let extracted = pair.id(&pair.ports.rgb)?.index();
     let extracted_blue = pair.id(&pair.ports.blue)?.index();
@@ -422,25 +419,27 @@ fn compose(
         finish!(rgb);
         (rgb, extracted_blue)
     } else {
-        let blue = extracted_blue;
+        // Extraction also serves raw inspection. Only calibrated planes can enter this path.
+        let rgb = graph.output_id(extracted, Sensor)?;
+        let blue = graph.output_id(extracted_blue, CorrectedSensorBlue)?;
         let (refreshed, corrected_blue) = if low {
-            (extracted, blue)
+            (rgb, blue)
         } else {
             // Changing the engine's calibration resources clears the store.
             let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
                 calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
             })?;
-            let node = graph.connect(gain, "", |p| Ok([p.input.from(blue)]))?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.bind(blue)]))?;
             let corrected_blue = node.id(&node.ports.output)?;
             finish!(corrected_blue.index());
 
             let refresh = crate::nodes::sensor::blue_refresh::Params::new([width, height])?;
             let node = graph.connect(refresh, "", |p| {
-                Ok([p.rgb.from(extracted), p.blue.bind(corrected_blue)])
+                Ok([p.rgb.bind(rgb), p.blue.bind(corrected_blue)])
             })?;
-            let refreshed = node.id(&node.ports.output)?.index();
-            finish!(refreshed);
-            (refreshed, corrected_blue.index())
+            let refreshed = node.id(&node.ports.output)?;
+            finish!(refreshed.index());
+            (refreshed, corrected_blue)
         };
 
         let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
@@ -448,7 +447,7 @@ fn compose(
         })?;
         let calibrated = graph.add(
             Operation::HlpCalibration(prepared),
-            &[refreshed, corrected_blue],
+            &[refreshed.index(), corrected_blue.index()],
         )?;
         let blue = graph.named_output(calibrated, "hlp.blue")?;
         graph.set_view(blue, blue_view);

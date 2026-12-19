@@ -142,9 +142,16 @@ impl PreparedNode for Arc<Prepared> {
             )?;
             replaced
         };
-        channels = chromatic_ratio::apply(gpu, &channels, &self.ratio, ctx.profile)?;
-        channels = neighborhood_decorrelate::apply(gpu, &channels, &self.decorrelate, ctx.profile)?;
+        // Each filter reads its neighbors. Alternate the two planes so those reads stay stable.
         let mut rgb = ctx.output(ports.rgb)?;
+        chromatic_ratio::apply(gpu, &channels, &self.ratio, rgb.write(), ctx.profile)?;
+        neighborhood_decorrelate::apply(
+            gpu,
+            rgb.buffer(),
+            &self.decorrelate,
+            channels.write(),
+            ctx.profile,
+        )?;
         rgb_prefilter::apply_range(gpu, &channels, &self.filter, rgb.write(), ctx.profile)?;
         Ok((Some(rgb), source))
     }

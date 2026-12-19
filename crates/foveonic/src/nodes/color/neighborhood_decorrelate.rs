@@ -9,7 +9,7 @@ use crate::gpu::shader::color::{
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        Context, ReadGuard, WriteGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -84,12 +84,13 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
+pub(super) fn apply(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
+    output: WriteGuard,
     profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<()> {
     let [width, height] = prepared.extent();
     let pixels = u64::from(width) * u64::from(height);
     if input.size() != pixels * 12 {
@@ -100,7 +101,6 @@ pub(crate) fn apply(
     let intensity = gpu.upload("Neighborhood intensity weights", &prepared.intensity)?;
     let range = gpu.upload("Neighborhood range weights", &prepared.range)?;
     let mut stats = gpu.storage("Neighborhood noise statistics", pixels * 28)?;
-    let mut output = gpu.storage("Decorrelated RGB", pixels * 12)?;
     let groups = [width.div_ceil(8), height.div_ceil(8)];
     let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
@@ -122,13 +122,12 @@ pub(crate) fn apply(
             (1, Read(&uniform)),
             (2, Read(&stats)),
             (3, Read(&range)),
-            (4, Write(output.write())),
+            (4, Write(output)),
         ],
         groups,
         &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    gpu.finish_trace(&trace, profile)
 }
 
 #[cfg(test)]

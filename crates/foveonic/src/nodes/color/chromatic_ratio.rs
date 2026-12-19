@@ -6,7 +6,7 @@ use crate::gpu::shader::color::chromatic_ratio as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        Context, ReadGuard, WriteGuard,
     },
     profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
@@ -84,12 +84,13 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
+pub(super) fn apply(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
+    output: WriteGuard,
     profile: &mut Profile,
-) -> Result<ReadGuard> {
+) -> Result<()> {
     let extent = prepared.extent();
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     if input.size() != bytes {
@@ -98,7 +99,6 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&prepared.params)?;
     let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
     let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
-    let mut output = gpu.storage("Chromatic ratio noise suppression", bytes)?;
     gpu.dispatch_profiled(
         shader::CHROMATIC_RATIO,
         &mut [
@@ -106,12 +106,11 @@ pub(crate) fn apply(
             (1, Read(&uniform)),
             (2, Read(&coefficients)),
             (3, Read(&intensity)),
-            (4, Write(output.write())),
+            (4, Write(output)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
         profile,
-    )?;
-    Ok(output)
+    )
 }
 
 #[cfg(test)]
