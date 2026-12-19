@@ -494,18 +494,6 @@ impl RenderNode for Operation {
                     )
                     .with_output("noise.global-edges", ScalarField, geometry)
                 }
-                Self::NoiseBase(p) => {
-                    let inputs = if p.uses_global_context() {
-                        vec![CalibratedLayers, ScalarField]
-                    } else {
-                        vec![CalibratedLayers]
-                    };
-                    let projected = Fixed(p.output_extent());
-                    Ports::new(inputs, "noise.tiles", FilteredTiles, Inherited)
-                        .with_output("noise.layers", CalibratedLayers, projected)
-                        .with_output("noise.edges", ScalarField, projected)
-                        .with_output("noise.pattern-seed-tiles", PatternSeedTiles, Inherited)
-                }
                 Self::Column { params, .. } => Ports::new(
                     vec![CalibratedLayers],
                     "column.tiles",
@@ -568,19 +556,18 @@ impl RenderNode for Operation {
                     if prepared.needs_ratio() {
                         inputs.push(RatioTiles);
                     }
-                    Ports::new(inputs, "texture.layers-tiles", FilteredTiles, Inherited)
-                        .with_output(
-                            "texture.change",
-                            LuminanceRatio,
-                            Fixed(params.output_extent()),
-                        )
+                    Ports::new(
+                        inputs,
+                        "texture.layers-tiles",
+                        FilteredTiles,
+                        Fixed(params.atlas_extent()),
+                    )
+                    .with_output(
+                        "texture.change",
+                        LuminanceRatio,
+                        Fixed(params.output_extent()),
+                    )
                 }
-                Self::StitchLayers { params } => Ports::new(
-                    vec![FilteredTiles],
-                    "reconstruction.layers",
-                    CalibratedLayers,
-                    Fixed(params.output_extent()),
-                ),
                 Self::ColorDq { space, .. } => Ports::new(
                     vec![LinearRgb(*space)],
                     "color-dq.rgb",

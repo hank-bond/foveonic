@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::{
+    graph::contract::FilteredTiles,
+    nodes::color::reconstruction::{NoiseBase, Stitch},
+};
+use crate::{
     graph::{DataType, Operation},
     nodes::sensor::phase_extraction,
     noise::Parameters,
@@ -67,7 +71,9 @@ fn demands_union_branches_before_propagating_to_shared_inputs() {
     let (mut graph, source, rows) = graph();
     let p = parameters().for_region([140, 110, 160, 130]).unwrap();
     let q = parameters().for_region([390, 210, 410, 230]).unwrap();
-    let a = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
+    let a = graph
+        .add(Operation::NoiseBase(NoiseBase(p)), &[rows])
+        .unwrap();
     let b = graph
         .add(
             Operation::Column {
@@ -112,7 +118,9 @@ fn demands_union_branches_before_propagating_to_shared_inputs() {
 fn whole_table_demand_does_not_become_a_photographic_rectangle() {
     let (mut graph, source, rows) = graph();
     let p = parameters().for_region([140, 110, 160, 130]).unwrap();
-    let image = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
+    let image = graph
+        .add(Operation::NoiseBase(NoiseBase(p)), &[rows])
+        .unwrap();
     let table = graph.named_output(rows, "banding.rows").unwrap();
     let extents = graph.extents([512, 384]);
     assert_eq!(extents[table], [1, 384]);
@@ -151,7 +159,9 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
         graph.retain_for_session(rows);
         let p = parameters().for_region([140, 110, 160, 130]).unwrap();
         let bounds = p.required_sensor_bounds();
-        let image = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
+        let image = graph
+            .add(Operation::NoiseBase(NoiseBase(p)), &[rows])
+            .unwrap();
         graph
             .resolve_regions(&[(image, Demand::Whole)], [512, 384], |graph, id| {
                 assert_eq!(id, rows);
@@ -170,8 +180,9 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
         } else {
             [r - l, b - t]
         };
-        for id in [rows, outputs[0], outputs[3]] {
-            assert_eq!(extents[id], expected);
+        assert_eq!(extents[rows], expected);
+        for &id in outputs {
+            assert_eq!(extents[id], p.atlas_extent());
         }
         let Operation::NoiseBase(resolved) = graph.nodes[graph.outputs[image].producer].operation
         else {
@@ -182,7 +193,7 @@ fn storage_choice_preserves_cached_whole_and_prefers_cached_compact() {
             [if cached == "whole" { rows } else { source }]
         );
         assert_eq!(
-            resolved.input_bounds,
+            resolved.0.input_bounds,
             if cached == "whole" {
                 [0, 0, 512, 384]
             } else {
@@ -744,8 +755,16 @@ fn outputs_keep_their_declared_extents() {
     // A regional noise estimate projects its other outputs onto its region.
     let (mut graph, _, rows) = graph();
     let p = parameters().for_region([140, 110, 160, 130]).unwrap();
-    let tiles = graph.add(Operation::NoiseBase(p), &[rows]).unwrap();
-    let layers = graph.named_output(tiles, "noise.layers").unwrap();
+    let tiles = graph
+        .add(Operation::NoiseBase(NoiseBase(p)), &[rows])
+        .unwrap();
+    let layers = graph
+        .add(
+            Operation::StitchLayers(Stitch::new(p, FilteredTiles, "noise.layers")),
+            &[tiles],
+        )
+        .unwrap();
+    assert_eq!(graph.extents([512, 384])[tiles], p.atlas_extent());
     assert_eq!(graph.extents([512, 384])[layers], p.output_extent());
 }
 

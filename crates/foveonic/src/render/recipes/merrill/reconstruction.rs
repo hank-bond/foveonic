@@ -81,21 +81,43 @@ pub(super) fn append(
     } else {
         native_params
     };
-    let base_inputs = if params.uses_global_context() {
+    use crate::graph::contract::{EdgeTiles, FilteredTiles};
+    use crate::nodes::color::reconstruction::{NoiseBase, Stitch};
+    let node = NoiseBase(params);
+    let noise = if params.uses_global_context() {
         let context = graph.add(Operation::NoiseContext(params.full_frame()), &[calibrated])?;
         let edges = graph.named_output(context, "noise.global-edges")?;
         if patch {
             graph.retain_for_session(context);
             graph.retain_for_session(edges);
         }
-        vec![context, edges]
+        graph.connect(node, "", |ports| {
+            let edge_input = ports
+                .context_edges
+                .as_ref()
+                .ok_or("missing global noise input")?;
+            Ok([ports.input.from(context), edge_input.from(edges)])
+        })?
     } else {
-        vec![calibrated]
+        graph.connect(node, "", |ports| Ok([ports.input.from(calibrated)]))?
     };
-    let base = graph.add(Operation::NoiseBase(params), &base_inputs)?;
-    // Whole-image context has its own coarse inspection grid. NoiseBase
-    // projects every image port back to this camera-owned sensor frame.
-    show(graph, base, request.view);
+    let tiles = noise.id(&noise.ports.tiles)?;
+    let edge_tiles = noise.id(&noise.ports.edges)?;
+    let seed = noise.id(&noise.ports.seed)?;
+    let base = tiles.index();
+    let layers = graph.connect(
+        Stitch::new(params, FilteredTiles, "noise.layers"),
+        "",
+        |ports| Ok([ports.input.bind(tiles)]),
+    )?;
+    let layers = layers.id(&layers.ports.output)?.index();
+    let edges = graph.connect(Stitch::new(params, EdgeTiles, "noise.edges"), "", |ports| {
+        Ok([ports.input.bind(edge_tiles)])
+    })?;
+    let edges = edges.id(&edges.ports.output)?.index();
+    for id in [layers, edges] {
+        graph.set_view(id, request.view);
+    }
     checkpoint!();
     let native_columns = if effects.noise {
         profile.measure("prepare column cuts", || {
@@ -170,8 +192,10 @@ pub(super) fn append(
         let blends = prepared.blends();
         // Inspection adds the node without changing which ratio the image reads.
         if blends || inspect_pattern {
-            let seed = graph.named_output(base, "noise.pattern-seed-tiles")?;
-            let pattern = graph.add(Operation::Pattern { params, prepared }, &[ratio, seed])?;
+            let pattern = graph.add(
+                Operation::Pattern { params, prepared },
+                &[ratio, seed.index()],
+            )?;
             show(graph, pattern, request.view);
             checkpoint!();
             Some(if blends { pattern } else { ratio })

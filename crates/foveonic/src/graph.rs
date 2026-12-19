@@ -48,6 +48,7 @@ pub enum DataType {
     /// Cumulative native band offsets, indexed by tile, block and support.
     BandEstimates,
     PatternSeedTiles,
+    EdgeTiles,
     RatioTiles,
     BlackLevels,
     Histogram,
@@ -116,15 +117,15 @@ impl DataType {
             Self::PhaseCells => Storage::PerPixel(size_of::<[f32; 6]>() as u64),
             Self::DefectMap => Storage::DefectMap,
             Self::HighlightMask => Storage::HighlightMask,
+            Self::FilteredTiles => Storage::PerPixel(12),
+            Self::EdgeTiles | Self::PatternSeedTiles => Storage::PerPixel(4),
             Self::HighlightEvidence
             | Self::PackedLabCodes
             | Self::BrightnessGuide
             | Self::ShadowColorGuide
             | Self::DehazeAnalysis
-            | Self::FilteredTiles
             | Self::ConditionedTiles
             | Self::BandEstimates
-            | Self::PatternSeedTiles
             | Self::RatioTiles => Storage::LegacyEstimate,
         }
     }

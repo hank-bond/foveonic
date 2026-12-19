@@ -18,6 +18,25 @@ fn array(v: &Value) -> Vec<f32> {
         .collect()
 }
 
+fn base(gpu: &Context, input: &ReadGuard, p: Parameters, profile: &mut Profile) -> Result<Base> {
+    let context = p
+        .uses_global_context()
+        .then(|| global_context(gpu, input, p, profile))
+        .transpose()?;
+    let (extent, inputs) = match &context {
+        Some(c) => (context_extent(p), vec![&c.layers, &c.edges]),
+        None => ([p.source[0], p.source[1]], vec![input]),
+    };
+    crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "NoiseBase",
+        &NoiseBase(p),
+        extent,
+        &inputs,
+        profile,
+    )
+}
+
 fn parameters() -> Parameters {
     Parameters {
         source: [80, 72, 1, 1],
@@ -68,27 +87,34 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     // that differ between graphics adapters.
     outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
     let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
-    let global = filter(&gpu, filter_input, p, true, &mut Profile::default()).unwrap();
-    outputs.push((
-        ["global", "filtered"],
-        floats(&gpu, global.tiles.as_ref().unwrap()),
-        0.1,
-    ));
-    outputs.push((["global", "edges"], floats(&gpu, &global.edges), 0.005));
+    let mut layers = gpu.storage("Global filter result", 80 * 72 * 12).unwrap();
+    let mut edges = gpu.storage("Global edges", p.atlas_pixels() * 4).unwrap();
+    filter(
+        &gpu,
+        filter_input,
+        p,
+        &mut layers,
+        &mut edges,
+        true,
+        &mut Profile::default(),
+    )
+    .unwrap();
+    outputs.push((["global", "filtered"], floats(&gpu, &layers), 0.1));
+    outputs.push((["global", "edges"], floats(&gpu, &edges), 0.005));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
         p.filter = [0.08, 0.8, 0.6, if key == "local" { 0.92 } else { 0.95 }];
         p.reduction[0] = scale;
-        let base = base(&gpu, &input, p, true, true, true, &mut Profile::default()).unwrap();
+        let base = base(&gpu, &input, p, &mut Profile::default()).unwrap();
         outputs.push((
             [key, "restored"],
-            floats(&gpu, base.tiles.as_ref().unwrap()),
+            floats(&gpu, base.tiles.as_ref().unwrap().buffer()),
             0.12,
         ));
         outputs.push((
             [key, "seed"],
-            floats(&gpu, base.seed.as_ref().unwrap()),
+            floats(&gpu, base.seed.as_ref().unwrap().buffer()),
             0.002,
         ));
     }
@@ -120,7 +146,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.tile = [56, 52, 8, 11];
-    let copied = global_tiles(&gpu, &input, p, 3, &mut Profile::default()).unwrap();
+    let copied = global_tiles::<FilteredTiles>(&gpu, &input, p, &mut Profile::default()).unwrap();
     let actual = floats(&gpu, &copied);
     for tile in 0..4 {
         for y in 0..52 {
@@ -140,8 +166,10 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     let mut p = parameters();
     p.filter = [0.08, 0.8, 0.6, 0.92];
     p.reduction[0] = 0.75;
-    let first = base(&gpu, &input, p, false, true, false, &mut Profile::default()).unwrap();
-    let first = gpu.readback(first.tiles.as_ref().unwrap()).unwrap();
+    let first = base(&gpu, &input, p, &mut Profile::default()).unwrap();
+    let first = gpu
+        .readback(first.tiles.as_ref().unwrap().buffer())
+        .unwrap();
     let mut wide = Vec::new();
     for row in source.as_chunks::<240>().0 {
         wide.extend_from_slice(row);
@@ -154,8 +182,8 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.area[2] = 160;
-    let two = base(&gpu, &wide, p, false, true, false, &mut Profile::default()).unwrap();
-    let two = gpu.readback(two.tiles.as_ref().unwrap()).unwrap();
+    let two = base(&gpu, &wide, p, &mut Profile::default()).unwrap();
+    let two = gpu.readback(two.tiles.as_ref().unwrap().buffer()).unwrap();
     assert!(
         two[..first.len()] == first,
         "following reduced tile leaked into first base"
@@ -377,15 +405,15 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         .collect();
     assert_eq!(radii, expected);
     check(&floats(&gpu, &filtered), &mut fixture, "bilateral", 3, 0.08);
-    let base = base(&gpu, &input, p, true, true, false, &mut profile).unwrap();
+    let base = base(&gpu, &input, p, &mut profile).unwrap();
     check(
-        &floats(&gpu, base.edges.as_ref().unwrap()),
+        &floats(&gpu, base.edges.as_ref().unwrap().buffer()),
         &mut fixture,
         "edges",
         1,
         0.001,
     );
-    let base = base.tiles.unwrap();
+    let base = base.tiles.unwrap().buffer().clone();
     check(&floats(&gpu, &base), &mut fixture, "base", 3, 0.1);
     let mut a = gpu.storage("Luminance A", 80 * 72 * 4).unwrap();
     let mut b = gpu.storage("Luminance B", 80 * 72 * 4).unwrap();
@@ -499,8 +527,8 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
         .unwrap();
     let render = |p: Parameters| {
         let mut profile = Profile::default();
-        let base = base(&gpu, &input, p, false, true, true, &mut profile).unwrap();
-        let base_tiles = base.tiles.as_ref().unwrap();
+        let base = base(&gpu, &input, p, &mut profile).unwrap();
+        let base_tiles = base.tiles.as_ref().unwrap().buffer();
         let conditioned = column(&gpu, &input, p, &mut profile).unwrap();
         let ratio = ratio(&gpu, &conditioned, base_tiles, p, &mut profile).unwrap();
         let prepared = crate::nodes::color::pattern::Prepared::new(
@@ -511,7 +539,7 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
         let ratio = crate::nodes::color::pattern::apply(
             &gpu,
             &ratio,
-            base.seed.as_ref().unwrap(),
+            base.seed.as_ref().unwrap().buffer(),
             &prepared,
             true,
             false,

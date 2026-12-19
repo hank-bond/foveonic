@@ -245,7 +245,13 @@ pub(super) fn build(
     // Restored tiles become one layer image first, so color conversion and
     // ColorDQ run once on whole images whether or not reconstruction ran.
     let layers = if let Some((params, restored)) = reconstruction {
-        let layers = graph.add(Operation::StitchLayers { params }, &[restored])?;
+        let stitch = crate::nodes::color::reconstruction::Stitch::new(
+            params,
+            crate::graph::contract::FilteredTiles,
+            "reconstruction.layers",
+        );
+        let node = graph.connect(stitch, "", |ports| Ok([ports.input.from(restored)]))?;
+        let layers = node.id(&node.ports.output)?.index();
         if let Some(view) = framed {
             reconstruction::show(&mut graph, layers, view);
         }

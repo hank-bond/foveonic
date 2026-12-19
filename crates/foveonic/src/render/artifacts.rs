@@ -12,6 +12,15 @@ use crate::{
     source::Result,
 };
 
+fn table_columns(data: DataType) -> Option<usize> {
+    match data {
+        DataType::Histogram => Some(crate::nodes::sensor::calibration::HISTOGRAM_BINS as usize),
+        DataType::BlackLevels => Some(1),
+        DataType::RowTable | DataType::DehazeAnalysis => Some(4),
+        _ => None,
+    }
+}
+
 struct Target {
     name: &'static str,
     output: usize,
@@ -47,6 +56,10 @@ impl ArtifactPlan {
                     .position(|o| o.name == name)
                     .ok_or_else(|| format!("unavailable output {name}"))?
             };
+            let data = graph.outputs[output].data;
+            if data.image_description(input_extent).is_none() && table_columns(data).is_none() {
+                return Err("unsupported diagnostic output".into());
+            }
             if targets.iter().any(|t| t.output == output) {
                 return Err("duplicate requested output".into());
             }
@@ -223,27 +236,18 @@ impl Engine {
                         Content::Image(Box::new(image))
                     }
                 } else {
+                    let columns =
+                        table_columns(output.data).ok_or("unsupported diagnostic output")?;
                     let bytes = self.gpu.readback(&value.buffer)?;
-                    let values = match output.data {
-                        DataType::Histogram => bytemuck::cast_slice::<u8, u32>(&bytes)
+                    let values = if matches!(output.data, DataType::Histogram) {
+                        bytemuck::cast_slice::<u8, u32>(&bytes)
                             .iter()
                             .map(|v| *v as f32)
-                            .collect(),
-                        DataType::BlackLevels | DataType::RowTable | DataType::DehazeAnalysis => {
-                            bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
-                        }
-                        _ => return Err("unsupported diagnostic output".into()),
+                            .collect()
+                    } else {
+                        bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
                     };
-                    Content::Table {
-                        columns: match output.data {
-                            DataType::Histogram => {
-                                crate::nodes::sensor::calibration::HISTOGRAM_BINS as usize
-                            }
-                            DataType::RowTable | DataType::DehazeAnalysis => 4,
-                            _ => 1,
-                        },
-                        values,
-                    }
+                    Content::Table { columns, values }
                 };
                 Ok(Artifact {
                     name: target.name,

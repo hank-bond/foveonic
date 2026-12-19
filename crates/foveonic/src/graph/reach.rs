@@ -263,11 +263,6 @@ impl Operation {
                         Some(_) => vec![kept(aligned(cell, cell)), whole(Global)],
                     })
                 }
-                Self::NoiseBase(p) if !p.uses_global_context() => RegionRequirements {
-                    inputs: vec![read(SupportRule::Fixed(p.required_sensor_bounds()))],
-                    overrides: vec![(1, Global), (2, Global), (3, Global)],
-                },
-                Self::NoiseBase(_) => reads(global(2)),
                 Self::Column { params, .. } => RegionRequirements {
                     inputs: vec![read(SupportRule::Fixed(params.required_sensor_bounds()))],
                     overrides: vec![(1, Global)],
@@ -320,7 +315,7 @@ impl Operation {
                 }
 
                 // Grid changes whose mapping is not declared yet, and tile atlases.
-                Self::HighlightEvidence(_) | Self::CodeCrop(_) | Self::StitchLayers { .. } => {
+                Self::HighlightEvidence(_) | Self::CodeCrop(_) => {
                     reads(global(1))
                 }
 

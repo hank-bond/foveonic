@@ -1076,12 +1076,51 @@ fn pattern_conditioning_runs_only_when_it_blends() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn noise_inspections_match_standalone_requests_alongside_the_edit_input() {
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    settings.reconstruction = Some(Default::default());
+    let render = |names: &[&str]| {
+        engine
+            .render_artifacts(&source, &settings, names, &mut Profile::default())
+            .unwrap()
+    };
+    let names = ["finish.base", "noise.edges", "noise.layers"];
+    let joint = render(&names);
+    assert_eq!(joint.len(), names.len());
+    for (name, artifact) in names.into_iter().zip(joint) {
+        let single = render(&[name]);
+        assert_eq!(artifact.name, single[0].name);
+        let actual = artifact.content.image().unwrap();
+        let expected = single[0].content.image().unwrap();
+        assert_eq!(actual.description(), expected.description());
+        assert_eq!(actual.view(), expected.view());
+        assert!(engine.readback_image(actual).unwrap() == engine.readback_image(expected).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn reconstruction_inspection_is_selective_and_retains_signed_detail() {
     let dir = crate::test_originals();
     let source = Source::open(dir.join("blue-parking-sign.x3f")).unwrap();
     let engine = Engine::new().unwrap();
     let mut settings = Settings::new("Sunlight", "");
     settings.reconstruction = Some(Default::default());
+    for name in [
+        "noise.tiles",
+        "noise.edge-tiles",
+        "noise.pattern-seed-tiles",
+    ] {
+        let before = engine.gpu.activity();
+        assert!(engine
+            .render_artifacts(&source, &settings, &[name], &mut Profile::default())
+            .is_err());
+        let work = engine.gpu.activity().since(before);
+        assert_eq!((work.dispatches, work.readback_bytes), (0, 0));
+    }
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
     let mut artifacts = engine
         .render_artifacts(&source, &settings, &["noise.edges"], &mut profile)

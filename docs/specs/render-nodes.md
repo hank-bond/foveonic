@@ -56,8 +56,13 @@ Ports are the node’s typed inputs and outputs. The trait returns their descrip
 - Each output **must** have a unique, nonempty name within the node, a data type and a geometry rule. A recipe **must** select an output by its handle. Reordering declarations **must** preserve the result, metadata, support, storage and cache behaviour of each named output. Images and packed masks can both inherit an input grid or specify their own extent. Any output **may** be skipped when nothing requires it.
 - The node **must** supply the geometry of each output. The output type **must** give the byte length for that geometry, including row padding for packed masks. Fixed-size outputs can ignore image dimensions. A planning estimate **must not** serve as an exact buffer length.
 - An output's declared size **must** be the one source that regional demand, memory planning and execution use. The inherited extent **must** be computed in one place.
-- Every inspectable buffer **must** be a declared output. Scratch buffers stay undeclared and are never inspectable.
-- The cache decides which outputs to keep. Inspection renders a named output on demand.
+- Inspection renders a named, declared output on demand. The cache decides which outputs to keep. Private scratch stays outside the graph interface.
+
+### Inspection and dispatch capture
+
+Processing **should** let GUI and command-line hosts discover and request the same inspection images for a given recipe. A host chooses how to present or save the result. When a visualization needs additional processing, the recipe **should** declare it as an ordinary branch alongside its source, even if only that visualization uses the source. The branch ends in a named inspection output. The graph follows dependencies from the requested outputs and skips unused branches. For example, the Merrill pipeline can declare stitches for both filtered layers and edge weights, although only the filtered tiles feed the photograph. Checkpoint policy governs what survives for reuse. It **must not** determine which visualizations are available.
+
+A diagnostic capture observes a particular dispatch when it runs. A cache hit can satisfy a graph request without that dispatch running. A tool **may** use a visualization subgraph if it knows how to interpret the captured data. Capturing a binding alone implies no image layout or conversion.
 
 ### Reading, passing through and rewriting
 

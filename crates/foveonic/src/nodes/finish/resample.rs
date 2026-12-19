@@ -110,14 +110,6 @@ pub(crate) fn apply(
 ) -> Result<crate::gpu::ReadGuard> {
     apply_components(gpu, input, p, 3, profile)
 }
-pub(crate) fn apply_scalar(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, input, p, 1, profile)
-}
 fn apply_components(
     gpu: &Context,
     input: &crate::gpu::ReadGuard,
@@ -125,15 +117,28 @@ fn apply_components(
     components: u32,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
+    let [ow, oh, _, _] = p.params.output;
+    let tiles = p.params.source[2];
+    let mut output = gpu.storage(
+        "Native polyphase image",
+        u64::from(ow) * u64::from(oh) * u64::from(tiles) * u64::from(components) * 4,
+    )?;
+    apply_into(gpu, input, p, components, output.write(), profile)?;
+    Ok(output)
+}
+pub(crate) fn apply_into(
+    gpu: &Context,
+    input: &crate::gpu::ReadGuard,
+    p: &Prepared,
+    components: u32,
+    output: crate::gpu::WriteGuard<'_>,
+    profile: &mut Profile,
+) -> Result<()> {
     let [w, h, tiles, _] = p.params.source;
     let [ow, oh, _, _] = p.params.output;
     if input.size() != u64::from(w) * u64::from(h) * u64::from(tiles) * u64::from(components) * 4 {
         return Err("polyphase input extent mismatch".into());
     }
-    let mut output = gpu.storage(
-        "Native polyphase image",
-        u64::from(ow) * u64::from(oh) * u64::from(tiles) * u64::from(components) * 4,
-    )?;
     let mut geometry = p.params;
     geometry.source[3] = components;
     let params = gpu.uniform(&geometry)?;
@@ -145,11 +150,10 @@ fn apply_components(
             (0, Read(input)),
             (1, Read(&weights)),
             (2, Read(&params)),
-            (3, Write(output.write())),
+            (3, Write(output)),
             (4, Read(&starts)),
         ],
         [ow.div_ceil(8), (oh * tiles).div_ceil(8)],
         profile,
-    )?;
-    Ok(output)
+    )
 }

@@ -6,7 +6,7 @@ use crate::graph::contract::{NodeIdentity as _, PreparedNode as _};
 use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
 use crate::nodes::sensor::pool;
 use crate::nodes::{
-    color::{color_dq, pattern},
+    color::{color_dq, pattern, reconstruction},
     monochrome::{Prepared as MonoPrepared, Stage as MonoStage},
     sensor::{banding, calibration, camera_repair, color_field, despeckle, highlight},
 };
@@ -169,7 +169,8 @@ pub enum Operation {
         space: ColorSpace,
     },
     NoiseContext(crate::noise::Parameters),
-    NoiseBase(crate::noise::Parameters),
+    #[node]
+    NoiseBase(reconstruction::NoiseBase),
     Column {
         params: crate::noise::Parameters,
         enabled: bool,
@@ -183,10 +184,10 @@ pub enum Operation {
         params: crate::noise::Parameters,
         prepared: crate::nodes::color::texture::Prepared,
     },
-    /// Stitches restored sensor tiles into one layer image, blending across seams.
-    StitchLayers {
-        params: crate::noise::Parameters,
-    },
+    #[node]
+    StitchLayers(reconstruction::Stitch<super::contract::FilteredTiles>),
+    #[node]
+    StitchEdges(reconstruction::Stitch<super::contract::EdgeTiles>),
     ColorDq {
         table: color_dq::Table,
         space: ColorSpace,
@@ -413,11 +414,9 @@ impl Operation {
                 | Self::LinearCodeRgb { .. }
                 | Self::Color { .. }
                 | Self::NoiseContext(_)
-                | Self::NoiseBase(_)
                 | Self::Column { .. }
                 | Self::Ratio(_)
                 | Self::Texture { .. }
-                | Self::StitchLayers { .. }
                 | Self::Saturation { .. }
                 | Self::Sharpen { .. }
                 | Self::ImageAlias { .. }
@@ -512,7 +511,7 @@ impl Operation {
                 params.source[..2].copy_from_slice(&[bounds[2] - bounds[0], bounds[3] - bounds[1]]);
                 params.crop = std::array::from_fn(|i| params.crop[i] - bounds[i % 2]);
             }
-            Self::NoiseBase(p) => *p = p.with_input_bounds(bounds)?,
+            Self::NoiseBase(node) => node.set_input_bounds(bounds)?,
             Self::Column { params, .. } => *params = params.with_input_bounds(bounds)?,
             // The rest keep their input's rectangle, or take none.
             Self::Color {
@@ -602,7 +601,8 @@ impl Operation {
             | Self::Ratio(_)
             | Self::Pattern { .. }
             | Self::Texture { .. }
-            | Self::StitchLayers { .. }
+            | Self::StitchLayers(_)
+            | Self::StitchEdges(_)
             | Self::ColorDq { .. }
             | Self::Saturation { .. }
             | Self::SharpSignal(_)
@@ -729,13 +729,11 @@ impl Operation {
                 } => prepared.key(*stage),
                 Self::MonoSharpen { amount, .. } => Key::pod(amount),
                 Self::NoiseContext(p) => p.full_frame().key(N::Base),
-                Self::NoiseBase(p) => p.key(N::Base),
                 Self::Column { params, enabled } =>
                     params.key(N::Column).with(&u32::from(*enabled)),
                 Self::Ratio(p) => p.key(N::Ratio),
                 Self::Pattern { params, prepared } => params.key(N::Geometry).join(prepared.key()),
                 Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
-                Self::StitchLayers { params } => params.key(N::Geometry).with(&params.region),
                 Self::ColorDq { table, .. } => table.key(),
                 Self::Sharpen { amount, .. } => Key::pod(amount),
                 Self::LinearColorEditor { params, .. } => params.key(),
@@ -793,9 +791,6 @@ impl Operation {
         // Compact tile buffers depend on their window. Only projected images
         // also depend on the physical output rectangle within those tiles.
         match self {
-            Self::NoiseBase(p) if matches!(output, "noise.layers" | "noise.edges") => {
-                key.with(&p.region)
-            }
             Self::Column { params, .. } if output == "column.layers" => key.with(&params.region),
             Self::DirectionalBanding { prepared, .. } if output == "column.layers" => {
                 key.with(&prepared.params().region)
@@ -882,12 +877,10 @@ impl Operation {
                 Self::MonoTexture { .. } => "MonoTexture",
                 Self::MonoSharpen { .. } => "MonoSharpen",
                 Self::NoiseContext(_) => "NoiseContext",
-                Self::NoiseBase(_) => "NoiseBase",
                 Self::Column { .. } => "Column",
                 Self::Ratio(_) => "Ratio",
                 Self::Pattern { .. } => "Pattern",
                 Self::Texture { .. } => "Texture",
-                Self::StitchLayers { .. } => "StitchLayers",
                 Self::ColorDq { .. } => "ColorDq",
                 Self::Saturation { .. } => "Saturation",
                 Self::Sharpen { .. } => "Sharpen",
@@ -1003,13 +996,11 @@ impl Operation {
                 Self::Monochrome { stage, .. } => stage.label(),
                 Self::MonoSharpen { .. } => "submit monochrome sharpening",
                 Self::NoiseContext(_) => "prepare reduced whole-image noise context",
-                Self::NoiseBase(_) => "submit reference noise base",
                 Self::Column { enabled: true, .. } => "submit reference column conditioning",
                 Self::Column { enabled: false, .. } => "pack sensor tiles",
                 Self::Ratio(_) => "submit reference luminance ratio",
                 Self::Pattern { .. } => "submit reference pattern conditioning",
                 Self::Texture { .. } => "submit texture restoration",
-                Self::StitchLayers { .. } => "submit layer tile stitch",
                 Self::ColorDq { .. } => "submit ColorDQ",
                 Self::Saturation { .. } => "submit saturation",
                 Self::Sharpen { .. } => "submit sharpen",

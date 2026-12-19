@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::{color_space::ColorSpace, noise::Parameters};
+use crate::{
+    graph::contract::{EdgeTiles, FilteredTiles},
+    nodes::color::reconstruction::{NoiseBase, Stitch},
+};
 
 fn parameters() -> Parameters {
     let mut params: Parameters = bytemuck::Zeroable::zeroed();
@@ -23,13 +27,15 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
     for required in [&[][..], &[false], &[true, false]] {
         assert!(estimate(&tone, required, 128 * 96 * 12).is_none());
     }
-    assert!(estimate(&Operation::NoiseBase(parameters()), &[true], 0).is_none());
+    assert!(estimate(&Operation::NoiseBase(NoiseBase(parameters())), &[true], 0).is_none());
     assert_eq!(
         estimate(&Operation::LinearCodeBase, &[true], 0),
         Some(GpuAllocation::default()),
     );
 
-    let stitch = |params| Operation::StitchLayers { params };
+    let stitch = |params| {
+        Operation::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers"))
+    };
     assert!(estimate(&stitch(parameters()), &[true], 0).is_some());
     assert!(estimate(&stitch(parameters()), &[false], 0).is_none());
     // A patch keeps only some tiles, which these contracts do not cover.
@@ -45,15 +51,31 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
     assert!(estimate(&stitch(outside), &[true], 0).is_none());
 }
 
+fn single_output(op: &Operation) -> GpuAllocation {
+    use crate::graph::RenderNode;
+    let port = &op.ports().outputs[0];
+    let extent = port.geometry.resolve([128, 96]);
+    let bytes = port.data.byte_len(extent).unwrap().planned();
+    estimate(op, &[true], bytes).unwrap()
+}
+
 #[test]
 fn a_stitch_writes_only_the_rectangle_asked_of_it() {
-    let p = parameters();
-    let stitched = reconstruction::stitch_allocation(p).unwrap();
-    assert_eq!(stitched.output_bytes, 128 * 96 * 12);
-    let mut frame = p;
-    frame.region = [2, 1, 126, 95];
-    let stitched = reconstruction::stitch_allocation(frame).unwrap();
-    assert_eq!(stitched.output_bytes, 124 * 94 * 12);
+    for (params, pixels) in [
+        (parameters(), 128 * 96),
+        (
+            Parameters {
+                region: [2, 1, 126, 95],
+                ..parameters()
+            },
+            124 * 94,
+        ),
+    ] {
+        let layers = Stitch::new(params, FilteredTiles, "noise.layers");
+        let edges = Stitch::new(params, EdgeTiles, "noise.edges");
+        assert_eq!(single_output(&layers.into()).output_bytes, pixels * 12);
+        assert_eq!(single_output(&edges.into()).output_bytes, pixels * 4);
+    }
 }
 
 #[test]
@@ -67,7 +89,9 @@ fn overflow_and_upload_padding_fail_closed() {
     let mut p = parameters();
     p.source[2..].fill(u32::MAX);
     p.window[2..].fill(u32::MAX);
-    assert!(reconstruction::stitch_allocation(p).is_none());
+    assert!(Stitch::new(p, FilteredTiles, "noise.layers")
+        .allocation(0)
+        .is_none());
 }
 
 #[test]
@@ -83,18 +107,11 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
         rectangle,
         space: ColorSpace::Srgb,
     };
-    let plan = |op: &Operation| {
-        use crate::graph::RenderNode;
-        let port = &op.ports().outputs[0];
-        let extent = port.geometry.resolve([128, 96]);
-        let bytes = port.data.byte_len(extent).unwrap().planned();
-        estimate(op, &[true], bytes).unwrap()
-    };
-    let whole = plan(&color(None));
+    let whole = single_output(&color(None));
     assert_eq!(whole.output_bytes, 128 * 96 * 12);
     assert_eq!(whole.temporary_bytes, 80);
     // A rectangle of a larger input reserves only the rectangle.
-    let part = plan(&color(Some([2, 1, 126, 95])));
+    let part = single_output(&color(Some([2, 1, 126, 95])));
     assert_eq!(part.output_bytes, 124 * 94 * 12);
 
     let lookup = Operation::ColorDq {
@@ -104,7 +121,7 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
         },
         space: ColorSpace::Srgb,
     };
-    let bound = plan(&lookup);
+    let bound = single_output(&lookup);
     assert_eq!(bound.output_bytes, 128 * 96 * 12);
     assert_eq!(bound.temporary_bytes, 16 + 512 * 3 * 4);
 }

@@ -1650,65 +1650,6 @@ impl Traversal {
                         publish(1, context.edges, values);
                         Some(context.layers)
                     }
-                    Operation::NoiseBase(params) => {
-                        let projected = node.outputs[1];
-                        let edge_id = node.outputs[2];
-                        let base = if params.uses_global_context() {
-                            reconstruction::base_from_context(
-                                gpu,
-                                &input(0).buffer,
-                                &input(1).buffer,
-                                *params,
-                                required[edge_id],
-                                required[index] || required[projected],
-                                required[node.outputs[3]],
-                                profile,
-                            )?
-                        } else {
-                            reconstruction::base(
-                                gpu,
-                                &input(0).buffer,
-                                *params,
-                                required[edge_id],
-                                required[index] || required[projected],
-                                required[node.outputs[3]],
-                                profile,
-                            )?
-                        };
-                        if required[projected] {
-                            values[projected] = Some(output_value(
-                                projected,
-                                reconstruction::project(
-                                    gpu,
-                                    base.tiles.as_ref().unwrap(),
-                                    *params,
-                                    3,
-                                    profile,
-                                )?,
-                            ));
-                        }
-                        if required[edge_id] {
-                            values[edge_id] = Some(output_value(
-                                edge_id,
-                                reconstruction::project(
-                                    gpu,
-                                    base.edges.as_ref().unwrap(),
-                                    *params,
-                                    1,
-                                    profile,
-                                )?,
-                            ));
-                        }
-                        if required[node.outputs[3]] {
-                            values[node.outputs[3]] =
-                                Some(output_value(node.outputs[3], base.seed.unwrap()));
-                        }
-                        if required[index] {
-                            base.tiles
-                        } else {
-                            None
-                        }
-                    }
                     Operation::DirectionalBanding { stage, prepared } => {
                         let params = prepared.params();
                         let estimates = node.inputs.get(1).map(|_| &input(1).buffer);
@@ -1802,13 +1743,6 @@ impl Traversal {
                             None
                         }
                     }
-                    Operation::StitchLayers { params } => Some(reconstruction::project(
-                        gpu,
-                        &input(0).buffer,
-                        *params,
-                        3,
-                        profile,
-                    )?),
                     Operation::Texture { params, prepared } => {
                         use crate::nodes::color::texture;
                         let result = texture::apply(
@@ -2689,7 +2623,8 @@ mod observation_tests {
             (DataType::AdaptiveToneFit, Some(60), 60),
             (DataType::BlackLevels, Some(12), 12),
             (DataType::Histogram, Some(49_152), 49_152),
-            (DataType::FilteredTiles, None, 5 * 3 * 16),
+            (DataType::FilteredTiles, Some(5 * 3 * 12), 5 * 3 * 12),
+            (DataType::RatioTiles, None, 5 * 3 * 16),
         ] {
             let mut graph = Graph::default();
             let id = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
@@ -3055,6 +2990,79 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu originals"]
+    fn cached_noise_tiles_need_only_their_stitch() {
+        use crate::render::recipes;
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.reconstruction = Some(Default::default());
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &settings,
+            &["final"],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let id = |name| graph.outputs.iter().position(|o| o.name == name).unwrap();
+        let tiles = [id("noise.tiles"), id("noise.edge-tiles")];
+        let views = [id("noise.layers"), id("noise.edges")];
+        let mut profile = Profile::new(Mode::Gpu);
+        let joint = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &views,
+                &mut profile,
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let inputs = engine
+            .run_graph(
+                input.context(),
+                &graph,
+                &tiles,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        for ((packed, value), (view, expected)) in tiles
+            .into_iter()
+            .zip(inputs)
+            .zip(views.into_iter().zip(joint))
+        {
+            let mut cache = Cache::holding(&graph, vec![(packed, value)]);
+            let mut profile = Profile::new(Mode::Gpu);
+            let result = engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    &[view],
+                    &mut profile,
+                    &mut Execution {
+                        cache: Some(&mut cache),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(profile.gpu.len(), 1);
+            assert_eq!(
+                profile.gpu[0].stage,
+                crate::gpu::shader::color::noise_stitch::STITCH.label()
+            );
+            assert!(
+                engine.gpu.readback(&result[0].buffer).unwrap()
+                    == engine.gpu.readback(&expected.buffer).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
     fn neutral_texture_extends_its_input_through_stitching() {
         use crate::render::recipes;
 
@@ -3090,12 +3098,12 @@ mod observation_tests {
         assert_eq!(graph.outputs[outputs[LAYERS]].name, "texture.layers-tiles");
         let change = outputs[CHANGE];
         assert_eq!(graph.outputs[change].name, "texture.change");
-        let stitch = graph
-            .nodes
+        let image = graph
+            .outputs
             .iter()
-            .position(|node| matches!(node.operation, Operation::StitchLayers { .. }))
+            .position(|output| output.name == "reconstruction.layers")
             .unwrap();
-        let image = graph.nodes[stitch].outputs[0];
+        let stitch = graph.outputs[image].producer;
         graph.session_outputs.retain(|id| *id != tiles);
         let mut values = engine
             .run_graph(

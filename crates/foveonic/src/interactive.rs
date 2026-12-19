@@ -1281,6 +1281,10 @@ impl Execution<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        graph::contract::FilteredTiles,
+        nodes::color::reconstruction::{NoiseBase, Stitch},
+    };
     #[test]
     fn diagnostic_identity_is_lazy_and_follows_cache_replacement() {
         let mut first = Cache::default();
@@ -1369,7 +1373,7 @@ mod tests {
         else {
             panic!("base node")
         };
-        params.filter[0] += 0.1;
+        params.0.filter[0] += 0.1;
         assert!(!cache.contains_output(&changed_parent, root));
         cache.bind_source(&crate::source::SourceOrigin::default());
         assert!(
@@ -1422,7 +1426,11 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let base = graph.add(O::NoiseBase(p), &[input]).unwrap();
+        let noise = graph
+            .connect(NoiseBase(p), "", |ports| Ok([ports.input.from(input)]))
+            .unwrap();
+        let base = noise.id(&noise.ports.tiles).unwrap().index();
+        let seed = noise.id(&noise.ports.seed).unwrap().index();
         let raw = graph
             .add(
                 O::Column {
@@ -1441,7 +1449,7 @@ mod tests {
                     params: p,
                     prepared,
                 },
-                &[ratio, base + 3],
+                &[ratio, seed],
             )
             .unwrap();
         let detail = graph
@@ -1628,7 +1636,7 @@ mod tests {
         let crate::graph::Operation::NoiseBase(params) = &mut changed.nodes[1].operation else {
             panic!("expected noise base");
         };
-        params.reduction[0] = 0.25;
+        params.0.reduction[0] = 0.25;
         cache.plan(&changed, &[root]).unwrap();
         let new_input = cache.planned.versions["noise.tiles"].generation;
         assert_ne!(new_input, input);
@@ -1648,7 +1656,12 @@ mod tests {
         let O::Texture { params, .. } = graph.nodes[detail_node].operation else {
             unreachable!()
         };
-        let layers = graph.add(O::StitchLayers { params }, &[detail]).unwrap();
+        let layers = graph
+            .add(
+                O::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers")),
+                &[detail],
+            )
+            .unwrap();
         let rgb = graph
             .add(
                 O::Color {
@@ -1836,9 +1849,16 @@ mod tests {
             O::NoiseContext(a).key("noise.global-context")
                 == O::NoiseContext(distant).key("noise.global-context")
         );
-        assert!(O::NoiseBase(a).key("noise.tiles") == O::NoiseBase(b).key("noise.tiles"));
-        assert!(O::NoiseBase(a).key("noise.layers") != O::NoiseBase(b).key("noise.layers"));
-        assert!(O::NoiseBase(a).key("noise.tiles") != O::NoiseBase(distant).key("noise.tiles"));
+        assert!(
+            O::NoiseBase(NoiseBase(a)).key("noise.tiles")
+                == O::NoiseBase(NoiseBase(b)).key("noise.tiles")
+        );
+        let stitch = |params| O::StitchLayers(Stitch::new(params, FilteredTiles, "noise.layers"));
+        assert!(stitch(a).key("noise.layers") != stitch(b).key("noise.layers"));
+        assert!(
+            O::NoiseBase(NoiseBase(a)).key("noise.tiles")
+                != O::NoiseBase(NoiseBase(distant)).key("noise.tiles")
+        );
         let prepared =
             crate::nodes::color::texture::Prepared::new(Default::default(), 1., Default::default())
                 .unwrap();

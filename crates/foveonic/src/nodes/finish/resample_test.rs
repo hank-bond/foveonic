@@ -90,7 +90,7 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             assert_eq!(first, second, "{key} tiles differ");
             let scalar: Vec<f32> = two.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
             let input = gpu.upload("Scalar resample fixture", &scalar).unwrap();
-            let out = apply_scalar(&gpu, &input, &p, &mut Profile::default()).unwrap();
+            let out = apply_components(&gpu, &input, &p, 1, &mut Profile::default()).unwrap();
             let bytes = gpu.readback(&out).unwrap();
             let expected: Vec<f32> = samples.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
             let max = bytemuck::cast_slice::<u8, f32>(&bytes)

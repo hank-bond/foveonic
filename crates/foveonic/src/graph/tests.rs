@@ -3,6 +3,10 @@
 use super::*;
 use crate::color_space::ColorSpace;
 use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
+use crate::{
+    graph::contract::{EdgeTiles, FilteredTiles},
+    nodes::color::reconstruction::{NoiseBase, Stitch},
+};
 
 #[test]
 fn retained_graph_accounts_spare_capacity_and_cached_node_containers() {
@@ -229,7 +233,9 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
             &[],
         )
         .unwrap();
-    let base = graph.add(Operation::NoiseBase(params), &[raw]).unwrap();
+    let base = graph
+        .add(Operation::NoiseBase(NoiseBase(params)), &[raw])
+        .unwrap();
     let conditioned = graph
         .add(
             Operation::Column {
@@ -273,7 +279,10 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
         )
         .unwrap();
     let layers = graph
-        .add(Operation::StitchLayers { params }, &[detail])
+        .add(
+            Operation::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers")),
+            &[detail],
+        )
         .unwrap();
     let restored = graph
         .add(
@@ -309,7 +318,18 @@ fn reference_outputs_have_stage_local_dependencies_and_typed_atlases() {
     let raw_ratio = graph.required(&[raw_output]).unwrap();
     assert!(raw_ratio[base] && raw_ratio[conditioned]);
     assert!(!raw_ratio[pattern] && !raw_ratio[seed] && !raw_ratio[detail]);
-    let edges = graph.named_output(base, "noise.edges").unwrap();
+    let packed = graph.named_output(base, "noise.edge-tiles").unwrap();
+    let edges = graph
+        .add(
+            Operation::StitchEdges(Stitch::new(params, EdgeTiles, "noise.edges")),
+            &[packed],
+        )
+        .unwrap();
+    assert!(graph.required(&[edges]).unwrap()[packed]);
+    assert!(graph.outputs[packed]
+        .data
+        .image_description([10, 10])
+        .is_none());
     let required = graph.required(&[edges]).unwrap();
     assert!(required[raw]);
     assert!(!required[base] && !required[detail] && !required[layers]);
@@ -582,6 +602,7 @@ fn image_signals_round_trip_with_their_canonical_layout_and_extent() {
         DataType::FilteredTiles,
         DataType::ConditionedTiles,
         DataType::PatternSeedTiles,
+        DataType::EdgeTiles,
         DataType::RatioTiles,
     ] {
         assert!(data.image_description(extent).is_none(), "{data:?}");
@@ -746,8 +767,15 @@ fn each_data_type_plans_its_own_layout() {
         Some(Exact(5 * 3 * 4))
     );
     let tiles = DataType::FilteredTiles.byte_len(extent).unwrap();
-    assert_eq!(tiles, Estimated(17 * 3 * 16));
-    assert_eq!(tiles.exact(), None);
+    assert_eq!(tiles, Exact(17 * 3 * 12));
+    assert_eq!(tiles.exact(), Some(17 * 3 * 12));
+    for scalar in [DataType::EdgeTiles, DataType::PatternSeedTiles] {
+        assert_eq!(scalar.byte_len(extent), Some(Exact(17 * 3 * 4)));
+    }
+    assert_eq!(
+        DataType::RatioTiles.byte_len(extent),
+        Some(Estimated(17 * 3 * 16))
+    );
     for data in [
         DataType::FilteredTiles,
         DataType::SensorRgb,
@@ -1024,12 +1052,18 @@ fn moving_noise_projection_only_changes_the_projected_output_keys() {
     params.tile = [64, 64, 0, 3];
     params.reduction[0] = 1.;
     params = params.full_frame();
-    let full = Operation::NoiseBase(params);
+    let whole = params;
+    let full = Operation::NoiseBase(NoiseBase(params));
     params.region = [1, 1, 63, 63];
-    let region = Operation::NoiseBase(params);
-    for output in ["noise.layers", "noise.edges"] {
-        assert_ne!(full.key(output), region.key(output));
-    }
+    let region = Operation::NoiseBase(NoiseBase(params));
+    let key = |p| {
+        Operation::StitchLayers(Stitch::new(p, FilteredTiles, "noise.layers")).key("noise.layers")
+    };
+    assert_ne!(key(whole), key(params));
+    let key =
+        |p| Operation::StitchEdges(Stitch::new(p, EdgeTiles, "noise.edges")).key("noise.edges");
+    assert_ne!(key(whole), key(params));
+    assert_eq!(full.key("noise.edge-tiles"), region.key("noise.edge-tiles"));
     for output in ["noise.tiles", "noise.pattern-seed-tiles"] {
         assert_eq!(full.key(output), region.key(output));
     }
