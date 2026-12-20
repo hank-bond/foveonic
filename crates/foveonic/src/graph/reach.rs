@@ -87,11 +87,9 @@ impl Operation {
                     rectangle: None, ..
                 } => reads(vec![whole(Pointwise)]),
                 // Pointwise and run on whatever rectangle they are given.
-                Self::ImageAlias { .. }
-                | Self::LinearWhiteBalance { .. }
-                | Self::PerceptualGrade { .. } => reads(vec![kept(Pointwise)]),
-                Self::MonoSharpen { .. } | Self::Sharpen { .. } | Self::AdvancedColor { .. } =>
-                    reads(vec![whole(Pointwise); 2]),
+                Self::ImageAlias { .. } | Self::LinearWhiteBalance { .. } =>
+                    reads(vec![kept(Pointwise)]),
+                Self::MonoSharpen { .. } | Self::Sharpen { .. } => reads(vec![whole(Pointwise); 2]),
                 Self::TransferLinearGain { .. } => reads(vec![whole(Pointwise); 3]),
                 Self::FixedPointColor(_) => reads(vec![whole(Pointwise)]),
                 Self::FppdMono(_) =>
@@ -121,18 +119,9 @@ impl Operation {
                     overrides: vec![(1, Global), (2, Global)],
                 },
                 Self::Dehaze { .. } => reads(vec![whole(Pointwise), whole(Global)]),
-                Self::LinearColorEditor { params, .. } => {
-                    reads(vec![whole(Pointwise), whole(halo(params.guide_radius()))])
-                }
                 Self::CalibratedDefects(_) => reads(vec![whole(halo(
                     crate::nodes::sensor::calibrated_defects::SUPPORT,
                 ))]),
-                Self::PurpleFringe(_) => reads(vec![whole(halo(
-                    crate::nodes::color::purple_fringe::SUPPORT,
-                ))]),
-                Self::RedDetail(_) => {
-                    reads(vec![whole(halo(crate::nodes::sensor::red_detail::SUPPORT))])
-                }
                 Self::RgbDespeckle(p) => reads(vec![whole(halo(p.radius()))]),
                 // Compact despeckle reads rings up to its maximum radius. Native
                 // extrema repair runs in order and replays its repairs.
@@ -143,9 +132,6 @@ impl Operation {
                     ],
                     false => global(1),
                 }),
-                Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => {
-                    reads(vec![whole(p.support().radius().map_or(Global, halo))])
-                }
                 Self::Monochrome {
                     stage, prepared, ..
                 } => {
@@ -239,8 +225,6 @@ impl Operation {
                 Self::HighlightEvidence(_)
                 | Self::BluePattern(_)
                 | Self::FixedPointCalibration(_)
-                | Self::SignedRepair(_)
-                | Self::SignedDespeckle(_)
                 | Self::HighlightStream(_)
                 | Self::RangeReconstruct(_)
                 | Self::Highlights(_)

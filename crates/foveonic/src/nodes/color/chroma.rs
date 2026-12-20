@@ -1,53 +1,98 @@
 //! Applies signed-code chroma smoothing with caller-selected support and tapered correction tables.
 
-use crate::gpu::shader::color::chroma as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents, LinearCodeRgb, NodeIdentity,
+            Out, PreparedNode, Run,
+        },
+        SupportRule, Window,
     },
-    profile::Profile,
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
-/// The numerical support is independent of camera identity.
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::chroma);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Support {
-    Binomial3,
-    Box5,
-    /// Quarter-resolution recursive support with a five-pixel decay in both axes.
-    Recursive,
+    Binomial3 = 0,
+    Box5 = 1,
 }
-impl Support {
-    /// How far a smoothed sample reads, or None for the recursive support,
-    /// which can reach any sample.
-    pub(crate) fn radius(self) -> Option<u32> {
-        match self {
-            Self::Binomial3 => Some(1),
-            Self::Box5 => Some(2),
-            Self::Recursive => None,
-        }
-    }
-}
+
+const RECURSIVE: u32 = 2;
+const COARSE_GROUP: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     /// Width, height, support selector, per-channel lookup length.
-    pub shape: [u32; 4],
+    shape: [u32; 4],
     /// Brightness regularizer, common-channel right shift, preview divisor and coarse group.
-    pub correction: [u32; 4],
+    correction: [u32; 4],
     /// Horizontal alpha/beta and vertical alpha/beta in Q8.
-    pub decay: [i32; 4],
+    decay: [i32; 4],
     /// Coarse vertical alpha/beta in Q8, then reserved words.
-    pub coarse_decay: [i32; 4],
+    coarse_decay: [i32; 4],
 }
+
+pub(crate) fn correction_tables(amplitude: [f64; 3], slope: [f64; 3]) -> Result<Vec<i32>> {
+    if amplitude
+        .iter()
+        .chain(&slope)
+        .any(|v| !v.is_finite() || *v <= 0.)
+    {
+        return Err("invalid signed chroma parameters".into());
+    }
+    let frequency = 0.25
+        / amplitude
+            .iter()
+            .zip(slope)
+            .map(|(a, b)| a / b)
+            .fold(0_f64, f64::max);
+    // Recovered full table phase support, distinct from a rounded 2*pi.
+    const TABLE_PHASE_SUPPORT: f64 = 6.2853;
+    let requested = (TABLE_PHASE_SUPPORT / frequency) as usize;
+    let length = [512, 1024, 2048, 4096]
+        .into_iter()
+        .find(|n| requested <= *n)
+        .unwrap_or(8192);
+    let mut tables = vec![0; length * 3];
+    for c in 0..3 {
+        for i in 0..length / 2 {
+            let angle = frequency * i as f64;
+            // The reference window cutoff is the literal 3.1416, rather than pi.
+            let window = if angle < f64::from_bits(0x4009_21ff_2e48_e8a7) {
+                (angle.cos() + 1.) * 0.5
+            } else {
+                0.
+            };
+            tables[c * length + i] =
+                ((slope[c] * i as f64 / amplitude[c]).tanh() * amplitude[c] * window + 0.5) as i32;
+        }
+        for i in 1..length / 2 {
+            tables[c * length + length - i] = -tables[c * length + i];
+        }
+        tables[c * length + length / 2] = tables[c * length + length / 2 + 1];
+    }
+    Ok(tables)
+}
+
 #[derive(Clone)]
-pub struct Prepared {
-    pub params: Params,
-    pub tables: Vec<i32>,
+pub struct Prepared<T> {
+    params: Params,
+    tables: Shared<i32>,
+    signal: T,
 }
-impl Prepared {
+
+pub(crate) type Tapered = Prepared<CalibratedLayers>;
+pub(crate) type Recursive = Prepared<LinearCodeRgb>;
+
+impl Tapered {
     pub(crate) fn new(
         extent: [u32; 2],
         amplitude: [f64; 3],
@@ -56,60 +101,56 @@ impl Prepared {
         shift: u32,
         support: Support,
     ) -> Result<Self> {
-        if extent.contains(&0)
-            || amplitude
-                .iter()
-                .chain(&slope)
-                .any(|v| !v.is_finite() || *v <= 0.)
-            || shift > 15
-            || regularizer > 65535
-        {
+        Self::prepare(
+            extent,
+            amplitude,
+            slope,
+            regularizer,
+            shift,
+            support as u32,
+            CalibratedLayers,
+        )
+    }
+}
+
+impl Recursive {
+    pub(crate) fn new(
+        extent: [u32; 2],
+        amplitude: [f64; 3],
+        slope: [f64; 3],
+        regularizer: u32,
+        shift: u32,
+    ) -> Result<Self> {
+        Self::prepare(
+            extent,
+            amplitude,
+            slope,
+            regularizer,
+            shift,
+            RECURSIVE,
+            LinearCodeRgb,
+        )
+    }
+}
+
+impl<T> Prepared<T> {
+    fn prepare(
+        extent: [u32; 2],
+        amplitude: [f64; 3],
+        slope: [f64; 3],
+        regularizer: u32,
+        shift: u32,
+        support: u32,
+        signal: T,
+    ) -> Result<Self> {
+        if extent.contains(&0) || shift > 15 || regularizer > 65535 {
             return Err("invalid signed chroma parameters".into());
         }
-        let frequency = 0.25
-            / amplitude
-                .iter()
-                .zip(slope)
-                .map(|(a, b)| a / b)
-                .fold(0_f64, f64::max);
-        // Recovered full table phase support, distinct from a rounded 2*pi.
-        const TABLE_PHASE_SUPPORT: f64 = 6.2853;
-        let requested = (TABLE_PHASE_SUPPORT / frequency) as usize;
-        let length = [512, 1024, 2048, 4096]
-            .into_iter()
-            .find(|n| requested <= *n)
-            .unwrap_or(8192);
-        let mut tables = vec![0; length * 3];
-        for c in 0..3 {
-            for i in 0..length / 2 {
-                let angle = frequency * i as f64;
-                // The reference window cutoff is the literal 3.1416, rather than pi.
-                let window = if angle < f64::from_bits(0x4009_21ff_2e48_e8a7) {
-                    (angle.cos() + 1.) * 0.5
-                } else {
-                    0.
-                };
-                tables[c * length + i] =
-                    ((slope[c] * i as f64 / amplitude[c]).tanh() * amplitude[c] * window + 0.5)
-                        as i32;
-            }
-            for i in 1..length / 2 {
-                tables[c * length + length - i] = -tables[c * length + i];
-            }
-            tables[c * length + length / 2] = tables[c * length + length / 2 + 1];
-        }
+        let tables = correction_tables(amplitude, slope)?;
+        let length = tables.len() / 3;
         Ok(Self {
             params: Params {
-                shape: [
-                    extent[0],
-                    extent[1],
-                    match support {
-                        Support::Binomial3 => 0,
-                        Support::Box5 => 1,
-                        Support::Recursive => 2,
-                    },
-                    length as u32,
-                ],
+                shape: [extent[0], extent[1], support, length as u32],
                 correction: [regularizer, shift, 0, 0],
                 // Each recurrence coefficient is independently rounded to Q8.
                 decay: {
@@ -130,7 +171,8 @@ impl Prepared {
                     ]
                 },
             },
-            tables,
+            tables: tables.into(),
+            signal,
         })
     }
     /// Preserve filter variance in native pixels when calibrated codes are pooled.
@@ -138,13 +180,13 @@ impl Prepared {
     /// second moment. The caller supplies lookup amplitudes in input-noise units.
     pub(crate) fn on_grid(mut self, extent: [u32; 2], divisor: u32) -> Result<Self> {
         crate::render::Scale::new(divisor)?;
-        if extent.contains(&0) || self.params.shape[2] > 2 {
+        if extent.contains(&0) {
             return Err("unsupported reduced signed chroma support".into());
         }
         self.params.shape[..2].copy_from_slice(&extent);
         self.params.correction[2] = divisor;
-        if self.params.shape[2] == 2 && divisor > 1 {
-            let group = (4 / divisor).max(1);
+        if self.params.shape[2] == RECURSIVE && divisor > 1 {
+            let group = (COARSE_GROUP / divisor).max(1);
             self.params.correction[3] = group;
             // Each working pixel spans divisor native pixels. Retain the same
             // physical IIR decay instead of widening it with the reduced grid.
@@ -162,123 +204,141 @@ impl Prepared {
         }
         Ok(self)
     }
+}
 
-    pub(crate) fn support(&self) -> Support {
-        match self.params.shape[2] {
-            0 => Support::Binomial3,
-            1 => Support::Box5,
-            _ => Support::Recursive,
+impl<T> NodeIdentity for Prepared<T> {
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.params).with_shared(&self.tables)
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        self.tables.account(bytes);
+        Some(())
+    }
+}
+
+pub(crate) struct Ports<T> {
+    pub input: In<Self, T>,
+    pub output: Out<Self, T>,
+}
+
+impl PreparedNode for Tapered {
+    type Ports = Ports<CalibratedLayers>;
+    type Output = Image<CalibratedLayers>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(2);
+
+    fn node_label(&self) -> &'static str {
+        "submit signed chroma smoothing"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
+        let (radius, name) = if self.params.shape[2] == Support::Binomial3 as u32 {
+            (1, "chroma.small-layers")
+        } else {
+            (2, "chroma.layers")
+        };
+        let halo = SupportRule::Halo {
+            radius,
+            alignment: 1,
+        };
+        Ports {
+            input: b.input(self.signal, halo, Window::Whole),
+            output: b.output(name, self.signal, Inherited),
         }
     }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.tables)
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.input);
+        let mut horizontal = ctx
+            .scratch_plane::<[i32; 3]>("Signed chroma horizontal", InitialContents::Zeroed)?
+            .flatten();
+        let mut output = ctx.zeroed(ports.output, "Signed chroma output")?;
+        let params = ctx.uniform(&self.params)?;
+        let tables = ctx.upload_table("Tapered signed chroma correction", &self.tables)?;
+        shader::Horizontal {
+            source: source.binding(),
+            params: &params,
+            blurred: horizontal.write(),
+        }
+        .dispatch(ctx);
+        shader::Apply {
+            source: source.binding(),
+            params: &params,
+            blurred: horizontal.read(),
+            table: tables.binding(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [w, h, support, _] = p.params.shape;
-    if support == 2 {
-        return apply_recursive(gpu, input, p, profile);
-    }
-    let size = u64::from(w) * u64::from(h) * 12;
-    let mut horizontal = gpu.storage("Signed chroma horizontal", size)?;
-    let mut output = gpu.storage("Signed chroma output", size)?;
-    let uniform = gpu.uniform(&p.params)?;
-    let tables = gpu.upload("Tapered signed chroma correction", &p.tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.dispatch(
-        shader::HORIZONTAL,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(horizontal.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.dispatch(
-        shader::APPLY,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&horizontal)),
-            (3, Read(&tables)),
-            (4, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
-}
+impl PreparedNode for Recursive {
+    type Ports = Ports<LinearCodeRgb>;
+    type Output = Image<LinearCodeRgb>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
-fn apply_recursive(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let [width, height, _, _] = p.params.shape;
-    let group = match p.params.correction[3] {
-        0 => 4,
-        group => group,
-    };
-    let coarse_width = width.div_ceil(group);
-    let coarse_height = height.div_ceil(group);
-    let mut coarse = gpu.storage(
-        "Recursive chroma coarse",
-        u64::from(coarse_width) * u64::from(coarse_height) * 12,
-    )?;
-    let mut horizontal = gpu.storage(
-        "Recursive chroma horizontal",
-        u64::from(width) * u64::from(coarse_height) * 12,
-    )?;
-    let mut output = gpu.storage(
-        "Recursive chroma output",
-        u64::from(width) * u64::from(height) * 12,
-    )?;
-    let uniform = gpu.uniform(&p.params)?;
-    let tables = gpu.upload("Recursive chroma lookup", &p.tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
-    gpu.dispatch(
-        shader::RECURSIVE_INIT,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(coarse.write())),
-        ],
-        [coarse_width.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        shader::RECURSIVE_HORIZONTAL_PASS,
-        &mut [
-            (1, Read(&uniform)),
-            (2, Read(&coarse)),
-            (5, Write(horizontal.write())),
-        ],
-        [coarse_height.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        shader::RECURSIVE_APPLY,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (3, Read(&tables)),
-            (4, Write(output.write())),
-            (5, Read(&horizontal)),
-        ],
-        [width.div_ceil(64), 1],
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+    fn node_label(&self) -> &'static str {
+        "submit signed chroma smoothing"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
+        Ports {
+            input: b.input(self.signal, SupportRule::Global, Window::Whole),
+            output: b.output("chroma.rgb-codes", self.signal, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let source = ctx.read(ports.input);
+        let [width, height] = ctx.extent;
+        let group = match self.params.correction[3] {
+            0 => COARSE_GROUP,
+            group => group,
+        };
+        let coarse_width = width.div_ceil(group);
+        let coarse_height = height.div_ceil(group);
+        let mut coarse = ctx
+            .scratch_plane_over::<[i32; 3]>(
+                "Recursive chroma coarse",
+                InitialContents::Zeroed,
+                [coarse_width, coarse_height],
+            )?
+            .flatten();
+        let mut horizontal = ctx
+            .scratch_plane_over::<[i32; 3]>(
+                "Recursive chroma horizontal",
+                InitialContents::Zeroed,
+                [width, coarse_height],
+            )?
+            .flatten();
+        let mut output = ctx.zeroed(ports.output, "Recursive chroma output")?;
+        let params = ctx.uniform(&self.params)?;
+        let tables = ctx.upload_table("Recursive chroma lookup", &self.tables)?;
+        shader::RecursiveInit {
+            source: source.binding(),
+            params: &params,
+            blurred: coarse.write(),
+        }
+        .dispatch_over(ctx, [coarse_width, 1]);
+        shader::RecursiveHorizontalPass {
+            params: &params,
+            blurred: coarse.read(),
+            recursive_horizontal: horizontal.write(),
+        }
+        .dispatch_over(ctx, [coarse_height, 1]);
+        shader::RecursiveApply {
+            source: source.binding(),
+            params: &params,
+            table: tables.binding(),
+            destination: output.binding(),
+            recursive_horizontal: horizontal.read(),
+        }
+        .dispatch_over(ctx, [width, 1]);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

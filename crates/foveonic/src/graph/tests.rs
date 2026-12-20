@@ -106,7 +106,7 @@ fn cached_unsupported_prepared_owner_keeps_graph_accounting_incomplete() {
 }
 
 #[test]
-fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
+fn merrill_owned_parameter_tables_count_capacity_and_shared_uniforms() {
     use crate::nodes::{
         color::{color_dq, pattern},
         finish::advanced_color,
@@ -128,7 +128,7 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
     let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
         + (repairs.capacity() + 512) * std::mem::size_of::<u32>()
         + 512 * 3 * std::mem::size_of::<i32>()
-        + std::mem::size_of::<advanced_color::Params>();
+        + std::mem::size_of::<advanced_color::Prepared>();
     let operations = [
         Operation::Calibrate(Calibration {
             params: Zeroable::zeroed(),
@@ -145,10 +145,15 @@ fn merrill_owned_parameter_tables_count_capacity_and_boxed_uniforms() {
         }),
         Operation::Pattern(prepared),
         Operation::ColorDq(lookup),
-        Operation::AdvancedColor {
-            params: Box::new(Zeroable::zeroed()),
-            space: ColorSpace::Srgb,
-        },
+        Operation::AdvancedColor(std::sync::Arc::new(advanced_color::Prepared::new(
+            Default::default(),
+            ColorSpace::Srgb,
+            1.,
+            1.,
+            0.,
+            false,
+            None,
+        ))),
     ];
     let mut retained = crate::recipe::RetainedBytes::default();
     for operation in operations {
@@ -973,28 +978,49 @@ mod typed_ports {
 
 #[test]
 fn empty_repairs_only_forward_the_prepared_grid() {
-    use crate::nodes::sensor::luma_cluster::Prepared;
+    use crate::nodes::sensor::{
+        luma_cluster::Prepared,
+        signed_repair::{Defects, Despeckle},
+    };
 
     let extent = [64, 48];
     for prepared in [extent, [48, 64], [128, 96]] {
+        for (data, repair) in [
+            (
+                DataType::CorrectedSensorBlue,
+                Operation::LumaClusters(Prepared::new(prepared, vec![], 8).unwrap().into()),
+            ),
+            (
+                DataType::CalibratedLayers,
+                Operation::SignedRepair(Defects::new(prepared, [0; 2], Vec::new()).unwrap()),
+            ),
+        ] {
+            let mut graph = Graph::default();
+            let input = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
+            let mut output = graph.add(repair, &[input]).unwrap();
+            graph.resolve_identities(extent, [&mut output].into_iter());
+            assert_eq!(output == input, prepared == extent);
+            assert_eq!(graph.extents(extent)[output], prepared);
+        }
+    }
+    for prepared in [[2, 5], [5, 2], [3, 3]] {
         let mut graph = Graph::default();
         let input = graph
             .add(
                 Operation::RenderedInput {
-                    data: DataType::CorrectedSensorBlue,
+                    data: DataType::CalibratedLayers,
                 },
                 &[],
             )
             .unwrap();
         let mut output = graph
             .add(
-                Operation::LumaClusters(Prepared::new(prepared, vec![], 8).unwrap().into()),
+                Operation::SignedDespeckle(Despeckle::new(prepared, true)),
                 &[input],
             )
             .unwrap();
-        graph.resolve_identities(extent, [&mut output].into_iter());
-        assert_eq!(output == input, prepared == extent);
-        assert_eq!(graph.extents(extent)[output], prepared);
+        graph.resolve_identities([2, 5], [&mut output].into_iter());
+        assert_eq!(output == input, prepared == [2, 5]);
     }
 }
 

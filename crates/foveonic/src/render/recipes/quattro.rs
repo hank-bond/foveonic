@@ -594,15 +594,17 @@ fn compose(
     // The DP1 optical correction belongs after factory repairs and before
     // highlight restoration. Other DP recipes keep the same RGB history.
     let optical_controls = optical::prepare(metadata)?.map(std::sync::Arc::new);
+    let chroma = graph.output_id(chroma, Sensor)?;
     let chroma = if let Some(prepared) = &optical_controls {
-        graph.add(Operation::PurpleFringe(prepared.clone()), &[chroma])?
+        let node = graph.connect(prepared.clone(), "", |p| Ok([p.input.bind(chroma)]))?;
+        node.id(&node.ports.output)?
     } else {
         chroma
     };
-    finish!(chroma);
+    finish!(chroma.index());
     let restoration = highlights::prepare_restoration(metadata)?;
     let preview_restoration = early_reduction.then(|| restoration.clone());
-    let node = graph.connect(restoration, "", |p| Ok([p.input.from(chroma)]))?;
+    let node = graph.connect(restoration, "", |p| Ok([p.input.bind(chroma)]))?;
     let restored_id = node.id(&node.ports.rgb)?;
     let restored = restored_id.index();
     let native_highlight_mask = node.id(&node.ports.mask)?.index();

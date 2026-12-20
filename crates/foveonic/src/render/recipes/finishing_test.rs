@@ -1020,6 +1020,12 @@ fn spatial_parameters_distinguish_sampling_from_patch_dimensions() {
         settings.photographic.sharpening.method = Method::Universal;
         settings.photographic.sharpening.amount = 0.55;
         settings.photographic.sharpening.radius = 2.;
+        settings.photographic.saturation_method = Method::Universal;
+        settings.photographic.perceptual.saturation = 0.15;
+        settings.photographic.color_editor.master.lightness = 0.2;
+        let mut range = crate::render::AdvancedColorRange::default();
+        range.adjustment.saturation = 0.5;
+        settings.photographic.color_editor.advanced.push(range);
         let (prepared, _) = engine
             .prepare_recipe(
                 RecipeInput::Original(&source),
@@ -1041,16 +1047,21 @@ fn spatial_parameters_distinguish_sampling_from_patch_dimensions() {
         };
         (
             recipe.rgb_extent,
-            key("linear.local-contrast"),
-            key("linear.sharpen"),
+            [
+                "linear.local-contrast",
+                "linear.sharpen",
+                "color-editor.rgb",
+                "advanced-color.rgb",
+                "perceptual.rgb",
+            ]
+            .map(key),
         )
     };
-    let (whole, contrast, sharpen) = keys(None, 1);
-    let (patch, c, s) = keys(Some([400, 400, 820, 670]), 1);
+    let (whole, original) = keys(None, 1);
+    let (patch, cropped) = keys(Some([400, 400, 820, 670]), 1);
     assert_ne!(whole, patch);
-    assert_eq!(c, contrast);
-    assert_eq!(s, sharpen);
-    let (_, c, s) = keys(None, 4);
-    assert_ne!(c, contrast);
-    assert_ne!(s, sharpen);
+    let changes = |keys: [_; 5]| std::array::from_fn(|i| keys[i] != original[i]);
+    assert_eq!(changes(cropped), [false; 5]);
+    let (_, reduced) = keys(None, 4);
+    assert_eq!(changes(reduced), [true, true, true, false, false]);
 }

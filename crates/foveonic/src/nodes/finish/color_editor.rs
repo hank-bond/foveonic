@@ -5,12 +5,22 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Context, Kernel, ReadGuard,
+        Context, ReadGuard,
     },
-    profile::Profile,
-    recipe::Key,
+    graph::{
+        contract::{Builder, Image, In, InitialContents, Linear, Out, PreparedNode, Rewrite, Run},
+        SupportRule::{Halo, Pointwise},
+        Window::Whole,
+    },
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::color_editor);
+}
 
 /// One selected color range. Zero leaves its hue, saturation and lightness unchanged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -108,8 +118,8 @@ mod tests;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
-    /// Native dimensions, filter radius and reserved.
+struct Params {
+    /// Dispatch dimensions, filter radius and reserved.
     shape: [u32; 4],
     /// Guide code white, chromatic-map flag, main RGB code white and reserved.
     values: [f32; 4],
@@ -122,13 +132,25 @@ pub(crate) struct Params {
     /// Shared gamut protection flag and linear code white.
     protection: [f32; 4],
 }
-impl Params {
+
+#[derive(Clone, Copy, NodeParameters)]
+pub(crate) struct Prepared {
+    space: ColorSpace,
+    /// Guide radius and chromatic-map flag.
+    filter: [u32; 2],
+    guide_white: f32,
+    bands: [[f32; 4]; 8],
+    master: [f32; 4],
+    guide_matrix: [[f32; 4]; 3],
+    protection: [f32; 4],
+}
+
+impl Prepared {
     /// The clean guide's bilateral radius, horizontal then vertical.
     pub(crate) fn guide_radius(&self) -> u32 {
-        self.shape[2]
+        self.filter[0]
     }
-    pub fn new(
-        extent: [u32; 2],
+    pub(crate) fn new(
         controls: Controls,
         space: ColorSpace,
         white: f32,
@@ -145,37 +167,24 @@ impl Params {
             ]
         };
         Self {
-            shape: [extent[0], extent[1], guide_radius_at(scale), 0],
-            values: [
-                guide_white,
-                u32::from(!monochrome && controls.basic_chromatic_active()) as f32,
-                white,
-                0.,
+            space,
+            filter: [
+                guide_radius_at(scale),
+                u32::from(!monochrome && controls.basic_chromatic_active()),
             ],
+            guide_white,
             bands: controls.bands.map(pack),
             master: pack(controls.master),
-            luma: crate::nodes::finish::photographic::luminance(space),
             guide_matrix: guide_matrix(space),
-            to_srgb: TiffColorSpace::Srgb.transform(space),
-            from_srgb: TiffColorSpace::from(space).transform(ColorSpace::Srgb),
             protection: [1., white, 0., 0.],
         }
     }
-    pub fn with_clipping_protection(mut self, prevent: bool) -> Self {
+    pub(crate) fn with_clipping_protection(mut self, prevent: bool) -> Self {
         self.protection[0] = u32::from(prevent) as f32;
         self
     }
-    pub fn key(self) -> Key {
-        Key::pod(&self)
-    }
-    /// Per-pixel smoothing input: gain and guide log brightness, plus Hue and
-    /// Saturation when the edit is chromatic.
-    fn adjustment_bytes(self) -> u64 {
-        if self.values[1] != 0. {
-            16
-        } else {
-            8
-        }
+    pub(crate) fn passes_through(&self) -> bool {
+        self.bands == [[0.; 4]; 8] && self.master == [0.; 4]
     }
 }
 
@@ -201,86 +210,117 @@ pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
     })
 }
 
-fn pass(
-    gpu: &Context,
-    kernel: Kernel,
-    input: &ReadGuard,
-    auxiliary: Option<&ReadGuard>,
-    params: Params,
-    rgb: bool,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let extent = [params.shape[0], params.shape[1]];
-    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-    let mut output = gpu.storage(
-        kernel.label(),
-        pixels * if rgb { 12 } else { params.adjustment_bytes() },
-    )?;
-    let uniform = gpu.uniform(&params)?;
-    let mut bindings = vec![
-        (0, Read(input)),
-        (1, Read(&uniform)),
-        (2, Write(output.write())),
-    ];
-    if let Some(auxiliary) = auxiliary {
-        bindings.push((3, Read(auxiliary)));
-    }
-    gpu.dispatch_profiled(
-        kernel,
-        &mut bindings,
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )?;
-    Ok(output)
+pub(crate) struct Ports {
+    image: Main,
+    pub guide: In<Self, Linear>,
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: &ReadGuard,
-    mut p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    if p.bands == [[0.; 4]; 8] && p.master == [0.; 4] {
-        return Ok(input.clone());
+enum Main {
+    Pass(Rewrite<Ports, Linear>),
+    Edit(In<Ports, Linear>, Out<Ports, Linear>),
+}
+
+impl Ports {
+    pub(crate) fn image(&self) -> &In<Self, Linear> {
+        match &self.image {
+            Main::Pass(pair) => pair.input(),
+            Main::Edit(input, _) => input,
+        }
     }
-    p.shape[..2].copy_from_slice(&extent);
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes || guide.size() != bytes {
-        return Err("Color Editor needs matching image and clean color guide".into());
+
+    pub(crate) fn output(&self) -> &Out<Self, Linear> {
+        match &self.image {
+            Main::Pass(pair) => pair.output(),
+            Main::Edit(_, output) => output,
+        }
     }
-    let map = pass(
-        gpu,
-        color_editor::COLOR_EDITOR_MAP,
-        guide,
-        None,
-        p,
-        false,
-        profile,
-    )?;
-    // The shader's shared smoothing reads both inputs, so binding 3 must exist.
-    // The map is read-only in both slots.
-    let horizontal = pass(
-        gpu,
-        color_editor::COLOR_EDITOR_FILTER,
-        &map,
-        Some(&map),
-        p,
-        false,
-        profile,
-    )?;
-    drop(map);
-    // The apply pass smooths vertically for each pixel it writes.
-    pass(
-        gpu,
-        color_editor::COLOR_EDITOR_APPLY,
-        input,
-        Some(&horizontal),
-        p,
-        true,
-        profile,
-    )
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<Linear>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
+
+    fn node_label(&self) -> &'static str {
+        "submit linear Color Editor"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let rgb = Linear(self.space);
+        let name = "color-editor.rgb";
+        let image = if self.passes_through() {
+            Main::Pass(b.rewrite(name, rgb, Inherited, Pointwise, Whole))
+        } else {
+            Main::Edit(
+                b.input(rgb, Pointwise, Whole),
+                b.output(name, rgb, Inherited),
+            )
+        };
+        let halo = Halo {
+            radius: self.guide_radius(),
+            alignment: 1,
+        };
+        Ports {
+            image,
+            guide: b.input(rgb, halo, Whole),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let (image, output) = match ports.image {
+            Main::Pass(pair) => return ctx.forward(pair),
+            Main::Edit(image, output) => (ctx.read(image), output),
+        };
+        let guide = ctx.read(ports.guide);
+        let [w, h] = ctx.extent;
+        let [radius, chromatic] = self.filter;
+        let params = Params {
+            shape: [w, h, radius, 0],
+            values: [self.guide_white, chromatic as f32, self.protection[1], 0.],
+            bands: self.bands,
+            master: self.master,
+            luma: super::photographic::luminance(self.space),
+            guide_matrix: self.guide_matrix,
+            to_srgb: TiffColorSpace::Srgb.transform(self.space),
+            from_srgb: TiffColorSpace::from(self.space).transform(ColorSpace::Srgb),
+            protection: self.protection,
+        };
+        let plane = |ctx: &Run<Ports>, label| {
+            if chromatic != 0 {
+                ctx.scratch_plane::<[f32; 4]>(label, InitialContents::Zeroed)
+                    .map(|s| s.flatten())
+            } else {
+                ctx.scratch_plane::<[f32; 2]>(label, InitialContents::Zeroed)
+                    .map(|s| s.flatten())
+            }
+        };
+        let mut map = plane(ctx, color_editor::COLOR_EDITOR_MAP.label())?;
+        shader::ColorEditorMap {
+            src: guide.binding(),
+            p: &ctx.uniform(&params)?,
+            dst: map.write(),
+        }
+        .dispatch(ctx);
+        let mut horizontal = plane(ctx, color_editor::COLOR_EDITOR_FILTER.label())?;
+        // The shared smoothing function reads the adjustment map through both slots.
+        shader::ColorEditorFilter {
+            src: map.read(),
+            p: &ctx.uniform(&params)?,
+            dst: horizontal.write(),
+            aux: map.read(),
+        }
+        .dispatch(ctx);
+        drop(map);
+        let mut output = ctx.zeroed(output, color_editor::COLOR_EDITOR_APPLY.label())?;
+        shader::ColorEditorApply {
+            src: image.binding(),
+            p: &ctx.uniform(&params)?,
+            dst: output.binding(),
+            aux: horizontal.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }
 
 /// Picking has its own uniform contract, separate from photographic adjustments.

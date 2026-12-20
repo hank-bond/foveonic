@@ -40,12 +40,6 @@ impl RenderNode for Operation {
                     CorrectedSensorRgb,
                     Inherited,
                 ),
-                Self::PurpleFringe(_) => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    "purple-fringe.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
-                ),
                 Self::Source => Ports::new(vec![], "sensor.layers", SensorLayers, Inherited),
                 Self::CalibratedDefects(p) => {
                     Ports::new(vec![SensorLayers], p.output(), SensorLayers, Inherited)
@@ -185,42 +179,6 @@ impl RenderNode for Operation {
                     CalibratedLayers,
                     Inherited,
                 ),
-                Self::SignedRepair(_) => Ports::new(
-                    vec![CalibratedLayers],
-                    "repair.layers",
-                    CalibratedLayers,
-                    Inherited,
-                ),
-                Self::SignedDespeckle(_) => Ports::new(
-                    vec![CalibratedLayers],
-                    "despeckle.layers",
-                    CalibratedLayers,
-                    Inherited,
-                ),
-                Self::RedDetail(_) => Ports::new(
-                    vec![CalibratedLayers],
-                    "red-detail.layers",
-                    CalibratedLayers,
-                    Inherited,
-                ),
-                Self::ChromaSmooth(p) => Ports::new(
-                    vec![CalibratedLayers],
-                    {
-                        if p.params.shape[2] == 0 {
-                            "chroma.small-layers"
-                        } else {
-                            "chroma.layers"
-                        }
-                    },
-                    CalibratedLayers,
-                    Inherited,
-                ),
-                Self::CodeChromaSmooth(_) => Ports::new(
-                    vec![LinearCodeRgb],
-                    "chroma.rgb-codes",
-                    LinearCodeRgb,
-                    Inherited,
-                ),
                 Self::Black(_) => {
                     use crate::nodes::sensor::calibration::{BLACK_CHANNELS, HISTOGRAM_BINS};
                     Ports::new(
@@ -350,22 +308,6 @@ impl RenderNode for Operation {
                     LinearRgb(*space),
                     Inherited,
                 ),
-                Self::LinearColorEditor { space, .. } => Ports::new(
-                    vec![LinearRgb(*space); 2],
-                    "color-editor.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::PerceptualGrade { params, space } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    params.name(),
-                    if params.is_mask() {
-                        ScalarField
-                    } else {
-                        LinearRgb(*space)
-                    },
-                    Inherited,
-                ),
                 Self::MonoTexture { .. } => {
                     Ports::new(vec![Monochrome], "mono.texture", Monochrome, Inherited)
                 }
@@ -378,12 +320,6 @@ impl RenderNode for Operation {
                 Self::LinearWhiteBalance { space, .. } => Ports::new(
                     vec![LinearRgb(*space)],
                     "white-balance.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::AdvancedColor { space, .. } => Ports::new(
-                    vec![LinearRgb(*space); 2],
-                    "advanced-color.rgb",
                     LinearRgb(*space),
                     Inherited,
                 ),

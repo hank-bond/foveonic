@@ -244,15 +244,13 @@ fn generate_bindings(
                         stride,
                         size: ArraySize::Dynamic,
                     } if matches!(module.types[base].inner, TypeInner::Struct { .. }) => {
-                        let item = &module.types[base];
-                        let name = item.name.as_deref().expect("named shader record");
-                        check_record(module, item, out);
+                        let (name, _) = check_record(module, &module.types[base], out);
                         writeln!(
                             out,
                             "const _: () = assert!(std::mem::size_of::<{name}>() == {stride});"
                         )
                         .unwrap();
-                        name.to_owned()
+                        name
                     }
                     _ => array_element(module, ty),
                 };
@@ -325,7 +323,7 @@ fn scalar(element: Scalar) -> &'static str {
     }
 }
 
-fn check_record(module: &Shader, ty: &Type, out: &mut String) {
+fn check_record(module: &Shader, ty: &Type, out: &mut String) -> (String, u32) {
     let host = ty.name.as_deref().expect("named shader record");
     let TypeInner::Struct { members, span } = &ty.inner else {
         panic!("expected shader record")
@@ -338,7 +336,7 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) {
     for field in members {
         let name = field.name.as_deref().expect("named field");
         let offset = field.offset;
-        let (vector, array) = match module.types[field.ty].inner {
+        let (item, array) = match module.types[field.ty].inner {
             TypeInner::Array {
                 base,
                 size: ArraySize::Constant(count),
@@ -346,14 +344,11 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) {
             } => (&module.types[base], Some((count, stride))),
             _ => (&module.types[field.ty], None),
         };
-        let TypeInner::Vector {
-            size,
-            scalar: element,
-        } = vector.inner
-        else {
-            panic!("unsupported shader field {host}.{name}")
+        let (mut rust_type, bytes) = match item.inner {
+            TypeInner::Vector { size, scalar } => vector_type(size, scalar),
+            TypeInner::Struct { .. } => check_record(module, item, out),
+            _ => panic!("unsupported shader field {host}.{name}"),
         };
-        let (mut rust_type, bytes) = vector_type(size, element);
         if let Some((count, stride)) = array {
             assert_eq!(stride, bytes, "padded shader field {host}.{name}");
             rust_type = format!("[{rust_type}; {count}]");
@@ -366,4 +361,5 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) {
         )
         .unwrap();
     }
+    (host.to_owned(), *span)
 }

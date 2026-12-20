@@ -254,17 +254,23 @@ fn repeated_bindings_union_each_input_slots_requirements() {
             &[],
         )
         .unwrap();
-    let params =
-        color_editor::Params::new(extent, Default::default(), space, 4095., 4095., 1., false);
+    let params = color_editor::Prepared::new(
+        color_editor::Controls::from_lightness([0.2; 8]),
+        space,
+        4095.,
+        4095.,
+        1.,
+        false,
+    );
     let radius = params.guide_radius();
     // The edited image is read pointwise and its guide with a halo; both are
     // the same image here.
-    let output = graph
-        .add(
-            Operation::LinearColorEditor { params, space },
-            &[input, input],
-        )
+    let node = graph
+        .connect(params, "", |p| {
+            Ok([p.image().from(input), p.guide.from(input)])
+        })
         .unwrap();
+    let output = node.id(node.ports.output()).unwrap().index();
     let demands = graph
         .demands(&[(output, Demand::Region([100, 90, 140, 120]))], extent)
         .unwrap();

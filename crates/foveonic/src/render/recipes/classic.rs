@@ -15,9 +15,9 @@ mod white_balance;
 
 use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
-    graph::{Graph, Operation},
+    graph::{contract::CalibratedLayers, Graph, Operation},
     interactive::Execution,
-    nodes::{finish::signed_response, sensor::signed_repair},
+    nodes::finish::signed_response,
     profile::Profile,
     recipe::Key,
     render::{Engine, Keep, Settings, WhiteBalanceStats},
@@ -199,30 +199,33 @@ fn compose(
         &[final_id],
     )?;
     finish!();
+    let mut layers = graph.output_id(final_id, CalibratedLayers)?;
     if route.repair {
-        let repair = signed_repair::Defects::prepare(metadata)?;
-        final_id = graph.add(Operation::SignedRepair(Arc::new(repair)), &[final_id])?;
-        finish!();
+        let repair = prepare::prepare_signed_repair(metadata)?;
+        let node = graph.connect(repair, "", |p| Ok([p.input().bind(layers)]))?;
+        layers = node.id(node.ports.output())?;
+        finish!(layers.index());
     }
-    if route.red_detail()? {
-        if let Some(red) = prepare::prepare_red_detail(metadata)? {
-            final_id = graph.add(Operation::RedDetail(red), &[final_id])?;
-            finish!();
-        }
+    if let Some(strength) = route.red_detail_strength()? {
+        let red = prepare::prepare_red_detail(metadata, strength)?;
+        let node = graph.connect(red, "", |p| Ok([p.input().bind(layers)]))?;
+        layers = node.id(node.ports.output())?;
+        finish!(layers.index());
     }
     if route.highlights()? {
         if let Some(p) = prepare::prepare_highlight(metadata, gains)? {
-            final_id = graph.add(Operation::HighlightStream(p), &[final_id])?;
-            finish!();
+            let output = graph.add(Operation::HighlightStream(p), &[layers.index()])?;
+            layers = graph.output_id(output, CalibratedLayers)?;
+            finish!(layers.index());
         }
     }
     if route.despeckle {
-        final_id = graph.add(
-            Operation::SignedDespeckle(prepare::prepare_despeckle(metadata)?),
-            &[final_id],
-        )?;
-        finish!();
+        let despeckle = prepare::prepare_despeckle(metadata)?;
+        let node = graph.connect(despeckle, "", |p| Ok([p.input().bind(layers)]))?;
+        layers = node.id(node.ports.output())?;
+        finish!(layers.index());
     }
+    final_id = layers.index();
     let range_controls = route
         .high_iso()?
         .then(|| {
@@ -253,7 +256,7 @@ fn compose(
     }
     let color_extent = prepared.color.extent.map(|v| v as u32);
     let mut dehaze_matrix = None;
-    let gained = if route.high_iso()? {
+    let codes = if route.high_iso()? {
         if super::linear_edits::needs_dehaze(settings, names) && !settings.is_monochrome() {
             dehaze_matrix = Some(range::color_matrix(
                 metadata,
@@ -273,6 +276,7 @@ fn compose(
         None
     } else {
         if route.small_chroma()? {
+            let mut layers = graph.output_id(final_id, CalibratedLayers)?;
             for p in prepare::prepare_chroma(
                 metadata,
                 gains,
@@ -284,9 +288,11 @@ fn compose(
                 } else {
                     p
                 };
-                final_id = graph.add(Operation::ChromaSmooth(p), &[final_id])?;
-                finish!();
+                let node = graph.connect(p, "", |p| Ok([p.input.bind(layers)]))?;
+                layers = node.id(&node.ports.output)?;
+                finish!(layers.index());
             }
+            final_id = layers.index();
         }
         let color = profile.measure("prepare signed camera color", || {
             if route.defer_color_mode(dng) {
@@ -327,21 +333,19 @@ fn compose(
             }
         }
         if route.recursive_chroma()? {
-            if let Some(chroma) = prepare::prepare_recursive_chroma(
+            let mut chroma = prepare::prepare_recursive_chroma(
                 metadata,
                 gains,
                 settings.parameters.working_scale,
-            )? {
-                let chroma = if let Some(grid) = &preview {
-                    chroma.on_grid(grid.extent(), grid.divisor)?
-                } else {
-                    chroma
-                };
-                final_id = graph.add(Operation::CodeChromaSmooth(chroma), &[final_id])?;
-                finish!();
+            )?;
+            if let Some(grid) = &preview {
+                chroma = chroma.on_grid(grid.extent(), grid.divisor)?;
             }
-        }
-        if route.restore_gain()? {
+            let node = graph.connect(chroma, "", |p| Ok([p.input.from(final_id)]))?;
+            let codes = node.id(&node.ports.output)?;
+            finish!(codes.index());
+            Some(codes)
+        } else if route.restore_gain()? {
             // When spatial filtering is off, restore the gain normally fused into reconstruction.
             let gain = prepare::prepare_reconstruction_gain(
                 color_extent,
@@ -368,7 +372,7 @@ fn compose(
         prepare::prepare_root(metadata, params.crop, params.source[2])?
     };
     let connected = graph.connect(root, "", |p| {
-        Ok([match gained {
+        Ok([match codes {
             Some(codes) => p.input.bind(codes),
             None => p.input.from(final_id),
         }])

@@ -6,7 +6,7 @@ use crate::{
     graph::{DataType, Graph, Operation},
     interactive::Execution,
     nodes::finish::{
-        color_editor, perceptual_grade,
+        advanced_color, color_editor, perceptual_grade,
         photographic::{local_contrast, sharpen, tone},
         tone_equalizer,
     },
@@ -412,8 +412,7 @@ pub(super) fn build(
         alias(recipe, space, "perceptual.input")?;
         let input = recipe.final_id;
         recipe.graph.retain_for_session(input);
-        let params = perceptual_grade::Params::new(
-            extent,
+        let grade = perceptual_grade::Prepared::new(
             space,
             white,
             tonal_pivot,
@@ -421,31 +420,21 @@ pub(super) fn build(
             settings.is_monochrome(),
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        for (band, name) in [
-            "perceptual.shadows",
-            "perceptual.midtones",
-            "perceptual.highlights",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if names.contains(&name) {
-                recipe.graph.add(
-                    Operation::PerceptualGrade {
-                        params: params.with_mask(band as u32),
-                        space,
-                    },
-                    &[input],
-                )?;
+        for mask in grade.masks() {
+            if names.contains(&mask.name()) {
+                recipe
+                    .graph
+                    .connect(mask, "", |p| Ok([p.input.from(input)]))?;
             }
         }
         if requested(&recipe.graph, names) {
             return Ok(());
         }
         if settings.universal_saturation_active() {
-            recipe.final_id = recipe
+            let node = recipe
                 .graph
-                .add(Operation::PerceptualGrade { params, space }, &[input])?;
+                .connect(grade, "", |p| Ok([p.input.from(input)]))?;
+            recipe.final_id = node.id(&node.ports.output)?.index();
         } else {
             alias(recipe, space, "perceptual.rgb")?;
         }
@@ -481,8 +470,7 @@ pub(super) fn build(
             return Ok(());
         }
         alias(recipe, space, "color-editor.input")?;
-        let params = color_editor::Params::new(
-            extent,
+        let editor = color_editor::Prepared::new(
             settings.photographic.color_editor,
             space,
             white,
@@ -491,10 +479,10 @@ pub(super) fn build(
             settings.is_monochrome(),
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearColorEditor { params, space },
-            &[recipe.final_id, guide_id],
-        )?;
+        let node = recipe.graph.connect(editor, "", |p| {
+            Ok([p.image().from(recipe.final_id), p.guide.from(guide_id)])
+        })?;
+        recipe.final_id = node.id(node.ports.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -641,8 +629,7 @@ pub(super) fn build(
         if requested(&recipe.graph, names) {
             return Ok(());
         }
-        let params = crate::nodes::finish::advanced_color::Params::new(
-            extent,
+        let advanced = advanced_color::Prepared::new(
             settings.photographic.color_editor.advanced,
             space,
             white,
@@ -652,16 +639,13 @@ pub(super) fn build(
             settings.parameters.color_range_preview,
         )
         .with_clipping_protection(settings.prevent_color_clipping);
-        recipe.final_id = recipe.graph.add(
-            Operation::AdvancedColor {
-                params: Box::new(params),
-                space,
-            },
-            &[
-                recipe.final_id,
-                advanced_guide.ok_or("missing Advanced color guide")?,
-            ],
-        )?;
+        let guide = advanced_guide.ok_or("missing Advanced color guide")?;
+        let node = recipe
+            .graph
+            .connect(std::sync::Arc::new(advanced), "", |p| {
+                Ok([p.image.from(recipe.final_id), p.guide.from(guide)])
+            })?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -1104,7 +1088,8 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
                 node.operation,
                 Operation::TonalRanges { .. }
                     | Operation::LinearLocalContrast(_)
-                    | Operation::PerceptualGrade { .. }
+                    | Operation::PerceptualGrade(_)
+                    | Operation::PerceptualMask(_)
             )
         })
         .flat_map(|node| node.inputs.iter().copied())
@@ -1115,7 +1100,7 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
         .filter(|node| {
             matches!(
                 node.operation,
-                Operation::LinearColorEditor { .. } | Operation::AdvancedColor { .. }
+                Operation::LinearColorEditor(_) | Operation::AdvancedColor(_)
             )
         })
         .flat_map(|node| node.inputs.iter().copied())

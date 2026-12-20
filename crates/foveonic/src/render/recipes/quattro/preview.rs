@@ -42,11 +42,10 @@ pub(super) fn build(
         "preview-native-repairs",
     )?;
     if let Some(prepared) = native.optical {
-        repaired = graph.add_scoped(
-            Operation::PurpleFringe(prepared),
-            &[repaired],
-            "preview-native-repairs",
-        )?;
+        let node = graph.connect(prepared, "preview-native-repairs", |p| {
+            Ok([p.input.from(repaired)])
+        })?;
+        repaired = node.id(&node.ports.output)?.index();
     }
     let pool = |signal| {
         pool::Prepared::new(geometry.native, geometry.scale.divisor(), scale, signal)?

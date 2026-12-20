@@ -1,6 +1,7 @@
 //! Checks the disabled bypass, flat red planes, border columns and sharpening of a red peak.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::run_for_test};
 
 const EXTENT: [u32; 2] = [9, 7];
 
@@ -14,8 +15,25 @@ fn params(amount: u32) -> Params {
 fn run(input: &[f32], params: &Params) -> Vec<f32> {
     let gpu = Context::test();
     let source = gpu.upload("Red detail input", input).unwrap();
-    let output = apply(&gpu, &source, params, &mut Profile::default()).unwrap();
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    let before = gpu.executor().activity();
+    let output = run_for_test(
+        gpu.executor(),
+        "RedDetail",
+        params,
+        EXTENT,
+        &[&source],
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        output.buffer().shares_storage(&source),
+        params.shape[2] == 0
+    );
+    assert_eq!(
+        gpu.executor().activity().since(before).dispatches,
+        if params.shape[2] == 0 { 0 } else { 2 }
+    );
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 fn layers(red: impl Fn(u32, u32) -> f32) -> Vec<f32> {

@@ -851,7 +851,15 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         label: &str,
         initial: InitialContents,
     ) -> Result<Scratch<T>> {
-        let [w, h] = self.extent;
+        self.scratch_plane_over(label, initial, self.extent)
+    }
+
+    pub(crate) fn scratch_plane_over<T: bytemuck::Pod>(
+        &self,
+        label: &str,
+        initial: InitialContents,
+        [w, h]: [u32; 2],
+    ) -> Result<Scratch<T>> {
         let bytes = (u64::from(w) * u64::from(h))
             .checked_mul(size_of::<T>() as u64)
             .ok_or("scratch plane size overflow")?;
@@ -880,6 +888,11 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
             source: [w, h, 0, 0],
             value,
         })
+    }
+
+    /// Reserve a local trace when the pass count depends on the input grid.
+    pub(crate) fn start_local_trace(&mut self, passes: u32) {
+        self.pending_local_passes = Some(passes);
     }
 
     /// Finish a group of generated calls before a separately profiled pass.

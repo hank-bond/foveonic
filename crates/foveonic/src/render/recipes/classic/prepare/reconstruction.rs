@@ -1,6 +1,5 @@
 //! Prepares Classic chroma smoothing and gain-preserving logarithmic reconstruction controls.
 
-use super::super::reference::RECURSIVE_CHROMA_THRESHOLD;
 use super::{capture_iso, scalar, vector, Metadata, Result};
 use crate::nodes::color::{
     chroma::{self, Support},
@@ -13,55 +12,52 @@ pub(crate) fn prepare_chroma(
     gains: [f64; 3],
     monochrome: bool,
     scale: Scale,
-) -> Result<Vec<chroma::Prepared>> {
+) -> Result<Vec<chroma::Tapered>> {
     let extent = metadata.record.extent.stored;
     let iso = capture_iso(metadata)?;
     let mut stages = Vec::new();
-    let blur = scalar(metadata, "ChromaBlur", 0.)?;
-    if blur != 0. {
-        let dq = if metadata.matrix("ChromaDQ").is_some() {
-            metadata.fixed::<3>("ChromaDQ")?
-        } else {
-            [0.; 3]
-        };
-        let statistics = if !monochrome && scalar(metadata, "CCMatrix_Flag", 0.)? == 1. {
-            1.3
-        } else {
-            1.
-        };
-        let mean = gains
-            .iter()
-            .zip(dq)
-            .map(|(g, d)| statistics * g * d)
-            .sum::<f64>()
-            / 3.;
-        let sensor = scalar(metadata, "SensorISO", 100.)?;
-        let sensor = if sensor == 0. { 100. } else { sensor };
-        let pre = (iso as f32 / sensor as f32).min(2.);
-        let regularizer =
-            (statistics * f64::from(pre * 10.)) as u32 * scalar(metadata, "SpatialDQ", 0.)? as u32;
-        let shift = scalar(metadata, "ChromaSumShift", 3.)? as u32;
-        for (amplitude, support) in [(mean * 2., Support::Binomial3), (mean, Support::Box5)] {
-            if monochrome && matches!(support, Support::Box5) {
-                continue;
-            }
-            let amplitude = if monochrome {
-                amplitude * 2.
-            } else {
-                amplitude
-            };
-            let amplitude =
-                amplitude * f64::from(crate::nodes::sensor::pool::independent_noise_std(scale));
-            let p = chroma::Prepared::new(
-                extent,
-                [amplitude; 3],
-                [0.8; 3],
-                regularizer,
-                shift,
-                support,
-            )?;
-            stages.push(p);
+    let dq = if metadata.matrix("ChromaDQ").is_some() {
+        metadata.fixed::<3>("ChromaDQ")?
+    } else {
+        [0.; 3]
+    };
+    let statistics = if !monochrome && scalar(metadata, "CCMatrix_Flag", 0.)? == 1. {
+        1.3
+    } else {
+        1.
+    };
+    let mean = gains
+        .iter()
+        .zip(dq)
+        .map(|(g, d)| statistics * g * d)
+        .sum::<f64>()
+        / 3.;
+    let sensor = scalar(metadata, "SensorISO", 100.)?;
+    let sensor = if sensor == 0. { 100. } else { sensor };
+    let pre = (iso as f32 / sensor as f32).min(2.);
+    let regularizer =
+        (statistics * f64::from(pre * 10.)) as u32 * scalar(metadata, "SpatialDQ", 0.)? as u32;
+    let shift = scalar(metadata, "ChromaSumShift", 3.)? as u32;
+    for (amplitude, support) in [(mean * 2., Support::Binomial3), (mean, Support::Box5)] {
+        if monochrome && matches!(support, Support::Box5) {
+            continue;
         }
+        let amplitude = if monochrome {
+            amplitude * 2.
+        } else {
+            amplitude
+        };
+        let amplitude =
+            amplitude * f64::from(crate::nodes::sensor::pool::independent_noise_std(scale));
+        let p = chroma::Tapered::new(
+            extent,
+            [amplitude; 3],
+            [0.8; 3],
+            regularizer,
+            shift,
+            support,
+        )?;
+        stages.push(p);
     }
     Ok(stages)
 }
@@ -71,10 +67,7 @@ pub(crate) fn prepare_recursive_chroma(
     metadata: &Metadata,
     gains: [f64; 3],
     working_scale: Scale,
-) -> Result<Option<chroma::Prepared>> {
-    if scalar(metadata, "ChromaBlur", 0.)? < RECURSIVE_CHROMA_THRESHOLD {
-        return Ok(None);
-    }
+) -> Result<chroma::Recursive> {
     let sensor = scalar(metadata, "SensorISO", 100.)?;
     let ratio = capture_iso(metadata)? as f32 / if sensor == 0. { 100. } else { sensor } as f32;
     let pre = ratio.min(2.);
@@ -89,14 +82,13 @@ pub(crate) fn prepare_recursive_chroma(
         std::array::from_fn(|c| scale * (gains[c] / f64::from(pre)) * dq[c] * 0.5 * noise_std);
     let regularizer =
         (scalar(metadata, "SpatialDQ", 0.)? as u32).wrapping_mul((ratio * 10.) as u32) >> 1;
-    Ok(Some(chroma::Prepared::new(
+    chroma::Recursive::new(
         metadata.record.extent.stored,
         amplitudes,
         [0.8; 3],
         regularizer,
         scalar(metadata, "ChromaSumShift", 3.)? as u32,
-        Support::Recursive,
-    )?))
+    )
 }
 
 pub(crate) fn prepare_reconstruction_gain(

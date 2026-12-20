@@ -1170,15 +1170,6 @@ impl Traversal {
                             profile,
                         )?)
                     }
-                    Operation::PurpleFringe(prepared) => {
-                        check_extent(prepared.extent(), "purple-fringe extent mismatch")?;
-                        Some(crate::nodes::color::purple_fringe::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?)
-                    }
                     Operation::RgbDespeckle(prepared) => {
                         check_extent(
                             prepared.extent(),
@@ -1293,26 +1284,6 @@ impl Traversal {
                         publish(1, layers, values);
                         required[index].then_some(rgb)
                     }
-                    Operation::ChromaSmooth(prepared) | Operation::CodeChromaSmooth(prepared) =>
-                        Some(crate::nodes::color::chroma::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile
-                        )?,),
-                    Operation::SignedRepair(prepared) => {
-                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                    }
-                    Operation::SignedDespeckle(prepared) => {
-                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
-                    }
-                    Operation::RedDetail(prepared) =>
-                        Some(crate::nodes::sensor::red_detail::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                            profile,
-                        )?),
                     Operation::HighlightStream(prepared) => {
                         Some(crate::nodes::color::highlight_stream::apply(
                             gpu,
@@ -1525,35 +1496,6 @@ impl Traversal {
                             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
                         );
                         Some(output)
-                    }
-                    Operation::LinearColorEditor { params, .. } => {
-                        Some(crate::nodes::finish::color_editor::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
-                    Operation::PerceptualGrade { params, .. } => {
-                        Some(crate::nodes::finish::perceptual_grade::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
-                    Operation::AdvancedColor { params, .. } => {
-                        Some(crate::nodes::finish::advanced_color::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            **params,
-                            inherited,
-                            profile,
-                        )?)
                     }
                     Operation::DehazeEstimate { params, .. } => {
                         Some(crate::nodes::finish::dehaze::estimate(

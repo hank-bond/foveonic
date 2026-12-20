@@ -50,13 +50,13 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(phase_gain, precise).bindings(Bindings::Calls),
         shader!(pool, pool_cell).bindings(Bindings::Calls),
         shader!(pool_mask, byte_mask, pool_cell).bindings(Bindings::Calls),
-        shader!(red_detail),
+        shader!(red_detail).bindings(Bindings::Calls),
         shader!(repair, camera_common).compile(Compilation::Test),
         shader!(rgb_despeckle, precise),
         shader!(row_guard, &clipping, calibration_common),
         shader!(sensor_widen),
         shader!(shield_noise),
-        shader!(signed_repair),
+        shader!(signed_repair).bindings(Bindings::Calls),
         shader!(sparse_repair, precise),
     ]
 }

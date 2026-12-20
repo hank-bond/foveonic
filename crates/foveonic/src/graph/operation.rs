@@ -52,6 +52,7 @@ pub enum Operation {
     FppdMono(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
     /// Sparse phase-detection gains on the RGB layers.
     FppdColor(std::sync::Arc<crate::nodes::sensor::fppd::Prepared>),
+    #[node]
     PurpleFringe(std::sync::Arc<crate::nodes::color::purple_fringe::Prepared>),
     #[node]
     PackedLab(crate::nodes::color::packed_lab::Prepared),
@@ -118,10 +119,15 @@ pub enum Operation {
     },
     FixedPointCalibration(std::sync::Arc<crate::nodes::sensor::fixed_point::Correction>),
     FixedPointColor(std::sync::Arc<crate::nodes::sensor::fixed_point::Transform>),
-    ChromaSmooth(crate::nodes::color::chroma::Prepared),
-    CodeChromaSmooth(crate::nodes::color::chroma::Prepared),
-    SignedRepair(std::sync::Arc<crate::nodes::sensor::signed_repair::Defects>),
+    #[node]
+    ChromaSmooth(crate::nodes::color::chroma::Tapered),
+    #[node]
+    CodeChromaSmooth(crate::nodes::color::chroma::Recursive),
+    #[node]
+    SignedRepair(crate::nodes::sensor::signed_repair::Defects),
+    #[node]
     SignedDespeckle(crate::nodes::sensor::signed_repair::Despeckle),
+    #[node]
     RedDetail(crate::nodes::sensor::red_detail::Params),
     HighlightStream(crate::nodes::color::highlight_stream::Prepared),
     LogReconstruct(crate::nodes::color::log_reconstruction::Prepared),
@@ -211,18 +217,14 @@ pub enum Operation {
     ShadowNeutralGuide(crate::nodes::finish::shadow_neutralize::Guide),
     #[node]
     ShadowNeutralize(crate::nodes::finish::shadow_neutralize::Prepared),
-    LinearColorEditor {
-        params: crate::nodes::finish::color_editor::Params,
-        space: ColorSpace,
-    },
-    PerceptualGrade {
-        params: crate::nodes::finish::perceptual_grade::Params,
-        space: ColorSpace,
-    },
-    AdvancedColor {
-        params: Box<crate::nodes::finish::advanced_color::Params>,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearColorEditor(crate::nodes::finish::color_editor::Prepared),
+    #[node]
+    PerceptualGrade(crate::nodes::finish::perceptual_grade::Prepared),
+    #[node]
+    PerceptualMask(crate::nodes::finish::perceptual_grade::Mask),
+    #[node]
+    AdvancedColor(std::sync::Arc<crate::nodes::finish::advanced_color::Prepared>),
     DehazeEstimate {
         params: crate::nodes::finish::dehaze::Estimate,
         space: ColorSpace,
@@ -313,6 +315,8 @@ impl Operation {
                 crate::nodes::finish::sharpen::is_identity(*amount)
             }
             Self::LumaClusters(p) => p.is_identity(),
+            Self::SignedRepair(p) => p.is_identity(),
+            Self::SignedDespeckle(p) => p.is_identity(),
             Self::ChromaClusters(p) => p.is_identity(),
             Self::ChromaRepair { prepared, stage } => prepared.is_identity(*stage),
             _ => false,
@@ -323,6 +327,8 @@ impl Operation {
     pub(crate) fn first_input_alias(&self) -> Option<usize> {
         match self {
             Self::ImageAlias { .. } | Self::LinearCodeBase | Self::LinearCodeRgb { .. } => Some(0),
+            Self::RedDetail(p) if p.passes_through() => Some(0),
+            Self::LinearColorEditor(p) if p.passes_through() => Some(0),
             Self::CellGain(p) if p.passes_through() => Some(0),
             Self::SpatialColorGain(p) if p.passes_through() => Some(0),
             Self::ChannelNoise(p) => Some(p.handles().source.output().slot()),
@@ -382,9 +388,6 @@ impl Operation {
                 Self::AdaptiveToneFit { curve, .. } | Self::AdaptiveTone { curve, .. } => {
                     curve.account(retained);
                 }
-                Self::AdvancedColor { params, .. } => {
-                    retained.add_bytes(std::mem::size_of_val(params.as_ref()));
-                }
                 Self::Source
                 | Self::RenderedInput { .. }
                 | Self::Black(_)
@@ -394,8 +397,6 @@ impl Operation {
                 | Self::Texture { .. }
                 | Self::Sharpen { .. }
                 | Self::ImageAlias { .. }
-                | Self::LinearColorEditor { .. }
-                | Self::PerceptualGrade { .. }
                 | Self::DehazeEstimate { .. }
                 | Self::Dehaze { .. }
                 | Self::LinearBasis { .. }
@@ -579,9 +580,10 @@ impl Operation {
             | Self::LinearUniversalSharpen(_)
             | Self::ShadowNeutralGuide(_)
             | Self::ShadowNeutralize(_)
-            | Self::LinearColorEditor { .. }
-            | Self::PerceptualGrade { .. }
-            | Self::AdvancedColor { .. }
+            | Self::LinearColorEditor(_)
+            | Self::PerceptualGrade(_)
+            | Self::PerceptualMask(_)
+            | Self::AdvancedColor(_)
             | Self::DehazeEstimate { .. }
             | Self::Dehaze { .. }
             | Self::LinearBasis { .. }
@@ -617,7 +619,6 @@ impl Operation {
                 Self::RowGuard(p) => p.key(),
                 Self::DirectionalBanding { stage, prepared } => prepared.key(*stage),
                 Self::FppdMono(p) | Self::FppdColor(p) => p.key(),
-                Self::PurpleFringe(p) => p.key(),
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
                 Self::HlpCalibration(p) => p.key(),
@@ -637,7 +638,6 @@ impl Operation {
                 Self::FixedPointCalibration(p) => p.key(),
                 Self::FixedPointColor(p) => p.key(),
                 Self::RangeReconstruct(p) => p.key(),
-                Self::ChromaSmooth(p) | Self::CodeChromaSmooth(p) => p.key(),
                 Self::LogReconstruct(p) => p.key(),
                 Self::HighlightStream(p) => Key::default()
                     .with(&p.extent)
@@ -645,9 +645,6 @@ impl Operation {
                     .with(&p.apriori)
                     .with(&p.scaled)
                     .with(&(p.bulb as u32)),
-                Self::SignedRepair(p) => p.key(),
-                Self::SignedDespeckle(p) => p.key(),
-                Self::RedDetail(p) => Key::pod(p),
                 Self::Black(p) => Key::pod(p),
                 Self::Calibrate(p) => p.key(),
                 Self::Color {
@@ -665,9 +662,6 @@ impl Operation {
                 Self::MonoSharpen { amount, .. } => Key::pod(amount),
                 Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
                 Self::Sharpen { amount, .. } => Key::pod(amount),
-                Self::LinearColorEditor { params, .. } => params.key(),
-                Self::PerceptualGrade { params, .. } => params.key(),
-                Self::AdvancedColor { params, .. } => params.key(),
                 Self::DehazeEstimate { params, .. } => params.key(),
                 Self::Dehaze { params, .. } => params.key(),
                 Self::MonoTexture { controls: c, scale } => {
@@ -737,7 +731,6 @@ impl Operation {
                 Self::BluePattern(_) => "BluePattern",
                 Self::FppdMono(_) => "FppdMono",
                 Self::FppdColor(_) => "FppdColor",
-                Self::PurpleFringe(_) => "PurpleFringe",
                 Self::Source => "Source",
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
                 Self::HlpCalibration(_) => "HlpCalibration",
@@ -751,11 +744,6 @@ impl Operation {
                 Self::RenderedInput { .. } => "RenderedInput",
                 Self::FixedPointCalibration(_) => "FixedPointCalibration",
                 Self::FixedPointColor(_) => "FixedPointColor",
-                Self::ChromaSmooth(_) => "ChromaSmooth",
-                Self::CodeChromaSmooth(_) => "CodeChromaSmooth",
-                Self::SignedRepair(_) => "SignedRepair",
-                Self::SignedDespeckle(_) => "SignedDespeckle",
-                Self::RedDetail(_) => "RedDetail",
                 Self::HighlightStream(_) => "HighlightStream",
                 Self::LogReconstruct(_) => "LogReconstruct",
                 Self::RangeReconstruct(_) => "RangeReconstruct",
@@ -772,9 +760,6 @@ impl Operation {
                 Self::Texture { .. } => "Texture",
                 Self::Sharpen { .. } => "Sharpen",
                 Self::ImageAlias { .. } => "ImageAlias",
-                Self::LinearColorEditor { .. } => "LinearColorEditor",
-                Self::PerceptualGrade { .. } => "PerceptualGrade",
-                Self::AdvancedColor { .. } => "AdvancedColor",
                 Self::DehazeEstimate { .. } => "DehazeEstimate",
                 Self::Dehaze { .. } => "Dehaze",
                 Self::LinearBasis { .. } => "LinearBasis",
@@ -806,7 +791,6 @@ impl Operation {
                 Self::DirectionalBanding { stage, .. } => stage.label(),
                 Self::FppdMono(_) => "repair paired mono phase-detection pixels",
                 Self::FppdColor(_) => "correct sparse phase gains",
-                Self::PurpleFringe(_) => "correct spatial purple fringes",
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
@@ -821,13 +805,8 @@ impl Operation {
                 Self::FixedPointCalibration(_) => "submit fixed-point calibration",
                 Self::FixedPointColor(_) => "submit fixed-point color",
                 Self::RangeReconstruct(_) => "submit range reconstruction",
-                Self::ChromaSmooth(_) | Self::CodeChromaSmooth(_) =>
-                    "submit signed chroma smoothing",
                 Self::LogReconstruct(_) => "submit logarithmic guided reconstruction",
                 Self::HighlightStream(_) => "submit streaming signed highlight neutralization",
-                Self::SignedRepair(_) => "submit ordered signed defect repair",
-                Self::SignedDespeckle(_) => "submit ordered signed despeckle",
-                Self::RedDetail(_) => "submit red-layer detail",
                 Self::Black(_) => "submit black",
                 Self::Calibrate(_) => "submit calibration",
                 Self::Color { .. } => "submit color",
@@ -839,9 +818,6 @@ impl Operation {
                 Self::MonoSharpen { .. } => "submit monochrome sharpening",
                 Self::Texture { .. } => "submit texture restoration",
                 Self::Sharpen { .. } => "submit sharpen",
-                Self::LinearColorEditor { .. } => "submit linear Color Editor",
-                Self::PerceptualGrade { .. } => "submit perceptual grading",
-                Self::AdvancedColor { .. } => "Advanced Color Range",
                 Self::DehazeEstimate { .. } => "estimate haze color",
                 Self::Dehaze { .. } => "Dehaze",
                 Self::MonoTexture { .. } => "submit monochrome texture",

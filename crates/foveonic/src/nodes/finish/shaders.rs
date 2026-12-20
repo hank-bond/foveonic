@@ -45,7 +45,8 @@ pub(super) fn modules() -> Vec<Module> {
             color_editor_selection,
             perceptual_color,
             perceptual_saturation
-        ),
+        )
+        .bindings(Bindings::Calls),
         shader!(box_contrast_apply, precise).bindings(Bindings::Calls),
         shader!(box_contrast_horizontal).bindings(Bindings::Calls),
         shader!(code_channel_map, precise).bindings(Bindings::Calls),
@@ -58,7 +59,8 @@ pub(super) fn modules() -> Vec<Module> {
             perceptual_color,
             perceptual_saturation
         )
-        .part(include_str!("color_editor_response.wgsl")),
+        .part(include_str!("color_editor_response.wgsl"))
+        .bindings(Bindings::Calls),
         shader!(color_editor_pick, color_editor_selection),
         shader!(color_sharpen).bindings(Bindings::Calls),
         shader!(dehaze),
@@ -69,7 +71,8 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(linear_basis),
         shader!(linear_gain),
         shader!(mask_image, byte_mask).bindings(Bindings::Calls),
-        shader!(perceptual_grade, perceptual_color, perceptual_saturation),
+        shader!(perceptual_grade, perceptual_color, perceptual_saturation)
+            .bindings(Bindings::Calls),
         shader!(proportional_sharpen, precise).bindings(Bindings::Calls),
         shader!(reference_saturation, saturation_guard).bindings(Bindings::Calls),
         shader!(resample),

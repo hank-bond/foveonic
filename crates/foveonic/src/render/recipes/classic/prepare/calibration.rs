@@ -13,23 +13,65 @@ use crate::nodes::sensor::{
     signed_repair,
 };
 
+pub(crate) fn prepare_signed_repair(metadata: &Metadata) -> Result<signed_repair::Defects> {
+    let mut records = metadata
+        .vector("BadPixels")?
+        .iter()
+        .map(|v| *v as u32)
+        .collect::<Vec<_>>();
+    if let Some(badness) = metadata.matrix("BPBadness") {
+        if badness.values.len() != records.len() {
+            return Err("bad-pixel badness count differs".into());
+        }
+        let levels = metadata
+            .fixed::<2>("BadPixThreshLevels")
+            .unwrap_or([128., 30.])
+            .map(|v| v as f32);
+        let times = metadata
+            .fixed::<2>("BadPixThreshTimes")
+            .unwrap_or([2., 10.])
+            .map(|v| v as f32);
+        let shutter = metadata.scalar("CaptureShutter")? as f32 / MICROSECONDS_PER_SECOND as f32;
+        let threshold = if shutter <= times[0] {
+            levels[0] as u32
+        } else if shutter >= times[1] {
+            levels[1] as u32
+        } else {
+            let slope = (levels[1] - levels[0]) / (times[1] - times[0]);
+            (shutter.mul_add(slope, levels[0] - times[0] * slope) + 0.5) as u32
+        };
+        records = records
+            .into_iter()
+            .zip(&badness.values)
+            .filter_map(|(r, b)| ((*b as u32) > threshold).then_some(r))
+            .collect();
+    }
+    let keep = metadata.fixed::<4>("KeepImageArea")?;
+    signed_repair::Defects::new(
+        metadata.record.extent.stored,
+        [-(keep[0] as i32), -(keep[1] as i32)],
+        records,
+    )
+}
+
 pub(crate) fn prepare_red_detail(
     metadata: &Metadata,
-) -> Result<Option<crate::nodes::sensor::red_detail::Params>> {
-    // Stage 2 doubles the stored strength before the row callback's Q9 scaling.
-    let amount = (scalar(metadata, "RedSharpen", 0.)? as u32).wrapping_mul(2);
-    if amount == 0 {
-        return Ok(None);
-    }
+    strength: std::num::NonZeroU32,
+) -> Result<crate::nodes::sensor::red_detail::Params> {
     let mut left = scalar(metadata, "RedLeftWeight", 0.)? as i32;
     let right = scalar(metadata, "RedRightWeight", 0.)? as i32;
     if left == 0 && right == 0 {
         left = 2048; // One eighth in signed Q14.
     }
-    Ok(Some(crate::nodes::sensor::red_detail::Params {
-        shape: [metadata.width() as u32, metadata.height() as u32, amount, 0],
+    Ok(crate::nodes::sensor::red_detail::Params {
+        shape: [
+            metadata.width() as u32,
+            metadata.height() as u32,
+            strength.get(),
+            0,
+        ],
         weights: [left, right, 0, 0],
-    }))
+    })
 }
 
 pub(crate) fn prepare_despeckle(metadata: &Metadata) -> Result<signed_repair::Despeckle> {

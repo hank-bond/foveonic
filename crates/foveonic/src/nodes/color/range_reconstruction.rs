@@ -123,15 +123,8 @@ impl Prepared {
         let amplitude = c
             .channel_noise
             .map(|x| x * f64::from(c.digital_gain.min(8.0)));
-        let lookup = super::chroma::Prepared::new(
-            extent,
-            amplitude,
-            [0.8; 3],
-            0,
-            0,
-            super::chroma::Support::Binomial3,
-        )?;
-        let length = lookup.tables.len() / 3;
+        let tables = super::chroma::correction_tables(amplitude, [0.8; 3])?;
+        let length = tables.len() / 3;
         let params = Params {
             shape: [
                 extent[0],
@@ -196,7 +189,7 @@ impl Prepared {
         }
         Ok(Self {
             params,
-            tables: lookup.tables,
+            tables,
             iterations: [
                 c.local_iterations,
                 c.diffusion_iterations,
