@@ -141,11 +141,12 @@ def fixed_jobs(settings):
                                           '--test-threads=1'), stack)],
             stages=('app-build',), change_gate=True),
     ]
-    # Revisions before the browser build have no browser lint. Only the macOS install script
-    # adds the browser target.
-    if lint := settings.get('browser_lint'):
-        jobs.append(Job('browser-lint', frozenset({'macos'}), frozenset(), lambda host: [
-            Step('browser-lint', tuple(lint['argv']), lint['environment'])], change_gate=True))
+    # Use the lint configurations available in the tested revision.
+    for name in ('node_lint', 'browser_lint'):
+        if lint := settings.get(name):
+            step = Step(name.replace('_', '-'), tuple(lint['argv']), lint['environment'])
+            jobs.append(Job(step.name, frozenset({'macos'}), frozenset(), lambda host, step=step: [step],
+                            change_gate=True))
     # The browser check runs headless Chrome for Testing, which Playwright installs on the macOS
     # host. Its heap readings are written last, so their return shows the whole check finished.
     # The inputs stage stands in for shipping the example originals it opens, which only that

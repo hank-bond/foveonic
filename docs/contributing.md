@@ -76,6 +76,7 @@ Use one test harness thread for workspace and required ignored checks. Selected 
 RUST_MIN_STACK=8388608 cargo test --offline --workspace -- --test-threads=1
 RUST_MIN_STACK=8388608 cargo test --offline --release -p foveonic --example profile_pipeline -- --test-threads=1
 cargo clippy --offline --workspace --all-targets -- -D warnings
+CLIPPY_CONF_DIR=crates/foveonic/src/nodes cargo clippy --offline --locked -p foveonic --lib -- -A clippy::disallowed_methods
 CLIPPY_CONF_DIR=crates/foveonic/src/platform cargo clippy --offline -p foveonic -p foveonic-gui --lib --bin foveonic-gui --target wasm32-unknown-unknown -- -D warnings
 cargo fmt --all -- --check
 cargo run --offline -p docs-index -- --root "$PWD"

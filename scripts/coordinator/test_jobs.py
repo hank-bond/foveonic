@@ -108,16 +108,22 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(mac, {job.id for job in JOBS.values() if job.change_gate} - {'foveonic-gpu', *linux_only})
         self.assertLessEqual(linux_only, {job for name, job in assigned if name == 'linux'})
         self.assertIn('slider-matrix-change-gate', mac)
+        self.assertIn('node-lint', mac)
         self.assertIn('browser-lint', mac)
         self.assertIn('web-check', mac)
         self.assertNotIn('slider-matrix', mac)
         on_win = {job for _, job in pairs(plan(DESKTOPS, [CHANGE_GATE + '@win'], JOBS))}
         self.assertEqual(on_win, windows | {'foveonic-gpu'})
 
-    def test_the_browser_lint_runs_the_gate_settings_command_with_its_environment(self):
-        settings = json.loads((ROOT / GATE_SETTINGS).read_text())['browser_lint']
-        [step] = JOBS['browser-lint'].steps(REGISTRY.hosts[0])
-        self.assertEqual((step.argv, step.environment), (tuple(settings['argv']), settings['environment']))
+    def test_lints_use_the_gate_settings_commands_and_environments(self):
+        settings = json.loads((ROOT / GATE_SETTINGS).read_text())
+        for name in ('node-lint', 'browser-lint'):
+            with self.subTest(name=name):
+                lint = settings[name.replace('-', '_')]
+                [step] = JOBS[name].steps(REGISTRY.hosts[0])
+                self.assertTrue((ROOT / step.environment['CLIPPY_CONF_DIR'] / 'clippy.toml').is_file())
+                self.assertEqual((step.name, step.argv, step.environment),
+                                 (name, tuple(lint['argv']), lint['environment']))
 
     def test_the_web_check_runs_the_gate_settings_script_after_the_originals_arrive(self):
         script = json.loads((ROOT / GATE_SETTINGS).read_text())['web_check']

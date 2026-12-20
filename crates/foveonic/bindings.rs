@@ -293,6 +293,7 @@ fn generate_bindings(
                 let [x, y] = Self::WORKGROUP;
                 [w.div_ceil(x), h.div_ceil(y)]
             }}
+            #[allow(clippy::disallowed_methods, reason = "generated calls lower checked arguments to GPU bindings here")]
             pub(super) fn dispatch_groups(self, gpu: &$crate::gpu::Context, groups: [u32; 2]) {{
                 gpu.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], groups);
             }}

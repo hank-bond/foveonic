@@ -20,6 +20,12 @@ Use `.dispatch_groups(gpu, groups)` only when the algorithm specifies workgroups
 
 The build generates calls for ordinary modules automatically. ColorField batches hold one exclusive resource borrow until submission. The build supplies slot access and group widths for these lazy kernels. Modules using storage textures or training’s special storage layout request just the kernel handles. Derive expected GPU stage names from the handle’s `.label()`. Renaming a module or entry changes its diagnostic name and cost key.
 
+The [node lint](./clippy.toml) rejects direct calls to the GPU context’s `dispatch`, `storage` and `output_storage` methods in production nodes. The change gate runs it separately from the browser platform lint. To run it from the repository root, use the command below. The command sets the default level outside nodes. [This module](./mod.rs) raises it to an error inside nodes. After renaming an underlying method, verify the matching rule with a temporary direct call.
+
+```sh
+CLIPPY_CONF_DIR=crates/foveonic/src/nodes cargo clippy --locked -p foveonic --lib -- -A clippy::disallowed_methods
+```
+
 For mixed parameters that affect every output, derive [`NodeParameters`](../recipe.rs) on the effective inputs as in [Tone](./finish/tone.rs). Keep dispatch-only values outside that struct. Build variable-length tables in local vectors and convert them to `Shared<T>` after the last adjustment. The derive accepts shared tables and rejects vectors. Keep fixed-length data in arrays where practical. Check [cache identity](../../../../docs/specs/render-nodes.md#cache-identity) separately for outputs that depend on different fields.
 
 Use `ctx.read(port)` for the input and its image description when the algorithm needs information such as nominal white. Declare an input that becomes an output with `rewrite`. If an input becomes private working storage, use `scratch_input` and `ctx.scratch_from` as in [general blue repair](./sensor/ordered_blue_repair.rs). Check each input with and without another reader.
