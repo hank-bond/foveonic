@@ -25,9 +25,10 @@ fn framed(grid: &Grid) -> BuiltRecipe {
     let mut graph = Graph::default();
     let rgb = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: crate::graph::DataType::LinearRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -152,7 +153,9 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
 #[test]
 fn recovery_and_speckle_share_one_sensor_reduction_per_grid() {
     let mut graph = Graph::default();
-    let source = graph.add(Operation::Source, &[]).unwrap();
+    let source = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let draft = Grid::new(encoding(0), Scale::new(4).unwrap()).unwrap();
     let thumb = Grid::new(encoding(0), Scale::new(8).unwrap()).unwrap();
     let pooled = draft.append(&mut graph, source).unwrap();
@@ -947,15 +950,18 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
             ]
         );
         let mut graph = crate::graph::Graph::default();
-        let source = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+        let source = graph
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap();
         // Reducing original codes must not relabel them as calibrated layers.
         let layers = graph
             .add(
-                crate::graph::Operation::ImageAlias {
+                crate::graph::boundary::ImageAlias {
                     dehaze_basis: None,
                     data: crate::graph::DataType::SensorLayers,
                     output: "test.source",
-                },
+                }
+                .into(),
                 &[source],
             )
             .unwrap();
@@ -967,11 +973,12 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
         assert!(
             graph
                 .add(
-                    crate::graph::Operation::ImageAlias {
+                    crate::graph::boundary::ImageAlias {
                         dehaze_basis: None,
                         data: crate::graph::DataType::CalibratedLayers,
                         output: "test.calibrated",
-                    },
+                    }
+                    .into(),
                     &[reduced]
                 )
                 .is_err(),

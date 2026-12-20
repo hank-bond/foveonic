@@ -166,10 +166,10 @@ fn measured_bands_declare_the_offset_grid_even_when_inactive() {
         (Band::Coarse, Axis::Columns, [256, 7]),
         (Band::Coarse, Axis::Rows, [1, 1]),
     ] {
-        let node = Operation::DirectionalBanding {
+        let node = Operation::DirectionalBanding(crate::nodes::color::directional_banding::Pass {
             stage: Stage::Measure(band, axis),
             prepared: prepared.clone(),
-        };
+        });
         let port = &node.ports().outputs[0];
         assert_eq!(port.geometry.resolve(p.atlas_extent()), grid);
         let bytes = port.data.byte_len(grid).unwrap();
@@ -696,4 +696,26 @@ fn fine_extra_strength_scales_bands_without_amplifying_clipping() {
         }
     }
     assert!(changed, "the fixture must exercise a nonzero band estimate");
+}
+
+#[test]
+fn inactive_band_reports_tile_alias_to_planner() {
+    use crate::graph::{contract::RewriteSlots, Operation};
+    let prepared =
+        std::sync::Arc::new(Prepared::new(parameters(), [4, 4, 124, 92], controls()).unwrap());
+    for axis in [Axis::Columns, Axis::Rows] {
+        let stage = Stage::Correct(Band::Coarse, axis);
+        assert_eq!(prepared.uniform(axis.index(), Band::Coarse).strength, 0.);
+        let op = Operation::DirectionalBanding(Pass {
+            stage,
+            prepared: prepared.clone(),
+        });
+        assert_eq!(
+            op.storage_alias(),
+            Some(RewriteSlots {
+                input: 0,
+                output: 0
+            })
+        );
+    }
 }

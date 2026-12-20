@@ -29,7 +29,11 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
     }
     assert!(estimate(&Operation::NoiseBase(NoiseBase(parameters())), &[true], 0).is_none());
     assert_eq!(
-        estimate(&Operation::LinearCodeBase, &[true], 0),
+        estimate(
+            &Operation::LinearCodeBase(crate::graph::boundary::LinearCodeBase),
+            &[true],
+            0
+        ),
         Some(GpuAllocation::default()),
     );
 
@@ -102,10 +106,12 @@ fn generic_estimate_reserves_outputs_and_temporaries() {
 
 #[test]
 fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
-    let color = |rectangle| Operation::Color {
-        params: bytemuck::Zeroable::zeroed(),
-        rectangle,
-        space: ColorSpace::Srgb,
+    let color = |rectangle| {
+        Operation::Color(crate::nodes::color::matrix::Prepared {
+            params: bytemuck::Zeroable::zeroed(),
+            rectangle,
+            space: ColorSpace::Srgb,
+        })
     };
     let whole = single_output(&color(None));
     assert_eq!(whole.output_bytes, 128 * 96 * 12);

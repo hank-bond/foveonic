@@ -1,7 +1,20 @@
 //! Checks photographic phase tables, fixed crop mapping, GPU borders, and immutable RGB.
 
 use super::*;
+use crate::gpu::ReadGuard;
 use crate::test_fixtures::{self, fixture};
+
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    params: &EncodeParams,
+) -> Result<(ReadGuard, EncodeParams)> {
+    let (resized, params) = resize(gpu, ReadBinding::new(input), params)?;
+    Ok((
+        resized.as_ref().map_or(input, Scratch::buffer).clone(),
+        params,
+    ))
+}
 
 fn params(source: [u32; 2], crop: [u32; 4], rotation: u32, output: [u32; 2]) -> EncodeParams {
     EncodeParams {
@@ -363,4 +376,29 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
     let before = gpu.executor().activity();
     let _ = apply(&gpu, &input, &p).unwrap();
     assert_eq!(gpu.executor().activity().since(before).upload_bytes, 0);
+}
+
+#[test]
+fn encoded_storage_follows_the_output_grid_after_rebasing() {
+    use crate::graph::{contract::InputGrid, RenderNode};
+    let mut node = Encode {
+        params: params([15, 9], [3, 2, 8, 5], 90, [3, 5]),
+        space: ColorSpace::Srgb,
+        destination: TiffColorSpace::Srgb,
+    };
+    node.set_input_bounds([1, 1, 11, 8]).unwrap();
+    let output = &node.ports().outputs[0];
+    let extent = output.geometry.resolve([10, 7]);
+    assert_eq!(extent, [3, 5]);
+    assert_eq!(output.data.byte_len(extent), Some(3 * 5 * 8));
+    assert_eq!(node.params.crop, [2, 1, 7, 4]);
+    let bind = |grid| {
+        node.bind(grid, &|_| InputGrid {
+            planned: grid,
+            stored: grid,
+            bytes: 840,
+        })
+    };
+    assert!(bind([10, 7]).is_ok());
+    assert!(bind([7, 10]).is_err());
 }

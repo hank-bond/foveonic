@@ -49,7 +49,7 @@ fn blend(a: f32, b: f32, weight: f32) -> f32 {
     a.mul_add(weight, b * (1. - weight))
 }
 
-pub(super) fn chroma(m: &Metadata) -> Result<fppd::Prepared> {
+pub(super) fn chroma(m: &Metadata) -> Result<fppd::Color> {
     let mut gains = Vec::new();
     for channel in ['R', 'G', 'B'] {
         gains.extend(
@@ -58,12 +58,11 @@ pub(super) fn chroma(m: &Metadata) -> Result<fppd::Prepared> {
                 .take(CORRECTION_COLUMNS),
         );
     }
-    let prepared = fppd::Prepared::new(
+    let prepared = fppd::Color::new(
         super::calibration::color_extent(m)?,
         CHROMA_GRID,
         [CORRECTION_COLUMNS as u32, CORRECTION_ROWS],
         gains,
-        false,
     )?;
     Ok(if m.is_quattro_low() {
         prepared.without_blue()
@@ -72,7 +71,7 @@ pub(super) fn chroma(m: &Metadata) -> Result<fppd::Prepared> {
     })
 }
 
-pub(super) fn luma(m: &Metadata) -> Result<fppd::Prepared> {
+pub(super) fn luma(m: &Metadata) -> Result<fppd::Mono> {
     let value = |name: &str, default: f32| -> Result<f32> {
         match m.matrix(name) {
             Some(t) => t
@@ -140,12 +139,11 @@ pub(super) fn luma(m: &Metadata) -> Result<fppd::Prepared> {
                 .then_some(y * extent[0] + x)
         })
         .collect();
-    fppd::Prepared::new(
+    fppd::Mono::new(
         extent,
         LUMA_GRID,
         [CORRECTION_COLUMNS as u32, CORRECTION_ROWS],
         gains,
-        true,
     )?
     .with_defects(positions)
 }

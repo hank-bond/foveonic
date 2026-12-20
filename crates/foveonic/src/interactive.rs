@@ -786,8 +786,8 @@ impl Cache {
                 .nodes
                 .iter()
                 .position(|node| match &node.operation {
-                    crate::graph::Operation::Texture { .. } => {
-                        required[node.outputs[crate::nodes::color::texture::LAYERS]]
+                    crate::graph::Operation::Texture(p) => {
+                        required[node.outputs[p.handles().layers.slot()]]
                     }
                     crate::graph::Operation::BlueGuidedReconstruct(p) => {
                         required[node.outputs[p.handles().rgb.slot()]]
@@ -810,7 +810,7 @@ impl Cache {
                 matches!(
                     node.operation,
                     crate::graph::Operation::Tone(_)
-                        | crate::graph::Operation::TonalRanges { .. }
+                        | crate::graph::Operation::TonalRanges(_)
                         | crate::graph::Operation::SignedPhotographic(_)
                         | crate::graph::Operation::LinearSignedResponse(_)
                         | crate::graph::Operation::LinearCodeResponse(_)
@@ -1389,7 +1389,9 @@ mod tests {
         let mut cache = Cache::default();
         let build = |left| {
             let mut graph = Graph::default();
-            let root = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+            let root = graph
+                .add(crate::graph::boundary::Source.into(), &[])
+                .unwrap();
             graph.set_view(
                 root,
                 crate::image::View {
@@ -1422,9 +1424,10 @@ mod tests {
         let mut graph = Graph::default();
         let input = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
@@ -1459,7 +1462,7 @@ mod tests {
         let pattern = pattern.id(&pattern.ports.tiles).unwrap().index();
         let detail = graph
             .add(
-                O::Texture {
+                O::Texture(crate::nodes::color::texture::Restore {
                     params: p,
                     prepared: crate::nodes::color::texture::Prepared::new(
                         crate::noise::Controls {
@@ -1473,7 +1476,7 @@ mod tests {
                         Default::default(),
                     )
                     .unwrap(),
-                },
+                }),
                 &[raw.index(), base.index(), pattern],
             )
             .unwrap();
@@ -1501,9 +1504,10 @@ mod tests {
         let space = crate::color_space::ColorSpace::Srgb;
         let finishing_input = graph
             .add_scoped(
-                crate::graph::Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::LinearRgb(space),
-                },
+                }
+                .into(),
                 &[],
                 "finishing",
             )
@@ -1544,7 +1548,9 @@ mod tests {
         let completed = cache.produced[&WHOLE_EDIT].restart.clone();
         // Planning another root does not commit an interrupted request's cut.
         let mut other = Graph::default();
-        let other_root = other.add(crate::graph::Operation::Source, &[]).unwrap();
+        let other_root = other
+            .add(crate::graph::boundary::Source.into(), &[])
+            .unwrap();
         cache.plan(&other, &[other_root]).unwrap();
         assert!(cache.planned.restart.is_empty());
         assert_eq!(cache.produced[&WHOLE_EDIT].restart, completed);
@@ -1658,7 +1664,9 @@ mod tests {
         use bytemuck::Zeroable;
         let (mut graph, detail) = graph_for_detail(1.);
         let detail_node = graph.outputs[detail].producer;
-        let O::Texture { params, .. } = graph.nodes[detail_node].operation else {
+        let O::Texture(crate::nodes::color::texture::Restore { params, .. }) =
+            graph.nodes[detail_node].operation
+        else {
             unreachable!()
         };
         let layers = graph
@@ -1669,11 +1677,11 @@ mod tests {
             .unwrap();
         let rgb = graph
             .add(
-                O::Color {
+                O::Color(crate::nodes::color::matrix::Prepared {
                     params: crate::nodes::sensor::calibration::ColorParams::zeroed(),
                     rectangle: None,
                     space: C::Srgb,
-                },
+                }),
                 &[layers],
             )
             .unwrap();
@@ -1710,7 +1718,7 @@ mod tests {
         let frontier = cache.plan(&graph, &[final_id]).unwrap();
         assert!(inputs.iter().all(|id| frontier.contains(id)));
         let old_signal = cache.planned.versions["detail.signal"].generation;
-        graph.nodes[detail_node].operation = O::Texture {
+        graph.nodes[detail_node].operation = O::Texture(crate::nodes::color::texture::Restore {
             params,
             prepared: crate::nodes::color::texture::Prepared::new(
                 crate::noise::Controls {
@@ -1724,7 +1732,7 @@ mod tests {
                 Default::default(),
             )
             .unwrap(),
-        };
+        });
         let frontier = cache.plan(&graph, &[final_id]).unwrap();
         assert!(inputs.iter().all(|id| frontier.contains(id)));
         assert_ne!(
@@ -1748,27 +1756,30 @@ mod tests {
         let mut graph = Graph::default();
         let rgb = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CorrectedSensorRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         graph.outputs[rgb].name = "test.rgb";
         let blue = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CorrectedSensorBlue,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         graph.outputs[blue].name = "test.blue";
         let mask = graph
             .add(
-                O::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::HighlightMask,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
@@ -1875,27 +1886,27 @@ mod tests {
             crate::nodes::color::texture::Prepared::new(Default::default(), 1., Default::default())
                 .unwrap();
         assert!(
-            O::Texture {
+            O::Texture(crate::nodes::color::texture::Restore {
                 params: a,
                 prepared
-            }
+            })
             .key("texture.layers-tiles")
-                == O::Texture {
+                == O::Texture(crate::nodes::color::texture::Restore {
                     params: b,
                     prepared
-                }
+                })
                 .key("texture.layers-tiles")
         );
         assert!(
-            O::Texture {
+            O::Texture(crate::nodes::color::texture::Restore {
                 params: a,
                 prepared
-            }
+            })
             .key("texture.change")
-                != O::Texture {
+                != O::Texture(crate::nodes::color::texture::Restore {
                     params: b,
                     prepared
-                }
+                })
                 .key("texture.change")
         );
     }
@@ -1955,27 +1966,27 @@ mod tests {
     #[test]
     #[ignore = "gpu"]
     fn cached_edit_boundary_does_not_refill_evicted_upstream_checkpoints() {
-        use crate::{
-            color_space::ColorSpace, graph::Operation, nodes::finish::photographic::tone::Contrast,
-        };
+        use crate::{color_space::ColorSpace, nodes::finish::photographic::tone::Contrast};
         let gpu = crate::gpu::Gpu::test_executor();
         let recipe = |amount| {
             let mut graph = Graph::default();
             let input = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();
             let base = graph
                 .add(
-                    Operation::ImageAlias {
+                    crate::graph::boundary::ImageAlias {
                         dehaze_basis: None,
                         data: DataType::ToneMappedRgb(ColorSpace::Srgb),
                         output: "finish.base",
-                    },
+                    }
+                    .into(),
                     &[input],
                 )
                 .unwrap();

@@ -44,12 +44,12 @@ pub(crate) fn independent_noise_std(scale: Scale) -> f32 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Prepared {
-    shape: [u32; 4],
+    pub(super) shape: [u32; 4],
     // divisor, component count, mean/max/union/signed-mean, declared scale
-    controls: [u32; 4],
-    origin: [u32; 4],
+    pub(super) controls: [u32; 4],
+    pub(super) origin: [u32; 4],
     // First input sample read, then whether a window limits the input.
-    start: [u32; 4],
+    pub(super) start: [u32; 4],
 }
 
 impl Prepared {

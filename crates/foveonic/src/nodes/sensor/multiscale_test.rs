@@ -1,6 +1,10 @@
 //! Checks guided native-layer filtering, reflected boundaries and immutable clipping against independent equations.
 
 use super::*;
+use crate::gpu::Context;
+const WORKGROUP_SIDE: u32 = 8;
+const HORIZONTAL_WORKGROUP_WIDTH: u32 = 32;
+const HORIZONTAL_WORKGROUP_HEIGHT: u32 = 4;
 use crate::gpu::shader::sensor::multiscale as shader;
 
 #[derive(Clone)]
@@ -264,17 +268,20 @@ fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts
         .upload("Multiscale immutable original", &original)
         .unwrap();
     let black_buffer = gpu.upload("Multiscale synthetic black", &black).unwrap();
-    let output = apply(
-        &gpu,
-        &source,
-        Evidence::Native {
-            original: &original_buffer,
-            black: &black_buffer,
-        },
-        &prepared,
+    let output = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "Multiscale",
+        &Arc::new(prepared.clone()),
+        prepared.extent(),
+        &[
+            (&source, prepared.extent()),
+            (&original_buffer, prepared.extent()),
+            (&black_buffer, [1, 3]),
+        ],
+        &mut Default::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
     let mut changed = 0;
     for y in 0..extent[1] as usize {
@@ -306,17 +313,20 @@ fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts
     let source = gpu
         .upload("Multiscale constant unequal layers", &constant)
         .unwrap();
-    let output = apply(
-        &gpu,
-        &source,
-        Evidence::Native {
-            original: &source,
-            black: &black_buffer,
-        },
-        &prepared,
+    let output = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "Multiscale",
+        &Arc::new(prepared.clone()),
+        prepared.extent(),
+        &[
+            (&source, prepared.extent()),
+            (&source, prepared.extent()),
+            (&black_buffer, [1, 3]),
+        ],
+        &mut Default::default(),
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     for (actual, expected) in bytemuck::cast_slice::<u8, [f32; 3]>(&bytes)
         .iter()
         .zip(&constant)
@@ -399,22 +409,20 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
     flags[30 * grid.extent[0] as usize + 30] = 1;
     let expected = reference(&raw, &raw, [0.; 3], &p);
     let source = gpu.upload("Calibrated pooled input", &input).unwrap();
-    let clipping = gpu
-        .upload(
-            "Pooled clipping evidence",
-            &crate::nodes::sensor::highlight::pack_clipping(&flags),
-        )
-        .unwrap();
-    let output = apply(
-        &gpu,
-        &source,
-        Evidence::Calibrated {
-            clipping: &clipping,
+    let output = crate::graph::contract::run_for_test_with_clipping(
+        gpu.executor(),
+        "Multiscale",
+        &Arc::new(p.clone()),
+        p.extent(),
+        &[(&source, p.extent())],
+        &mut Default::default(),
+        &|grid| {
+            assert_eq!(grid.unwrap().extent, p.extent());
+            Ok(crate::nodes::sensor::highlight::pack_clipping(&flags).into())
         },
-        &p,
     )
     .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
     let mut changed = 0;
     for i in 0..actual.len() {
@@ -454,14 +462,23 @@ fn calibrated_filter_handles_one_cell_and_replicated_padding() {
             .on_grid(grid, unit_calibration(extent, [2., 3., 0.5]));
         let input = vec![[120., 180., 30.]; (grid.extent[0] * grid.extent[1]) as usize];
         let source = gpu.upload("Flat calibrated cells", &input).unwrap();
-        let flags = gpu
-            .upload(
-                "Unclipped cells",
-                &crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; input.len()]),
-            )
-            .unwrap();
-        let output = apply(&gpu, &source, Evidence::Calibrated { clipping: &flags }, &p).unwrap();
-        for value in bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output).unwrap()) {
+        let output = crate::graph::contract::run_for_test_with_clipping(
+            gpu.executor(),
+            "Multiscale",
+            &Arc::new(p.clone()),
+            p.extent(),
+            &[(&source, p.extent())],
+            &mut Default::default(),
+            &|grid| {
+                assert_eq!(grid.unwrap().extent, p.extent());
+                Ok(
+                    crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; input.len()])
+                        .into(),
+                )
+            },
+        )
+        .unwrap();
+        for value in bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(output.buffer()).unwrap()) {
             for c in 0..3 {
                 assert!((value[c] - input[0][c]).abs() < 0.001);
             }

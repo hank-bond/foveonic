@@ -3,7 +3,9 @@
 #[cfg(feature = "test-support")]
 pub use crate::gpu::live_devices;
 use crate::gpu::Gpu;
-use crate::graph::{Graph, Operation};
+use crate::graph::Graph;
+#[cfg(test)]
+use crate::graph::Operation;
 use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};
 use crate::inspection::Artifact;
 pub use crate::interactive::NativePhoto;
@@ -474,9 +476,8 @@ impl Engine {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("haze pick must be inside the photograph".into());
         }
-        let crate::image::Space::LinearRgb(_) = image.description().space else {
-            return Err("haze selection requires a linear image".into());
-        };
+        let input = crate::graph::contract::ReadBinding::linear_rgb(image)
+            .ok_or("haze selection requires a linear image")?;
         let view = image.view();
         let pixel = image.pixel_at_uv(uv)?;
         let params = crate::nodes::finish::dehaze::Estimate::patch(
@@ -489,9 +490,9 @@ impl Engine {
             pixel,
             view.pick_bounds(image.description().extent),
         );
-        let result = crate::nodes::finish::dehaze::estimate(
+        let result = crate::nodes::finish::dehaze::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            image.buffer(),
+            input,
             params,
         )?;
         let bytes = self.gpu.readback(&result)?;
@@ -759,9 +760,10 @@ impl Engine {
         };
         let mut graph = Graph::default();
         let input = graph.add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: image.description.space.into(),
-            },
+            }
+            .into(),
             &[],
         )?;
         // The camera's output preference is independent of working primaries.
@@ -780,14 +782,16 @@ impl Engine {
         params.output[3] = u32::from(
             destination != TiffColorSpace::from(space) && !image.settings.is_monochrome(),
         );
-        let encoded = graph.add(
-            Operation::Encode {
+        let node = graph.connect(
+            crate::nodes::finish::resize::Encode {
                 params,
                 space,
                 destination,
             },
-            &[input],
+            "",
+            |p| Ok([p.input.from(input)]),
         )?;
+        let encoded = node.id(&node.ports.output)?.index();
         let value = self
             .run_graph(
                 Input::Rendered(image),

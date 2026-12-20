@@ -32,7 +32,7 @@ fn main(
 
     let wg_out = vec2<i32>(wg_id.xy * vec2<u32>(WORKGROUP_WIDTH, WORKGROUP_HEIGHT));
     let max_local = clamp(
-        vec2<i32>(params.output_size.xy) - vec2<i32>(1) - wg_out,
+        vec2<i32>(params.output.xy) - vec2<i32>(1) - wg_out,
         vec2<i32>(0),
         vec2<i32>(i32(WORKGROUP_WIDTH) - 1, i32(WORKGROUP_HEIGHT) - 1),
     );
@@ -71,7 +71,7 @@ fn main(
             tile_b[t] = input_pixels[src_idx + 2u];
         }
         workgroupBarrier();
-        if any(id.xy >= params.output_size.xy) { return; }
+        if any(id.xy >= params.output.xy) { return; }
         let fixed = resize_mapping.origin.xy + vec2<i32>(i32(id.x) * inc.x, i32(id.y) * inc.w);
         let integer = fixed >> vec2<u32>(16u);
         let rel = integer - vec2<i32>(1) - base;
@@ -92,14 +92,14 @@ fn main(
             }
             tile_row += tw;
         }
-        let output_index = (id.y * params.output_size.x + id.x) * 3u;
+        let output_index = (id.y * params.output.x + id.x) * 3u;
         resized_pixels[output_index] = rgb.x;
         resized_pixels[output_index + 1u] = rgb.y;
         resized_pixels[output_index + 2u] = rgb.z;
         return;
     }
 
-    if any(id.xy >= params.output_size.xy) { return; }
+    if any(id.xy >= params.output.xy) { return; }
     let fixed = resize_mapping.origin.xy
         + i32(id.x) * inc.xy
         + i32(id.y) * inc.zw;
@@ -128,7 +128,7 @@ fn main(
             }
         }
     }
-    let output_index = (id.y * params.output_size.x + id.x) * 3u;
+    let output_index = (id.y * params.output.x + id.x) * 3u;
     resized_pixels[output_index] = rgb.x;
     resized_pixels[output_index + 1u] = rgb.y;
     resized_pixels[output_index + 2u] = rgb.z;

@@ -2,8 +2,10 @@
 
 use super::super::{requested, BuiltRecipe};
 use super::{layer_color, layer_noise, preview, repair};
+#[cfg(test)]
+use crate::graph::Operation;
 use crate::{
-    graph::{Graph, Operation},
+    graph::Graph,
     interactive::Execution,
     nodes::sensor::{banding, calibrated_defects, calibration, despeckle, highlight},
     profile::Profile,
@@ -56,17 +58,22 @@ impl Speckles {
         input: usize,
         grid: Option<&preview::Grid>,
     ) -> Result<usize> {
-        let mut inputs = vec![input];
-        if self.prepared.needs_sensor_codes() {
-            inputs.push(match grid {
+        let prepared = self.prepared.on_grid(grid.map(|grid| grid.grid));
+        let node = if prepared.needs_sensor_codes() {
+            let codes = match grid {
                 Some(grid) => grid.append(graph, self.sensor_codes)?,
                 None => self.sensor_codes,
-            });
-        }
-        graph.add(
-            Operation::Despeckle(self.prepared.on_grid(grid.map(|grid| grid.grid))),
-            &inputs,
-        )
+            };
+            graph.connect(prepared, "", |p| {
+                Ok([
+                    p.layers.from(input),
+                    p.original.as_ref().unwrap().from(codes),
+                ])
+            })?
+        } else {
+            graph.connect(prepared, "", |p| Ok([p.layers.from(input)]))?
+        };
+        Ok(node.id(&node.ports.output)?.index())
     }
 }
 
@@ -85,7 +92,7 @@ pub(super) fn build(
 ) -> Result<Output> {
     let grid = preview.map(|g| g.grid);
     let mut graph = Graph::default();
-    let input = graph.add(Operation::Source, &[])?;
+    let input = graph.add(crate::graph::boundary::Source.into(), &[])?;
     graph.set_view(input, super::super::camera_view(native_params));
     macro_rules! finish {
         () => {
@@ -113,13 +120,17 @@ pub(super) fn build(
         let prepared = profile.measure("prepare original saturation", || {
             highlight::deferred(metadata, settings.highlight_threshold_ev)
         })?;
-        let density = graph.add(Operation::HighlightDensity(Arc::new(prepared.clone())), &[])?;
+        let node = graph.connect(highlight::Density(Arc::new(prepared.clone())), "", |_| {
+            Ok([])
+        })?;
+        let density = node.id(&node.ports.output)?.index();
         graph.set_view(density, super::super::camera_view(native_params));
         highlight_params = Some(prepared);
         finish!();
     }
     let black_params = profile.measure("prepare black", || calibration::black(metadata))?;
-    let black = graph.add(Operation::Black(black_params), &[input])?;
+    let levels = graph.connect(black_params, "", |p| Ok([p.input.from(input)]))?;
+    let black = levels.id(&levels.ports.levels)?;
     finish!();
     let defects = match engine
         .noise_calibration
@@ -142,13 +153,12 @@ pub(super) fn build(
         None => None,
     };
     let mut corrected = if let Some(defects) = &defects {
-        let repaired = graph.add(
-            Operation::CalibratedDefects(Arc::new(calibrated_defects::Prepared::new(
-                defects.clone(),
-                false,
-            ))),
-            &[input],
+        let node = graph.connect(
+            calibrated_defects::Prepared::new(defects.clone(), false),
+            "",
+            |p| Ok([p.layers.input().from(input)]),
         )?;
+        let repaired = node.id(node.ports.layers.output())?.index();
         finish!();
         repaired
     } else {
@@ -178,10 +188,14 @@ pub(super) fn build(
                 model,
             )
         })?;
-        corrected = graph.add(
-            Operation::ShieldNoise(Arc::new(shields)),
-            &[corrected, input, black],
-        )?;
+        let shield = graph.connect(Arc::new(shields), "", |p| {
+            Ok([
+                p.layers.from(corrected),
+                p.original.from(input),
+                p.black.bind(black),
+            ])
+        })?;
+        corrected = shield.id(&shield.ports.output)?.index();
         finish!();
 
         // Native filtering precedes calibration. Reduced filtering follows pooling.
@@ -191,18 +205,27 @@ pub(super) fn build(
         } else {
             if policy.directional_banding {
                 let guard = prepare_rows(profile, model)?;
-                corrected = graph.add(
-                    Operation::RowGuard(Arc::new(guard)),
-                    &[input, corrected, black],
-                )?;
+                let rows = graph.connect(Arc::new(guard), "", |p| {
+                    Ok([
+                        p.original.from(input),
+                        p.shield_corrected.from(corrected),
+                        p.black.bind(black),
+                    ])
+                })?;
+                corrected = rows.id(&rows.ports.output)?.index();
                 finish!();
             }
             if policy.multiscale {
                 let filter = prepare_filter(profile, neutral)?;
-                corrected = graph.add(
-                    Operation::Multiscale(Arc::new(filter)),
-                    &[corrected, input, black],
-                )?;
+                let filtered = graph.connect(Arc::new(filter), "", |p| {
+                    let native = p.native.as_ref().unwrap();
+                    Ok([
+                        p.input.from(corrected),
+                        native.original.from(input),
+                        native.black.bind(black),
+                    ])
+                })?;
+                corrected = filtered.id(&filtered.ports.output)?.index();
                 finish!();
             }
         }
@@ -210,12 +233,10 @@ pub(super) fn build(
     // The filter preserves original clipped triplets. Check mapped outliers in
     // those triplets again without weakening the immutable clipping evidence.
     if let Some(defects) = defects.filter(|_| policy.multiscale && grid.is_none()) {
-        corrected = graph.add(
-            Operation::CalibratedDefects(Arc::new(calibrated_defects::Prepared::new(
-                defects, true,
-            ))),
-            &[corrected],
-        )?;
+        let node = graph.connect(calibrated_defects::Prepared::new(defects, true), "", |p| {
+            Ok([p.layers.input().from(corrected)])
+        })?;
+        corrected = node.id(node.ports.layers.output())?.index();
         finish!();
     }
     let calibration = engine.prepared(
@@ -229,10 +250,10 @@ pub(super) fn build(
         },
     )?;
     // The grid is shared, so this copy is small.
-    let mut calibrated = graph.add(
-        Operation::Calibrate((*calibration).clone()),
-        &[corrected, black],
-    )?;
+    let correction = graph.connect((*calibration).clone(), "", |p| {
+        Ok([p.layers.from(corrected), p.black.bind(black)])
+    })?;
+    let mut calibrated = correction.id(&correction.ports.output)?.index();
     finish!();
     let unrepaired = calibrated;
     let repair_records = if let Some(threshold) = settings.repair {
@@ -260,27 +281,33 @@ pub(super) fn build(
         if let Some(model) = working_rows {
             let original = preview.append(&mut graph, input)?;
             let shield = preview.append(&mut graph, corrected)?;
-            graph.retain_as_sensor_data(black);
+            graph.retain_as_sensor_data(black.index());
             finish!(calibrated, working_params);
             let guard = prepare_rows(profile, model)?.on_grid(preview.grid, calibration.clone());
-            calibrated = graph.add(
-                Operation::RowGuard(Arc::new(guard)),
-                &[calibrated, original, shield, black],
-            )?;
+            let rows = graph.connect(Arc::new(guard), "", |p| {
+                Ok([
+                    p.calibrated.as_ref().unwrap().from(calibrated),
+                    p.original.from(original),
+                    p.shield_corrected.from(shield),
+                    p.black.bind(black),
+                ])
+            })?;
+            calibrated = rows.id(&rows.ports.output)?.index();
         }
         if let Some(neutral) = working_multiscale {
             finish!(calibrated, working_params);
             let filter = Arc::new(
                 prepare_filter(profile, neutral)?.on_grid(preview.grid, calibration.clone()),
             );
-            calibrated = graph.add(Operation::Multiscale(filter), &[calibrated])?;
+            let filtered = graph.connect(filter, "", |p| Ok([p.input.from(calibrated)]))?;
+            calibrated = filtered.id(&filtered.ports.output)?.index();
             finish!(calibrated, working_params);
         }
     }
     let color_field =
         settings.highlight_restoration && settings.highlight_mode == HighlightMode::ColorField;
     if color_field {
-        graph.retain_as_sensor_data(black);
+        graph.retain_as_sensor_data(black.index());
     }
     if preview.is_some() && working_multiscale.is_none() {
         finish!(calibrated, working_params);
@@ -308,10 +335,16 @@ pub(super) fn build(
             } else {
                 (input, unrepaired, repaired)
             };
-            graph.add(
-                Operation::ColorField(prepared),
-                &[calibrated, original, black, unrepaired, repaired],
-            )?
+            let node = graph.connect(prepared, "", |p| {
+                Ok([
+                    p.layers.from(calibrated),
+                    p.original.from(original),
+                    p.black.bind(black),
+                    p.unrepaired.from(unrepaired),
+                    p.repaired.from(repaired),
+                ])
+            })?;
+            node.id(&node.ports.output)?.index()
         } else {
             let prepared = match highlight_params {
                 Some(prepared) => prepared,
@@ -322,7 +355,8 @@ pub(super) fn build(
             let donor_limit = (settings.parameters.processing_quality == ProcessingQuality::Speed)
                 .then_some(SPEED_HIGHLIGHT_DONORS);
             let prepared = prepared.on_grid(grid).with_donor_limit(donor_limit);
-            graph.add(Operation::Highlights(Arc::new(prepared)), &[calibrated])?
+            let node = graph.connect(Arc::new(prepared), "", |p| Ok([p.input.from(calibrated)]))?;
+            node.id(&node.ports.output)?.index()
         };
         finish!(calibrated, working_params);
     }

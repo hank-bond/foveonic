@@ -5,10 +5,7 @@ use crate::{
     nodes::{
         color::weighted_white_balance,
         finish::signed_response,
-        sensor::{
-            calibration, camera_repair, defect_set::DefectSet, fppd, highlight, hlp_calibration,
-            ordered_blue_repair,
-        },
+        sensor::{camera_repair, defect_set::DefectSet, fppd, highlight, ordered_blue_repair},
     },
     recipe::{Key, NodeParameters, RetainedBytes, Shared},
     source::{Metadata, Result},
@@ -53,28 +50,18 @@ impl<const STAGE: u32> Preparation for ordered_blue_repair::Prepared<STAGE> {
         ordered_blue_repair::Prepared::account(self, retained);
     }
 }
-impl Preparation for hlp_calibration::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        hlp_calibration::Prepared::account(self, retained);
-    }
-}
 impl Preparation for signed_response::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         signed_response::Prepared::account(self, retained);
     }
 }
 impl Preparation for weighted_white_balance::Prepared {}
-impl Preparation for calibration::Calibration {
-    fn account(&self, retained: &mut RetainedBytes) {
-        self.grid_values.account(retained);
-    }
-}
 impl Preparation for DefectSet {
     fn account(&self, retained: &mut RetainedBytes) {
         DefectSet::account(self, retained);
     }
 }
-impl Preparation for fppd::Prepared {
+impl<const MONO: bool> Preparation for fppd::Prepared<MONO> {
     fn account(&self, retained: &mut RetainedBytes) {
         fppd::Prepared::account(self, retained);
     }
@@ -330,19 +317,6 @@ impl Engine {
             Ok(highlight::clipping(metadata, grid)?.into())
         })?;
         Ok((*flags).clone())
-    }
-
-    pub(crate) fn materialize_highlights(
-        &self,
-        metadata: &Arc<Metadata>,
-        description: &highlight::Prepared,
-    ) -> Result<Arc<highlight::Prepared>> {
-        let flags = self.clipping_flags(metadata, description.grid)?;
-        Ok(Arc::new(highlight::materialize(
-            metadata,
-            description,
-            Some(flags),
-        )?))
     }
 }
 

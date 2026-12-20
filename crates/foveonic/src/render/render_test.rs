@@ -20,22 +20,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
         let mut graph = Graph::default();
         let root = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let color = graph
             .add(
-                Operation::Color {
+                Operation::Color(crate::nodes::color::matrix::Prepared {
                     params: calibration::ColorParams {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
                     rectangle: None,
                     space: ColorSpace::Srgb,
-                },
+                }),
                 &[root],
             )
             .unwrap();
@@ -81,22 +82,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
         let mut graph = Graph::default();
         let root = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::CalibratedLayers,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
         let color = graph
             .add(
-                Operation::Color {
+                Operation::Color(crate::nodes::color::matrix::Prepared {
                     params: calibration::ColorParams {
                         source: [99, 99, 0, 0],
                         matrix,
                     },
                     rectangle: Some([1, 1, 3, 2]),
                     space: ColorSpace::Srgb,
-                },
+                }),
                 &[root],
             )
             .unwrap();
@@ -125,22 +127,23 @@ fn color_conversion_preserves_signed_calibrated_layers_and_headroom() {
             let mut graph = Graph::default();
             let root = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: DataType::CalibratedLayers,
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();
             let color = graph
                 .add(
-                    Operation::Color {
+                    Operation::Color(crate::nodes::color::matrix::Prepared {
                         params: calibration::ColorParams {
                             source: [99, 99, 0, 0],
                             matrix,
                         },
                         rectangle: Some(rectangle),
                         space: ColorSpace::Srgb,
-                    },
+                    }),
                     &[root],
                 )
                 .unwrap();
@@ -293,9 +296,10 @@ fn scalar_fields_preserve_geometry_and_values_without_rgb_storage() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ScalarField,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -762,9 +766,10 @@ fn retained_results_survive_storage_recycling() {
     let mut graph = Graph::default();
     let root = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -823,9 +828,10 @@ fn gpu_retained_results_survive_later_renders_and_feed_texture_and_export() {
     let mut graph = Graph::default();
     let root = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(ColorSpace::Srgb),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();

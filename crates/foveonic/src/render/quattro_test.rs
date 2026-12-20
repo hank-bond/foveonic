@@ -191,12 +191,15 @@ fn planes_keep_their_extents_and_retained_siblings() {
 #[test]
 #[ignore = "gpu"]
 fn phase_cell_upload_rejects_transposed_dimensions_with_the_same_byte_count() {
-    use crate::graph::{Graph, Operation};
+    use crate::graph::Graph;
     let engine = Engine::test_executor();
     let source = source();
     let mut graph = Graph::default();
     let cells = graph
-        .add(Operation::SourcePhaseCells { extent: [2, 3] }, &[])
+        .add(
+            crate::graph::boundary::SourcePhaseCells { extent: [2, 3] }.into(),
+            &[],
+        )
         .unwrap();
     let result = engine.run_graph(
         super::execute::Input::Source(&source),
@@ -219,7 +222,7 @@ fn phase_cell_upload_rejects_transposed_dimensions_with_the_same_byte_count() {
 fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
     use super::execute::Input;
     use crate::{
-        graph::{DataType, Graph, Operation},
+        graph::{DataType, Graph},
         interactive::{Cache, Execution},
         nodes::sensor::phase_extraction,
     };
@@ -229,7 +232,10 @@ fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
         let source = source();
         let mut graph = Graph::default();
         let cells = graph
-            .add(Operation::SourcePhaseCells { extent: [3, 2] }, &[])
+            .add(
+                crate::graph::boundary::SourcePhaseCells { extent: [3, 2] }.into(),
+                &[],
+            )
             .unwrap();
         let params = phase_extraction::Params::new(3, 2).unwrap();
         let pair = graph
@@ -238,11 +244,12 @@ fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
         let rgb = pair.id(&pair.ports.rgb).unwrap().index();
         let alias = graph
             .add(
-                Operation::ImageAlias {
+                crate::graph::boundary::ImageAlias {
                     data: DataType::SensorRgb,
                     output: "alias",
                     dehaze_basis: None,
-                },
+                }
+                .into(),
                 &[rgb],
             )
             .unwrap();

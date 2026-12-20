@@ -1,6 +1,7 @@
 //! Checks bounded preparation ownership, exact invalidation and sharing across repeated edits.
 
 use super::*;
+use crate::nodes::sensor::calibration;
 use crate::{
     nodes::{color::color_mode, finish::tone, sensor::chroma_repair},
     source::{Matrix, MatrixEncoding},
@@ -33,18 +34,17 @@ impl Cache {
         })?;
         Ok((*flags).clone())
     }
-    /// What `Engine::materialize_highlights` does, without the lock.
+    /// Attach the same evidence a deferred invocation would request.
     fn materialize_highlights(
         &mut self,
         metadata: &Arc<Metadata>,
         description: &highlight::Prepared,
     ) -> Result<Arc<highlight::Prepared>> {
         let flags = self.clipping_flags(metadata, description.grid)?;
-        Ok(Arc::new(highlight::materialize(
-            metadata,
-            description,
-            Some(flags),
-        )?))
+        Ok(Arc::new(highlight::Prepared {
+            flags: Some(flags),
+            ..description.clone()
+        }))
     }
     fn highlights(
         &mut self,

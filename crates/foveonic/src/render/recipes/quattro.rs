@@ -1,5 +1,7 @@
 //! Shares Quattro technical reconstruction between photographic and editable DNG output.
 
+#[cfg(test)]
+use crate::graph::Operation;
 mod appearance;
 mod controls;
 mod dng;
@@ -42,7 +44,7 @@ use crate::{
     color_space::ColorSpace,
     graph::{
         contract::{CorrectedSensorBlue, Sensor},
-        Graph, Operation,
+        Graph,
     },
     interactive::Execution,
     nodes::{
@@ -59,9 +61,6 @@ use std::sync::Arc;
 // The reference color route leaves optional sparse HP correction disabled.
 // Photographic highlight reconstruction remains a separate operation.
 const COLOR_HP_CORRECTION: bool = false;
-/// Keys the cached luma phase correction apart from the chroma one, which
-/// holds the default key for the same preparation type.
-const LUMA_FPPD_KEY: u32 = 1;
 /// Camera component grids share one numerical scale without changing metadata.
 pub(super) use crate::render::Scale as WorkingGrid;
 
@@ -320,12 +319,16 @@ fn compose(
     let mut graph = Graph::default();
     let raw_params = phase_extraction::Params::new(width, height)?;
     let (source_op, raw_params) = if low {
-        (Operation::Source, raw_params.with_triplets())
+        (
+            crate::graph::boundary::Source.into(),
+            raw_params.with_triplets(),
+        )
     } else {
         (
-            Operation::SourcePhaseCells {
+            crate::graph::boundary::SourcePhaseCells {
                 extent: [width, height],
-            },
+            }
+            .into(),
             raw_params,
         )
     };
@@ -401,41 +404,38 @@ fn compose(
     graph.set_view(extracted_blue, blue_view);
     finish!(extracted);
 
+    let extracted = graph.output_id(extracted, Sensor)?;
+    let extracted_blue = graph.output_id(extracted_blue, CorrectedSensorBlue)?;
+
     let is_tiger = tiger::supported(metadata);
     let is_interchangeable = calibration::is_interchangeable(metadata);
     let (sparse, sparse_blue) = if is_interchangeable {
-        let rgb = graph.add(
-            Operation::fppd(
-                engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
-                    if is_tiger {
-                        tiger::chroma(metadata)
-                    } else {
-                        sd::chroma(metadata)
-                    }
-                })?,
-            ),
-            &[extracted],
-        )?;
-        finish!(rgb);
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            if is_tiger {
+                tiger::chroma(metadata)
+            } else {
+                sd::chroma(metadata)
+            }
+        })?;
+        let node = graph.connect(prepared, "", |p| Ok([p.rgb.input().bind(extracted)]))?;
+        let rgb = node.id(node.ports.rgb.output())?;
+        finish!(rgb.index());
         (rgb, extracted_blue)
     } else {
-        // Extraction also serves raw inspection. Only calibrated planes can enter this path.
-        let rgb = graph.output_id(extracted, Sensor)?;
-        let blue = graph.output_id(extracted_blue, CorrectedSensorBlue)?;
         let (refreshed, corrected_blue) = if low {
-            (rgb, blue)
+            (extracted, extracted_blue)
         } else {
             // Changing the engine's calibration resources clears the store.
             let gain = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
                 calibration::phase_gain(metadata, engine.calibration_resources.as_deref())
             })?;
-            let node = graph.connect(gain, "", |p| Ok([p.input.bind(blue)]))?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.bind(extracted_blue)]))?;
             let corrected_blue = node.id(&node.ports.output)?;
             finish!(corrected_blue.index());
 
             let refresh = crate::nodes::sensor::blue_refresh::Params::new([width, height])?;
             let node = graph.connect(refresh, "", |p| {
-                Ok([p.rgb.bind(rgb), p.blue.bind(corrected_blue)])
+                Ok([p.rgb.bind(extracted), p.blue.bind(corrected_blue)])
             })?;
             let refreshed = node.id(&node.ports.output)?;
             finish!(refreshed.index());
@@ -445,26 +445,29 @@ fn compose(
         let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
             hlp::prepare(metadata)
         })?;
-        let calibrated = graph.add(
-            Operation::HlpCalibration(prepared),
-            &[refreshed.index(), corrected_blue.index()],
-        )?;
-        let blue = graph.named_output(calibrated, "hlp.blue")?;
-        graph.set_view(blue, blue_view);
-        finish!(calibrated);
+        let node = graph.connect(prepared, "", |p| {
+            Ok([
+                p.source_rgb.bind(refreshed),
+                p.source_blue.bind(corrected_blue),
+            ])
+        })?;
+        let calibrated = node.id(&node.ports.rgb)?;
+        let blue = node.id(&node.ports.blue)?;
+        graph.set_view(blue.index(), blue_view);
+        finish!(calibrated.index());
         let prepared = repair::prepare(metadata, COLOR_HP_CORRECTION)?;
-        let sparse = graph.add(
-            Operation::SparseRepair(std::sync::Arc::new(prepared)),
-            &[calibrated, blue],
-        )?;
-        let blue = graph.named_output(sparse, "hlp-repair.blue")?;
-        graph.set_view(blue, blue_view);
-        finish!(sparse);
+        let node = graph.connect(Arc::new(prepared), "", |p| {
+            Ok([p.source.bind(calibrated), p.blue.input().bind(blue)])
+        })?;
+        let sparse = node.id(&node.ports.rgb)?;
+        let blue = node.id(node.ports.blue.output())?;
+        graph.set_view(blue.index(), blue_view);
+        finish!(sparse.index());
         (sparse, blue)
     };
     let prepared = defects::prepare(engine, metadata, profile)?;
     let node = graph.connect(prepared.stage(Stage::Single), "", |p| {
-        Ok([p.rgb.input().from(sparse)])
+        Ok([p.rgb.input().bind(sparse)])
     })?;
     let single = node.id(node.ports.rgb.output())?;
     finish!(single.index());
@@ -490,36 +493,29 @@ fn compose(
     // Sparse phase-detection sites survive a 2x2 mean on both sd models.
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
-        let corrected = graph.add(
-            Operation::fppd(engine.prepared(
-                metadata,
-                Key::pod(&LUMA_FPPD_KEY),
-                Keep::ForPhoto,
-                || {
-                    if is_tiger {
-                        tiger::luma(metadata)
-                    } else {
-                        sd::luma(metadata)
-                    }
-                },
-            )?),
-            &[sparse_blue],
-        )?;
-        finish!(corrected);
+        let prepared = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+            if is_tiger {
+                tiger::luma(metadata)
+            } else {
+                sd::luma(metadata)
+            }
+        })?;
+        let node = graph.connect(prepared, "", |p| Ok([p.blue.input().bind(sparse_blue)]))?;
+        let corrected = node.id(node.ports.blue.output())?;
+        finish!(corrected.index());
         corrected
     } else {
         sparse_blue
     };
     let mismatch = if low {
-        phase_corrected_blue
+        phase_corrected_blue.index()
     } else {
         let blue = if is_interchangeable {
             if let Some(prepared) = sd::pattern(metadata)? {
-                let corrected = graph.add(
-                    Operation::BluePattern(std::sync::Arc::new(prepared)),
-                    &[phase_corrected_blue],
-                )?;
-                finish!(corrected);
+                let node =
+                    graph.connect(prepared, "", |p| Ok([p.input.bind(phase_corrected_blue)]))?;
+                let corrected = node.id(&node.ports.output)?;
+                finish!(corrected.index());
                 corrected
             } else {
                 phase_corrected_blue
@@ -530,7 +526,7 @@ fn compose(
         let node = graph.connect(
             luma_repair::prepare_records::<DIRECTIONAL>(engine, metadata, profile)?,
             "",
-            |p| Ok([p.blue.input().from(blue)]),
+            |p| Ok([p.blue.input().bind(blue)]),
         )?;
         let directional = node.id(node.ports.blue.output())?;
         let directional_map = node.id(&node.ports.map)?;
@@ -1068,7 +1064,10 @@ fn compose(
         // The reconstruction and Lab conversion operate on linear-light codes.
         // Keep their 16384-code nominal white for the export basis to interpret.
         // The unsigned precision does not imply a photographic transfer curve.
-        let final_id = graph.add(Operation::LinearCodeBase, &[response_input.index()])?;
+        let final_id = graph.add(
+            crate::graph::boundary::LinearCodeBase.into(),
+            &[response_input.index()],
+        )?;
         return Ok(BuiltRecipe {
             sampling: None,
             graph,
@@ -1092,12 +1091,16 @@ fn compose(
             .iter()
             .any(|n| super::linear_edits::requested_output(n))
     {
-        let codes = graph.add(Operation::LinearCodeBase, &[response_input.index()])?;
+        let codes = graph.add(
+            crate::graph::boundary::LinearCodeBase.into(),
+            &[response_input.index()],
+        )?;
         let id = graph.add(
-            Operation::LinearCodeRgb {
+            crate::graph::boundary::LinearCodeRgb {
                 space,
                 white: appearance::LINEAR_CODE_WHITE,
-            },
+            }
+            .into(),
             &[codes],
         )?;
         let recipe = BuiltRecipe {

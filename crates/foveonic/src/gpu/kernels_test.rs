@@ -116,16 +116,9 @@ fn the_check_finds_a_signed_remainder() {
 /// reused-storage render tests.
 #[test]
 fn nodes_size_dispatches_by_the_workgroup_their_shaders_declare() {
-    use crate::nodes::{
-        color::{rgb_prefilter, uv_repair},
-        finish::resize,
-    };
+    use crate::nodes::color::{rgb_prefilter, uv_repair};
     let uv = [uv_repair::WORKGROUP_WIDTH, uv_repair::WORKGROUP_HEIGHT];
     for (kernel, expected) in [
-        (
-            crate::gpu::shader::finish::resize::MAIN,
-            [resize::WORKGROUP_WIDTH, resize::WORKGROUP_HEIGHT],
-        ),
         (
             crate::gpu::shader::color::rgb_prefilter_range::RGB_PREFILTER_RANGE,
             [
@@ -145,10 +138,6 @@ fn nodes_size_dispatches_by_the_workgroup_their_shaders_declare() {
         (
             crate::gpu::shader::color::raw_color_blend_chroma::RAW_COLOR_CHROMA,
             uv,
-        ),
-        (
-            crate::gpu::shader::sensor::sparse_repair::SPARSE_REPAIR,
-            [crate::nodes::sensor::sparse_repair::WORKGROUP; 2],
         ),
     ] {
         let source = &SOURCES[kernel.index()];

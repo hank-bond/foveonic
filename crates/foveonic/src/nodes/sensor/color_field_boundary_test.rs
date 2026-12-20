@@ -76,7 +76,7 @@ fn gpu_color_field_boundary_preserves_distant_samples_and_supported_luminance() 
                 repaired: &input,
             },
             &prepared,
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -181,7 +181,7 @@ fn gpu_color_field_boundary_brightness_is_continuous_through_zero() {
                 repaired: &input,
             },
             &prepared,
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();

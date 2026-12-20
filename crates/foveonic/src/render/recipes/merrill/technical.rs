@@ -4,14 +4,14 @@ use super::super::{requested, BuiltRecipe};
 use super::{dng_base, native_layers, preview, reconstruction, region};
 use crate::color_space::ColorSpace;
 use crate::nodes::{
-    color::{color_dq, color_mode},
+    color::{color_dq, color_mode, matrix},
     finish::sharpen,
     sensor::calibration,
 };
 use crate::{
     graph::{
         contract::{Linear, OutputId},
-        Graph, Operation,
+        Graph,
     },
     interactive::Execution,
     profile::Profile,
@@ -264,14 +264,17 @@ pub(super) fn build(
         (Some(region), None) => Some(region.physical),
         _ => None,
     };
-    let rgb = graph.add(
-        Operation::Color {
+    let conversion = graph.connect(
+        matrix::Prepared {
             params: color,
             rectangle,
             space,
         },
-        &[layers],
+        "",
+        |p| Ok([p.input.from(layers)]),
     )?;
+    let mut linear = conversion.id(&conversion.ports.output)?;
+    let rgb = linear.index();
     if let Some(view) = framed {
         reconstruction::show(&mut graph, rgb, view);
     }
@@ -279,7 +282,6 @@ pub(super) fn build(
         graph.mark_patch_input(rgb);
     }
     finish!();
-    let mut linear = graph.output_id(rgb, Linear(space))?;
     if settings.color_dq_selected() {
         let gain = if let Some(gain) = settings.color_dq_gain {
             gain
@@ -310,11 +312,12 @@ pub(super) fn build(
     }
     let alias = |graph: &mut Graph, input: OutputId<Linear>, output| {
         let id = graph.add(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: crate::graph::DataType::LinearRgb(space),
                 output,
-            },
+            }
+            .into(),
             &[input.index()],
         )?;
         graph.output_id(id, Linear(space))

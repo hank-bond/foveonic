@@ -2,6 +2,13 @@
 
 use super::noise_model;
 use crate::gpu::shader::sensor::shield_noise as shader;
+use crate::graph::{
+    contract::{
+        BlackLevels, Builder, Image, In, NodeIdentity, Out, PreparedNode, Run, SensorLayers,
+    },
+    SupportRule::{Global, Pointwise},
+    Window::Whole,
+};
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -10,6 +17,7 @@ use crate::{
     recipe::Key,
     source::{Metadata, Result},
 };
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Regions {
@@ -17,6 +25,7 @@ pub(crate) struct Regions {
     pub bottom: [u32; 4],
     pub right: [u32; 4],
 }
+
 impl Regions {
     pub(crate) fn from_metadata(metadata: &Metadata) -> Result<Self> {
         let active = metadata.record.extent.window;
@@ -65,7 +74,7 @@ const DIRECTION_SUM_TOLERANCE: f32 = 1e-5;
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     source: [u32; 4],
-    active: [u32; 4],
+    area: [u32; 4],
     bottom: [u32; 4],
     right: [u32; 4],
     direction: [f32; 4],
@@ -101,7 +110,7 @@ impl Params {
         let maximum = (active[2] - active[0]).max(active[3] - active[1]);
         Ok(Self {
             source: [extent[0], extent[1], maximum, u32::from(columns)],
-            active,
+            area: active,
             bottom,
             right,
             direction: [0.; 4],
@@ -255,8 +264,8 @@ pub(crate) fn training_profiles(
         .map(|v| f32::from_le_bytes(*v))
         .collect();
     let lengths = [
-        params.active[3] - params.active[1],
-        params.active[2] - params.active[0],
+        params.area[3] - params.area[1],
+        params.area[2] - params.area[0],
     ];
     Ok(std::array::from_fn(|axis| {
         (0..lengths[axis] as usize)
@@ -269,74 +278,111 @@ pub(crate) fn training_profiles(
     }))
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    original: &ReadGuard,
-    black: &ReadGuard,
-    prepared: &Prepared,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let image_bytes = u64::from(width) * u64::from(height) * LAYERS * 4;
-    if input.size() != image_bytes || original.size() != image_bytes || black.size() != LAYERS * 4 {
-        return Err("shield-noise input geometry mismatch".into());
+mod layout {
+    use super::Params;
+    crate::gpu::bindings!(sensor::shield_noise);
+}
+
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
     }
-    let maximum = prepared.params.source[2];
-    let axes = if prepared.params.source[3] != 0 {
-        AXES
-    } else {
-        1
-    };
-    let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let Measurement {
-        uniform,
-        profiles,
-        means,
-    } = measure(gpu, original, &prepared.params)?;
-    let model = gpu.upload("Shield-noise model", &prepared.model)?;
-    let mut predictions = gpu.storage(
-        "Predicted shield color errors",
-        AXES * u64::from(maximum) * 4,
-    )?;
-    let mut prediction_means = gpu.storage("Shield prediction means", AXES * 4)?;
-    let mut output = gpu.storage("Shield-corrected native layers", image_bytes)?;
-    gpu.dispatch(
-        shader::SHIELD_PREDICT,
-        &mut [
-            (0, Read(&uniform)),
-            (3, Read(black)),
-            (4, Read(&model)),
-            (7, Read(&profiles)),
-            (8, Read(&means)),
-            (9, Write(predictions.write())),
-        ],
-        profile_groups,
-    );
-    gpu.dispatch(
-        shader::SHIELD_REDUCE,
-        &mut [
-            (0, Read(&uniform)),
-            (9, Read(&predictions)),
-            (10, Write(prediction_means.write())),
-        ],
-        [1, axes as u32],
-    );
-    gpu.dispatch(
-        shader::SHIELD_APPLY,
-        &mut [
-            (0, Read(&uniform)),
-            (1, Read(input)),
-            (2, Read(original)),
-            (9, Read(&predictions)),
-            (10, Read(&prediction_means)),
-            (11, Write(output.write())),
-        ],
-        [
-            width.div_ceil(IMAGE_WORKGROUP),
-            height.div_ceil(IMAGE_WORKGROUP),
-        ],
-    );
-    Ok(output)
+
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| {
+            bytes.add_bytes(prepared.model.capacity() * size_of::<f32>());
+        });
+        Some(())
+    }
+}
+
+pub(crate) struct Ports {
+    pub layers: In<Self, SensorLayers>,
+    pub original: In<Self, SensorLayers>,
+    pub black: In<Self, BlackLevels>,
+    pub output: Out<Self, SensorLayers>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<SensorLayers>;
+    fn node_label(&self) -> &'static str {
+        "correct shield-predicted native color errors"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        Ports {
+            layers: b.input(SensorLayers, Pointwise, Whole),
+            original: b.input(SensorLayers, Global, Whole),
+            black: b.input_grid(BlackLevels, super::calibration::BLACK_GRID, Global, Whole),
+            output: b.output(
+                "shield-noise.layers",
+                SensorLayers,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, p: Ports) -> Result<Self::Output> {
+        let gpu = ctx.gpu;
+        let original = ctx.read(p.original).buffer();
+        let black = ctx.read(p.black).buffer();
+        let input = ctx.read(p.layers).buffer();
+        let [width, height] = self.extent();
+        let maximum = self.params.source[2];
+        let axes = if self.params.source[3] != 0 { AXES } else { 1 };
+        let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
+        let Measurement {
+            uniform,
+            profiles,
+            means,
+        } = measure(gpu, original, &self.params)?;
+        let model = gpu.upload("Shield-noise model", &self.model)?;
+        let mut predictions = gpu.storage(
+            "Predicted shield color errors",
+            AXES * u64::from(maximum) * 4,
+        )?;
+        let mut prediction_means = gpu.storage("Shield prediction means", AXES * 4)?;
+        let mut output = ctx.zeroed(p.output, "Shield-corrected native layers")?;
+        gpu.dispatch(
+            shader::SHIELD_PREDICT,
+            &mut [
+                (0, Read(&uniform)),
+                (3, Read(black)),
+                (4, Read(&model)),
+                (7, Read(&profiles)),
+                (8, Read(&means)),
+                (9, Write(predictions.write())),
+            ],
+            profile_groups,
+        );
+        gpu.dispatch(
+            shader::SHIELD_REDUCE,
+            &mut [
+                (0, Read(&uniform)),
+                (9, Read(&predictions)),
+                (10, Write(prediction_means.write())),
+            ],
+            [1, axes as u32],
+        );
+        gpu.dispatch(
+            shader::SHIELD_APPLY,
+            &mut [
+                (0, Read(&uniform)),
+                (1, Read(input)),
+                (2, Read(original)),
+                (9, Read(&predictions)),
+                (10, Read(&prediction_means)),
+                (11, Write(output.write())),
+            ],
+            [
+                width.div_ceil(IMAGE_WORKGROUP),
+                height.div_ceil(IMAGE_WORKGROUP),
+            ],
+        );
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

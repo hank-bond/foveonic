@@ -268,7 +268,7 @@ impl PreparedNode for Arc<Directional> {
             return Ok((ctx.forward(ports.blue)?, None));
         }
         let mut map = ctx.zeroed(ports.map, "Packed defect map")?;
-        self.marks.expand_into(ctx.gpu, map.write())?;
+        self.marks.expand_into(ctx, map.binding())?;
         let blue = if self.is_identity() {
             ctx.forward(ports.blue)?
         } else {

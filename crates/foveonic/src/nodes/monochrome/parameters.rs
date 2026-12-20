@@ -12,10 +12,10 @@ use crate::{
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Parameters {
-    pub source: [u32; 4],  // width, height, directional window, algorithmic strips
-    pub mix: [f32; 4],     // three WB-normalized amounts, processing gain
-    pub filter: [f32; 4],  // directional divisor, histogram divisor, column gate, speckle gate
-    pub area: [u32; 4],    // valid sensor area for mixing, output rectangle for histogram
+    pub source: [u32; 4], // width, height, directional window, algorithmic strips
+    pub mix: [f32; 4],    // three WB-normalized amounts, processing gain
+    pub filter_values: [f32; 4], // directional divisor, histogram divisor, column gate, speckle gate
+    pub area: [u32; 4],          // valid sensor area for mixing, output rectangle for histogram
     pub detail: [f32; 4], // estimated ISO, signed-detail magnitude limit, working scale, noise variance ratio
     pub spatial: [u32; 4], // histogram radius, column block height, despeckle edge, reserved
 }
@@ -82,7 +82,7 @@ impl Prepared {
             params: Parameters {
                 source: [width, height, [15, 21, 27, 33, 39][column], strips],
                 mix: [mix[0], mix[1], mix[2], gain],
-                filter: [
+                filter_values: [
                     directional,
                     histogram,
                     fraction * [0.2, 0.3, 0.4, 0.5, 1.][column],
@@ -117,17 +117,23 @@ impl Prepared {
         let key = Key::pod(&[p.source[0], p.source[1]]);
         match stage {
             Stage::Mix => key.slice(&p.mix[..3]).with(&p.area),
-            Stage::Directional => key.with(&p.source[2]).with(&p.filter[0]).with(&p.detail[3]),
-            Stage::Column => key.with(&p.source).with(&p.filter[2]).with(&p.spatial[1]),
+            Stage::Directional => key
+                .with(&p.source[2])
+                .with(&p.filter_values[0])
+                .with(&p.detail[3]),
+            Stage::Column => key
+                .with(&p.source)
+                .with(&p.filter_values[2])
+                .with(&p.spatial[1]),
             Stage::Histogram(bounds) => match bounds {
                 Some(b) => key.with(&b),
                 None => key,
             }
             .with(&p.source[3])
-            .with(&p.filter[1])
+            .with(&p.filter_values[1])
             .with(&p.spatial[0])
             .with(&p.detail[3]),
-            Stage::Despeckle => key.with(&p.filter[3]),
+            Stage::Despeckle => key.with(&p.filter_values[3]),
             Stage::Signal => key.with(&p.mix[3]).slice(&p.detail[1..3]),
             Stage::Expand => key.with(&p.mix[3]),
         }
@@ -135,7 +141,7 @@ impl Prepared {
     /// Range tables contain metadata-derived coefficients only, never photographic samples.
     pub(crate) fn table(&self, directional: bool) -> (Vec<u32>, Vec<f32>) {
         let count = if directional { 4096 } else { 1024 };
-        let divisor = f64::from(self.params.filter[usize::from(!directional)]);
+        let divisor = f64::from(self.params.filter_values[usize::from(!directional)]);
         let mut indexes = Vec::with_capacity(count * 3);
         let mut weights = Vec::new();
         for bin in 0..count {

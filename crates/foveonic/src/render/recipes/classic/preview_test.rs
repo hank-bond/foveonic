@@ -43,9 +43,10 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
             let mut graph = Graph::default();
             let layers = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: crate::graph::DataType::CalibratedLayers,
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();
@@ -58,9 +59,10 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
             assert_eq!(pool.grid().logical_extent(), cells);
             let rgb = graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: crate::graph::DataType::LinearRgb(ColorSpace::ProPhotoRgb),
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap();

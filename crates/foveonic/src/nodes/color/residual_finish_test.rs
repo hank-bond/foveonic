@@ -77,7 +77,10 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
             .executor()
             .node_context("ResidualRgb", &outputs, bytes, extent);
         Invocation {
+            import: &|_| Err("no external test input".into()),
             gpu: &node,
+            clipping: &|_| unreachable!(),
+            check: &|| Ok(()),
             extent,
             input: &|slot| {
                 assert_eq!(slot, 1);

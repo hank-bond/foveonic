@@ -171,7 +171,7 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                     repaired: &input,
                 },
                 &prepared,
-                &mut Execution::default(),
+                &Execution::default(),
             )
         };
         let mut off_profile = Profile::new(crate::profile::Mode::Off);
@@ -262,7 +262,7 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                         repaired: &input,
                     },
                     &experiment,
-                    &mut Execution::default(),
+                    &Execution::default(),
                 )
                 .unwrap();
                 let bytes = gpu.readback(&rendered).unwrap();
@@ -493,7 +493,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
                 repaired: &input,
             },
             &prepared,
-            &mut Execution::default(),
+            &Execution::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -553,7 +553,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
         repairs: Vec::new(),
     };
     let cancelled = || true;
-    let mut execution = Execution {
+    let execution = Execution {
         cancel: Some(&cancelled),
         ..Default::default()
     };
@@ -569,7 +569,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
             repaired: &input,
         },
         &prepared,
-        &mut execution
+        &execution
     )
     .is_err());
     assert_eq!(gpu.executor().activity().submissions, before.submissions);
@@ -602,7 +602,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
             domain: Domain::Brightness,
             fixed_rhs_max: 0.,
         },
-        &mut Execution::default(),
+        &|| Ok(()),
     )
     .unwrap_err();
     assert!(error.to_string().contains("invalid preconditioner"));
@@ -823,7 +823,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
             domain: Domain::Color,
             fixed_rhs_max: 0.,
         },
-        &mut Execution::default(),
+        &|| Ok(()),
     )
     .unwrap();
     let bytes = gpu.readback(&solution).unwrap();
@@ -907,14 +907,7 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
     let mut x = gpu
         .upload("packed scalar sweep initial state", &vec![0_f32; count])
         .unwrap();
-    relax(
-        &gpu,
-        &equations,
-        &mut x,
-        count as u32,
-        &mut Execution::default(),
-    )
-    .unwrap();
+    relax(&gpu, &equations, &mut x, count as u32, &|| Ok(())).unwrap();
     assert_eq!(x.size(), count as u64 * 4);
     let bytes = gpu.readback(&x).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -1191,7 +1184,7 @@ fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_re
                     repaired: &input,
                 },
                 &prepared,
-                &mut Execution::default(),
+                &Execution::default(),
             )
             .unwrap();
             let bytes = gpu.readback(&output).unwrap();

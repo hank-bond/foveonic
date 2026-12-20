@@ -7,7 +7,7 @@ struct Basis { rows: array<vec4<f32>, 3>, neutral: vec4<f32> };
 
 @compute @workgroup_size(8,8)
 fn convert(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= params.output_size.xy) { return; }
+    if any(id.xy >= params.output.xy) { return; }
     let rgb=sample_rgb(id.xy);
     for (var c=0u; c<3u; c++) {
         let v=dot(basis.rows[c].xyz,rgb);
@@ -19,8 +19,8 @@ fn convert(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 @compute @workgroup_size(8,8)
 fn quantize(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= params.output_size.xy) { return; }
-    let pixel=id.y*params.output_size.x+id.x;
+    if any(id.xy >= params.output.xy) { return; }
+    let pixel=id.y*params.output.x+id.x;
     let scale=basis.neutral.w;
     let rgb=sample_rgb(id.xy);
     var v: vec3<u32>;

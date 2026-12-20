@@ -4,6 +4,34 @@ use crate::gpu::shader::sensor::despeckle as shader;
 use crate::profile::Profile;
 use crate::test_fixtures::{self, fixture};
 
+use crate::gpu::{
+    Binding::{Read, Write},
+    Context, ReadGuard,
+};
+use crate::graph::contract::run_for_test;
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    original: &ReadGuard,
+    p: &Prepared,
+) -> Result<ReadGuard> {
+    let inputs = [input, original];
+    let inputs = if p.needs_sensor_codes() {
+        &inputs[..]
+    } else {
+        &inputs[..1]
+    };
+    Ok(run_for_test(
+        gpu.executor(),
+        "Despeckle",
+        p,
+        [p.params.source[0], p.params.source[1]],
+        inputs,
+        &mut Profile::default(),
+    )?
+    .buffer()
+    .clone())
+}
 /// Largest difference in codes from the recorded output, for float32 GPU
 /// arithmetic that differs between graphics adapters.
 const ADAPTER_TOLERANCE: f32 = 0.002;
@@ -174,9 +202,17 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
             tables: vec![0.; 3 * 4096],
         };
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
-        let out = gpu
-            .profiled(&mut profile, |gpu| apply(gpu, &input, Some(&input), &p))
-            .unwrap();
+        let out = run_for_test(
+            gpu.executor(),
+            "Despeckle",
+            &p,
+            [64, 64],
+            &[&input],
+            &mut profile,
+        )
+        .unwrap()
+        .buffer()
+        .clone();
         if gpu
             .executor()
             .device
@@ -219,7 +255,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
         tables: vec![0.; 3 * 4096],
     };
     p.params.source[3] = 1;
-    let out = apply(&gpu, &input, Some(&input), &p).unwrap();
+    let out = apply(&gpu, &input, &input, &p).unwrap();
     let data = gpu.readback(&out).unwrap();
     let data = bytemuck::cast_slice::<u8, f32>(&data);
     assert_eq!(
@@ -254,7 +290,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
     {
         let original = &source;
         let input = gpu.upload("WB scale fixture", original).unwrap();
-        let output = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+        let output = apply(&gpu, &input, &input, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         assert_eq!(actual[marginal], original[marginal]);
@@ -272,7 +308,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
                 params: prepared.params,
                 tables: old_tables.clone(),
             };
-            let output = apply(&gpu, &input, Some(&input), &old).unwrap();
+            let output = apply(&gpu, &input, &input, &old).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
             assert!((actual[marginal] - (200. - gap)).abs() < 0.002);
@@ -323,7 +359,7 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
     // the rendered stage must use the actual calibration factors on its input.
     let factors = crate::render::merrill_gains(&source.metadata, &settings.white_balance).unwrap();
     let prepared = prepare(&source.metadata, factors, 1.).unwrap();
-    let expected = apply(&gpu, &images[0].buffer, Some(&images[0].buffer), &prepared).unwrap();
+    let expected = apply(&gpu, &images[0].buffer, &images[0].buffer, &prepared).unwrap();
     assert!(
         gpu.readback(&expected).unwrap() == bytemuck::cast_slice::<f32, u8>(after),
         "despeckle graph input/parameter handoff differs from direct application"
@@ -388,7 +424,7 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
             size,
         })
         .unwrap();
-        let output = apply(&gpu, &source, Some(&source), &prepared).unwrap();
+        let output = apply(&gpu, &source, &source, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         assert_eq!(actual[(40 * 64 + 44) * 3], 100.);
@@ -433,7 +469,7 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
                 size,
             })
             .unwrap();
-            let output = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+            let output = apply(&gpu, &input, &input, &prepared).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             assert!(
@@ -501,7 +537,7 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
                 size: 7,
             })
             .unwrap();
-            let output = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+            let output = apply(&gpu, &input, &input, &prepared).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             for c in 0..3 {
@@ -545,7 +581,7 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
             size,
         })
         .unwrap();
-        let output = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+        let output = apply(&gpu, &input, &input, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         assert_eq!(&actual[center..center + 3], &[200., 100., 100.]);
@@ -585,7 +621,7 @@ fn compact_uses_original_highlight_codes_after_calibration() {
             size,
         })
         .unwrap();
-        let out = apply(&gpu, &input, Some(&raw), &prepared).unwrap();
+        let out = apply(&gpu, &input, &raw, &prepared).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         assert_eq!(
@@ -657,7 +693,7 @@ fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() 
             size,
         })
         .unwrap();
-        let out = apply(&gpu, &input, Some(&raw), &prepared).unwrap();
+        let out = apply(&gpu, &input, &raw, &prepared).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         for (p, &value) in actual.iter().enumerate() {
@@ -797,7 +833,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
             let expected = serial_replay(&gpu, &input, &p);
             let serial_activity = gpu.executor().activity().since(before);
             let before = gpu.executor().activity();
-            let actual = apply(&gpu, &input, Some(&input), &p).unwrap();
+            let actual = apply(&gpu, &input, &input, &p).unwrap();
             let parallel_activity = gpu.executor().activity().since(before);
             assert_eq!(parallel_activity.allocations, serial_activity.allocations);
             assert_eq!(
@@ -865,7 +901,7 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
                 })
                 .unwrap();
             let expected = serial_replay(&gpu, &input.buffer, &prepared);
-            let actual = apply(&gpu, &input.buffer, Some(&input.buffer), &prepared).unwrap();
+            let actual = apply(&gpu, &input.buffer, &input.buffer, &prepared).unwrap();
             assert_eq!(
                 gpu.readback(&actual).unwrap(),
                 gpu.readback(&expected).unwrap(),
@@ -891,7 +927,7 @@ fn unequal_speckle_banks_include_the_last_detector_block() {
         params: parameters(width as u32, height as u32, [8, 8, 56, 64]).unwrap(),
         tables: vec![0.; 3 * 4096],
     };
-    let actual = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+    let actual = apply(&gpu, &input, &input, &prepared).unwrap();
     assert!(
         bytemuck::cast_slice::<u8, f32>(&gpu.readback(&actual).unwrap())
             .iter()
@@ -1014,7 +1050,7 @@ fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
             tables: vec![10.; 3 * 4096],
         }
         .on_grid(Some(grid));
-        let output = apply(&gpu, &input, Some(&input), &prepared).unwrap();
+        let output = apply(&gpu, &input, &input, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         for mask in 1..=7_u32 {

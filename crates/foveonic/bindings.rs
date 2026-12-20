@@ -210,7 +210,6 @@ fn generate_bindings(
     let mut fields = String::new();
     let mut bindings = String::new();
 
-    let mut uniforms = 0;
     for binding in shader.bindings {
         let var = &module.global_variables[binding.variable];
         let ty = &module.types[var.ty];
@@ -222,7 +221,6 @@ fn generate_bindings(
         let write = binding.writes;
         let argument = match var.space {
             AddressSpace::Uniform => {
-                uniforms += 1;
                 let (params, _) = match ty.inner {
                     TypeInner::Vector { size, scalar } => vector_type(size, scalar),
                     _ => check_record(module, ty, out),
@@ -265,7 +263,6 @@ fn generate_bindings(
         writeln!(fields, "pub(super) {name}: {argument},").unwrap();
         writeln!(bindings, "({slot}, self.{name}.into()),").unwrap();
     }
-    assert_eq!(uniforms, 1, "{label} requires one uniform");
     let Some(name) = call else { return };
     let [x, y, z] = shader.workgroup;
     assert_eq!(z, 1, "{label}: expected an image dispatch");
@@ -280,7 +277,14 @@ fn generate_bindings(
                 self.dispatch_over(ctx, ctx.extent);
             }}
             pub(super) fn dispatch_over<P>(self, ctx: &mut $crate::graph::contract::Run<P>, extent: [u32; 2]) {{
-                ctx.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], Self::WORKGROUP, extent);
+                self.dispatch_groups(ctx.gpu, Self::groups(extent));
+            }}
+            pub(super) fn groups([w, h]: [u32; 2]) -> [u32; 2] {{
+                let [x, y] = Self::WORKGROUP;
+                [w.div_ceil(x), h.div_ceil(y)]
+            }}
+            pub(super) fn dispatch_groups(self, gpu: &$crate::gpu::Context, groups: [u32; 2]) {{
+                gpu.dispatch($crate::gpu::shader::{key}, &mut [{bindings}], groups);
             }}
         }}"#
     )

@@ -4,12 +4,24 @@
 //! Adapted with owner permission from Foveonic source.rs, gains.rs, highlight.rs,
 //! and preprocess.rs at e47af35, including the owner's existing highlight changes.
 use super::clipping_layout::{CLIPPED_CHANNELS, CLIPPING_BITS, CLIPPING_PIXELS_PER_WORD};
-use crate::gpu::shader::sensor::highlight as shader;
-use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::Context,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity, Out,
+            PreparedNode, Run, ScalarField, Scratch, Uniform,
+        },
+        SupportRule::Global,
+        Window::Whole,
+    },
     source::{MatrixEncoding, Metadata, Result},
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::highlight);
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[cfg_attr(test, derive(Default))]
@@ -107,10 +119,6 @@ impl Prepared {
         }
     }
 }
-pub(crate) struct Output {
-    pub pixels: Option<crate::gpu::ReadGuard>,
-    pub density: Option<crate::gpu::ReadGuard>,
-}
 
 fn unsigned(v: f64) -> Result<u32> {
     if !v.is_finite() || v.fract() != 0. || !(0. ..=u32::MAX as f64).contains(&v) {
@@ -135,6 +143,7 @@ pub(crate) fn clipping_words(pixels: usize) -> usize {
     pixels.div_ceil(CLIPPING_PIXELS_PER_WORD)
 }
 /// The bytes of a packed clipping map over this many pixels.
+#[cfg(test)]
 pub(crate) fn clipping_bytes(pixels: u64) -> u64 {
     clipping_words(pixels as usize) as u64 * 4
 }
@@ -149,6 +158,7 @@ fn set_clipping(flags: &mut [u32], pixel: usize, channels: u32) {
     let word = &mut flags[pixel / CLIPPING_PIXELS_PER_WORD];
     *word = *word & !(CLIPPING_FIELD << shift) | (channels & CLIPPED_CHANNELS) << shift;
 }
+
 fn mark_clipping(flags: &mut [u32], pixel: usize, channel: u32) {
     set_clipping(flags, pixel, clipping_at(flags, pixel) | channel);
 }
@@ -254,6 +264,17 @@ pub(crate) fn clipping(
     Ok(flags)
 }
 
+pub(super) fn clipping_flags<P>(
+    ctx: &Run<P>,
+    grid: Option<crate::render::WorkingGrid>,
+) -> Result<crate::recipe::Shared<u32>> {
+    let flags = (ctx.clipping)(grid)?;
+    if flags.len() != clipping_words(ctx.extent[0] as usize * ctx.extent[1] as usize) {
+        return Err("original saturation map has the wrong sensor extent".into());
+    }
+    Ok(flags)
+}
+
 pub(crate) fn clipping_key(grid: Option<crate::render::WorkingGrid>) -> crate::recipe::Key {
     match grid {
         Some(g) => crate::recipe::Key::pod(&g.native)
@@ -263,6 +284,7 @@ pub(crate) fn clipping_key(grid: Option<crate::render::WorkingGrid>) -> crate::r
         None => crate::recipe::Key::default(),
     }
 }
+
 pub(crate) fn validate_threshold(ev: Option<f32>) -> Result<()> {
     if ev.is_some_and(|v| !(-2. ..=2.).contains(&v)) {
         return Err("highlight threshold must be in -2..2 EV".into());
@@ -360,188 +382,216 @@ fn prepare_description(
     })
 }
 
-pub(crate) fn materialize(
-    metadata: &Metadata,
-    description: &Prepared,
-    flags: Option<crate::recipe::Shared<u32>>,
-) -> Result<Prepared> {
-    let flags = match flags {
-        Some(flags) => flags,
-        None => clipping(metadata, description.grid)?.into(),
-    };
-    let [width, height] = description.extent();
-    if flags.len() != clipping_words(width as usize * height as usize) {
-        return Err("original saturation map has the wrong sensor extent".into());
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.key()
     }
-    Ok(Prepared {
-        params: description.params,
-        flags: Some(flags),
-        grid: description.grid,
-        donor_limit: description.donor_limit,
-    })
+
+    fn account_node(&self, b: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        b.account_owner(self, |p, b| {
+            if let Some(flags) = &p.flags {
+                flags.account(b)
+            }
+        });
+        Some(())
+    }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: Option<&crate::gpu::ReadGuard>,
-    p: &Prepared,
-    want_density: bool,
-) -> Result<Output> {
-    let params = p.processing_params();
-    let [width, height] = params.extent;
-    let size = u64::from(width) * u64::from(height) * 4;
-    let uniform = gpu.uniform(&params)?;
-    let original = gpu.upload(
-        "Original camera clipping flags",
-        p.flags
-            .as_ref()
-            .ok_or("highlight clipping evidence must be materialized")?,
-    )?;
-    let mut flags = gpu.storage("Connected saturation processing copy", size)?;
-    let groups = [width.div_ceil(8), height.div_ceil(8)];
-    gpu.dispatch(
-        shader::CONNECTED_FLAGS,
-        &mut [
-            (0, Read(&original)),
-            (1, Write(flags.write())),
-            (2, Read(&uniform)),
-        ],
-        groups,
-    );
-    let mut map = gpu.storage("Multi-layer clipped neighborhood map", size)?;
-    gpu.dispatch(
-        shader::NEIGHBORHOOD_MAP,
-        &mut [
-            (1, Read(&flags)),
-            (2, Read(&uniform)),
-            (3, Write(map.write())),
-        ],
-        groups,
-    );
-    let density = if want_density {
-        let mut output = gpu.storage("Highlight neighborhood density", size)?;
-        gpu.dispatch(
-            shader::DENSITY_FIELD,
-            &mut [
-                (2, Read(&uniform)),
-                (3, Read(&map)),
-                (4, Write(output.write())),
-            ],
-            groups,
-        );
-        Some(output)
-    } else {
-        None
-    };
-    let pixels = if let Some(input) = input {
-        let candidates = params.donor_columns * height.div_ceil(params.donor_step);
-        let blocks = candidates.div_ceil(256);
-        let donor_bytes = u64::from(candidates) * 4;
-        let mut marks = gpu.storage("Highlight donor ranks", donor_bytes)?;
-        let mut counts = gpu.storage("Highlight donor prefix counts", u64::from(blocks + 1) * 4)?;
-        let mut donors = gpu.storage("Ordered highlight donor indices", donor_bytes)?;
-        let mut sorted = gpu.storage("Stable per-bin highlight donor indices", donor_bytes)?;
-        let mut histogram = gpu.storage(
-            "Highlight block-bin counts/prefixes",
-            u64::from(blocks) * 256 * 4,
-        )?;
-        let mut starts = gpu.storage("Highlight bin start offsets", 257 * 4)?;
-        let mut lookup = gpu.storage("Highlight blue correction table and counts", 512 * 4)?;
-        gpu.dispatch(
-            shader::DONOR_MARKS,
-            &mut [
-                (1, Read(&flags)),
-                (2, Read(&uniform)),
-                (5, Read(input)),
-                (6, Write(marks.write())),
-                (7, Write(counts.write())),
-            ],
-            [blocks, 1],
-        );
-        gpu.dispatch(
-            shader::DONOR_PREFIX,
-            &mut [(7, Write(counts.write()))],
-            [1, 1],
-        );
-        gpu.dispatch(
-            shader::DONOR_SCATTER,
-            &mut [
-                (2, Read(&uniform)),
-                (6, Read(&marks)),
-                (7, Read(&counts)),
-                (8, Write(donors.write())),
-            ],
-            [blocks, 1],
-        );
-        gpu.dispatch(
-            shader::BIN_HISTOGRAM,
-            &mut [
-                (5, Read(input)),
-                (6, Write(marks.write())),
-                (7, Read(&counts)),
-                (8, Read(&donors)),
-                (11, Write(histogram.write())),
-            ],
-            [blocks, 1],
-        );
-        gpu.dispatch(
-            shader::BIN_PREFIX,
-            &mut [
-                (7, Read(&counts)),
-                (11, Write(histogram.write())),
-                (12, Write(starts.write())),
-            ],
-            [1, 1],
-        );
-        gpu.dispatch(
-            shader::BIN_SCATTER,
-            &mut [
-                (6, Read(&marks)),
-                (7, Read(&counts)),
-                (8, Read(&donors)),
-                (10, Write(sorted.write())),
-                (11, Read(&histogram)),
-                (12, Read(&starts)),
-            ],
-            [blocks, 1],
-        );
-        gpu.dispatch(
-            shader::CORRECTION_TABLE,
-            &mut [
-                (5, Read(input)),
-                (9, Write(lookup.write())),
-                (10, Read(&sorted)),
-                (12, Read(&starts)),
-            ],
-            [256, 1],
-        );
-        gpu.dispatch(
-            shader::TABLE_INTERPOLATION,
-            &mut [(9, Write(lookup.write()))],
-            [1, 1],
-        );
-        drop((marks, counts, donors, sorted, histogram, starts));
-        let mut output = gpu.storage("Highlight restored layers", size * 3)?;
-        // Keep the donor map unchanged during correction. Reading earlier output
-        // writes would make later pixels depend on the order they were processed.
-        gpu.dispatch(
-            shader::RESTORE,
-            &mut [
-                (1, Read(&flags)),
-                (2, Read(&uniform)),
-                (3, Read(&map)),
-                (4, Write(output.write())),
-                (5, Read(input)),
-                (9, Read(&lookup)),
-            ],
-            groups,
-        );
-        Some(output)
-    } else {
-        None
-    };
-    Ok(Output { pixels, density })
+struct Neighborhood {
+    params: Uniform<Params>,
+    flags: Scratch<u32>,
+    map: Scratch<f32>,
 }
+
+impl Prepared {
+    fn neighborhood<P>(&self, ctx: &mut Run<P>, params: &Params) -> Result<Neighborhood> {
+        let params = ctx.uniform(params)?;
+        let flags = match &self.flags {
+            Some(flags) => flags.clone(),
+            None => clipping_flags(ctx, self.grid)?,
+        };
+        let original = ctx.upload_table("Original camera clipping flags", &flags)?;
+        let mut flags = ctx.scratch_plane("Connected saturation processing copy", Zeroed)?;
+        shader::ConnectedFlags {
+            original: original.binding(),
+            flags: flags.write(),
+            params: &params,
+        }
+        .dispatch(ctx);
+        let mut map = ctx.scratch_plane("Multi-layer clipped neighborhood map", Zeroed)?;
+        shader::NeighborhoodMap {
+            flags: flags.read(),
+            params: &params,
+            map: map.write(),
+        }
+        .dispatch(ctx);
+        Ok(Neighborhood { params, flags, map })
+    }
+}
+
+pub(crate) struct Density(pub Arc<Prepared>);
+impl NodeIdentity for Density {
+    fn node_key(&self, name: &str) -> crate::recipe::Key {
+        self.0.node_key(name)
+    }
+
+    fn account_node(&self, b: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.0.account_node(b)
+    }
+}
+
+pub(crate) struct DensityPorts {
+    pub output: Out<Self, ScalarField>,
+}
+
+impl PreparedNode for Density {
+    type Ports = DensityPorts;
+    type Output = Image<ScalarField>;
+    fn node_label(&self) -> &'static str {
+        "submit original saturation density"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        b.require_extent(self.0.extent());
+        DensityPorts {
+            output: b.output("highlight.density", ScalarField, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, p: Self::Ports) -> Result<Self::Output> {
+        let neighborhood = self.0.neighborhood(ctx, &self.0.processing_params())?;
+        let mut output = ctx.zeroed(p.output, "Highlight neighborhood density")?;
+        shader::DensityField {
+            params: &neighborhood.params,
+            map: neighborhood.map.read(),
+            output: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, CalibratedLayers>,
+    pub output: Out<Self, CalibratedLayers>,
+}
+
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+    fn node_label(&self) -> &'static str {
+        "submit highlight restoration"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        Ports {
+            input: b.input(CalibratedLayers, Global, Whole),
+            output: b.output("highlight.layers", CalibratedLayers, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, p: Ports) -> Result<Self::Output> {
+        let processing = self.processing_params();
+        let Neighborhood { params, flags, map } = self.neighborhood(ctx, &processing)?;
+        let params = &params;
+        let pixels = ctx.read(p.input).binding();
+        let candidates =
+            processing.donor_columns * processing.extent[1].div_ceil(processing.donor_step);
+        let blocks = candidates.div_ceil(shader::DonorMarks::WORKGROUP[0]);
+        const BINS: u32 = 256;
+        let mut marks = ctx.scratch_plane_over("Highlight donor ranks", Zeroed, [candidates, 1])?;
+        let mut counts =
+            ctx.scratch_plane_over("Highlight donor prefix counts", Zeroed, [blocks + 1, 1])?;
+        let mut donors =
+            ctx.scratch_plane_over("Ordered highlight donor indices", Zeroed, [candidates, 1])?;
+        let mut sorted = ctx.scratch_plane_over(
+            "Stable per-bin highlight donor indices",
+            Zeroed,
+            [candidates, 1],
+        )?;
+        let mut histogram = ctx.scratch_plane_over(
+            "Highlight block-bin counts/prefixes",
+            Zeroed,
+            [blocks, BINS],
+        )?;
+        let mut starts =
+            ctx.scratch_plane_over("Highlight bin start offsets", Zeroed, [BINS + 1, 1])?;
+        let mut lookup = ctx.scratch_plane_over(
+            "Highlight blue correction table and counts",
+            Zeroed,
+            [BINS, 2],
+        )?;
+        shader::DonorMarks {
+            flags: flags.read(),
+            params,
+            pixels,
+            marks: marks.write(),
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, [candidates, 1]);
+        shader::DonorPrefix {
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, [1, 1]);
+        shader::DonorScatter {
+            params,
+            marks: marks.read(),
+            counts: counts.read(),
+            donors: donors.write(),
+        }
+        .dispatch_over(ctx, [candidates, 1]);
+        shader::BinHistogram {
+            pixels,
+            marks: marks.write(),
+            counts: counts.read(),
+            donors: donors.read(),
+            bin_counts: histogram.write(),
+        }
+        .dispatch_over(ctx, [candidates, 1]);
+        shader::BinPrefix {
+            counts: counts.read(),
+            bin_counts: histogram.write(),
+            bin_starts: starts.write(),
+        }
+        .dispatch_over(ctx, [BINS, 1]);
+        shader::BinScatter {
+            marks: marks.read(),
+            counts: counts.read(),
+            donors: donors.read(),
+            sorted_donors: sorted.write(),
+            bin_counts: histogram.read(),
+            bin_starts: starts.read(),
+        }
+        .dispatch_over(ctx, [candidates, 1]);
+        // One workgroup reduces each bin.
+        shader::CorrectionTable {
+            pixels,
+            lookup: lookup.write(),
+            sorted_donors: sorted.read(),
+            bin_starts: starts.read(),
+        }
+        .dispatch_groups(ctx.gpu, [BINS, 1]);
+        shader::TableInterpolation {
+            lookup: lookup.write(),
+        }
+        .dispatch_over(ctx, [1, 1]);
+        drop((marks, counts, donors, sorted, histogram, starts));
+        let mut output = ctx.zeroed(p.output, "Highlight restored layers")?;
+        // Keep donor reads independent of the order in which pixels are restored.
+        shader::Restore {
+            flags: flags.read(),
+            params,
+            map: map.read(),
+            output: output.binding(),
+            pixels,
+            lookup: lookup.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 #[path = "highlight_test.rs"]
 mod tests;

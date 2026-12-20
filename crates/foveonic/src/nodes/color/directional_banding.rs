@@ -4,7 +4,7 @@ use crate::gpu::shader::color::directional_banding as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, ReadGuard,
+        ReadGuard,
     },
     noise::Parameters,
     recipe::Key,
@@ -270,18 +270,20 @@ fn offset_bytes(extent: [u32; 2]) -> Result<u64> {
 }
 
 fn measure_axis(
-    gpu: &Context,
+    ctx: &Run<Ports>,
+    port: Out<Ports, Plane>,
     input: &ReadGuard,
     prepared: &Prepared,
     direction: usize,
     kind: Band,
-) -> Result<ReadGuard> {
+) -> Result<Image<Plane>> {
+    let gpu = ctx.gpu;
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
     let [width, height] = band.estimate_extent(p, kind);
     let bytes = offset_bytes([width, height])?;
     if band.strength == 0. {
-        return gpu.storage("Inactive directional band estimates", bytes);
+        return ctx.zeroed(port, "Inactive directional band estimates");
     }
     if kind == Band::Coarse && p.window != p.full_frame().window {
         return Err("Coarse band measurement requires full working context".into());
@@ -290,7 +292,6 @@ fn measure_axis(
         "Directional neighborhoods",
         p.atlas_pixels() * COMPONENT_BYTES,
     )?;
-    let mut raw = gpu.storage("Measured band offsets", bytes)?;
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
     let lookup = gpu.upload(
@@ -309,19 +310,23 @@ fn measure_axis(
         p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
     );
     let groups = [width.div_ceil(DELTA_WORKGROUP), height];
-    gpu.dispatch(
-        shader::BLOCK_DELTAS,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&noise)),
-            (2, Read(&smooth)),
-            (3, Write(raw.write())),
-            (6, Read(&uniform)),
-        ],
-        groups,
-    );
+    let measure = |raw| {
+        gpu.dispatch(
+            shader::BLOCK_DELTAS,
+            &mut [
+                (0, Read(input)),
+                (1, Read(&noise)),
+                (2, Read(&smooth)),
+                (3, Write(raw)),
+                (6, Read(&uniform)),
+            ],
+            groups,
+        )
+    };
     if kind == Band::Coarse {
-        let mut coherent = gpu.storage("Axis-coherent Coarse offsets", raw.size())?;
+        let mut raw = gpu.storage("Measured band offsets", bytes)?;
+        measure(raw.write());
+        let mut coherent = ctx.zeroed(port, "Axis-coherent Coarse offsets")?;
         gpu.dispatch(
             shader::FIT_OFFSETS,
             &mut [
@@ -334,27 +339,25 @@ fn measure_axis(
         );
         Ok(coherent)
     } else {
-        Ok(raw)
+        let mut output = ctx.zeroed(port, "Measured band offsets")?;
+        measure(output.write());
+        Ok(output)
     }
 }
 
 fn correct_axis(
-    gpu: &Context,
+    ctx: &Run<Ports>,
+    port: Out<Ports, Plane>,
     input: &ReadGuard,
     estimates: &ReadGuard,
     prepared: &Prepared,
     direction: usize,
     kind: Band,
-) -> Result<ReadGuard> {
+) -> Result<Image<Plane>> {
+    let gpu = ctx.gpu;
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
-    if band.strength == 0. {
-        return Ok(input.clone());
-    }
-    if estimates.size() != offset_bytes(band.estimate_extent(p, kind))? {
-        return Err("Band estimates do not match working tile geometry".into());
-    }
-    let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
+    let mut output = ctx.zeroed(port, "Corrected band tiles")?;
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
     gpu.dispatch(
@@ -373,16 +376,15 @@ fn correct_axis(
 // Preserve every native tile's halo and phase when packing a regional atlas.
 // Re-projecting and re-tiling here would blend the overlap twice.
 
-fn select_window(gpu: &Context, input: &ReadGuard, p: Parameters) -> Result<ReadGuard> {
-    let full = p.full_frame();
-    if input.size() != full.atlas_pixels() * COMPONENT_BYTES {
-        return Err("Native band tiles do not match the source geometry".into());
-    }
-    if p.window == full.window {
-        return Ok(input.clone());
-    }
+fn select_window(
+    ctx: &Run<Ports>,
+    port: Out<Ports, Plane>,
+    input: &ReadGuard,
+    p: Parameters,
+) -> Result<Image<Plane>> {
+    let gpu = ctx.gpu;
     let tile_bytes = u64::from(p.tile[0]) * u64::from(p.tile[1]) * COMPONENT_BYTES;
-    let mut output = gpu.storage("Regional band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
+    let mut output = ctx.zeroed(port, "Regional band tiles")?;
     let ranges = (0..p.tile_count()).map(|tile| {
         let x = p.window[0] + tile % p.window[2];
         let y = p.window[1] + tile / p.window[2];
@@ -396,43 +398,200 @@ fn select_window(gpu: &Context, input: &ReadGuard, p: Parameters) -> Result<Read
     Ok(output)
 }
 
-pub(crate) fn apply_stage(
+use crate::graph::{
+    contract::{Builder, CalibratedLayers, Image, In, Kind, NodeIdentity, Out, PreparedNode, Run},
+    DataType,
+    SupportRule::{Global, Pointwise},
+    Window::Whole,
+};
+use foveonic_engine::Geometry::Fixed;
+
+pub struct Pass {
+    pub(crate) stage: Stage,
+    pub(crate) prepared: std::sync::Arc<Prepared>,
+}
+
+const PROJECTED: &str = "column.layers";
+
+impl Pass {
+    pub(crate) fn returns_input_tiles(&self) -> bool {
+        match self.stage {
+            Stage::Window => {
+                self.prepared.params.window == self.prepared.params.full_frame().window
+            }
+            Stage::Correct(kind, axis) => self.prepared.uniform(axis.index(), kind).strength == 0.,
+            _ => false,
+        }
+    }
+}
+
+impl NodeIdentity for Pass {
+    fn node_key(&self, output: &str) -> Key {
+        let key = self.prepared.key(self.stage);
+        if output == PROJECTED {
+            key.with(&self.prepared.params.region)
+        } else {
+            key
+        }
+    }
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        bytes.owner(self.prepared.clone(), size_of::<Prepared>());
+        Some(())
+    }
+}
+
+pub(crate) struct Plane(DataType);
+impl Kind for Plane {
+    type Element = f32;
+    fn data(self) -> DataType {
+        self.0
+    }
+}
+pub(crate) struct Ports {
+    pub input: In<Self, Plane>,
+    pub estimates: Option<In<Self, Plane>>,
+    pub result: Out<Self, Plane>,
+    pub projection: Option<Out<Self, CalibratedLayers>>,
+}
+
+impl PreparedNode for Pass {
+    type Ports = Ports;
+    type Output = (Image<Plane>, Option<Image<CalibratedLayers>>);
+    fn node_label(&self) -> &'static str {
+        self.stage.label()
+    }
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        use DataType::{BandEstimates, ConditionedTiles};
+        let p = self.prepared.params();
+        let tiles = p.atlas_extent();
+        let (source, extent) = match self.stage {
+            Stage::Tiles => (DataType::CalibratedLayers, p.input_extent()),
+            Stage::Window => (ConditionedTiles, p.full_frame().atlas_extent()),
+            _ => (ConditionedTiles, tiles),
+        };
+        b.require_extent(extent);
+        let rule = if matches!(self.stage, Stage::Correct(..)) {
+            Pointwise
+        } else {
+            Global
+        };
+        let input = b.input(Plane(source), rule, Whole);
+        let estimates = if let Stage::Correct(band, axis) = self.stage {
+            Some(b.input_grid(
+                Plane(BandEstimates),
+                Fixed(self.prepared.estimate_extent(band, axis)),
+                Global,
+                Whole,
+            ))
+        } else {
+            None
+        };
+        let (dest, size) = match self.stage {
+            Stage::Measure(band, axis) => {
+                (BandEstimates, self.prepared.estimate_extent(band, axis))
+            }
+            _ => (ConditionedTiles, tiles),
+        };
+        let result = b.output(self.stage.output(), Plane(dest), Fixed(size));
+        let projection = (self.stage == Stage::Correct(Band::Coarse, Axis::Rows)).then(|| {
+            b.output_with_support_rule(
+                PROJECTED,
+                CalibratedLayers,
+                Fixed(p.output_extent()),
+                Global,
+            )
+        });
+        Ports {
+            input,
+            estimates,
+            result,
+            projection,
+        }
+    }
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let p = self.prepared.params;
+        let input = ctx.read(ports.input).buffer();
+        let result = match self.stage {
+            _ if self.returns_input_tiles() => ctx.publish(ports.result, input.clone())?,
+            Stage::Tiles => {
+                p.with_input_bounds(p.input_bounds)?;
+                if p.input_extent() != [p.source[0], p.source[1]] {
+                    return Err("Banding input does not match sensor extent".into());
+                }
+                let mut output = ctx.zeroed(ports.result, "Noise input tiles")?;
+                super::reconstruction::pack_tiles(ctx.gpu, input, p, output.write())?;
+                output
+            }
+            Stage::Window => select_window(ctx, ports.result, input, p)?,
+            Stage::Measure(kind, axis) => {
+                measure_axis(ctx, ports.result, input, &self.prepared, axis.index(), kind)?
+            }
+            Stage::Correct(kind, axis) => correct_axis(
+                ctx,
+                ports.result,
+                input,
+                ctx.read(ports.estimates.ok_or("missing band estimates")?)
+                    .buffer(),
+                &self.prepared,
+                axis.index(),
+                kind,
+            )?,
+        };
+        let projection = if let Some(port) = ports.projection.filter(|p| ctx.needed(p)) {
+            let mut output = ctx.output(port)?;
+            super::reconstruction::project_into(
+                ctx.gpu,
+                result.buffer(),
+                self.prepared.params,
+                3,
+                output.write(),
+            )?;
+            Some(output)
+        } else {
+            None
+        };
+        Ok((result, projection))
+    }
+}
+
+#[cfg(test)]
+use crate::gpu::Context;
+#[cfg(test)]
+fn apply_stage(
     gpu: &Context,
     input: &ReadGuard,
     estimates: Option<&ReadGuard>,
     prepared: &Prepared,
     stage: Stage,
 ) -> Result<ReadGuard> {
+    let node = Pass {
+        stage,
+        prepared: std::sync::Arc::new(prepared.clone()),
+    };
     let p = prepared.params;
-    if matches!(stage, Stage::Tiles) {
-        if p.input_extent() != [p.source[0], p.source[1]]
-            || crate::graph::DataType::CalibratedLayers.byte_len(p.input_extent())
-                != Some(input.size())
-        {
-            return Err("Banding input does not match sensor extent".into());
-        }
-        return super::reconstruction::raw_tiles(gpu, input, p);
-    }
-    if stage == Stage::Window {
-        return select_window(gpu, input, p);
-    }
-    if input.size() != p.atlas_pixels() * COMPONENT_BYTES {
-        return Err("Band input does not match tile geometry".into());
-    }
-    match stage {
-        Stage::Measure(kind, axis) => measure_axis(gpu, input, prepared, axis.index(), kind),
-        Stage::Correct(kind, axis) => correct_axis(
-            gpu,
-            input,
+    let extent = match stage {
+        Stage::Tiles => p.input_extent(),
+        Stage::Window => p.full_frame().atlas_extent(),
+        _ => p.atlas_extent(),
+    };
+    let mut inputs = vec![(input, extent)];
+    if let Stage::Correct(kind, axis) = stage {
+        inputs.push((
             estimates.ok_or("missing band estimates")?,
-            prepared,
-            axis.index(),
-            kind,
-        ),
-        _ => unreachable!(),
+            prepared.estimate_extent(kind, axis),
+        ));
     }
+    let (result, _) = crate::graph::contract::run_for_test_outputs(
+        gpu.executor(),
+        "DirectionalBanding",
+        &node,
+        extent,
+        &inputs,
+        &|slot| slot == 0,
+        &mut Default::default(),
+    )?;
+    Ok(result.buffer().clone())
 }
-
 #[cfg(test)]
 #[path = "directional_banding_test.rs"]
 mod tests;

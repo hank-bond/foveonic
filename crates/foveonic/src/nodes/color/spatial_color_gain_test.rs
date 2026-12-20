@@ -101,7 +101,7 @@ fn named_histories_share_the_tables_and_keep_the_established_key() {
         let node = gain.clone().named(name);
         node.account_node(&mut bytes).unwrap();
         let op = Operation::from(node);
-        assert_eq!(op.first_input_alias(), None);
+        assert_eq!(op.storage_alias(), None);
         let port = &op.ports().outputs[0];
         assert_eq!(port.name, name);
         assert_eq!(
@@ -136,5 +136,11 @@ fn pooled_gain_uses_native_centers_and_repeats_partial_edge_cells() {
     }
     assert_eq!(pooled.axes.len(), expected.len());
     let op = Operation::from(pooled.named("preview.shaded-rgb"));
-    assert_eq!(op.first_input_alias(), Some(0));
+    assert_eq!(
+        op.storage_alias(),
+        Some(crate::graph::contract::RewriteSlots {
+            input: 0,
+            output: 0
+        })
+    );
 }

@@ -4,12 +4,22 @@
 //! Tables and detector rules adapted from the reference implementation's
 //! `despeckle.rs` and `repair.rs`, audited source snapshot based on e47af35.
 
-use crate::gpu::shader::sensor::despeckle as shader;
-use crate::gpu::Binding::{Read, Write};
 use crate::{
-    gpu::Context,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity, Out,
+            PreparedNode, Run, SensorLayers,
+        },
+        SupportRule::{Global, Halo},
+        Window::Whole,
+    },
     source::{MatrixEncoding, Metadata, Result},
 };
+use foveonic_engine::Geometry::Inherited;
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::despeckle);
+}
 
 /// Extrema repair checks each sample's eight sensor-code neighbours.
 pub(crate) const SENSOR_CODE_REACH: u32 = 1;
@@ -199,137 +209,146 @@ pub(crate) fn prepare(
     })
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
-    original: Option<&crate::gpu::ReadGuard>,
-    prepared: &Prepared,
-) -> Result<crate::gpu::ReadGuard> {
-    let p = prepared.params;
-    let count = u64::from(p.source[0]) * u64::from(p.source[1]);
-    if input.size() != count * 12 {
-        return Err("despeckle input does not match its working extent".into());
-    }
-    let mut output = gpu.storage("Despeckled sensor layers", count * 12)?;
-    if prepared.needs_sensor_codes() {
-        let original = original.ok_or("compact despeckle requires sensor codes")?;
-        if original.size() != input.size() {
-            return Err("compact despeckle inputs must share a working extent".into());
-        }
-        let uniform = gpu.uniform(&p)?;
-        let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-        gpu.dispatch(
-            shader::COMPACT,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&lookup)),
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-                (7, Read(original)),
-            ],
-            [p.source[0].div_ceil(8), p.source[1].div_ceil(8)],
-        );
-        return Ok(output);
+impl NodeIdentity for Prepared {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.key()
     }
 
-    let mut marks = gpu.storage(
-        "Speckle block ranks",
-        u64::from(p.source[2]) * u64::from(BLOCK) * 4,
-    )?;
-    let mut counts = gpu.storage(
-        "Speckle block prefixes and bank counts",
-        u64::from(p.source[2] + BANKS) * 4,
-    )?;
-    let mut records = gpu.storage(
-        "Ordered speckle records",
-        u64::from(p.source[3]) * u64::from(BANKS) * 8,
-    )?;
-    let uniform = gpu.uniform(&p)?;
-    let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-    gpu.dispatch(
-        shader::DETECT,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&lookup)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-            (4, Write(marks.write())),
-            (5, Write(counts.write())),
-        ],
-        [p.source[2], 1],
-    );
-    gpu.dispatch(
-        shader::PREFIX,
-        &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
-        [BANKS, 1],
-    );
-    gpu.dispatch(
-        shader::SCATTER,
-        &mut [
-            (2, Read(&uniform)),
-            (4, Write(marks.write())),
-            (5, Read(&counts)),
-            (6, Write(records.write())),
-        ],
-        [p.source[2], 1],
-    );
-    // Scatter replaces block ranks with pending layer flags. Readiness uses a
-    // spare record bit, and each dependency round gets a dispatch boundary.
-    for _ in 0..PARALLEL_ROUNDS {
-        gpu.dispatch(
-            shader::CLASSIFY_READY,
-            &mut [
-                (2, Read(&uniform)),
-                (4, Read(&marks)),
-                (5, Read(&counts)),
-                (6, Write(records.write())),
-            ],
-            [p.source[3].div_ceil(BLOCK), BANKS],
-        );
-        gpu.dispatch(
-            shader::REPAIR_READY,
-            &mut [
-                (2, Read(&uniform)),
-                (3, Write(output.write())),
-                (4, Write(marks.write())),
-                (5, Read(&counts)),
-                (6, Read(&records)),
-            ],
-            [p.source[3].div_ceil(BLOCK), BANKS],
-        );
+    fn account_node(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        retained.add_bytes(self.tables.capacity() * size_of::<f32>());
+        Some(())
     }
-    // Compact unfinished records so the ordered pass visits only the remainder.
-    gpu.dispatch(
-        shader::REMAINING,
-        &mut [(4, Write(marks.write())), (5, Write(counts.write()))],
-        [p.source[2], 1],
-    );
-    gpu.dispatch(
-        shader::PREFIX,
-        &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
-        [BANKS, 1],
-    );
-    gpu.dispatch(
-        shader::SCATTER,
-        &mut [
-            (2, Read(&uniform)),
-            (4, Write(marks.write())),
-            (5, Read(&counts)),
-            (6, Write(records.write())),
-        ],
-        [p.source[2], 1],
-    );
-    gpu.dispatch(
-        shader::REPAIR,
-        &mut [
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-            (5, Read(&counts)),
-            (6, Read(&records)),
-        ],
-        [1, 1],
-    );
-    Ok(output)
+}
+
+pub(crate) struct Ports {
+    pub layers: In<Self, CalibratedLayers>,
+    pub original: Option<In<Self, SensorLayers>>,
+    pub output: Out<Self, CalibratedLayers>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+    fn node_label(&self) -> &'static str {
+        "submit despeckle"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.source[0], self.params.source[1]]);
+        let compact = self.needs_sensor_codes();
+        let halo = |radius| Halo {
+            radius,
+            alignment: 1,
+        };
+        Ports {
+            layers: b.input(
+                CalibratedLayers,
+                if compact {
+                    halo(self.max_radius())
+                } else {
+                    Global
+                },
+                Whole,
+            ),
+            original: compact.then(|| b.input(SensorLayers, halo(SENSOR_CODE_REACH), Whole)),
+            output: b.output("despeckle.layers", CalibratedLayers, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let [_, _, blocks, capacity] = self.params.source;
+        let input_pixels = ctx.read(ports.layers).binding();
+        let mut output = ctx.zeroed(ports.output, "Despeckled sensor layers")?;
+        let params = &ctx.uniform(&self.params)?;
+        let lookup = ctx.upload_table("Speckle threshold tables", &self.tables)?;
+        let thresholds = lookup.binding();
+        if let Some(original) = ports.original {
+            shader::Compact {
+                input_pixels,
+                thresholds,
+                params,
+                pixels: output.binding(),
+                original_pixels: ctx.read(original).binding(),
+            }
+            .dispatch(ctx);
+            return Ok(output);
+        }
+        let mut marks = ctx.scratch_plane_over("Speckle block ranks", Zeroed, [blocks, BLOCK])?;
+        let mut counts = ctx.scratch_plane_over(
+            "Speckle block prefixes and bank counts",
+            Zeroed,
+            [blocks + BANKS, 1],
+        )?;
+        let mut records =
+            ctx.scratch_plane_over("Ordered speckle records", Zeroed, [capacity, BANKS])?;
+        let cells = [blocks * BLOCK, 1];
+        shader::Detect {
+            input_pixels,
+            thresholds,
+            params,
+            pixels: output.binding(),
+            marks: marks.write(),
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, cells);
+        shader::Prefix {
+            params,
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, [BANKS, 1]);
+        shader::Scatter {
+            params,
+            marks: marks.write(),
+            counts: counts.read(),
+            records: records.write(),
+        }
+        .dispatch_over(ctx, cells);
+        // Scatter replaces block ranks with pending layer flags. Readiness uses a
+        // spare record bit, and each dependency round gets a dispatch boundary.
+        for _ in 0..PARALLEL_ROUNDS {
+            shader::ClassifyReady {
+                params,
+                marks: marks.read(),
+                counts: counts.read(),
+                records: records.write(),
+            }
+            .dispatch_over(ctx, [capacity, BANKS]);
+            shader::RepairReady {
+                params,
+                pixels: output.binding(),
+                marks: marks.write(),
+                counts: counts.read(),
+                records: records.read(),
+            }
+            .dispatch_over(ctx, [capacity, BANKS]);
+        }
+        // Compact unfinished records so the ordered pass visits only the remainder.
+        shader::Remaining {
+            marks: marks.write(),
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, cells);
+        shader::Prefix {
+            params,
+            counts: counts.write(),
+        }
+        .dispatch_over(ctx, [BANKS, 1]);
+        shader::Scatter {
+            params,
+            marks: marks.write(),
+            counts: counts.read(),
+            records: records.write(),
+        }
+        .dispatch_over(ctx, cells);
+        shader::Repair {
+            params,
+            pixels: output.binding(),
+            counts: counts.read(),
+            records: records.read(),
+        }
+        .dispatch_over(ctx, [1, 1]);
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

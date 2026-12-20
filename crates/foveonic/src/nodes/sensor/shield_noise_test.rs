@@ -224,8 +224,21 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
                     &[if high { 31_f32 } else { 16_f32 }; 3],
                 )
                 .unwrap();
-            let result = apply(&gpu, &input, &original_buffer, &black, &p).unwrap();
-            let bytes = gpu.readback(&result).unwrap();
+            let result = crate::graph::contract::run_for_test_with_grids(
+                gpu.executor(),
+                "ShieldNoise",
+                &Arc::new(p.clone()),
+                p.extent(),
+                &[
+                    (&input, p.extent()),
+                    (&original_buffer, p.extent()),
+                    (&black, [1, 3]),
+                ],
+                &mut Default::default(),
+            )
+            .unwrap();
+            let result = result.buffer();
+            let bytes = gpu.readback(result).unwrap();
             let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
             let rows = predicted_profile(&original, &p, 0, high);
             let cols = if columns {

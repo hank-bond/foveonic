@@ -1,6 +1,7 @@
 //! Checks backward branch union and regional storage selection without executing image work.
 
 use super::*;
+use crate::nodes::finish::{adaptive_tone, tone_equalizer};
 use crate::{
     graph::contract::FilteredTiles,
     nodes::color::reconstruction::{Column, NoiseBase, NoiseContext, Stitch},
@@ -20,14 +21,15 @@ trait Stored {
 impl Stored for Operation {
     fn stored(&self) -> Option<[u32; 4]> {
         match self {
-            Operation::AdaptiveTone { window, .. } | Operation::TonalRanges { window, .. } => {
+            Operation::AdaptiveTone(adaptive_tone::Apply { window, .. })
+            | Operation::TonalRanges(tone_equalizer::Ranges { window, .. }) => {
                 window.output.or(window.input)
             }
             Operation::Banding(p) => p.compact_bounds(),
-            Operation::Monochrome {
+            Operation::Monochrome(crate::nodes::monochrome::Pass {
                 stage: crate::nodes::monochrome::Stage::Histogram(bounds),
                 ..
-            } => *bounds,
+            }) => *bounds,
             _ => None,
         }
     }
@@ -52,9 +54,10 @@ fn graph() -> (Graph, usize, usize) {
     let mut graph = Graph::default();
     let source = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: crate::graph::DataType::CalibratedLayers,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -226,9 +229,10 @@ fn global_context_and_unconverted_consumers_require_whole_storage() {
         .is_none());
     let unused = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: crate::graph::DataType::CalibratedLayers,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -248,9 +252,10 @@ fn repeated_bindings_union_each_input_slots_requirements() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearRgb(space),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -281,36 +286,34 @@ fn repeated_bindings_union_each_input_slots_requirements() {
 }
 
 fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
-    use crate::{
-        color_space::ColorSpace,
-        graph::DataType,
-        nodes::finish::{adaptive_tone, tone_equalizer},
-        render::BaseResponse,
-    };
+    use crate::{color_space::ColorSpace, graph::DataType, render::BaseResponse};
     let space = ColorSpace::Srgb;
     let extent = [4096, 3072];
     let mut graph = Graph::default();
     let rgb = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearRgb(space),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let mask = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::BrightnessGuide,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let fit = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::AdaptiveToneFit,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -327,22 +330,25 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
     .unwrap();
     let adaptive = graph
         .add(
-            Operation::AdaptiveTone {
+            Operation::AdaptiveTone(adaptive_tone::Apply {
                 window: Default::default(),
                 params,
                 curve: curve.into(),
                 space,
-            },
+            }),
             &[rgb, mask, fit],
         )
         .unwrap();
     let guide = tone_equalizer::Guide::new(extent, 384, space).unwrap();
     let mask = graph
-        .add(Operation::ToneMask { guide, space }, &[adaptive])
+        .add(
+            Operation::ToneMask(tone_equalizer::ToneMask { guide, space }),
+            &[adaptive],
+        )
         .unwrap();
     let hdr = graph
         .add(
-            Operation::TonalRanges {
+            Operation::TonalRanges(tone_equalizer::Ranges {
                 sampling: None,
                 window: Default::default(),
                 white: 4095.,
@@ -352,17 +358,18 @@ fn finishing_graph() -> (Graph, usize, usize, usize, usize) {
                 },
                 pivot: -2.,
                 space,
-            },
+            }),
             &[adaptive, mask],
         )
         .unwrap();
     let alias = graph
         .add(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::LinearRgb(space),
                 output: "regional.finishing",
-            },
+            }
+            .into(),
             &[hdr],
         )
         .unwrap();
@@ -407,11 +414,11 @@ fn finishing_windows_shrink_after_adaptive_and_hdr_without_replanning_camera_sup
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
     assert_eq!(operation(adaptive).stored(), Some(adaptive_bounds));
     assert_eq!(graph.extents([4096, 3072])[adaptive], [2448, 2448]);
-    let Operation::ToneMask { guide, .. } = operation(mask) else {
+    let Operation::ToneMask(tone_equalizer::ToneMask { guide, .. }) = operation(mask) else {
         panic!("guide")
     };
     assert_eq!(guide.extent(), [2448, 2448]);
-    let Operation::TonalRanges { window, .. } = operation(hdr) else {
+    let Operation::TonalRanges(tone_equalizer::Ranges { window, .. }) = operation(hdr) else {
         panic!("HDR")
     };
     assert_eq!(window.input, Some(adaptive_bounds));
@@ -444,7 +451,8 @@ fn whole_finishing_inspection_keeps_the_original_storage_and_keys() {
         .operation
         .stored()
         .is_none());
-    let Operation::ToneMask { guide, .. } = graph.nodes[graph.outputs[mask].producer].operation
+    let Operation::ToneMask(tone_equalizer::ToneMask { guide, .. }) =
+        graph.nodes[graph.outputs[mask].producer].operation
     else {
         panic!("guide")
     };
@@ -472,11 +480,11 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
         .unwrap();
     let operation = |id: usize| &graph.nodes[graph.outputs[id].producer].operation;
     assert!(operation(adaptive).stored().is_none());
-    let Operation::ToneMask { guide, .. } = operation(mask) else {
+    let Operation::ToneMask(tone_equalizer::ToneMask { guide, .. }) = operation(mask) else {
         panic!("guide")
     };
     assert_eq!(guide.extent(), [4096, 3072]);
-    let Operation::TonalRanges { window, .. } = operation(hdr) else {
+    let Operation::TonalRanges(tone_equalizer::Ranges { window, .. }) = operation(hdr) else {
         panic!("HDR")
     };
     assert!(window.input.is_none());
@@ -578,28 +586,30 @@ fn extraction_requests_its_complete_authored_rect_until_it_can_materialize_a_sub
 
 #[test]
 fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
-    use crate::{color_space::ColorSpace, graph::DataType, nodes::finish::tone_equalizer};
+    use crate::{color_space::ColorSpace, graph::DataType};
     let space = ColorSpace::Srgb;
     let mut graph = Graph::default();
     let rgb = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearRgb(space),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let mask = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::BrightnessGuide,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
     let hdr = graph
         .add(
-            Operation::TonalRanges {
+            Operation::TonalRanges(tone_equalizer::Ranges {
                 sampling: Some(
                     tone_equalizer::GuideSampling::new(
                         [1024, 768],
@@ -618,7 +628,7 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
                     shadows: 0.5,
                     ..Default::default()
                 },
-            },
+            }),
             &[rgb, mask],
         )
         .unwrap();
@@ -630,7 +640,8 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
         .unwrap();
     assert_eq!(demands[rgb], Demand::Region([98, 200, 304, 406]));
     assert_eq!(demands[mask], Demand::Whole);
-    let Operation::TonalRanges { window, .. } = &graph.nodes[graph.outputs[hdr].producer].operation
+    let Operation::TonalRanges(tone_equalizer::Ranges { window, .. }) =
+        &graph.nodes[graph.outputs[hdr].producer].operation
     else {
         panic!("HDR")
     };
@@ -641,7 +652,7 @@ fn mapped_hdr_keeps_its_guide_whole_and_requests_only_local_rgb() {
     compact
         .take_input_windows(&[Some([98, 200, 304, 406]), None])
         .unwrap();
-    let Operation::TonalRanges { window, .. } = compact else {
+    let Operation::TonalRanges(tone_equalizer::Ranges { window, .. }) = compact else {
         panic!("HDR")
     };
     assert_eq!(window.input, Some([98, 200, 304, 406]));
@@ -688,9 +699,10 @@ fn only_the_detail_output_expands_the_root_read() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::LinearCodeRgb,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();
@@ -733,7 +745,10 @@ fn outputs_keep_their_declared_extents() {
     // what reads it keeps that extent.
     let mut quattro = Graph::default();
     let cells = quattro
-        .add(Operation::SourcePhaseCells { extent: [6, 4] }, &[])
+        .add(
+            crate::graph::boundary::SourcePhaseCells { extent: [6, 4] }.into(),
+            &[],
+        )
         .unwrap();
     let params = phase_extraction::Params::new(6, 4).unwrap();
     let pair = quattro
@@ -743,11 +758,12 @@ fn outputs_keep_their_declared_extents() {
     let blue = pair.id(&pair.ports.blue).unwrap().index();
     let alias = quattro
         .add(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::SensorBlue,
                 output: "blue.alias",
-            },
+            }
+            .into(),
             &[blue],
         )
         .unwrap();
@@ -782,9 +798,10 @@ fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
         let input = |graph: &mut Graph| {
             graph
                 .add(
-                    Operation::RenderedInput {
+                    crate::graph::boundary::RenderedInput {
                         data: DataType::Monochrome,
-                    },
+                    }
+                    .into(),
                     &[],
                 )
                 .unwrap()
@@ -792,11 +809,11 @@ fn a_narrowed_histogram_keeps_both_inputs_in_its_place() {
         let (column, guide) = (input(&mut graph), input(&mut graph));
         let filtered = graph
             .add(
-                Operation::Monochrome {
+                Operation::Monochrome(crate::nodes::monochrome::Pass {
                     stage: monochrome::Stage::Histogram(None),
                     prepared: prepared.clone(),
                     space: ColorSpace::Srgb,
-                },
+                }),
                 &[column, guide],
             )
             .unwrap();

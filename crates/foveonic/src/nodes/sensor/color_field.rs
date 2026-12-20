@@ -7,7 +7,14 @@ use crate::gpu::shader::sensor::{color_field as field, color_field_solver as sol
 use crate::render::WorkingGrid;
 use crate::{
     gpu::{Context, Kernel, ReadGuard},
-    interactive::Execution,
+    graph::{
+        contract::{
+            BlackLevels, Builder, CalibratedLayers, Image, In, NodeIdentity, Out, PreparedNode,
+            Run, SensorLayers,
+        },
+        SupportRule::Global,
+        Window::Whole,
+    },
     source::Result,
 };
 
@@ -53,6 +60,7 @@ pub struct Controls {
     pub selectivity: f32,
     pub approach: Approach,
 }
+
 impl Default for Controls {
     fn default() -> Self {
         Self {
@@ -61,6 +69,7 @@ impl Default for Controls {
         }
     }
 }
+
 impl Controls {
     pub fn validate(self) -> Result<()> {
         if !(0. ..=1.).contains(&self.selectivity) {
@@ -102,6 +111,7 @@ pub(crate) struct Prepared {
     pub repairs: Vec<u32>,
     pub grid: Option<WorkingGrid>,
 }
+
 impl Prepared {
     pub(crate) fn key(&self) -> crate::recipe::Key {
         crate::recipe::Key::pod(&self.params)
@@ -113,6 +123,7 @@ impl Prepared {
 fn multiply(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
     std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
 }
+
 fn neutral(m: [f64; 9]) -> Result<[f64; 3]> {
     let [a, b, c, d, e, f, g, h, i] = m;
     let inverse = [
@@ -135,6 +146,7 @@ fn neutral(m: [f64; 9]) -> Result<[f64; 3]> {
     }
     Ok(p.map(|v| v / maximum))
 }
+
 fn color_metric(p: [f64; 3], m: [f64; 9]) -> Result<[f32; 4]> {
     let rgb: [f64; 3] = std::array::from_fn(|r| (0..3).map(|c| m[3 * r + c] * p[c]).sum());
     if rgb.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -285,6 +297,7 @@ fn dispatch(gpu: &Context, k: Kernel, buffers: &mut [(u32, ReadGuard)], count: u
     };
     gpu.field_dispatch(k, buffers, count.div_ceil(group));
 }
+
 fn buffer(buffers: &[(u32, ReadGuard)], slot: u32) -> &ReadGuard {
     &buffers
         .iter()
@@ -292,6 +305,7 @@ fn buffer(buffers: &[(u32, ReadGuard)], slot: u32) -> &ReadGuard {
         .expect("color-field resource")
         .1
 }
+
 fn replace(buffers: &mut [(u32, ReadGuard)], slot: u32, value: ReadGuard) {
     buffers
         .iter_mut()
@@ -299,6 +313,7 @@ fn replace(buffers: &mut [(u32, ReadGuard)], slot: u32, value: ReadGuard) {
         .expect("color-field resource")
         .1 = value;
 }
+
 fn words(gpu: &Context, b: &ReadGuard) -> Result<Vec<u32>> {
     let v = gpu.readback(b)?;
     Ok(bytemuck::cast_slice::<u8, u32>(&v).to_vec())
@@ -314,13 +329,95 @@ pub(crate) struct Inputs<'a> {
     pub clipping: Option<&'a crate::recipe::Shared<u32>>,
 }
 
-pub(crate) fn apply(
+impl NodeIdentity for Prepared {
+    fn node_key(&self, _: &str) -> crate::recipe::Key {
+        self.key()
+    }
+
+    fn account_node(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        retained.add_bytes(self.repairs.capacity() * size_of::<u32>());
+        Some(())
+    }
+}
+
+pub(crate) struct Ports {
+    pub layers: In<Self, CalibratedLayers>,
+    pub original: In<Self, SensorLayers>,
+    pub black: In<Self, BlackLevels>,
+    pub unrepaired: In<Self, CalibratedLayers>,
+    pub repaired: In<Self, CalibratedLayers>,
+    pub output: Out<Self, CalibratedLayers>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+    fn node_label(&self) -> &'static str {
+        "complete color-field highlights"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.size[0], self.params.size[1]]);
+        Ports {
+            layers: b.input(CalibratedLayers, Global, Whole),
+            original: b.input(SensorLayers, Global, Whole),
+            black: b.input_grid(BlackLevels, super::calibration::BLACK_GRID, Global, Whole),
+            unrepaired: b.input(CalibratedLayers, Global, Whole),
+            repaired: b.input(CalibratedLayers, Global, Whole),
+            output: b.output(
+                "highlight.layers",
+                CalibratedLayers,
+                foveonic_engine::Geometry::Inherited,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, p: Ports) -> Result<Self::Output> {
+        let clipping = self
+            .grid
+            .map(|grid| super::highlight::clipping_flags(ctx, Some(grid)))
+            .transpose()?;
+        let inputs = Inputs {
+            input: ctx.read(p.layers).buffer(),
+            original: ctx.read(p.original).buffer(),
+            black: ctx.read(p.black).buffer(),
+            unrepaired: ctx.read(p.unrepaired).buffer(),
+            repaired: ctx.read(p.repaired).buffer(),
+            clipping: clipping.as_ref(),
+        };
+        let buffer = recover(ctx.gpu, inputs, self, ctx.check, || {
+            ctx.gpu
+                .zeroed_output(p.output.slot(), "Color-field restored layers")
+        })?;
+        ctx.publish(p.output, buffer)
+    }
+}
+
+#[cfg(test)]
+use crate::interactive::Execution;
+#[cfg(test)]
+fn apply(
     gpu: &Context,
     inputs: Inputs<'_>,
     p: &Prepared,
-    execution: &mut Execution<'_>,
+    execution: &Execution<'_>,
 ) -> Result<ReadGuard> {
-    execution.check()?;
+    recover(gpu, inputs, p, &|| execution.check(), || {
+        gpu.storage(
+            "Color-field restored layers",
+            u64::from(p.params.size[2]) * 12,
+        )
+    })
+}
+
+fn recover(
+    gpu: &Context,
+    inputs: Inputs<'_>,
+    p: &Prepared,
+    check: &dyn Fn() -> Result<()>,
+    output: impl FnOnce() -> Result<ReadGuard>,
+) -> Result<ReadGuard> {
+    check()?;
     let Inputs {
         input,
         original,
@@ -428,7 +525,7 @@ pub(crate) fn apply(
         .map(|(_, b)| b)
         .unwrap();
     if p.params.options[0] == 2 {
-        relax(gpu, &equations, solution, count, execution)?;
+        relax(gpu, &equations, solution, count, check)?;
     } else {
         solve(
             gpu,
@@ -440,7 +537,7 @@ pub(crate) fn apply(
                 domain: Domain::Brightness,
                 fixed_rhs_max: 0.,
             },
-            execution,
+            check,
         )?;
     }
     drop(equations);
@@ -485,7 +582,7 @@ pub(crate) fn apply(
     // RHS-relative stopping bound. Preserve that norm through graph checks.
     let graph_counts = [count, 0, color_count, color_counts[3]];
     for batch in 0..128 {
-        execution.check()?;
+        check()?;
         replace(
             &mut resources,
             8,
@@ -509,7 +606,7 @@ pub(crate) fn apply(
         &mut resources,
     );
     for batch in 0..128 {
-        execution.check()?;
+        check()?;
         replace(
             &mut resources,
             8,
@@ -562,15 +659,12 @@ pub(crate) fn apply(
                 domain: Domain::Color,
                 fixed_rhs_max: f32::from_bits(color_counts[3]),
             },
-            execution,
+            check,
         )?;
     }
     dispatch(gpu, field::COMMIT_COLOR, &mut resources, g);
     resources.retain(|(s, _)| *s != 10 && *s != 11);
-    resources.push((
-        17,
-        gpu.storage("Color-field restored layers", u64::from(n) * 12)?,
-    ));
+    resources.push((17, output()?));
     dispatch(gpu, field::APPLY_FIELD, &mut resources, n);
     Ok(resources
         .swap_remove(resources.iter().position(|(s, _)| *s == 17).unwrap())
@@ -582,9 +676,9 @@ fn relax(
     equations: &ReadGuard,
     x: &mut ReadGuard,
     count: u32,
-    execution: &mut Execution<'_>,
+    check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
-    execution.check()?;
+    check()?;
     let owned = std::mem::replace(x, gpu.storage("Local gradient placeholder", 16)?);
     let mut resources = vec![
         (
@@ -665,7 +759,7 @@ fn solve(
     equations: &ReadGuard,
     x: &mut ReadGuard,
     spec: Solve,
-    execution: &mut Execution<'_>,
+    check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let Solve {
         count,
@@ -736,12 +830,12 @@ fn solve(
         (solver::INITIALIZE, count.div_ceil(SOLVER_GROUP_SIZE)),
         (solver::INITIALIZE_STATE, 1),
     ];
-    execution.check()?;
+    check()?;
     let stage = |kernel| domain.stage(kernel);
     gpu.field_batch_as(&checkpoint, &mut b, stage);
     let mut iterations = 0;
     loop {
-        execution.check()?;
+        check()?;
         let state = gpu.readback(buffer(&b, 7))?;
         let state = bytemuck::cast_slice::<u8, f32>(&state);
         if state[6] != 0. || !state[4].is_finite() {

@@ -1,14 +1,20 @@
 //! Applies sparse blue correction and ordered shading while retaining pre-color scratch samples.
 
-use crate::gpu::shader::sensor::hlp_calibration as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor},
+        SupportRule::{Global, Pointwise},
+        Window::Whole,
     },
-    recipe::{Key, RetainedBytes, Shared},
+    recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
+
+mod shader {
+    use super::{Gain, Params};
+    crate::gpu::bindings!(sensor::hlp_calibration);
+}
 
 const BLUE_CAP: f32 = 14300.;
 const LUT_ENTRIES: usize = 32768;
@@ -31,7 +37,13 @@ struct Params {
     special: [u32; 4],
     controls: [f32; 4],
 }
-#[derive(Clone, Debug)]
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
     lut: Shared<u32>,
@@ -105,64 +117,61 @@ impl Prepared {
             (self.params.shape[1] - 1) / SCRATCH_STEP[1],
         ]
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
-            .join(self.lut.key())
-            .join(self.gains.key())
+}
+
+pub(crate) struct Ports {
+    pub source_rgb: In<Self, Sensor>,
+    pub source_blue: In<Self, CorrectedSensorBlue>,
+    pub rgb: Out<Self, Sensor>,
+    pub blue: Out<Self, CorrectedSensorBlue>,
+    pub scratch: Out<Self, Sensor>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    type Ports = Ports;
+    type Output = (Image<Sensor>, (Image<CorrectedSensorBlue>, Image<Sensor>));
+    fn node_label(&self) -> &'static str {
+        "calibrate sparse highlight pixels"
     }
-    pub(crate) fn account(&self, retained: &mut RetainedBytes) {
-        self.lut.account(retained);
-        self.gains.account(retained);
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let blue = Fixed(self.blue_extent());
+        Ports {
+            source_rgb: b.input(Sensor, Pointwise, Whole),
+            source_blue: b.input_grid(CorrectedSensorBlue, blue, Global, Whole),
+            rgb: b.output("hlp.rgb", Sensor, Inherited),
+            blue: b.output_with_support_rule("hlp.blue", CorrectedSensorBlue, blue, Global),
+            scratch: b.output_with_support_rule(
+                "hlp.scratch",
+                Sensor,
+                Fixed(self.scratch_extent()),
+                Global,
+            ),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let mut rgb = ctx.output(ports.rgb)?;
+        let mut blue = ctx.output(ports.blue)?;
+        let mut scratch = ctx.output(ports.scratch)?;
+        shader::HlpCalibration {
+            rgb: ctx.read(ports.source_rgb).binding(),
+            blue: ctx.read(ports.source_blue).binding(),
+            p: &ctx.uniform(&self.params)?,
+            lut: ctx
+                .upload_table("Sparse correction LUT", &self.lut)?
+                .binding(),
+            gains: ctx
+                .upload_table("Sparse shading gains", &self.gains)?
+                .binding(),
+            out_rgb: rgb.binding(),
+            out_blue: blue.binding(),
+            scratch: scratch.binding(),
+        }
+        .dispatch(ctx);
+        Ok((rgb, (blue, scratch)))
     }
 }
-pub(crate) struct Output {
-    pub rgb: ReadGuard,
-    pub blue: ReadGuard,
-    pub scratch: ReadGuard,
-}
-pub(crate) fn apply(
-    gpu: &Context,
-    rgb: &ReadGuard,
-    blue: &ReadGuard,
-    prepared: &Prepared,
-) -> Result<Output> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    let [bw, bh] = prepared.blue_extent();
-    let blue_bytes = u64::from(bw) * u64::from(bh) * 4;
-    if rgb.size() != cells * 12 || blue.size() != blue_bytes {
-        return Err("sparse calibration input extent mismatch".into());
-    }
-    let mut out_rgb = gpu.storage("Sparse corrected RGB", cells * 12)?;
-    let mut out_blue = gpu.storage("Sparse corrected blue", blue_bytes)?;
-    let [sw, sh] = prepared.scratch_extent();
-    let mut scratch = gpu.storage(
-        "Pre-color shading samples",
-        u64::from(sw) * u64::from(sh) * 12,
-    )?;
-    let params = gpu.uniform(&prepared.params)?;
-    let lut = gpu.upload("Sparse correction LUT", &prepared.lut)?;
-    let gains = gpu.upload("Sparse shading gains", &prepared.gains)?;
-    gpu.dispatch(
-        shader::HLP_CALIBRATION,
-        &mut [
-            (0, Read(rgb)),
-            (1, Read(blue)),
-            (2, Read(&params)),
-            (3, Read(&lut)),
-            (4, Read(&gains)),
-            (5, Write(out_rgb.write())),
-            (6, Write(out_blue.write())),
-            (7, Write(scratch.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-    );
-    Ok(Output {
-        rgb: out_rgb,
-        blue: out_blue,
-        scratch,
-    })
-}
+
 #[cfg(test)]
 #[path = "hlp_calibration_test.rs"]
 mod tests;

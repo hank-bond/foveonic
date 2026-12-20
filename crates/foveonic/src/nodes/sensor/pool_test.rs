@@ -517,9 +517,10 @@ fn pooling_keeps_the_declared_sample_kind_when_connected() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::CorrectedSensorBlue,
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();

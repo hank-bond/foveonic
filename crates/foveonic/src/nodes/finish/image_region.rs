@@ -198,6 +198,23 @@ impl Window {
         }
     }
 
+    pub(crate) fn geometry(self) -> foveonic_engine::Geometry {
+        use foveonic_engine::Geometry::{Fixed, Inherited};
+        self.output
+            .map_or(Inherited, |[l, t, r, b]| Fixed([r - l, b - t]))
+    }
+
+    pub(crate) fn map_view(
+        self,
+        extent: [u32; 2],
+        view: Option<crate::image::View>,
+    ) -> Result<Option<crate::image::View>> {
+        Ok(match self.crop(extent)? {
+            Some(crop) => view.map(|view| map_view(view, crop.input_bounds())),
+            None => view,
+        })
+    }
+
     pub(crate) fn crop(self, extent: [u32; 2]) -> Result<Option<Prepared>> {
         let Some(output) = self.output else {
             return Ok(None);
@@ -250,6 +267,7 @@ pub(crate) fn map_view(mut view: crate::image::View, bounds: [u32; 4]) -> crate:
     view
 }
 
+#[cfg(test)]
 pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     if input.size() != prepared.bytes(prepared.source) {
         return Err("numerical region input geometry mismatch".into());
@@ -272,11 +290,17 @@ impl Prepared {
         }
     }
 
+    #[cfg(test)]
     fn bytes(&self, [width, height]: [u32; 2]) -> u64 {
         self.row_bytes(width) * u64::from(height)
     }
 
-    fn copy(&self, gpu: &Context, input: &ReadGuard, output: crate::gpu::WriteGuard<'_>) {
+    pub(super) fn copy(
+        &self,
+        gpu: &Context,
+        input: &ReadGuard,
+        output: crate::gpu::WriteGuard<'_>,
+    ) {
         let [width, height] = self.extent();
         let source_row = self.row_bytes(self.source[0]);
         let row_bytes = self.row_bytes(width);

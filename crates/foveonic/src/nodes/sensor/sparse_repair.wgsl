@@ -12,9 +12,10 @@ struct Feature { value: array<f32,6> }
 // grid. Repair flags nothing off the grid, so `hot` and `mask_bits` return zero
 // there without a word to read.
 @group(0) @binding(5) var<storage,read_write> defects: array<u32>;
-struct Scratch { eligible: atomic<u32>, values: array<f32> }
-@group(0) @binding(6) var<storage,read_write> scratch: Scratch;
+@group(0) @binding(6) var<storage,read_write> scratch: array<f32>;
 @group(0) @binding(7) var<storage,read> response: array<f32>;
+
+@group(0) @binding(8) var<storage,read_write> eligible: array<atomic<u32>>;
 
 fn point(x:u32,y:u32)->u32 { return y*params.shape.x+x; }
 fn rgb_only()->bool { return params.controls.w!=0.; }
@@ -35,7 +36,7 @@ fn feature(p:vec2<u32>,snapshot:bool)->Feature {
     let i=point(p.x,p.y);var result:Feature;result.value[0]=rgb[i*3u];result.value[1]=rgb[i*3u+1u];
     if rgb_only() {result.value[2]=rgb[i*3u+2u];return result;}
     for(var k=0u;k<4u;k++) {
-        if snapshot { result.value[k+2u]=scratch.values[k*params.offsets.x+i]; }
+        if snapshot { result.value[k+2u]=scratch[k*params.offsets.x+i]; }
         else { result.value[k+2u]=input_blue[phase_position(p,k)]; }
     }
     return result;
@@ -133,10 +134,10 @@ fn count_eligible(p:vec2<u32>) {
     for(var dy=-20;dy<=20;dy+=4) {for(var dx=-16;dx<=16;dx+=16) {
         neighbors+=u32(is_defect(vec2<u32>(vec2<i32>(p)+vec2(dx,dy))));
     }}
-    if neighbors>5u {atomicAdd(&scratch.eligible,1u);}
+    if neighbors>5u {atomicAdd(&eligible[0],1u);}
 }
 fn ghost_interpolate(p:vec2<u32>) {
-    if atomicLoad(&scratch.eligible)<=99u || !is_defect(p) {return;}
+    if atomicLoad(&eligible[0])<=99u || !is_defect(p) {return;}
     // Sparse centers are separated by four rows and sixteen columns. Their
     // cardinal stores never intersect another center's radius-two reads.
     let cardinal=array<vec2<i32>,4>(vec2(0,-1),vec2(-1,0),vec2(1,0),vec2(0,1));
@@ -169,14 +170,14 @@ fn directional_energy(p:vec2<u32>,horizontal:bool)->f32 {
     return sum;
 }
 fn directional_clamp(p:vec2<u32>) {
-    if atomicLoad(&scratch.eligible)<=99u || !is_defect(p) {return;}
+    if atomicLoad(&eligible[0])<=99u || !is_defect(p) {return;}
     let vertical=directional_energy(p,false);let horizontal=directional_energy(p,true);
     var delta=vec2<u32>(0,1);if horizontal<=vertical {delta=vec2(1,0);}
     let a=p-delta;let b=p+delta;let i=point(p.x,p.y);
     store_rgb(i,min(current_rgb(i),product_vec(plus_vec(current_rgb(point(a.x,a.y)),current_rgb(point(b.x,b.y))),.5)));
     if rgb_only() {return;}
     var values:vec4<f32>;for(var k=0u;k<4u;k++) {
-        values[k]=min(scratch.values[k*params.offsets.x+i],precise_multiply(precise_add(scratch.values[k*params.offsets.x+point(a.x,a.y)],scratch.values[k*params.offsets.x+point(b.x,b.y)]),.5));blue[phase_position(p,k)]=values[k];
+        values[k]=min(scratch[k*params.offsets.x+i],precise_multiply(precise_add(scratch[k*params.offsets.x+point(a.x,a.y)],scratch[k*params.offsets.x+point(b.x,b.y)]),.5));blue[phase_position(p,k)]=values[k];
     }
     rgb[i*3u+2u]=precise_multiply(precise_add(precise_add(precise_add(values.x,values.y),values.z),values.w),.25);
 }
@@ -218,16 +219,16 @@ fn density_bucket(bucket:u32,y:u32) {
     }}
     var density=vec4<f32>(0.);
     for(var k=0u;k<4u;k++) {var total=0u;for(var row=0u;row<3u;row++) {for(var col=0u;col<3u;col++) {total+=cells[(row+k/2u)*4u+col+k%2u];}}density[k]=f32(total);}
-    let offset=params.offsets.y+(y*buckets+bucket)*4u;for(var k=0u;k<4u;k++) {scratch.values[offset+k]=density[k];}
+    let offset=params.offsets.y+(y*buckets+bucket)*4u;for(var k=0u;k<4u;k++) {scratch[offset+k]=density[k];}
 }
 
 fn high_pass(block:array<f32,9>)->f32 {var value=0.;for(var k=0u;k<4u;k++) {value=fma(block[k],-.125,value);}value=precise_add(value,block[4]);for(var k=5u;k<9u;k++) {value=fma(block[k],-.125,value);}return value;}
 fn sorted(block:array<f32,9>)->array<f32,9> {var values=block;for(var i=1u;i<9u;i++) {let value=values[i];var j=i;loop {if j==0u || values[j-1u]>=value {break;}values[j]=values[j-1u];j--;}values[j]=value;}return values;}
 fn phase_pattern(p:vec2<u32>) {
     if !interior(p) {return;}let offset=params.offsets.y+(p.y*params.offsets.w+p.x/16u)*4u;
-    let amount=density_amount(vec4(scratch.values[offset],scratch.values[offset+1u],scratch.values[offset+2u],scratch.values[offset+3u]),p);if amount<=0. {return;}
+    let amount=density_amount(vec4(scratch[offset],scratch[offset+1u],scratch[offset+2u],scratch[offset+3u]),p);if amount<=0. {return;}
     var blocks:array<array<f32,9>,7>;
-    for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));let i=point(q.x,q.y);let k=u32((dy+1)*3+dx+1);for(var channel=0u;channel<4u;channel++) {blocks[channel][k]=scratch.values[channel*params.offsets.x+i];}for(var channel=0u;channel<3u;channel++) {blocks[channel+4u][k]=rgb[i*3u+channel];}}}
+    for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));let i=point(q.x,q.y);let k=u32((dy+1)*3+dx+1);for(var channel=0u;channel<4u;channel++) {blocks[channel][k]=scratch[channel*params.offsets.x+i];}for(var channel=0u;channel<3u;channel++) {blocks[channel+4u][k]=rgb[i*3u+channel];}}}
     var ratios:array<f32,7>;for(var k=0u;k<7u;k++) {ratios[k]=precise_divide(high_pass(blocks[k]),precise_add(blocks[k][4],.000001));}
     var square=precise_multiply(ratios[0],ratios[0]);for(var k=1u;k<7u;k++) {square=fma(ratios[k],ratios[k],square);}
     let index=u32(round(clamp(precise_multiply(precise_multiply(square,1023.),1./3.),0.,1023.)));let weight=response[index];
@@ -240,9 +241,9 @@ fn phase_pattern(p:vec2<u32>) {
 }
 fn median_blue(p:vec2<u32>) {
     // The smoothing pass reads the border as zero.
-    if !interior(p) {scratch.values[params.offsets.x*4u+point(p.x,p.y)]=0.;return;}var block:array<f32,9>;
+    if !interior(p) {scratch[params.offsets.x*4u+point(p.x,p.y)]=0.;return;}var block:array<f32,9>;
     for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));var value=0.;for(var k=0u;k<4u;k++) {value=precise_add(value,precise_multiply(blue[phase_position(q,k)],.25));}block[u32((dy+1)*3+dx+1)]=value;}}
-    scratch.values[params.offsets.x*4u+point(p.x,p.y)]=sorted(block)[4];
+    scratch[params.offsets.x*4u+point(p.x,p.y)]=sorted(block)[4];
 }
 fn smooth_blue(p:vec2<u32>) {
     if !interior(p) {return;}
@@ -250,13 +251,13 @@ fn smooth_blue(p:vec2<u32>) {
     var block:array<f32,9>;
     for(var dy=-1;dy<=1;dy++) {for(var dx=-1;dx<=1;dx++) {
         let q=vec2<u32>(vec2<i32>(p)+vec2(dx,dy));
-        block[u32((dy+1)*3+dx+1)]=scratch.values[params.offsets.x*4u+point(q.x,q.y)];
+        block[u32((dy+1)*3+dx+1)]=scratch[params.offsets.x*4u+point(q.x,q.y)];
     }}
     let alpha=min(1.,precise_divide(abs(high_pass(block)),200.));
     let other=precise_subtract(1.,alpha);
     for(var k=0u;k<4u;k++) {
         let i=phase_position(p,k);
-        let original=scratch.values[k*params.offsets.x+point(p.x,p.y)];
+        let original=scratch[k*params.offsets.x+point(p.x,p.y)];
         blue[i]=fma(other,blue[i],precise_multiply(alpha,original));
     }
 }
@@ -267,12 +268,12 @@ fn sparse_repair(@builtin(global_invocation_id) id:vec3<u32>) {
     let p=select(id.xy,id.xy*GRID,params.offsets.z!=0u);
     if any(p>=params.shape.xy) {return;}
     let i=point(p.x,p.y);let n=params.offsets.x;
-    if phase==0u {if i==0u {atomicStore(&scratch.eligible,0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}if on_grid(p) {defects[grid_cell(p)]=0u;defects[grid_cells()+grid_cell(p)]=0u;}}
+    if phase==0u {if i==0u {atomicStore(&eligible[0],0u);}for(var k=0u;k<3u;k++) {rgb[i*3u+k]=input_rgb[i*3u+k];}if !rgb_only(){for(var k=0u;k<4u;k++) {let j=phase_position(p,k);blue[j]=input_blue[j];}}if on_grid(p) {defects[grid_cell(p)]=0u;defects[grid_cells()+grid_cell(p)]=0u;}}
     else if phase==1u {hot_pixel(p);}
     else if phase==2u {fill_mask(p);}
     else if phase==3u {count_eligible(p);}
     else if phase==4u {ghost_interpolate(p);}
-    else if phase==5u || phase==8u {if !rgb_only(){for(var k=0u;k<4u;k++) {scratch.values[k*n+i]=blue[phase_position(p,k)];}}}
+    else if phase==5u || phase==8u {if !rgb_only(){for(var k=0u;k<4u;k++) {scratch[k*n+i]=blue[phase_position(p,k)];}}}
     else if phase==6u {directional_clamp(p);}
     else if phase==9u {phase_pattern(p);}
     else if phase==10u {median_blue(p);}

@@ -2,7 +2,7 @@
 
 use super::BuiltRecipe;
 use crate::{
-    graph::{DataType, Operation},
+    graph::DataType,
     interactive::Execution,
     nodes::finish::photographic::{tone, Method},
     render::Settings,
@@ -38,11 +38,12 @@ pub(super) fn build(
         || names.iter().any(|n| n.starts_with("finish."))
     {
         recipe.final_id = recipe.graph.add(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::ToneMappedRgb(space),
                 output: "finish.base",
-            },
+            }
+            .into(),
             &[recipe.final_id],
         )?;
     }

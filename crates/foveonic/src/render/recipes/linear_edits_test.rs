@@ -1392,8 +1392,8 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveTone { params, curve, .. } => {
-                                Some((*params, curve.clone()))
+                            Operation::AdaptiveTone(node) => {
+                                Some((node.params, node.curve.clone()))
                             }
                             _ => None,
                         })
@@ -1403,7 +1403,7 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         .nodes
                         .iter()
                         .find_map(|n| match &n.operation {
-                            Operation::AdaptiveToneFit { analysis, .. } => Some(*analysis),
+                            Operation::AdaptiveToneFit(node) => Some(node.analysis),
                             _ => None,
                         })
                         .unwrap();

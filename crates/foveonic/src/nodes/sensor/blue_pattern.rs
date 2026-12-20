@@ -1,14 +1,24 @@
 //! Removes directional blue phase patterns through explicit coarse masks and ordered pair corrections.
 
-use crate::gpu::shader::sensor::blue_pattern as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In,
+            InitialContents::{Unspecified, Zeroed},
+            Out, PreparedNode, ReadBinding, Run, Scratch, WriteBinding,
+        },
+        SupportRule::Global,
+        Window::Whole,
     },
-    recipe::Key,
+    recipe::NodeParameters,
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::blue_pattern);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -42,8 +52,10 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
+}
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.params)
     }
 }
 #[derive(Clone, Copy)]
@@ -68,260 +80,271 @@ enum Stage {
     BlockerPrefix = 16,
 }
 
-struct Run<'a> {
-    gpu: &'a Context<'a>,
-    prepared: &'a Prepared,
-    dummy: ReadGuard,
+pub(crate) struct Ports {
+    pub input: In<Self, CorrectedSensorBlue>,
+    pub output: Out<Self, CorrectedSensorBlue>,
 }
-impl Run<'_> {
-    #[allow(clippy::too_many_arguments)]
-    fn step(
-        &self,
+
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    source: ReadBinding<'a, f32>,
+    work: ReadBinding<'a, f32>,
+    mask: ReadBinding<'a, u32>,
+    auxiliary: ReadBinding<'a, u32>,
+}
+
+enum Destination<'a> {
+    Samples(WriteBinding<'a, f32>),
+    Mask(WriteBinding<'a, u32>),
+}
+
+struct Passes<'a, 'gpu> {
+    ctx: &'a mut Run<'gpu, Ports>,
+    params: Params,
+    // Each stage writes either samples or a mask. Reuse one word for the
+    // other binding rather than allocating it again for every dispatch.
+    unused_samples: Scratch<f32>,
+    unused_mask: Scratch<u32>,
+}
+
+impl Passes<'_, '_> {
+    fn samples(
+        &mut self,
         stage: Stage,
-        vertical: bool,
-        source: &ReadGuard,
-        work: Option<&ReadGuard>,
-        mask: Option<&ReadGuard>,
-        auxiliary: Option<&ReadGuard>,
-        shape: [u32; 2],
-        floats: u64,
-        masks: u64,
-    ) -> Result<ReadGuard> {
-        let mut params = self.prepared.params;
-        params.shape[2] = stage as u32;
-        params.shape[3] = u32::from(vertical);
-        let uniform = self.gpu.uniform(&params)?;
-        let mut output = self
-            .gpu
-            .storage("Blue-pattern samples", floats.max(1) * 4)?;
-        let mut output_mask = self.gpu.storage("Blue-pattern mask", masks.max(1) * 4)?;
-        self.gpu.dispatch(
-            shader::BLUE_PATTERN,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(source)),
-                (2, Read(work.unwrap_or(&self.dummy))),
-                (3, Read(mask.unwrap_or(&self.dummy))),
-                (4, Read(auxiliary.unwrap_or(&self.dummy))),
-                (5, Write(output.write())),
-                (6, Write(output_mask.write())),
-            ],
-            [shape[0].div_ceil(8), shape[1].div_ceil(8)],
-        );
-        Ok(if masks != 0 { output_mask } else { output })
+        inputs: Inputs,
+        grid: [u32; 2],
+        extent: [u32; 2],
+    ) -> Result<Scratch<f32>> {
+        let mut output =
+            self.ctx
+                .scratch_plane_over("Blue-pattern samples", Unspecified, extent)?;
+        self.step(stage, inputs, grid, Destination::Samples(output.write()))?;
+        Ok(output)
     }
-    fn phase(
-        &self,
-        vertical: bool,
-        source: &ReadGuard,
-        smooth: &ReadGuard,
-        blockers: &ReadGuard,
-    ) -> Result<ReadGuard> {
-        let [w, h] = self.prepared.extent();
-        let n = u64::from(w) * u64::from(h);
+
+    fn step(
+        &mut self,
+        stage: Stage,
+        inputs: Inputs,
+        grid: [u32; 2],
+        target: Destination,
+    ) -> Result<()> {
+        let (destination, output_mask) = match target {
+            Destination::Samples(samples) => (samples, self.unused_mask.write()),
+            Destination::Mask(mask) => (self.unused_samples.write(), mask),
+        };
+        self.params.shape[2] = stage as u32;
+        shader::BluePattern {
+            p: &self.ctx.uniform(&self.params)?,
+            source: inputs.source,
+            work: inputs.work,
+            mask: inputs.mask,
+            auxiliary: inputs.auxiliary,
+            destination,
+            output_mask,
+        }
+        .dispatch_over(self.ctx, grid);
+        Ok(())
+    }
+
+    fn mask(
+        &mut self,
+        stage: Stage,
+        inputs: Inputs,
+        grid: [u32; 2],
+        extent: [u32; 2],
+    ) -> Result<Scratch<u32>> {
+        let initial = match stage {
+            Stage::DetectContrast | Stage::Refine => Zeroed,
+            _ => Unspecified,
+        };
+        let mut output = self
+            .ctx
+            .scratch_plane_over("Blue-pattern mask", initial, extent)?;
+        self.step(stage, inputs, grid, Destination::Mask(output.write()))?;
+        Ok(output)
+    }
+
+    fn phase(&mut self, vertical: bool, inputs: Inputs) -> Result<Scratch<f32>> {
+        self.params.shape[3] = u32::from(vertical);
+        let [w, h] = self.ctx.extent;
         let compact = if vertical { [w, h / 4] } else { [w / 4, h] };
-        let per_line = [if vertical { h / 4 } else { w / 4 }, 1];
-        let means = self.step(
-            Stage::PhaseMeans,
-            vertical,
-            source,
-            None,
-            None,
-            None,
-            compact,
-            n / 4,
-            0,
-        )?;
-        let field = self.step(
+        let lines = [if vertical { h / 4 } else { w / 4 }, 1];
+        let means = self.samples(Stage::PhaseMeans, inputs, compact, compact)?;
+        let field = self.samples(
             Stage::Field,
-            vertical,
-            source,
-            Some(&means),
-            None,
-            None,
+            Inputs {
+                work: means.read(),
+                ..inputs
+            },
             compact,
-            n / 4,
-            0,
+            compact,
         )?;
         drop(means);
-        let clean = self.step(
+        let clean = self.samples(
             Stage::CleanRuns,
-            vertical,
-            source,
-            Some(&field),
-            None,
-            None,
-            if vertical { compact } else { [w / 4, 1] },
-            n / 4,
-            0,
+            Inputs {
+                work: field.read(),
+                ..inputs
+            },
+            if vertical { compact } else { lines },
+            compact,
         )?;
-        let blocker_prefix = self.step(
-            Stage::BlockerPrefix,
-            vertical,
-            source,
-            None,
-            Some(blockers),
-            None,
-            per_line,
-            0,
-            n / 4,
-        )?;
-        let refined = self.step(
+        drop(field);
+        let prefix = self.mask(Stage::BlockerPrefix, inputs, lines, compact)?;
+        let refined = self.mask(
             Stage::Refine,
-            vertical,
-            source,
-            Some(&clean),
-            Some(&blocker_prefix),
-            None,
-            per_line,
-            0,
-            n / 4,
-        )?;
-        let isolated = self.step(
-            Stage::RemoveIsolated,
-            vertical,
-            source,
-            None,
-            Some(&refined),
-            None,
+            Inputs {
+                work: clean.read(),
+                mask: prefix.read(),
+                ..inputs
+            },
+            lines,
             compact,
-            0,
-            n / 4,
         )?;
-        let dilated = self.step(
-            Stage::Dilate,
-            vertical,
-            source,
-            None,
-            Some(&isolated),
-            None,
-            compact,
-            0,
-            n / 4,
-        )?;
-        let closed = if vertical {
-            dilated
-        } else {
-            self.step(
-                Stage::Erode,
-                false,
-                source,
-                None,
-                Some(&dilated),
-                None,
+        drop(clean);
+        drop(prefix);
+        let mut closed = refined;
+        for stage in [Stage::RemoveIsolated, Stage::Dilate, Stage::Erode] {
+            if vertical && matches!(stage, Stage::Erode) {
+                break;
+            }
+            closed = self.mask(
+                stage,
+                Inputs {
+                    mask: closed.read(),
+                    ..inputs
+                },
                 compact,
-                0,
-                n / 4,
-            )?
-        };
-        let full = self.step(
+                compact,
+            )?;
+        }
+        let full = self.mask(
             Stage::ResizeMask,
-            vertical,
-            source,
-            None,
-            Some(&closed),
-            None,
+            Inputs {
+                mask: closed.read(),
+                ..inputs
+            },
             [w, h],
-            0,
-            n,
+            [w, h],
         )?;
         // The native horizontal pass reads the next scratch plane after its
         // last mask row. Preserve those quarter-mask values as an owned input.
-        self.step(
+        self.samples(
             Stage::CorrectPairs,
-            vertical,
-            source,
-            Some(smooth),
-            Some(&full),
-            Some(&closed),
+            Inputs {
+                mask: full.read(),
+                auxiliary: closed.read(),
+                ..inputs
+            },
             [w, h],
-            n,
-            0,
+            [w, h],
         )
     }
 }
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
-    let [w, h] = p.extent();
-    let n = u64::from(w) * u64::from(h);
-    if input.size() != n * 4 {
-        return Err("blue-pattern input does not match its extent".into());
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+    fn node_label(&self) -> &'static str {
+        "correct directional blue patterns"
     }
-    let dummy = gpu.upload("Blue-pattern unused input", &[0u32])?;
-    let run = Run {
-        gpu,
-        prepared: p,
-        dummy,
-    };
-    let normalized = run.step(
-        Stage::Normalize,
-        false,
-        input,
-        None,
-        None,
-        None,
-        [w, h],
-        n,
-        0,
-    )?;
-    let half = run.step(
-        Stage::Downsample,
-        false,
-        &normalized,
-        None,
-        None,
-        None,
-        [w / 2, h / 2],
-        n / 4,
-        0,
-    )?;
-    let smooth = run.step(Stage::Smooth, false, &half, None, None, None, [w, h], n, 0)?;
-    let contrast = run.step(
-        Stage::Contrast,
-        false,
-        &normalized,
-        Some(&smooth),
-        None,
-        None,
-        [w, h / 4],
-        n,
-        0,
-    )?;
-    let coarse = run.step(
-        Stage::DetectContrast,
-        false,
-        &normalized,
-        Some(&contrast),
-        None,
-        None,
-        [w / 4 + h / 4, 1],
-        0,
-        n / 2,
-    )?;
-    let blockers = run.step(
-        Stage::ResizeBlockers,
-        false,
-        &normalized,
-        None,
-        Some(&coarse),
-        None,
-        [w, h],
-        0,
-        n,
-    )?;
-    let horizontal = run.phase(false, &normalized, &smooth, &blockers)?;
-    let vertical = run.phase(true, &horizontal, &smooth, &blockers)?;
-    run.step(
-        Stage::RestoreUnits,
-        false,
-        &vertical,
-        None,
-        None,
-        None,
-        [w, h],
-        n,
-        0,
-    )
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        Ports {
+            input: b.input(CorrectedSensorBlue, Global, Whole),
+            output: b.output("blue-pattern.blue", CorrectedSensorBlue, Inherited),
+        }
+    }
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let extent = ctx.extent;
+        let [w, h] = extent;
+        let input = ctx.read(ports.input).binding();
+        let empty = ctx.upload_table("Blue-pattern unused mask", &[0u32])?;
+        let original = Inputs {
+            source: input,
+            work: input,
+            mask: empty.binding(),
+            auxiliary: empty.binding(),
+        };
+        let mut passes = Passes {
+            params: self.params,
+            unused_samples: ctx.scratch_plane_over("Unused samples", Unspecified, [1, 1])?,
+            unused_mask: ctx.scratch_plane_over("Unused mask", Unspecified, [1, 1])?,
+            ctx,
+        };
+        let normalized = passes.samples(Stage::Normalize, original, extent, extent)?;
+        let inputs = Inputs {
+            source: normalized.read(),
+            ..original
+        };
+        let half_grid = [w / 2, h / 2];
+        let half = passes.samples(Stage::Downsample, inputs, half_grid, half_grid)?;
+        let smooth = passes.samples(
+            Stage::Smooth,
+            Inputs {
+                source: half.read(),
+                ..inputs
+            },
+            extent,
+            extent,
+        )?;
+        drop(half);
+        let inputs = Inputs {
+            work: smooth.read(),
+            ..inputs
+        };
+        let contrast = passes.samples(Stage::Contrast, inputs, [w, h / 4], extent)?;
+        let coarse = passes.mask(
+            Stage::DetectContrast,
+            Inputs {
+                work: contrast.read(),
+                ..inputs
+            },
+            [w / 4 + h / 4, 1],
+            [w, h / 2],
+        )?;
+        drop(contrast);
+        let blockers = passes.mask(
+            Stage::ResizeBlockers,
+            Inputs {
+                mask: coarse.read(),
+                ..inputs
+            },
+            extent,
+            extent,
+        )?;
+        drop(coarse);
+        let inputs = Inputs {
+            mask: blockers.read(),
+            ..inputs
+        };
+        let horizontal = passes.phase(false, inputs)?;
+        let inputs = Inputs {
+            source: horizontal.read(),
+            work: smooth.read(),
+            mask: blockers.read(),
+            ..original
+        };
+        drop(normalized);
+        let vertical = passes.phase(true, inputs)?;
+        drop(horizontal);
+        drop(smooth);
+        drop(blockers);
+        let mut output = passes.ctx.output(ports.output)?;
+        passes.step(
+            Stage::RestoreUnits,
+            Inputs {
+                source: vertical.read(),
+                ..original
+            },
+            extent,
+            Destination::Samples(output.binding()),
+        )?;
+        Ok(output)
+    }
 }
+
 #[cfg(test)]
 #[path = "blue_pattern_test.rs"]
 mod tests;

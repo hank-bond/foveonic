@@ -1,25 +1,30 @@
 //! Filters sensor-layer color differences with scale-aware supports and a local calibration basis.
 
-use super::calibration::Calibration;
-use crate::gpu::shader::sensor::multiscale as shader;
-use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+use super::calibration::{Calibration, Layers, BLACK_GRID};
+use crate::graph::{
+    contract::{
+        BlackLevels, Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
+        ReadBinding, Run, Scratch, SensorLayers, Table, Uniform,
     },
-    recipe::Key,
+    SupportRule::{Global, Halo, Pointwise},
+    Window::Whole,
+};
+use crate::{
+    recipe::{Key, NodeParameters},
     render::WorkingGrid,
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
 use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    use crate::nodes::sensor::calibration::CalibrationParams;
+    crate::gpu::bindings!(sensor::multiscale);
+}
 
 const PAD_MULTIPLE: u32 = 16;
 const MINIMUM_ACTIVE_SIDE: u32 = 65;
-const WORKGROUP_SIDE: u32 = 8;
-const HORIZONTAL_WORKGROUP_WIDTH: u32 = 32;
-const HORIZONTAL_WORKGROUP_HEIGHT: u32 = 4;
-const FLOAT_BYTES: u64 = std::mem::size_of::<f32>() as u64;
-const LAYER_BYTES: u64 = std::mem::size_of::<[f32; 3]>() as u64;
 const MOMENT_COMPONENTS: u32 = 4;
 // Matches the update phase in the shader without changing its packed uniforms.
 const UPDATE_PHASE: f32 = 1.;
@@ -169,264 +174,252 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        let key = Key::pod(&self.params);
-        match &self.working {
-            Some((_, calibration)) => key
-                .with(&calibration.params)
-                .join(calibration.grid_values.key()),
-            None => key,
+        let mut key = Key::pod(&self.params);
+        if let Some((_, calibration)) = &self.working {
+            calibration.visit(&mut key);
         }
+        key
     }
 }
 
-fn workspace(gpu: &Context, extent: [u32; 2], components: u32) -> Result<ReadGuard> {
-    gpu.storage(
-        "Multiscale workspace",
-        u64::from(extent[0]) * u64::from(extent[1]) * u64::from(components) * FLOAT_BYTES,
-    )
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
+    }
+
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| {
+            if let Some((_, calibration)) = &prepared.working {
+                bytes.account_owner(calibration, NodeParameters::visit);
+            }
+        });
+        Some(())
+    }
 }
 
-pub(crate) enum Evidence<'a> {
+pub(crate) struct Ports {
+    pub input: In<Self, Layers>,
+    pub native: Option<Native>,
+    pub output: Out<Self, Layers>,
+}
+
+pub(crate) struct Native {
+    pub original: In<Ports, SensorLayers>,
+    pub black: In<Ports, BlackLevels>,
+}
+
+fn workspace(ctx: &Run<Ports>, [w, h]: [u32; 2], components: u32) -> Result<Scratch<f32>> {
+    ctx.scratch_plane_over("Multiscale workspace", Zeroed, [w * components, h])
+}
+
+enum Evidence<'a> {
     Native {
-        original: &'a ReadGuard,
-        black: &'a ReadGuard,
+        original: ReadBinding<'a, f32>,
+        black: ReadBinding<'a, f32>,
     },
     Calibrated {
-        clipping: &'a ReadGuard,
+        clipping: Table<u32>,
+        calibration: Uniform<super::calibration::CalibrationParams>,
+        grid: Table<f32>,
     },
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    evidence: Evidence<'_>,
-    prepared: &Prepared,
-) -> Result<ReadGuard> {
-    let [width, height] = prepared.extent();
-    let bytes = u64::from(width) * u64::from(height) * LAYER_BYTES;
-    let valid = match &evidence {
-        Evidence::Native { original, black } => {
-            prepared.working.is_none() && original.size() == bytes && black.size() == LAYER_BYTES
-        }
-        Evidence::Calibrated { clipping } => {
-            prepared.working.is_some()
-                && clipping.size()
-                    == super::highlight::clipping_bytes(u64::from(width) * u64::from(height))
-        }
-    };
-    if input.size() != bytes || !valid {
-        return Err("multiscale sensor filter input geometry mismatch".into());
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<Layers>;
+    fn node_label(&self) -> &'static str {
+        "filter layer color at physical scales"
     }
-    let full = [prepared.params.source[2], prepared.params.source[3]];
-    let mut current = workspace(gpu, full, 3)?;
-    let mut spare: Option<ReadGuard> = None;
-    let mut params = prepared.params;
-    let uniform = gpu.uniform(&params)?;
-    let calibration = prepared
-        .working
-        .as_ref()
-        .map(|(_, c)| -> Result<_> {
-            Ok((
-                gpu.uniform(&c.params)?,
-                gpu.upload("Multiscale spatial calibration", &c.grid_values)?,
-            ))
-        })
-        .transpose()?;
-    let (prepare, mut bindings) = match &evidence {
-        Evidence::Native { black, .. } => (
-            shader::MULTISCALE_PREPARE,
-            vec![
-                (0, Read(&uniform)),
-                (1, Read(input)),
-                (5, Write(current.write())),
-                (8, Read(black)),
-            ],
-        ),
-        Evidence::Calibrated { .. } => {
-            let (params, values) = calibration.as_ref().unwrap();
-            (
-                shader::MULTISCALE_PREPARE_CALIBRATED,
-                vec![
-                    (0, Read(&uniform)),
-                    (1, Read(input)),
-                    (5, Write(current.write())),
-                    (10, Read(params)),
-                    (11, Read(values)),
-                ],
-            )
-        }
-    };
-    gpu.dispatch(
-        prepare,
-        &mut bindings,
-        [
-            full[0].div_ceil(WORKGROUP_SIDE),
-            full[1].div_ceil(WORKGROUP_SIDE),
-        ],
-    );
-    drop(bindings);
 
-    for Stage {
-        scale,
-        radius,
-        strength,
-    } in prepared.stages()
-    {
-        let coarse_extent = full.map(|v| v / scale);
-        params.stage = [coarse_extent[0], coarse_extent[1], scale, radius];
-        params.controls = [strength, 1. / (scale * scale) as f32, VARIANCE_FLOOR, 0.];
-        let uniform = gpu.uniform(&params)?;
-        let groups = [
-            coarse_extent[0].div_ceil(WORKGROUP_SIDE),
-            coarse_extent[1].div_ceil(WORKGROUP_SIDE),
-        ];
-        let horizontal_groups = [
-            coarse_extent[0].div_ceil(HORIZONTAL_WORKGROUP_WIDTH),
-            coarse_extent[1].div_ceil(HORIZONTAL_WORKGROUP_HEIGHT),
-        ];
-        let coarse = if scale == 1 {
-            current.clone()
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
+        let filter = Halo {
+            radius: self.support(),
+            alignment: self.alignment(),
+        };
+        let native = self.grid().is_none();
+        let layers = if native {
+            Layers::Native
         } else {
-            let mut coarse = workspace(gpu, coarse_extent, 3)?;
-            gpu.dispatch(
-                shader::MULTISCALE_DOWNSAMPLE,
-                &mut [
-                    (0, Read(&uniform)),
-                    (1, Read(&current)),
-                    (5, Write(coarse.write())),
-                ],
-                groups,
-            );
-            coarse
+            Layers::Calibrated
         };
-        // Separate moment planes keep individual buffers small at full resolution.
-        let mut moments_a = workspace(gpu, coarse_extent, MOMENT_COMPONENTS)?;
-        let mut moments_b = workspace(gpu, coarse_extent, 3)?;
-        let mut moments_c = workspace(gpu, coarse_extent, 3)?;
-        gpu.dispatch(
-            shader::MULTISCALE_MOMENTS,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(&coarse)),
-                (5, Write(moments_a.write())),
-                (6, Write(moments_b.write())),
-                (7, Write(moments_c.write())),
-            ],
-            horizontal_groups,
-        );
-        let mut a = workspace(gpu, coarse_extent, 3)?;
-        let mut b = workspace(gpu, coarse_extent, 3)?;
-        let mut weight = workspace(gpu, coarse_extent, 3)?;
-        gpu.dispatch(
-            shader::MULTISCALE_COEFFICIENTS,
-            &mut [
-                (0, Read(&uniform)),
-                (2, Read(&moments_a)),
-                (3, Read(&moments_b)),
-                (4, Read(&moments_c)),
-                (5, Write(a.write())),
-                (6, Write(b.write())),
-                (7, Write(weight.write())),
-            ],
-            groups,
-        );
-        // The coefficient pass submitted the last moment reads. Reuse their
-        // storage on the ordered queue. The four-component plane has enough
-        // room for the three-component averaged weights.
-        let mut average_a = moments_b;
-        let mut average_b = moments_c;
-        let mut average_weight = moments_a;
-        gpu.dispatch(
-            shader::MULTISCALE_AVERAGE,
-            &mut [
-                (0, Read(&uniform)),
-                (2, Read(&a)),
-                (3, Read(&b)),
-                (4, Read(&weight)),
-                (5, Write(average_a.write())),
-                (6, Write(average_b.write())),
-                (7, Write(average_weight.write())),
-            ],
-            horizontal_groups,
-        );
-        // The average pass consumed the coefficient planes. Delta can replace
-        // one of them without aliasing any input of the following pass.
-        let mut delta = a;
-        drop((b, weight));
-        gpu.dispatch(
-            shader::MULTISCALE_APPLY,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(&coarse)),
-                (2, Read(&average_a)),
-                (3, Read(&average_b)),
-                (4, Read(&average_weight)),
-                (5, Write(delta.write())),
-            ],
-            groups,
-        );
-        drop((average_a, average_b, average_weight, coarse));
-        params.controls[3] = UPDATE_PHASE;
-        let update = gpu.uniform(&params)?;
-        let mut next = match spare.take() {
-            Some(buffer) => buffer,
-            None => workspace(gpu, full, 3)?,
-        };
-        gpu.dispatch(
-            shader::MULTISCALE_APPLY,
-            &mut [
-                (0, Read(&update)),
-                (1, Read(&current)),
-                (2, Read(&delta)),
-                (3, Read(&delta)),
-                (4, Read(&delta)),
-                (5, Write(next.write())),
-            ],
-            [
-                full[0].div_ceil(WORKGROUP_SIDE),
-                full[1].div_ceil(WORKGROUP_SIDE),
-            ],
-        );
-        spare = Some(std::mem::replace(&mut current, next));
-    }
-    let mut output = gpu.storage("Multiscale sensor layers", bytes)?;
-    let uniform = gpu.uniform(&params)?;
-    let (finish, mut bindings) = match &evidence {
-        Evidence::Native { original, black } => (
-            shader::MULTISCALE_FINISH,
-            vec![
-                (0, Read(&uniform)),
-                (1, Read(&current)),
-                (5, Write(output.write())),
-                (8, Read(black)),
-                (9, Read(original)),
-            ],
-        ),
-        Evidence::Calibrated { clipping } => {
-            let (params, values) = calibration.as_ref().unwrap();
-            (
-                shader::MULTISCALE_FINISH_CALIBRATED,
-                vec![
-                    (0, Read(&uniform)),
-                    (1, Read(&current)),
-                    (5, Write(output.write())),
-                    (9, Read(input)),
-                    (10, Read(params)),
-                    (11, Read(values)),
-                    (12, Read(clipping)),
-                ],
-            )
+        Ports {
+            input: b.input(layers, filter, Whole),
+            native: native.then(|| Native {
+                original: b.input(SensorLayers, Pointwise, Whole),
+                black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
+            }),
+            output: b.output("multiscale.layers", layers, Fixed(self.extent())),
         }
-    };
-    gpu.dispatch(
-        finish,
-        &mut bindings,
-        [
-            width.div_ceil(WORKGROUP_SIDE),
-            height.div_ceil(WORKGROUP_SIDE),
-        ],
-    );
-    Ok(output)
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input).binding();
+        let full = [self.params.source[2], self.params.source[3]];
+        let mut params = self.params;
+        let reduced = if let Some((grid, c)) = &self.working {
+            let flags = super::highlight::clipping_flags(ctx, Some(*grid))?;
+            Some((ctx.upload_table("Multiscale clipping evidence", &flags)?, c))
+        } else {
+            None
+        };
+        let mut current = workspace(ctx, full, 3)?;
+        let mut spare = None;
+        let uniform = ctx.uniform(&params)?;
+        let evidence = if let Some((clipping, c)) = reduced {
+            let calibration = ctx.uniform(&c.params)?;
+            let grid = ctx.upload_table("Multiscale spatial calibration", &c.grid_values)?;
+            shader::MultiscalePrepareCalibrated {
+                p: &uniform,
+                source: input,
+                output_a: current.write(),
+                calibration: &calibration,
+                grid_values: grid.binding(),
+            }
+            .dispatch_over(ctx, full);
+            Evidence::Calibrated {
+                clipping,
+                calibration,
+                grid,
+            }
+        } else {
+            let native = ports.native.unwrap();
+            let black = ctx.read(native.black).binding();
+            shader::MultiscalePrepare {
+                p: &uniform,
+                source: input,
+                output_a: current.write(),
+                black,
+            }
+            .dispatch_over(ctx, full);
+            Evidence::Native {
+                original: ctx.read(native.original).binding(),
+                black,
+            }
+        };
+        for Stage {
+            scale,
+            radius,
+            strength,
+        } in self.stages()
+        {
+            let extent = full.map(|v| v / scale);
+            params.stage = [extent[0], extent[1], scale, radius];
+            params.controls = [strength, 1. / (scale * scale) as f32, VARIANCE_FLOOR, 0.];
+            let p = &ctx.uniform(&params)?;
+            let downsampled = if scale == 1 {
+                None
+            } else {
+                let mut coarse = workspace(ctx, extent, 3)?;
+                shader::MultiscaleDownsample {
+                    p,
+                    source: current.read(),
+                    output_a: coarse.write(),
+                }
+                .dispatch_over(ctx, extent);
+                Some(coarse)
+            };
+            let coarse = downsampled.as_ref().unwrap_or(&current).read();
+            // Separate moment planes keep individual buffers small at full resolution.
+            let mut moments_a = workspace(ctx, extent, MOMENT_COMPONENTS)?;
+            let mut moments_b = workspace(ctx, extent, 3)?;
+            let mut moments_c = workspace(ctx, extent, 3)?;
+            shader::MultiscaleMoments {
+                p,
+                source: coarse,
+                output_a: moments_a.write(),
+                output_b: moments_b.write(),
+                output_c: moments_c.write(),
+            }
+            .dispatch_over(ctx, extent);
+            let mut a = workspace(ctx, extent, 3)?;
+            let mut b = workspace(ctx, extent, 3)?;
+            let mut weight = workspace(ctx, extent, 3)?;
+            shader::MultiscaleCoefficients {
+                p,
+                auxiliary_a: moments_a.read(),
+                auxiliary_b: moments_b.read(),
+                auxiliary_c: moments_c.read(),
+                output_a: a.write(),
+                output_b: b.write(),
+                output_c: weight.write(),
+            }
+            .dispatch_over(ctx, extent);
+            // The four-component moment plane has room for averaged weights.
+            let mut average_a = moments_b;
+            let mut average_b = moments_c;
+            let mut average_weight = moments_a;
+            shader::MultiscaleAverage {
+                p,
+                auxiliary_a: a.read(),
+                auxiliary_b: b.read(),
+                auxiliary_c: weight.read(),
+                output_a: average_a.write(),
+                output_b: average_b.write(),
+                output_c: average_weight.write(),
+            }
+            .dispatch_over(ctx, extent);
+            let mut delta = a;
+            drop((b, weight));
+            shader::MultiscaleApply {
+                p,
+                source: coarse,
+                auxiliary_a: average_a.read(),
+                auxiliary_b: average_b.read(),
+                auxiliary_c: average_weight.read(),
+                output_a: delta.write(),
+            }
+            .dispatch_over(ctx, extent);
+            drop((average_a, average_b, average_weight, downsampled));
+            params.controls[3] = UPDATE_PHASE;
+            let update = ctx.uniform(&params)?;
+            let mut next = match spare.take() {
+                Some(buffer) => buffer,
+                None => workspace(ctx, full, 3)?,
+            };
+            shader::MultiscaleApply {
+                p: &update,
+                source: current.read(),
+                auxiliary_a: delta.read(),
+                auxiliary_b: delta.read(),
+                auxiliary_c: delta.read(),
+                output_a: next.write(),
+            }
+            .dispatch_over(ctx, full);
+            spare = Some(std::mem::replace(&mut current, next));
+        }
+        let mut output = ctx.zeroed(ports.output, "Multiscale sensor layers")?;
+        let p = &ctx.uniform(&params)?;
+        let source = current.read();
+        let output_a = output.binding();
+        match evidence {
+            Evidence::Native { original, black } => shader::MultiscaleFinish {
+                p,
+                source,
+                output_a,
+                black,
+                original,
+            }
+            .dispatch(ctx),
+            Evidence::Calibrated {
+                clipping,
+                calibration,
+                grid,
+            } => {
+                shader::MultiscaleFinishCalibrated {
+                    p,
+                    source,
+                    output_a,
+                    original: input,
+                    calibration: &calibration,
+                    grid_values: grid.binding(),
+                    clipping: clipping.binding(),
+                }
+                .dispatch(ctx);
+            }
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(test)]

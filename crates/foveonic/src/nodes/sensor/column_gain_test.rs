@@ -85,11 +85,16 @@ fn affine_column_correction_preserves_native_fused_rounding() {
 
 #[test]
 fn column_gain_connects_only_the_prepared_layout() {
-    use crate::graph::{Graph, Operation};
+    use crate::graph::Graph;
     let mut graph = Graph::default();
-    let layers = graph.add(Operation::Source, &[]).unwrap();
+    let layers = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let cells = graph
-        .add(Operation::SourcePhaseCells { extent: [16, 3] }, &[])
+        .add(
+            crate::graph::boundary::SourcePhaseCells { extent: [16, 3] }.into(),
+            &[],
+        )
         .unwrap();
     for (prepared, correct, wrong) in [
         (

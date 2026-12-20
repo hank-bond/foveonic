@@ -62,7 +62,7 @@ impl Operation {
         slot: usize,
         bounds: [u32; 4],
     ) -> Result<Option<(Self, StoredRegion)>> {
-        use crate::nodes::{finish::image_region::Window, monochrome::Stage};
+        use crate::nodes::monochrome::Stage;
 
         let candidate = match self {
             Self::Banding(p) if slot == p.image_slot() => {
@@ -71,20 +71,20 @@ impl Operation {
                 };
                 (Self::Banding(node), region)
             }
-            Self::Monochrome {
+            Self::Monochrome(crate::nodes::monochrome::Pass {
                 stage: Stage::Histogram(_),
                 prepared,
                 space,
-            } => {
+            }) => {
                 let [w, h, ..] = prepared.params.source;
                 if bounds == [0, 0, w, h] {
                     return Ok(None);
                 }
-                let node = Self::Monochrome {
+                let node = Self::Monochrome(crate::nodes::monochrome::Pass {
                     stage: Stage::Histogram(Some(bounds)),
                     prepared: prepared.clone(),
                     space: *space,
-                };
+                });
                 (
                     node,
                     StoredRegion {
@@ -93,60 +93,15 @@ impl Operation {
                     },
                 )
             }
-            Self::AdaptiveTone {
-                params,
-                window,
-                curve,
-                space,
-            } => {
-                let [w, h] = params.extent();
-                let bounds = params.aligned_output(bounds)?;
-                if bounds == [0, 0, w, h] {
+            Self::AdaptiveTone(p) => {
+                let Some((node, region)) = p.prepare_region(bounds)? else {
                     return Ok(None);
-                }
-                let node = Self::AdaptiveTone {
-                    params: *params,
-                    window: Window {
-                        output: Some(bounds),
-                        ..*window
-                    },
-                    curve: curve.clone(),
-                    space: *space,
                 };
-                (
-                    node,
-                    StoredRegion {
-                        bounds,
-                        restart_from_inputs: false,
-                    },
-                )
+                (Self::AdaptiveTone(node), region)
             }
-            Self::TonalRanges {
-                window,
-                controls,
-                white,
-                pivot,
-                space,
-                sampling,
-            } => {
-                let node = Self::TonalRanges {
-                    window: Window {
-                        output: Some(bounds),
-                        ..*window
-                    },
-                    controls: *controls,
-                    white: *white,
-                    pivot: *pivot,
-                    sampling: *sampling,
-                    space: *space,
-                };
-                (
-                    node,
-                    StoredRegion {
-                        bounds,
-                        restart_from_inputs: false,
-                    },
-                )
+            Self::TonalRanges(p) => {
+                let (node, region) = p.prepare_region(bounds);
+                (Self::TonalRanges(node), region)
             }
             _ => return Ok(None),
         };

@@ -37,7 +37,7 @@ pub(crate) fn prepared(width: u32, height: u32) -> Prepared {
         params: Parameters {
             source: [width, height, 15, 1],
             mix: [1. / 3., 1. / 3., 1. / 3., 2.],
-            filter: [0.375, 0.3, 0.02, 0.0001],
+            filter_values: [0.375, 0.3, 0.02, 0.0001],
             area: [0, 0, width, height],
             detail: [100., 500., 1., 1.],
             spatial: [9, 40, DESPECKLE_EDGE, 0],
@@ -59,7 +59,10 @@ fn monochrome_spatial_support_follows_the_sensor_working_grid() {
         assert_eq!(value.params.detail[2], grid.scale.factor());
         let std = crate::nodes::sensor::pool::independent_noise_std(grid.scale);
         assert_eq!(value.params.detail[3], std * std);
-        assert_eq!(value.params.filter, prepared(4928, 3264).params.filter);
+        assert_eq!(
+            value.params.filter_values,
+            prepared(4928, 3264).params.filter_values
+        );
     }
 }
 
@@ -146,7 +149,7 @@ fn dedicated_filters_keep_their_fixture_output() {
     };
     let gpu = Context::test();
     let mut prepared = prepared(48, 48);
-    prepared.params.filter[3] = (1_f32 / 32.).powi(3);
+    prepared.params.filter_values[3] = (1_f32 / 32.).powi(3);
     let raw = gpu.upload("Mono fixture input", &values("input")).unwrap();
     let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared).unwrap();
     let column = apply(&gpu, Stage::Column, &[&raw, &directional], &prepared).unwrap();
@@ -303,7 +306,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
     let input = gpu.upload("Strip-reset histogram source", &source).unwrap();
     let neighbors = gpu.upload("Distinct histogram borders", &borders).unwrap();
     for divisor in [0.5, 0.3, 0.05] {
-        prepared.params.filter[1] = divisor;
+        prepared.params.filter_values[1] = divisor;
         let expected = rolling_histogram(&source, &borders, &prepared);
         let mut previous = None;
         for _ in 0..3 {
@@ -467,4 +470,32 @@ fn monochrome_detail_preserves_values_and_resolves_neutral_once() {
     assert!(!restored.has_texture_output());
     controls.texture.coarse_size = f32::NAN;
     assert!(controls.validate().is_err());
+}
+
+fn apply(
+    gpu: &Context,
+    stage: Stage,
+    inputs: &[&crate::gpu::ReadGuard],
+    prepared: &Prepared,
+) -> crate::source::Result<crate::gpu::ReadGuard> {
+    use crate::graph::contract::{run_for_test, Returned};
+    let pass = Pass {
+        stage,
+        prepared: std::sync::Arc::new(Prepared {
+            params: prepared.params,
+        }),
+        space: crate::color_space::ColorSpace::Srgb,
+    };
+    let [w, h, ..] = prepared.params.source;
+    let mut result = None;
+    run_for_test(
+        gpu.executor(),
+        "Monochrome",
+        &pass,
+        [w, h],
+        inputs,
+        &mut Default::default(),
+    )?
+    .visit(|image| result = Some(image.parts().1));
+    Ok(result.unwrap())
 }

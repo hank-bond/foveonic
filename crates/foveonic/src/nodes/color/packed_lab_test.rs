@@ -124,7 +124,7 @@ fn packed_lab_rewrites_exact_code_triples_in_both_directions() {
             .unwrap();
         assert_eq!((rewrite.input, rewrite.output), (0, 0));
         let op = Operation::from(prepared);
-        assert_eq!(op.first_input_alias(), None);
+        assert_eq!(op.storage_alias(), None);
         assert_eq!(op.key(name), Key::pod(&prepared));
         let ports = op.ports();
         assert_eq!(ports.inputs, [input]);

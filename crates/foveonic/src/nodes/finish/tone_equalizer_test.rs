@@ -1,6 +1,55 @@
 //! Checks neutral bypass, tonal selectivity, guided texture preservation and regional mask consistency.
 
 use super::*;
+use crate::gpu::{Context, ReadGuard};
+
+struct Response {
+    sampling: Option<GuideSampling>,
+    controls: Controls,
+    pivot: f32,
+    space: ColorSpace,
+}
+fn apply_with_white(
+    gpu: &Context,
+    input: &ReadGuard,
+    mask: &ReadGuard,
+    extent: [u32; 2],
+    response: Response,
+    white: f32,
+) -> Result<ReadGuard> {
+    let node = Ranges {
+        sampling: response.sampling,
+        window: Default::default(),
+        controls: response.controls,
+        pivot: response.pivot,
+        white,
+        space: response.space,
+    };
+    let grid = response.sampling.map_or(extent, GuideSampling::extent);
+    let image = crate::graph::contract::run_for_test_with_grids(
+        gpu.executor(),
+        "TonalRanges",
+        &node,
+        extent,
+        &[(input, extent), (mask, grid)],
+        &mut Default::default(),
+    )?;
+    Ok(image.buffer().clone())
+}
+fn expand_mask(gpu: &Context, input: &ReadGuard, guide: Guide) -> Result<ReadGuard> {
+    let image = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "ExpandBrightnessGuide",
+        &Expand {
+            guide,
+            output: "test.mask",
+        },
+        guide.extent(),
+        &[input],
+        &mut Default::default(),
+    )?;
+    Ok(image.buffer().clone())
+}
 
 fn apply(
     gpu: &Context,
@@ -611,8 +660,8 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
     for (radius, residual) in full.stages() {
         let fine = full.at_scale(false, radius, residual, 0, false);
         assert_eq!(fine.sampling[2], 2);
-        assert_eq!(fine.filter[0], (radius / 2) as f32);
-        assert_eq!(fine.filter[2], (residual / 2) as f32);
+        assert_eq!(fine.smoothing[0], (radius / 2) as f32);
+        assert_eq!(fine.smoothing[2], (residual / 2) as f32);
     }
 }
 
@@ -882,8 +931,11 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
             let guide = Guide::new(extent, radius, ColorSpace::Srgb).unwrap();
             let storage = GuideStorage::new(guide);
             let cells = u64::from(guide.storage_extent()[0]) * u64::from(guide.storage_extent()[1]);
-            assert_eq!(storage.mask, cells * 4);
-            assert_eq!(storage.moments, cells * 16);
+            assert_eq!(
+                crate::graph::DataType::BrightnessGuide.byte_len(extent),
+                Some(cells * 4)
+            );
+            assert_eq!(storage.fine, extent.map(|n| n.div_ceil(2)));
             let coarse = if radius > 30 {
                 let coarse_cells =
                     u64::from(extent[0].div_ceil(8)) * u64::from(extent[1].div_ceil(8));
@@ -891,10 +943,11 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
             } else {
                 None
             };
-            assert_eq!(storage.coarse_moments, coarse);
-            let allocated =
-                storage.mask + 3 * storage.moments + storage.coarse_moments.unwrap_or(0);
-            assert_eq!(allocated, cells * 52 + coarse.unwrap_or(0));
+            let uniforms = 2 + u64::from(coarse.is_some()) + 7 * storage.stages.len() as u64;
+            assert_eq!(
+                guide.scratch_bytes(),
+                3 * cells * 16 + coarse.unwrap_or(0) + uniforms * 64
+            );
             assert!(!guide.stages().is_empty());
         }
     }
@@ -923,4 +976,32 @@ fn every_pass_of_a_stage_covers_the_same_extent() {
             }
         }
     }
+}
+
+#[test]
+fn neutral_ranges_keep_only_an_unchanged_window_and_check_the_guide_grid() {
+    use crate::graph::contract::InputGrid;
+    let node = Ranges {
+        sampling: None,
+        window: Default::default(),
+        white: NOMINAL_WHITE,
+        controls: Controls::default(),
+        pivot: 0.,
+        space: ColorSpace::Srgb,
+    };
+    let extent = [5, 3];
+    let bind = |grid| {
+        node.bind(extent, &|slot| InputGrid {
+            planned: extent,
+            stored: if slot == 0 { extent } else { grid },
+            bytes: if slot == 0 { 180 } else { 24 },
+        })
+    };
+    assert!(bind([3, 5]).is_err());
+    assert!(bind(extent).unwrap().rewrite.is_some());
+    let bounds = [1, 1, 4, 3];
+    let (mut compact, _) = node.prepare_region(bounds);
+    assert!(!compact.passes_through());
+    compact.set_input_bounds(bounds);
+    assert!(compact.passes_through());
 }

@@ -5,7 +5,7 @@
 mod apply;
 mod parameters;
 pub(crate) mod texture;
-pub(crate) use apply::apply;
+pub(crate) use apply::Pass;
 pub(crate) use parameters::{Prepared, Stage};
 
 /// Despeckling leaves this many samples unchanged along the top, bottom and

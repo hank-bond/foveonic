@@ -3,8 +3,9 @@
 use super::super::requested;
 use super::{preview, region};
 use crate::{
-    graph::{Graph, Operation},
+    graph::Graph,
     interactive::Execution,
+    nodes::color::directional_banding::Pass,
     noise::{Controls, Parameters},
     profile::Profile,
     render::Settings,
@@ -157,18 +158,17 @@ pub(super) fn append(
         // Bands cover the whole sensor's tiles. Select a rectangle's tiles
         // only when it does not keep them all.
         let id = if request.region.is_some() && column_params.window != native_columns.window {
-            graph.add(
-                Operation::DirectionalBanding {
-                    stage: crate::nodes::color::directional_banding::Stage::Window,
-                    prepared: Arc::new(crate::noise::banding_parameters(
-                        request.source.metadata(),
-                        column_params,
-                        request.settings.merrill_banding,
-                        None,
-                    )?),
-                },
-                &[bands],
-            )?
+            let pass = Pass {
+                stage: crate::nodes::color::directional_banding::Stage::Window,
+                prepared: Arc::new(crate::noise::banding_parameters(
+                    request.source.metadata(),
+                    column_params,
+                    request.settings.merrill_banding,
+                    None,
+                )?),
+            };
+            let node = graph.connect(pass, "", |p| Ok([p.input.from(bands)]))?;
+            node.id(&node.ports.result)?.index()
         } else {
             bands
         };
@@ -226,15 +226,24 @@ pub(super) fn append(
         request.settings.parameters.working_scale.factor(),
         texture_color,
     )?;
-    let mut texture_inputs = vec![conditioned.index()];
-    if prepared.needs_base() {
-        texture_inputs.push(base);
-    }
-    if prepared.needs_ratio() {
-        texture_inputs.push(ratio.ok_or("missing luminance conditioning")?);
-    }
-    let texture = graph.add(Operation::Texture { params, prepared }, &texture_inputs)?;
-    let restored = graph.named_output(texture, "texture.layers-tiles")?;
+    let restore = crate::nodes::color::texture::Restore { params, prepared };
+    let texture = match (prepared.needs_base(), prepared.needs_ratio()) {
+        (_, true) => graph.connect(restore, "", |p| {
+            Ok([
+                p.raw.bind(conditioned),
+                p.base.as_ref().unwrap().from(base),
+                p.ratio
+                    .as_ref()
+                    .unwrap()
+                    .from(ratio.ok_or("missing luminance conditioning")?),
+            ])
+        })?,
+        (true, false) => graph.connect(restore, "", |p| {
+            Ok([p.raw.bind(conditioned), p.base.as_ref().unwrap().from(base)])
+        })?,
+        (false, false) => graph.connect(restore, "", |p| Ok([p.raw.bind(conditioned)]))?,
+    };
+    let restored = texture.id(&texture.ports.layers)?.index();
     show(graph, restored, request.view);
     checkpoint!();
     Ok(Some(Reconstructed {
@@ -262,33 +271,31 @@ pub(super) fn append_banding(
     prepared: Arc<crate::nodes::color::directional_banding::Prepared>,
 ) -> Result<usize> {
     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
-    let mut tiles = graph.add(
-        Operation::DirectionalBanding {
-            stage: Stage::Tiles,
-            prepared: prepared.clone(),
-        },
-        &[calibrated],
-    )?;
+    let pass = |stage| Pass {
+        stage,
+        prepared: prepared.clone(),
+    };
+    let first = graph.connect(pass(Stage::Tiles), "", |p| Ok([p.input.from(calibrated)]))?;
+    let mut tiles = first.id(&first.ports.result)?;
     for band in [Band::Fine, Band::Coarse] {
         for axis in [Axis::Columns, Axis::Rows] {
-            let estimates = graph.add(
-                Operation::DirectionalBanding {
-                    stage: Stage::Measure(band, axis),
-                    prepared: prepared.clone(),
-                },
-                &[tiles],
-            )?;
-            // Compact offset tables survive activation so the first strength
-            // adjustment can reuse them within the existing cache budget.
-            graph.retain_for_session(estimates);
-            tiles = graph.add(
-                Operation::DirectionalBanding {
-                    stage: Stage::Correct(band, axis),
-                    prepared: prepared.clone(),
-                },
-                &[tiles, estimates],
-            )?;
+            let node = graph.connect(pass(Stage::Measure(band, axis)), "", |p| {
+                Ok([p.input.bind(tiles)])
+            })?;
+            let estimates = node.id(&node.ports.result)?;
+            // Compact offset tables let a strength adjustment skip measurement.
+            graph.retain_for_session(estimates.index());
+            let node = graph.connect(pass(Stage::Correct(band, axis)), "", |p| {
+                Ok([
+                    p.input.bind(tiles),
+                    p.estimates
+                        .as_ref()
+                        .ok_or("missing band measurement port")?
+                        .bind(estimates),
+                ])
+            })?;
+            tiles = node.id(&node.ports.result)?;
         }
     }
-    Ok(tiles)
+    Ok(tiles.index())
 }

@@ -3,10 +3,19 @@
 //! Spatial-table selection, shading geometry, and ISO scaling follow Foveonic's metadata preparation.
 
 use super::areas::rectangle;
+use crate::graph::{
+    contract::{
+        BlackLevels, Builder, CalibratedLayers, Histogram, Image, In, Kind, Out, PreparedNode, Run,
+        SensorLayers,
+    },
+    SupportRule::{Global, Pointwise},
+    Window::Whole,
+};
 use crate::{
     color_space::ColorSpace,
     source::{Metadata, Result},
 };
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 pub(crate) const BLACK_CHANNELS: u32 = 3;
 pub(crate) const HISTOGRAM_BINS: u32 = 4096;
@@ -41,31 +50,16 @@ pub struct CalibrationParams {
     pub grids: [[u32; 4]; 3],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, foveonic_derive::NodeParameters)]
 pub struct Calibration {
     pub params: CalibrationParams,
     pub grid_values: crate::recipe::Shared<f32>,
-}
-impl Calibration {
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).join(self.grid_values.key())
-    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ColorParams {
     pub source: [u32; 4],
-    pub matrix: [[f32; 4]; 3],
-}
-
-/// What the color kernel reads: the output's extent with its input's width,
-/// the converted rectangle's corner in the input, and the matrix.
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct ColorUniform {
-    pub source: [u32; 4],
-    pub origin: [u32; 4],
     pub matrix: [[f32; 4]; 3],
 }
 
@@ -195,5 +189,133 @@ pub fn encode(extent: &crate::source::Extent, space: ColorSpace) -> EncodeParams
         source: [extent.stored[0], extent.stored[1], extent.orientation, 0],
         crop: extent.window,
         output: [width, height, space as u32, 0],
+    }
+}
+
+mod histogram {
+    use super::CalibrationParams as Params;
+    crate::gpu::bindings!(sensor::black);
+}
+
+mod calibrate {
+    use super::CalibrationParams;
+    crate::gpu::bindings!(sensor::calibrate);
+}
+
+pub(crate) const BLACK_GRID: foveonic_engine::Geometry = Fixed([1, BLACK_CHANNELS]);
+
+/// Row Guard and Multiscale filter native sensor codes before calibration
+/// or pooled calibrated values after it.
+#[derive(Clone, Copy)]
+pub(crate) enum Layers {
+    Native,
+    Calibrated,
+}
+
+impl Kind for Layers {
+    type Element = f32;
+    fn data(self) -> crate::graph::DataType {
+        match self {
+            Self::Native => SensorLayers.data(),
+            Self::Calibrated => CalibratedLayers.data(),
+        }
+    }
+}
+
+pub(crate) struct BlackPorts {
+    pub input: In<Self, SensorLayers>,
+    pub levels: Out<Self, BlackLevels>,
+    pub histogram: Out<Self, Histogram>,
+}
+
+impl crate::recipe::NodeParameters for CalibrationParams {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self)
+    }
+}
+
+impl PreparedNode for CalibrationParams {
+    type Ports = BlackPorts;
+    type Output = (Option<Image<BlackLevels>>, Image<Histogram>);
+    fn node_label(&self) -> &'static str {
+        "submit black"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<BlackPorts>) -> BlackPorts {
+        b.require_extent([self.source[0], self.source[1]]);
+        BlackPorts {
+            input: b.input(SensorLayers, Global, Whole),
+            levels: b.output("black.levels", BlackLevels, BLACK_GRID),
+            histogram: b.output(
+                "black.histogram",
+                Histogram,
+                Fixed([HISTOGRAM_BINS, BLACK_CHANNELS]),
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<BlackPorts>, p: BlackPorts) -> Result<Self::Output> {
+        let mut histogram = ctx.zeroed(p.histogram, "Dark-shield histogram")?;
+        let params = ctx.uniform(self)?;
+        histogram::HistogramPass {
+            pixels: ctx.read(p.input).binding(),
+            histogram: histogram.binding(),
+            params: &params,
+        }
+        .dispatch_over(ctx, [self.source[2], 1]);
+        let levels = if ctx.needed(&p.levels) {
+            let mut black = ctx.output(p.levels)?;
+            histogram::MeanPass {
+                histogram: histogram.read(),
+                params: &params,
+                black: black.binding(),
+            }
+            .dispatch_over(ctx, [BLACK_CHANNELS, 1]);
+            Some(black)
+        } else {
+            None
+        };
+        Ok((levels, histogram))
+    }
+}
+
+pub(crate) struct CalibrationPorts {
+    pub layers: In<Self, SensorLayers>,
+    pub black: In<Self, BlackLevels>,
+    pub output: Out<Self, CalibratedLayers>,
+}
+
+impl PreparedNode for Calibration {
+    type Ports = CalibrationPorts;
+    type Output = Image<CalibratedLayers>;
+    fn node_label(&self) -> &'static str {
+        "submit calibration"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<CalibrationPorts>) -> CalibrationPorts {
+        b.require_extent([self.params.source[0], self.params.source[1]]);
+        CalibrationPorts {
+            layers: b.input(SensorLayers, Pointwise, Whole),
+            black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
+            output: b.output("calibration.layers", CalibratedLayers, Inherited),
+        }
+    }
+
+    fn execute(
+        &self,
+        ctx: &mut Run<CalibrationPorts>,
+        p: CalibrationPorts,
+    ) -> Result<Self::Output> {
+        let mut output = ctx.zeroed(p.output, "Calibrated sensor layers")?;
+        let grid = ctx.upload_table("Spatial gain grids", &self.grid_values)?;
+        calibrate::Main {
+            input_pixels: ctx.read(p.layers).binding(),
+            black: ctx.read(p.black).binding(),
+            grid_values: grid.binding(),
+            calibration: &ctx.uniform(&self.params)?,
+            output_pixels: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
 }

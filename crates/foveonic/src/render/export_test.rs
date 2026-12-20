@@ -428,9 +428,10 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
     let mut graph = Graph::default();
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: image.description.space.into(),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();

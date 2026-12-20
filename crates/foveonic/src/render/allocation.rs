@@ -170,8 +170,8 @@ pub(super) fn node_allocation(
 ) -> Option<(GpuAllocation, Basis)> {
     // A run that wrote a new image cannot predict a pass-through.
     let returns_input = operation
-        .first_input_alias()
-        .is_some_and(|slot| required_outputs[slot]);
+        .storage_alias()
+        .is_some_and(|pair| required_outputs[pair.output]);
     if let Some(learned) = learned.filter(|_| !returns_input) {
         let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
         let allocation = GpuAllocation::new(
@@ -214,52 +214,58 @@ pub(super) fn estimate(
     required_outputs: &[bool],
     output_bytes: u64,
 ) -> Option<GpuAllocation> {
+    use crate::graph::contract::PreparedNode as _;
     use crate::nodes::color::directional_banding::Stage;
     match (operation, required_outputs) {
         (Operation::HighlightEvidence(evidence), [true]) => {
             GpuAllocation::new(output_bytes, evidence.scratch_bytes())
         }
-        (
-            Operation::AdaptiveToneGuide { guide, .. } | Operation::ToneMask { guide, .. },
-            [true],
-        ) => GpuAllocation::new(output_bytes, guide.scratch_bytes()),
-        (Operation::DehazeEstimate { params, .. }, [true]) => {
-            GpuAllocation::new(output_bytes, params.scratch_bytes()?)
+        (Operation::AdaptiveToneGuide(p), [true]) => {
+            GpuAllocation::new(output_bytes, p.guide.scratch_bytes())
+        }
+        (Operation::ToneMask(p), [true]) => {
+            GpuAllocation::new(output_bytes, p.guide.scratch_bytes())
+        }
+        (Operation::DehazeEstimate(p), [true]) => {
+            GpuAllocation::new(output_bytes, p.params.scratch_bytes()?)
         }
         (
-            Operation::DirectionalBanding {
+            Operation::DirectionalBanding(crate::nodes::color::directional_banding::Pass {
                 stage: Stage::Measure(kind, axis),
                 prepared,
-            },
+            }),
             [true],
         ) => GpuAllocation::new(
             output_bytes,
             prepared.measurement_scratch(*kind, *axis, output_bytes)?,
         ),
-        (operation, [true]) if operation.first_input_alias() == Some(0) => {
+        (operation, [true]) if operation.storage_alias().is_some() => {
             Some(GpuAllocation::default())
         }
-        (Operation::Black(_), [levels, histogram]) if *levels || *histogram => {
-            calibration::black_allocation(output_bytes, *histogram)
+        (Operation::Black(p), outputs) if outputs.contains(&true) => {
+            calibration::black_allocation(output_bytes, *outputs.get(p.handles().histogram.slot())?)
         }
-        (Operation::Texture { params, prepared }, outputs) if outputs[texture::LAYERS] => prepared
-            .allocation(
-                *params,
+        (Operation::Texture(p), outputs) => {
+            let ports = p.handles();
+            if !*outputs.get(ports.layers.slot())? {
+                return None;
+            }
+            p.prepared.allocation(
+                p.params,
                 texture::Requested {
                     layers: true,
-                    change: outputs[texture::CHANGE],
+                    change: *outputs.get(ports.change.slot())?,
                 },
-            ),
-        (Operation::Color { .. }, [true]) => GpuAllocation::new(
+            )
+        }
+        (Operation::Color(_), [true]) => GpuAllocation::new(
             output_bytes,
-            uploaded_bytes::<calibration::ColorUniform>(1)?,
+            uploaded_bytes::<crate::nodes::color::matrix::Params>(1)?,
         ),
         (Operation::ColorDq(node), [true]) => node.allocation(output_bytes),
         (Operation::StitchLayers(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::StitchEdges(stitch), [true]) => stitch.allocation(output_bytes),
-        (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
-            crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
-        }
+        (Operation::AdaptiveToneFit(p), [true]) => p.allocation(output_bytes),
         (Operation::Tone(tone), [true]) => tone.allocation(output_bytes),
         // It allocates every output whichever are required.
         (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),

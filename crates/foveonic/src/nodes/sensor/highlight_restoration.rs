@@ -1,19 +1,19 @@
 //! Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 
-use crate::gpu::shader::sensor::{
-    highlight_evidence as evidence, highlight_restoration as restoration,
-};
+use crate::gpu::shader::sensor::highlight_restoration as restoration;
+mod evidence {
+    use super::Params;
+    use crate::nodes::sensor::pool::Prepared as BlockGrid;
+    crate::gpu::bindings!(sensor::highlight_evidence);
+}
 use crate::graph::{
     contract::{Builder, Clipping, Image, In, Mask, Out, PreparedNode, Returned, Run, Sensor},
     SupportRule::Global,
     Window::Whole,
 };
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
-    recipe::Key,
+    gpu::Binding::{Read, Write},
+    recipe::{Key, Shared},
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
@@ -43,7 +43,7 @@ pub(super) struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    matrix: Vec<[f32; 2]>,
+    matrix: Shared<[f32; 2]>,
 }
 
 impl Prepared {
@@ -79,7 +79,8 @@ impl Prepared {
                 let high = v as f32;
                 [high, (v - f64::from(high)) as f32]
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         Ok(Self {
             params: Params {
                 shape: [w, h, w * h, DIRECTIONAL_ONLY],
@@ -188,7 +189,7 @@ impl Prepared {
         [self.params.shape[0], self.params.shape[1]]
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.matrix)
+        Key::pod(&self.params).with_shared(&self.matrix)
     }
 }
 
@@ -196,88 +197,113 @@ impl Prepared {
 #[derive(Clone, Debug)]
 pub struct Evidence {
     params: Params,
-    matrix: Vec<[f32; 2]>,
+    matrix: Shared<[f32; 2]>,
     grid: crate::nodes::sensor::pool::Prepared,
 }
 
 pub(crate) const EVIDENCE_BYTES_PER_CELL: u64 = 32;
 
 impl Evidence {
-    fn row_bytes(&self) -> u64 {
-        if self.grid.largest_cell_area() <= 65_536 {
-            return 0;
-        }
-        u64::from(self.grid.logical_extent()[0]) * u64::from(self.grid.extent()[1]) * 48
+    fn row_grid(&self) -> Option<[u32; 2]> {
+        const MAX_CELL_AREA: u64 = 65_536;
+        (self.grid.largest_cell_area() > MAX_CELL_AREA)
+            .then(|| [self.grid.logical_extent()[0], self.grid.extent()[1]])
     }
 
     pub(crate) fn scratch_bytes(&self) -> u64 {
-        self.row_bytes()
-            + (size_of::<Params>() + size_of_val(&self.grid) + size_of_val(self.matrix.as_slice()))
-                as u64
+        self.row_grid().map_or(0, |[w, h]| {
+            u64::from(w) * u64::from(h) * size_of::<EvidenceRow>() as u64
+        }) + (size_of::<Params>() + size_of_val(&self.grid) + size_of_val(&*self.matrix)) as u64
     }
 
     pub(crate) fn grid(&self) -> crate::nodes::sensor::pool::Prepared {
         self.grid
     }
     pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).with(&self.grid).slice(&self.matrix)
+        Key::pod(&self.params)
+            .with(&self.grid)
+            .with_shared(&self.matrix)
     }
-    pub(crate) fn apply(&self, gpu: &Context, input: &ReadGuard) -> Result<ReadGuard> {
-        let native = self.grid.extent();
-        if input.size() != u64::from(native[0]) * u64::from(native[1]) * 12 {
-            return Err("highlight evidence source geometry mismatch".into());
+}
+
+type EvidenceRow = [[f32; 4]; 3];
+pub(crate) struct EvidencePorts {
+    pub input: In<Self, Sensor>,
+    pub output: Out<Self, Clipping>,
+}
+
+impl crate::graph::contract::NodeIdentity for Evidence {
+    fn node_key(&self, _: &str) -> Key {
+        self.key()
+    }
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.matrix.account(bytes);
+        Some(())
+    }
+}
+
+impl PreparedNode for Evidence {
+    type Ports = EvidencePorts;
+    type Output = Image<Clipping>;
+    fn node_label(&self) -> &'static str {
+        "pool original highlight evidence"
+    }
+    fn describe_ports(&self, b: &mut Builder<EvidencePorts>) -> EvidencePorts {
+        b.require_extent(self.grid.extent());
+        EvidencePorts {
+            input: b.input(Sensor, Global, Whole),
+            output: b.output(
+                "highlight-restoration.evidence",
+                Clipping,
+                foveonic_engine::Geometry::Fixed(self.grid.output_extent()),
+            ),
         }
-        let [w, h] = self.grid.output_extent();
-        let mut output = gpu.storage(
-            "Pooled original highlight evidence",
-            u64::from(w) * u64::from(h) * EVIDENCE_BYTES_PER_CELL,
-        )?;
-        let params = gpu.uniform(&self.params)?;
-        let grid = gpu.uniform(&self.grid)?;
-        let matrix = gpu.upload("Highlight evidence camera matrices", &self.matrix)?;
-        let [logical_width, logical_height] = self.grid.logical_extent();
-        // Large native cells need bounded per-invocation work. Ordinary cells
-        // keep the single pass. Large cells retain ordered row and column means.
-        let rows_bytes = self.row_bytes();
-        if rows_bytes != 0 {
-            let mut rows = gpu.storage("Original highlight evidence rows", rows_bytes)?;
-            gpu.dispatch(
-                evidence::HIGHLIGHT_EVIDENCE_ROWS,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&params)),
-                    (2, Read(&matrix)),
-                    (4, Write(rows.write())),
-                    (9, Read(&grid)),
-                ],
-                [logical_width.div_ceil(8), native[1].div_ceil(8)],
-            );
-            gpu.dispatch(
-                evidence::HIGHLIGHT_EVIDENCE_COLUMNS,
-                &mut [
-                    (1, Read(&params)),
-                    (4, Write(output.write())),
-                    (9, Read(&grid)),
-                    (11, Read(&rows)),
-                ],
-                [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-            );
+    }
+    fn execute(&self, ctx: &mut Run<EvidencePorts>, ports: EvidencePorts) -> Result<Self::Output> {
+        let pixels = ctx.read(ports.input).binding();
+        let mut output = ctx.output(ports.output)?;
+        let params = ctx.uniform(&self.params)?;
+        let grid = ctx.uniform(&self.grid)?;
+        let matrix = ctx.upload_table("Highlight evidence camera matrices", &self.matrix)?;
+        let logical = self.grid.logical_extent();
+        // Bound per-invocation work for large cells while retaining the ordered row and column means.
+        if let Some(extent) = self.row_grid() {
+            let mut rows = ctx
+                .scratch_plane_over::<EvidenceRow>(
+                    "Original highlight evidence rows",
+                    crate::graph::contract::InitialContents::Unspecified,
+                    extent,
+                )?
+                .flatten();
+            evidence::HighlightEvidenceRows {
+                pixels,
+                p: &params,
+                matrix: matrix.binding(),
+                output: rows.write(),
+                blocks: &grid,
+            }
+            .dispatch_over(ctx, extent);
+            evidence::HighlightEvidenceColumns {
+                p: &params,
+                output: output.binding(),
+                blocks: &grid,
+                row_evidence: rows.read(),
+            }
+            .dispatch_over(ctx, logical);
         } else {
-            gpu.dispatch(
-                evidence::HIGHLIGHT_EVIDENCE,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&params)),
-                    (2, Read(&matrix)),
-                    (4, Write(output.write())),
-                    (9, Read(&grid)),
-                ],
-                [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-            );
+            evidence::HighlightEvidence {
+                pixels,
+                p: &params,
+                matrix: matrix.binding(),
+                output: output.binding(),
+                blocks: &grid,
+            }
+            .dispatch_over(ctx, logical);
         }
         Ok(output)
     }
 }
+
 fn reference_inverse(matrix: [f64; 9]) -> Result<[f32; 9]> {
     // This helper deliberately narrows first and eliminates without row pivoting.
     let mut rows: [[f32; 6]; 3] = std::array::from_fn(|y| {
@@ -345,8 +371,9 @@ impl crate::graph::contract::NodeIdentity for Prepared {
     fn node_key(&self, _: &str) -> crate::recipe::Key {
         self.key()
     }
-    fn account_node(&self, _bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
-        None
+    fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        self.matrix.account(bytes);
+        Some(())
     }
 }
 

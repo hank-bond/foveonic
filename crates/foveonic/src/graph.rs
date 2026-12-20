@@ -2,6 +2,7 @@
 
 use crate::{color_space::ColorSpace, source::Result};
 use foveonic_engine::Geometry;
+pub(crate) mod boundary;
 pub(crate) mod contract;
 mod operation;
 pub(crate) use operation::on_nodes;
@@ -291,7 +292,10 @@ impl Graph {
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
     pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
         let validation = (|| -> Result<_> {
-            if matches!(operation, Operation::LinearCodeRgb { white: 0, .. }) {
+            if matches!(
+                operation,
+                Operation::LinearCodeRgb(crate::graph::boundary::LinearCodeRgb { white: 0, .. })
+            ) {
                 return Err("linear RGB requires a nonzero nominal white".into());
             }
             let ports = operation.ports();
@@ -466,11 +470,12 @@ impl Graph {
             } else {
                 // The recipe assigned a new frame here. Preserve that metadata
                 // without keeping the other inputs of the neutral operation.
-                node.operation = Operation::ImageAlias {
+                node.operation = crate::graph::boundary::ImageAlias {
                     data: out.data,
                     output: out.name,
                     dehaze_basis: None,
-                };
+                }
+                .into();
                 node.inputs.truncate(1);
             }
         }

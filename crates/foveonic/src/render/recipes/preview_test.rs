@@ -9,7 +9,9 @@ use crate::{
 #[test]
 fn prepared_recipe_retains_both_settings_and_the_entire_authored_graph() {
     let mut graph = crate::graph::Graph::default();
-    let final_id = graph.add(crate::graph::Operation::Source, &[]).unwrap();
+    let final_id = graph
+        .add(crate::graph::boundary::Source.into(), &[])
+        .unwrap();
     let mut retained = crate::recipe::RetainedBytes::default();
     graph.account(&mut retained).unwrap();
     let graph_bytes = retained.bytes();

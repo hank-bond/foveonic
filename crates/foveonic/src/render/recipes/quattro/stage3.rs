@@ -321,9 +321,10 @@ mod tests {
         let mut graph = Graph::default();
         let rgb = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::UnsignedCodeRgb,
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();

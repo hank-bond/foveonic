@@ -220,9 +220,9 @@ impl Engine {
                         metadata: source.metadata().clone(),
                         settings: settings.clone(),
                         dehaze_basis: match &graph.nodes[output.producer].operation {
-                            crate::graph::Operation::ImageAlias { dehaze_basis, .. } => {
-                                *dehaze_basis
-                            }
+                            crate::graph::Operation::ImageAlias(
+                                crate::graph::boundary::ImageAlias { dehaze_basis, .. },
+                            ) => *dehaze_basis,
                             _ => None,
                         },
                         owner: self.owner.clone(),
@@ -271,9 +271,10 @@ mod tests {
         let space = ColorSpace::Srgb;
         let input = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::LinearRgb(space),
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();
@@ -420,7 +421,7 @@ mod tests {
         assert_eq!(built.graph.nodes.len(), 2);
         assert!(matches!(
             built.graph.nodes[1].operation,
-            Operation::ImageAlias { .. }
+            Operation::ImageAlias(_)
         ));
     }
 

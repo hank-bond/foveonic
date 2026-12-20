@@ -26,8 +26,8 @@ pub fn node_parameters(input: TokenStream) -> TokenStream {
 }
 
 /// Generate the conversions and the registered arms of each exhaustive match.
-/// The processor supplies the action and the remaining unregistered arms.
-#[proc_macro_derive(Operations, attributes(node))]
+/// Every operation stores exactly one prepared node.
+#[proc_macro_derive(Operations)]
 pub fn operations(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = input.ident;
@@ -38,11 +38,7 @@ pub fn operations(input: TokenStream) -> TokenStream {
     };
     let mut variants = Vec::new();
     let mut types = Vec::new();
-    for variant in data
-        .variants
-        .iter()
-        .filter(|v| v.attrs.iter().any(|a| a.path().is_ident("node")))
-    {
+    for variant in data.variants.iter() {
         let field = match &variant.fields {
             syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1 => &fields.unnamed[0],
             _ => {
@@ -59,13 +55,12 @@ pub fn operations(input: TokenStream) -> TokenStream {
             fn from(prepared: #types) -> Self { Self::#variants(prepared) }
         })*
         macro_rules! on_nodes {
-            (|$p:ident, $kind:ident| $body:expr, match ($op:expr) { $($remaining:tt)* } $(,)?) => {
+            ($op:expr, |$p:ident, $kind:ident| $body:expr) => {
                 match $op {
                     #($crate::graph::#name::#variants($p) => {
                         let $kind = stringify!(#variants);
                         $body
                     },)*
-                    $($remaining)*
                 }
             };
         }

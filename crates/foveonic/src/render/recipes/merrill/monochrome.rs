@@ -3,7 +3,6 @@
 use super::super::{requested, BuiltRecipe};
 use super::technical::Prepared;
 use crate::{
-    graph::Operation,
     image::ColorSpace,
     interactive::Execution,
     nodes::{
@@ -94,15 +93,19 @@ pub(super) fn build(
             .on_grid(grid.map(|g| g.grid))
     })?);
     macro_rules! node {
-        ($stage:expr, $inputs:expr) => {{
-            let id = recipe.graph.add(
-                Operation::Monochrome {
-                    stage: $stage,
-                    prepared: prepared.clone(),
-                    space,
-                },
-                $inputs,
-            )?;
+        ($stage:expr, &[$input:expr $(, $neighbors:expr)?]) => {{
+            let pass = crate::nodes::monochrome::Pass {
+                stage: $stage,
+                prepared: prepared.clone(),
+                space,
+            };
+            let node = recipe.graph.connect(pass, "", |p| {
+                Ok([
+                    p.input.from($input),
+                    $(p.neighbors.as_ref().ok_or("missing monochrome neighbor port")?.from($neighbors),)?
+                ])
+            })?;
+            let id = node.id(&node.ports.output)?.index();
             execution.check()?;
             if requested(&recipe.graph, names) {
                 return Ok(Prepared::Requested(recipe));
@@ -118,7 +121,7 @@ pub(super) fn build(
         mix
     };
     let (mono, neighbors) =
-        if settings.parameters.processing_sections.noise && prepared.params.filter[1] > 0. {
+        if settings.parameters.processing_sections.noise && prepared.params.filter_values[1] > 0. {
             let filtered = node!(Stage::Histogram(None), &[column, directional]);
             (filtered, filtered)
         } else {

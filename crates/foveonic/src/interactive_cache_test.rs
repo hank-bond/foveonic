@@ -19,7 +19,9 @@ fn admission_cache() -> Cache {
     ] {
         let version = cache.intern(
             Recipe {
-                operation: std::mem::discriminant(&Operation::Source),
+                operation: std::mem::discriminant(&crate::graph::Operation::Source(
+                    crate::graph::boundary::Source,
+                )),
                 parameters: Key::pod(&0_u32),
                 data: DataType::SensorLayers,
                 role: name,
@@ -195,7 +197,9 @@ fn each_image_keeps_one_version_and_its_own_restart_stages() {
     // image that planned the old one has rendered again.
     let replacement = cache.intern(
         Recipe {
-            operation: std::mem::discriminant(&Operation::Source),
+            operation: std::mem::discriminant(&crate::graph::Operation::Source(
+                crate::graph::boundary::Source,
+            )),
             parameters: Key::pod(&1_u32),
             data: DataType::SensorLayers,
             role: "old",
@@ -309,7 +313,9 @@ fn pressure_discards_old_cuts_and_uncached_descriptors_before_current_inputs() {
 
 fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
     let mut graph = Graph::default();
-    let source = graph.add_scoped(Operation::Source, &[], scope).unwrap();
+    let source = graph
+        .add_scoped(crate::graph::boundary::Source.into(), &[], scope)
+        .unwrap();
     let region = graph
         .add_scoped(
             crate::nodes::finish::image_region::Region::new(
@@ -326,11 +332,12 @@ fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
         .unwrap();
     let sensor = graph
         .add_scoped(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::SensorLayers,
                 output: "sensor.data",
-            },
+            }
+            .into(),
             &[region],
             scope,
         )
@@ -338,11 +345,12 @@ fn source_graph(scope: &str, width: u32) -> (Graph, usize, usize, usize) {
     graph.retain_as_sensor_data(sensor);
     let target = graph
         .add_scoped(
-            Operation::ImageAlias {
+            crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::SensorLayers,
                 output: "view.result",
-            },
+            }
+            .into(),
             &[sensor],
             scope,
         )
@@ -376,7 +384,9 @@ fn structural_identity_ignores_scope_and_keeps_exact_ancestry() {
 fn structural_hash_collision_still_checks_exact_parameters_and_output_roles() {
     let mut cache = Cache::default();
     let recipe = |amount, role| Recipe {
-        operation: std::mem::discriminant(&Operation::Source),
+        operation: std::mem::discriminant(&crate::graph::Operation::Source(
+            crate::graph::boundary::Source,
+        )),
         parameters: Key::pod(&amount),
         data: DataType::SensorLayers,
         role,
@@ -553,9 +563,10 @@ fn rebuilt_tone_reuses_equal_values_and_invalidates_each_parameter() {
         let mut graph = Graph::default();
         let input = graph
             .add(
-                Operation::RenderedInput {
+                crate::graph::boundary::RenderedInput {
                     data: DataType::LinearRgb(space),
-                },
+                }
+                .into(),
                 &[],
             )
             .unwrap();

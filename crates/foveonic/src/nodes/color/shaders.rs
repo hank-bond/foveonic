@@ -20,7 +20,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(highlight_stream).bindings(Bindings::Calls),
         shader!(histogram_bilateral).bindings(Bindings::Layout),
         shader!(log_reconstruction).bindings(Bindings::Calls),
-        shader!(matrix),
+        shader!(matrix).bindings(Bindings::Calls),
         shader!(neighborhood_decorrelate, precise),
         shader!(neighborhood_decorrelate_stats, precise),
         shader!(noise_base, noise_common),

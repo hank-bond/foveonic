@@ -448,13 +448,16 @@ mod tests {
             points,
         };
         let defects = calibrated_defects::defects(&map).unwrap();
-        let fixed = calibrated_defects::apply(
-            &gpu,
-            &original,
+        let fixed = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "CalibratedDefects",
             &calibrated_defects::Prepared::new(defects.clone(), false),
+            extent,
+            &[&original],
+            &mut Default::default(),
         )
         .unwrap();
-        let result = floats(gpu.readback(&fixed).unwrap());
+        let result = floats(gpu.readback(fixed.buffer()).unwrap());
         for (i, value) in result.iter().enumerate() {
             let pixel = (i / 3) as u32;
             let c = i % 3;
@@ -474,14 +477,17 @@ mod tests {
             })
             .collect();
         let quiet_input = gpu.upload("Quiet learned locations", &quiet).unwrap();
-        let quiet_fixed = calibrated_defects::apply(
-            &gpu,
-            &quiet_input,
+        let quiet_fixed = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "CalibratedDefects",
             &calibrated_defects::Prepared::new(defects.clone(), false),
+            extent,
+            &[&quiet_input],
+            &mut Default::default(),
         )
         .unwrap();
         assert_eq!(
-            gpu.readback(&quiet_fixed).unwrap(),
+            gpu.readback(quiet_fixed.buffer()).unwrap(),
             bytemuck::cast_slice::<_, u8>(&quiet)
         );
         // The immutable input is retained, and the final clipping pass touches only clipped layers.
@@ -489,13 +495,16 @@ mod tests {
             floats(gpu.readback(&original).unwrap())[persistent as usize * 3 + 1],
             63.
         );
-        let clipped_fixed = calibrated_defects::apply(
-            &gpu,
-            &original,
+        let clipped_fixed = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "CalibratedDefects",
             &calibrated_defects::Prepared::new(defects, true),
+            extent,
+            &[&original],
+            &mut Default::default(),
         )
         .unwrap();
-        let result = floats(gpu.readback(&clipped_fixed).unwrap());
+        let result = floats(gpu.readback(clipped_fixed.buffer()).unwrap());
         assert_eq!(result[clipped as usize * 3], 13.);
         assert_eq!(result[persistent as usize * 3 + 1], 63.);
     }

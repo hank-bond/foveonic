@@ -25,21 +25,24 @@ pub(super) fn modules() -> Vec<Module> {
             hdr_response,
             adaptive_common,
             adaptive_apply
-        ),
+        )
+        .bindings(Bindings::Calls),
         shader!(
             adaptive_gain_same_grid,
             brightness_guide,
             hdr_response,
             adaptive_common,
             adaptive_apply
-        ),
+        )
+        .bindings(Bindings::Calls),
         shader!(
             adaptive_tone,
             brightness_guide,
             hdr_response,
             adaptive_common
         )
-        .part(include_str!("adaptive_tone_regions.wgsl")),
+        .part(include_str!("adaptive_tone_regions.wgsl"))
+        .bindings(Bindings::Calls),
         shader!(
             advanced_color,
             color_editor_selection,
@@ -63,11 +66,11 @@ pub(super) fn modules() -> Vec<Module> {
         .bindings(Bindings::Calls),
         shader!(color_editor_pick, color_editor_selection),
         shader!(color_sharpen).bindings(Bindings::Calls),
-        shader!(dehaze),
-        shader!(dehaze_estimate, dehaze_common),
-        shader!(dehaze_minimum),
+        shader!(dehaze).bindings(Bindings::Calls),
+        shader!(dehaze_estimate, dehaze_common).bindings(Bindings::Calls),
+        shader!(dehaze_minimum).bindings(Bindings::Calls),
         shader!(dehaze_test, dehaze_common).compile(Compilation::Test),
-        shader!(encode, sample),
+        shader!(encode, sample).bindings(Bindings::Calls),
         shader!(linear_basis).bindings(Bindings::Calls),
         shader!(linear_gain).bindings(Bindings::Calls),
         shader!(mask_image, byte_mask).bindings(Bindings::Calls),
@@ -76,14 +79,14 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(proportional_sharpen, precise).bindings(Bindings::Calls),
         shader!(reference_saturation, saturation_guard).bindings(Bindings::Calls),
         shader!(resample),
-        shader!(resize, sample, boundary),
+        shader!(resize, sample, boundary).bindings(Bindings::Calls),
         shader!(root_detail).bindings(Bindings::Calls),
         shader!(shadow_neutralize, boundary, oklab).bindings(Bindings::Calls),
         shader!(sharp_signal, sharpen_common).bindings(Bindings::Calls),
         shader!(sharpen, sharpen_common).bindings(Bindings::Calls),
         shader!(signed_response, saturation_guard).bindings(Bindings::Calls),
         shader!(tone).bindings(Bindings::Calls),
-        shader!(tone_equalizer, boundary, brightness_guide, hdr_response),
+        shader!(tone_equalizer, boundary, brightness_guide, hdr_response).bindings(Bindings::Calls),
         shader!(wavelet_contrast, precise),
         shader!(white_balance_pick),
     ]

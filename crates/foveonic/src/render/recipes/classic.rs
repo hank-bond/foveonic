@@ -17,7 +17,7 @@ use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     graph::{
         contract::{CalibratedLayers, LinearCodeRgb, NormalizedCodeRgb},
-        Graph, Operation,
+        Graph,
     },
     interactive::Execution,
     nodes::finish::signed_response,
@@ -158,7 +158,7 @@ fn compose(
 
     engine.check_extent([params.output[0], params.output[1]])?;
     let mut graph = Graph::default();
-    let mut final_id = graph.add(Operation::Source, &[])?;
+    let mut final_id = graph.add(crate::graph::boundary::Source.into(), &[])?;
     graph.set_view(final_id, native_view);
     macro_rules! finish {
         () => {
@@ -408,10 +408,11 @@ fn compose(
         let space = crate::color_space::ColorSpace::ProPhotoRgb;
         let white = signed_response::SIGNAL_CODE_UNIT;
         final_id = graph.add(
-            Operation::LinearCodeRgb {
+            crate::graph::boundary::LinearCodeRgb {
                 space,
                 white: white as u32,
-            },
+            }
+            .into(),
             &[final_id],
         )?;
         let mut recipe = BuiltRecipe {

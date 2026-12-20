@@ -1,7 +1,33 @@
 //! Checks haze estimation, signed correction, neutral bypass, persistence and retained GPU inputs.
 
 use super::*;
-use crate::gpu::shader::finish::dehaze_test as shader;
+use crate::gpu::{shader::finish::dehaze_test as shader, Binding::Write};
+
+fn estimate(gpu: &Context, input: &ReadGuard, params: Estimate) -> Result<ReadGuard> {
+    pick(gpu, ReadBinding::new(input), params)
+}
+
+fn apply(
+    gpu: &Context,
+    input: &ReadGuard,
+    analysis: &ReadGuard,
+    params: Params,
+    extent: [u32; 2],
+) -> Result<ReadGuard> {
+    let node = Correction {
+        params,
+        space: ColorSpace::Srgb,
+    };
+    let image = crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "Dehaze",
+        &node,
+        extent,
+        &[input, analysis],
+        &mut Default::default(),
+    )?;
+    Ok(image.buffer().clone())
+}
 
 // These arithmetic fixtures explicitly use sRGB coordinates and brightness weights.
 // Camera recipes supply their own calibrated basis and raw brightness proxy.
@@ -858,16 +884,16 @@ fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
 
 fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
     assert!(p.selection[2] <= 1000);
-    let uniform = gpu.uniform(&p).unwrap();
+    let uniform = Uniform::new(gpu, &p).unwrap();
     let mut output = gpu.storage("Dehaze estimate", 32).unwrap();
-    let pixels = prepare_analysis_pixels(gpu, input, p, &uniform).unwrap();
-    let dark = neighborhood_minimum(gpu, &pixels, p, &uniform, None).unwrap();
+    let pixels = prepare_analysis_pixels(gpu, ReadBinding::new(input), p, &uniform).unwrap();
+    let dark = neighborhood_minimum(gpu, pixels.read(), p, &uniform, None).unwrap();
     gpu.dispatch(
         shader::DEHAZE_ESTIMATE,
         &mut [
-            (1, Read(&uniform)),
-            (2, Read(&pixels)),
-            (4, Read(&dark)),
+            (1, (&uniform).into()),
+            (2, pixels.read().into()),
+            (4, dark.read().into()),
             (5, Write(output.write())),
         ],
         [1, 1],
@@ -1588,18 +1614,18 @@ fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps()
                     ProcessingQuality::Quality,
                 );
                 p.selection[0] = radius;
-                let uniform = gpu.uniform(&p).unwrap();
+                let uniform = Uniform::new(&gpu, &p).unwrap();
                 let expected = square_minimum_truth(&pixels, extent, radius);
                 for expanded in [false, true] {
                     let actual = neighborhood_minimum(
                         &gpu,
-                        &input,
+                        ReadBinding::new(&input),
                         p,
                         &uniform,
                         expanded.then(|| minimum_offsets(radius)).as_deref(),
                     )
                     .unwrap();
-                    let bytes = gpu.readback(&actual).unwrap();
+                    let bytes = gpu.readback(actual.buffer()).unwrap();
                     assert_eq!(
                         bytemuck::cast_slice::<u8, u32>(&bytes),
                         expected,
@@ -1644,7 +1670,10 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
                     32
                 }
             );
-            let baseline = estimate_color(&gpu, &input, p, None).unwrap();
+            let mut baseline =
+                Scratch::plane(&gpu, "Dehaze estimate", Zeroed, [RESULT_ROWS, 1]).unwrap();
+            estimate_color(&gpu, ReadBinding::new(&input), p, None, baseline.write()).unwrap();
+            let baseline = baseline.buffer().clone();
             let candidate = estimate(&gpu, &input, p).unwrap();
             assert_eq!(
                 gpu.readback(&baseline).unwrap(),
@@ -1665,4 +1694,34 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
         }
     }
     assert_eq!(floats(&gpu, &input), values);
+}
+
+#[test]
+fn correction_checks_the_rgb_shape_and_whole_photo_result_length() {
+    use crate::graph::contract::InputGrid;
+    let extent = [5, 3];
+    let node = Correction {
+        space: ColorSpace::Srgb,
+        params: Params::new(extent, Basis::monochrome(), 1., false, Controls::default()),
+    };
+    let bind = |stored, bytes| {
+        node.bind(extent, &|slot| {
+            if slot == 0 {
+                InputGrid {
+                    planned: extent,
+                    stored,
+                    bytes: 180,
+                }
+            } else {
+                InputGrid {
+                    planned: [17, 9],
+                    stored: [17, 9],
+                    bytes,
+                }
+            }
+        })
+    };
+    assert!(bind(extent, 32).is_ok());
+    assert!(bind([3, 5], 32).is_err());
+    assert!(bind(extent, 28).is_err());
 }

@@ -7,6 +7,47 @@ use crate::profile::Profile;
 use crate::source::Matrix;
 use crate::test_fixtures::{self, fixture};
 
+use crate::gpu::{Context, ReadGuard};
+struct Output {
+    pixels: Option<ReadGuard>,
+    density: Option<ReadGuard>,
+}
+fn apply(
+    gpu: &Context,
+    input: Option<&ReadGuard>,
+    p: &Prepared,
+    want_density: bool,
+) -> Result<Output> {
+    use crate::graph::contract::run_for_test;
+    let prepared = Arc::new(p.clone());
+    let pixels = input
+        .map(|i| {
+            run_for_test(
+                gpu.executor(),
+                "Highlights",
+                &prepared,
+                p.extent(),
+                &[i],
+                &mut Profile::default(),
+            )
+            .map(|v| v.buffer().clone())
+        })
+        .transpose()?;
+    let density = want_density
+        .then(|| {
+            run_for_test(
+                gpu.executor(),
+                "HighlightDensity",
+                &Density(prepared),
+                p.extent(),
+                &[],
+                &mut Profile::default(),
+            )
+            .map(|v| v.buffer().clone())
+        })
+        .transpose()?;
+    Ok(Output { pixels, density })
+}
 /// Largest difference in codes from the recorded output, for float32 GPU
 /// arithmetic that differs between graphics adapters.
 const ADAPTER_TOLERANCE: f32 = 0.012;

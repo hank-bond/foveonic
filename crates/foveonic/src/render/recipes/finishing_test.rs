@@ -18,9 +18,10 @@ fn saturation_inspection_requires_an_active_stage() {
     let space = ColorSpace::Srgb;
     let input = graph
         .add(
-            Operation::RenderedInput {
+            crate::graph::boundary::RenderedInput {
                 data: DataType::ToneMappedRgb(space),
-            },
+            }
+            .into(),
             &[],
         )
         .unwrap();

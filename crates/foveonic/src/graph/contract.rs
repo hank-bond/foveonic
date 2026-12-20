@@ -1,7 +1,7 @@
 //! Describes node-local connections and support rules, and binds them for one invocation.
 use crate::{
     color_space::ColorSpace,
-    gpu::{Binding, Context, Kernel, ReadGuard, WriteGuard},
+    gpu::{Binding, Context, ReadGuard, WriteGuard},
     graph::{
         reach::{Input, RegionRequirements, SupportRule, Window},
         DataType, Graph, Ports,
@@ -116,6 +116,9 @@ macro_rules! fixed_kind {
     };
 }
 
+fixed_kind!(BrightnessGuide, BrightnessGuide, f32);
+fixed_kind!(AdaptiveToneFit, AdaptiveToneFit, f32);
+fixed_kind!(DehazeAnalysis, DehazeAnalysis, [f32; 4]);
 fixed_kind!(NormalizedCodeRgb, NormalizedCodeRgb, f32);
 fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
 fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
@@ -132,6 +135,8 @@ fixed_kind!(EdgeTiles, EdgeTiles, f32);
 fixed_kind!(PatternSeedTiles, PatternSeedTiles, f32);
 fixed_kind!(ScalarField, ScalarField, f32);
 fixed_kind!(RowOffsets, RowTable, [f32; 4]);
+fixed_kind!(BlackLevels, BlackLevels, f32);
+fixed_kind!(Histogram, Histogram, u32);
 fixed_kind!(SensorLayers, SensorLayers, f32);
 fixed_kind!(CorrectedSensorBlue, CorrectedSensorBlue, f32);
 fixed_kind!(Sensor, CorrectedSensorRgb, f32);
@@ -184,6 +189,13 @@ pub(crate) struct Rewrite<P, T> {
 }
 
 impl<P, T> Rewrite<P, T> {
+    pub(crate) fn slots(&self) -> RewriteSlots {
+        RewriteSlots {
+            input: self.input.0,
+            output: self.output.0,
+        }
+    }
+
     pub(crate) fn input(&self) -> &In<P, T> {
         &self.input
     }
@@ -251,6 +263,7 @@ impl<T> Unary<T> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RewriteSlots {
     pub input: usize,
     pub output: usize,
@@ -346,11 +359,17 @@ impl<'a, P> Builder<'a, P> {
             }),
             Mode::Bind { extent, input } => {
                 if self.error.is_none() {
-                    let expected = geometry.resolve(extent);
                     let grid = input(slot);
+                    // Fixed tables describe the photo that produced them, even
+                    // when a patch on a different grid reads the whole table.
+                    let data = t.data();
+                    let expected = match (geometry, data.storage()) {
+                        (Geometry::Inherited, super::Storage::Fixed(_)) => grid.planned,
+                        _ => geometry.resolve(extent),
+                    };
                     if grid.planned != expected
                         || grid.stored != expected
-                        || t.data().byte_len(expected) != Some(grid.bytes)
+                        || data.byte_len(expected) != Some(grid.bytes)
                     {
                         self.error = Some(format!(
                             "input {slot} expected {expected:?}, planned {:?}, received {:?} ({} bytes)",
@@ -469,6 +488,10 @@ impl<T> OutputId<T> {
 pub(crate) struct Link<P, V>(usize, V, PhantomData<fn() -> P>);
 
 impl<P, T> In<P, T> {
+    pub(crate) fn slot(&self) -> usize {
+        self.0
+    }
+
     pub(crate) fn bind(&self, output: OutputId<T>) -> Link<P, usize> {
         self.from(output.index())
     }
@@ -604,7 +627,33 @@ impl<T, const N: usize> Scratch<[T; N]> {
     }
 }
 
+impl<T: bytemuck::Pod> Scratch<T> {
+    pub(crate) fn plane(
+        gpu: &Context,
+        label: &str,
+        initial: InitialContents,
+        [w, h]: [u32; 2],
+    ) -> Result<Self> {
+        let bytes = (u64::from(w) * u64::from(h))
+            .checked_mul(size_of::<T>() as u64)
+            .ok_or("scratch plane size overflow")?;
+        let buffer = match initial {
+            InitialContents::Zeroed => gpu.storage(label, bytes)?,
+            InitialContents::Unspecified => gpu.output_storage(label, bytes)?,
+        };
+        Ok(Scratch(buffer, PhantomData))
+    }
+}
+
 impl<T> Scratch<T> {
+    pub(crate) fn buffer(&self) -> &ReadGuard {
+        &self.0
+    }
+
+    pub(crate) fn copy_from(&mut self, gpu: &Context, source: &Self) {
+        gpu.copy(&source.0, self.0.write(), source.0.size());
+    }
+
     pub(crate) fn write(&mut self) -> WriteBinding<'_, T> {
         WriteBinding(self.0.write(), PhantomData)
     }
@@ -655,16 +704,45 @@ pub(crate) struct ScalarParams {
 
 pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
 
+impl<T: bytemuck::Pod> Table<T> {
+    pub(crate) fn cached(
+        gpu: &Context,
+        key: [u64; 2],
+        label: &'static str,
+        build: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<Self> {
+        Ok(Table(gpu.cached_upload(key, label, build)?, PhantomData))
+    }
+}
 impl<T> Table<T> {
     pub(crate) fn binding(&self) -> ReadBinding<'_, T> {
         ReadBinding(&self.0, PhantomData)
     }
 }
 pub(crate) struct Uniform<T>(ReadGuard, PhantomData<T>);
+impl<T: bytemuck::Pod> Uniform<T> {
+    pub(crate) fn new(gpu: &Context, value: &T) -> Result<Self> {
+        Ok(Uniform(gpu.uniform(value)?, PhantomData))
+    }
+}
 
 // Only the generated shader call needs to erase the element types.
 #[derive(Clone, Copy)]
 pub(crate) struct ReadBinding<'a, T>(&'a ReadGuard, PhantomData<T>);
+impl<'a> ReadBinding<'a, f32> {
+    pub(crate) fn linear_rgb(image: &'a crate::image::RenderedImage) -> Option<Self> {
+        let description = image.description();
+        (matches!(description.space, crate::image::Space::LinearRgb(_))
+            && description.checked_byte_len() == Some(image.buffer().size()))
+        .then_some(Self(image.buffer(), PhantomData))
+    }
+}
+#[cfg(test)]
+impl<'a, T> ReadBinding<'a, T> {
+    pub(crate) fn new(buffer: &'a ReadGuard) -> Self {
+        Self(buffer, PhantomData)
+    }
+}
 pub(crate) struct WriteBinding<'a, T>(WriteGuard<'a>, PhantomData<T>);
 
 impl<'a, T> From<ReadBinding<'a, T>> for Binding<'a> {
@@ -713,8 +791,16 @@ impl Transfer {
     }
 }
 
+type Importer<'a> = &'a dyn Fn(super::boundary::Import) -> Result<ReadGuard>;
+
+type ClippingProvider<'a> =
+    &'a dyn Fn(Option<crate::render::WorkingGrid>) -> Result<crate::recipe::Shared<u32>>;
+
 pub(crate) struct Invocation<'a> {
+    pub(crate) import: Importer<'a>,
     pub(crate) gpu: &'a Context<'a>,
+    pub(crate) clipping: ClippingProvider<'a>,
+    pub(crate) check: &'a dyn Fn() -> Result<()>,
     pub(crate) extent: [u32; 2],
     pub(crate) input: &'a dyn Fn(usize) -> InputValue<'a>,
     pub(crate) rewrite: Option<Transfer>,
@@ -730,7 +816,10 @@ impl<'a> Invocation<'a> {
         bound: Bound<N::Ports>,
     ) -> Result<N::Output> {
         let mut ctx = Run {
+            import: self.import,
             gpu: self.gpu,
+            clipping: self.clipping,
+            check: self.check,
             extent: self.extent,
             input: self.input,
             rewrite: self.rewrite,
@@ -766,6 +855,65 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
     inputs: &[(&ReadGuard, [u32; 2])],
     profile: &mut crate::profile::Profile,
 ) -> Result<N::Output> {
+    run_for_test_outputs(gpu, kind, prepared, extent, inputs, &|_| true, profile)
+}
+
+#[cfg(test)]
+pub(crate) fn run_for_test_outputs<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    prepared: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    required: &dyn Fn(usize) -> bool,
+    profile: &mut crate::profile::Profile,
+) -> Result<N::Output> {
+    run_test(
+        gpu,
+        kind,
+        prepared,
+        extent,
+        inputs,
+        profile,
+        required,
+        &|_| Err("missing clipping evidence".into()),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn run_for_test_with_clipping<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    prepared: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    profile: &mut crate::profile::Profile,
+    clipping: ClippingProvider<'_>,
+) -> Result<N::Output> {
+    run_test(
+        gpu,
+        kind,
+        prepared,
+        extent,
+        inputs,
+        profile,
+        &|_| true,
+        clipping,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn run_test<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    prepared: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    profile: &mut crate::profile::Profile,
+    required: &dyn Fn(usize) -> bool,
+    clipping: ClippingProvider<'_>,
+) -> Result<N::Output> {
     use super::RenderNode;
 
     let schema = prepared.ports();
@@ -781,7 +929,11 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         .node_context(
             kind,
             &declared,
-            declared.iter().map(|d| d.bytes).sum(),
+            declared
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, d)| required(slot).then_some(d.bytes))
+                .sum(),
             extent,
         )
         .timed(profile.mode);
@@ -794,7 +946,10 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         }
     })?;
     let value = Invocation {
+        import: &|_| Err("test has no external input".into()),
         gpu: &node,
+        clipping,
+        check: &|| Ok(()),
         rewrite: bound.rewrite.as_ref().map(|pair| Transfer {
             buffer: inputs[pair.input].0.clone(),
             copy: None,
@@ -805,7 +960,7 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         }),
         copies: &mut profile.copies,
         extent,
-        required: &|_| true,
+        required,
         input: &|slot| (inputs[slot].0, None),
     }
     .run(prepared, bound)?;
@@ -816,7 +971,10 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
 }
 
 pub(crate) struct Run<'a, P> {
+    import: Importer<'a>,
     pub(crate) gpu: &'a Context<'a>,
+    pub(crate) clipping: ClippingProvider<'a>,
+    pub(crate) check: &'a dyn Fn() -> Result<()>,
     pub(crate) extent: [u32; 2],
     input: &'a dyn Fn(usize) -> InputValue<'a>,
     rewrite: Option<Transfer>,
@@ -824,6 +982,16 @@ pub(crate) struct Run<'a, P> {
     copies: &'a mut Vec<ForcedCopy>,
     required: &'a dyn Fn(usize) -> bool,
     marker: PhantomData<fn() -> P>,
+}
+
+impl Run<'_, super::boundary::InputPorts> {
+    pub(super) fn import(
+        &self,
+        port: Out<super::boundary::InputPorts, super::boundary::Storage>,
+        kind: super::boundary::Import,
+    ) -> Result<Image<super::boundary::Storage>> {
+        self.publish(port, (self.import)(kind)?)
+    }
 }
 
 impl<'a, P> Run<'a, P> {
@@ -838,6 +1006,17 @@ impl<'a, P> Run<'a, P> {
 
     pub(crate) fn needed<T>(&self, p: &Out<P, T>) -> bool {
         (self.required)(p.0)
+    }
+
+    pub(crate) fn publish<T>(&self, p: Out<P, T>, buffer: ReadGuard) -> Result<Image<T>> {
+        if buffer.size() != self.gpu.declared_output(p.0).bytes {
+            return Err("output size differs from declaration".into());
+        }
+        Ok(Image {
+            slot: p.0,
+            buffer,
+            marker: PhantomData,
+        })
     }
 
     pub(crate) fn output<T>(&self, p: Out<P, T>) -> Result<Image<T>> {
@@ -928,16 +1107,9 @@ impl<'a, P> Run<'a, P> {
         &self,
         label: &str,
         initial: InitialContents,
-        [w, h]: [u32; 2],
+        extent: [u32; 2],
     ) -> Result<Scratch<T>> {
-        let bytes = (u64::from(w) * u64::from(h))
-            .checked_mul(size_of::<T>() as u64)
-            .ok_or("scratch plane size overflow")?;
-        let buffer = match initial {
-            InitialContents::Zeroed => self.gpu.storage(label, bytes)?,
-            InitialContents::Unspecified => self.gpu.output_storage(label, bytes)?,
-        };
-        Ok(Scratch(buffer, PhantomData))
+        Scratch::plane(self.gpu, label, initial, extent)
     }
 
     pub(crate) fn upload_scratch<T: bytemuck::Pod>(
@@ -957,7 +1129,7 @@ impl<'a, P> Run<'a, P> {
     }
 
     pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> Result<Uniform<T>> {
-        Ok(Uniform(self.gpu.uniform(value)?, PhantomData))
+        Uniform::new(self.gpu, value)
     }
 
     pub(crate) fn params(&self, value: [f32; 4]) -> Result<Uniform<ScalarParams>> {
@@ -966,16 +1138,5 @@ impl<'a, P> Run<'a, P> {
             source: [w, h, 0, 0],
             value,
         })
-    }
-
-    pub(crate) fn dispatch(
-        &mut self,
-        kernel: Kernel,
-        buffers: &mut [(u32, Binding<'_>)],
-        [x, y]: [u32; 2],
-        [w, h]: [u32; 2],
-    ) {
-        self.gpu
-            .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)])
     }
 }

@@ -232,6 +232,7 @@ impl<T: TilePlane> PreparedNode for Stitch<T> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn project(
     gpu: &Context,
     tiles: &crate::gpu::ReadGuard,
@@ -451,7 +452,7 @@ pub(crate) fn raw_tiles(
     Ok(raw)
 }
 
-fn pack_tiles(
+pub(super) fn pack_tiles(
     gpu: &Context,
     input: &ReadGuard,
     p: Parameters,

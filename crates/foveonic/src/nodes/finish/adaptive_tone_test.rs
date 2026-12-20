@@ -2,7 +2,8 @@
 
 use super::super::base_response::Limits;
 use super::*;
-use crate::gpu::shader::finish::adaptive_tone as shader;
+use crate::gpu::shader::finish::{adaptive_tone as shader, tone_equalizer as equalizer};
+use crate::gpu::Binding::{Read, Write};
 use crate::{
     inspection::Content,
     profile::{Mode, Profile},
@@ -840,4 +841,49 @@ fn analysis_keeps_one_lattice_and_half_grid_gains_on_every_grid() {
         .unwrap();
     assert_eq!(mapped.guide.cell_step(), 2);
     assert_eq!(mapped.guide.gain_step(), 2);
+}
+
+#[test]
+fn a_patch_reads_an_independent_guide_grid_and_a_fixed_fit() {
+    use crate::graph::contract::InputGrid;
+    let space = ColorSpace::Srgb;
+    let curve: Shared<f32> = vec![0., 0.25, 1.].into();
+    let patch = [5, 3];
+    let params = Params::new(
+        patch,
+        [0, 0, 5, 3],
+        4095.,
+        space,
+        BaseResponse::Natural,
+        Default::default(),
+        &curve,
+    )
+    .unwrap();
+    let overview = params.with_geometry([9, 7], [0, 0, 9, 7], 0.5).unwrap();
+    let params = params
+        .with_application_guide(overview, [[0.5, 0., 0., 0.], [0., 0.5, 0., 0.]], false)
+        .unwrap();
+    let node = Apply {
+        window: Default::default(),
+        params,
+        curve,
+        space,
+    };
+    let bind = |guide, fit_bytes| {
+        node.bind(patch, &|slot| {
+            let (planned, bytes) = match slot {
+                0 => (patch, 180),
+                1 => (guide, 5 * 4 * 4),
+                _ => ([11, 9], fit_bytes),
+            };
+            InputGrid {
+                planned,
+                stored: planned,
+                bytes,
+            }
+        })
+    };
+    assert!(bind([9, 7], 60).is_ok());
+    assert!(bind([7, 9], 60).is_err());
+    assert!(bind([9, 7], 56).is_err());
 }

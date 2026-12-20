@@ -1,16 +1,12 @@
 //! Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
-use crate::gpu::{shader::sensor::defect_set as shader, WriteGuard};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents, Run, Scratch, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(sensor::defect_set);
 }
@@ -91,10 +87,6 @@ impl DefectSet {
 
     /// The sorted entries, for shaders that binary-search them. An empty set
     /// uploads one placeholder that a search with a zero count never reads.
-    pub(crate) fn upload(&self, gpu: &Context) -> Result<ReadGuard> {
-        gpu.upload("Defect set", self.upload_entries())
-    }
-
     pub(super) fn upload_entries(&self) -> &[[u32; 2]] {
         if self.entries.is_empty() {
             &[[0; 2]]
@@ -104,15 +96,21 @@ impl DefectSet {
     }
 
     /// A new packed map holding every entry's state, which must fit two bits.
-    pub(crate) fn expand(&self, gpu: &Context) -> Result<ReadGuard> {
-        let mut map = gpu.storage("Packed defect map", map_bytes(self.extent))?;
-        self.expand_into(gpu, map.write())?;
+    pub(super) fn expand<P>(&self, ctx: &mut Run<P>) -> Result<Scratch<u32>> {
+        let mut map = ctx.scratch_plane_over(
+            "Packed defect map",
+            InitialContents::Zeroed,
+            map_extent(self.extent),
+        )?;
+        self.expand_into(ctx, map.write())?;
         Ok(map)
     }
 
-    /// The packed destination must start clear. The shared dispatch also
-    /// fills private maps for phase detection.
-    pub(super) fn expand_into(&self, gpu: &Context, map: WriteGuard<'_>) -> Result<()> {
+    pub(super) fn expand_into<P>(
+        &self,
+        ctx: &mut Run<P>,
+        map: WriteBinding<'_, u32>,
+    ) -> Result<()> {
         if self.widest > MAXIMUM_MAP_STATE {
             return Err("defect state too wide for a packed map".into());
         }
@@ -120,24 +118,30 @@ impl DefectSet {
         if count == 0 {
             return Ok(());
         }
-        let entries = self.upload(gpu)?;
-        let groups = count.div_ceil(64);
-        let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
-        let uniform = gpu.uniform(&Params {
-            shape: [self.extent[0], count, groups_x * 64, 0],
-        })?;
-        gpu.dispatch(
-            shader::EXPAND_DEFECTS,
-            &mut [(0, Read(&uniform)), (1, Read(&entries)), (2, Write(map))],
-            [groups_x, groups.div_ceil(groups_x)],
-        );
+        let group = shader::ExpandDefects::WORKGROUP[0];
+        let width = count
+            .div_ceil(group)
+            .min(ctx.gpu.limits().max_compute_workgroups_per_dimension)
+            * group;
+        shader::ExpandDefects {
+            p: &ctx.uniform(&Params {
+                shape: [self.extent[0], count, width, 0],
+            })?,
+            entries: ctx.upload_table("Defect set", &self.entries)?.binding(),
+            defects: map,
+        }
+        .dispatch_over(ctx, [width, count.div_ceil(width)]);
         Ok(())
     }
 }
+fn map_extent([width, height]: [u32; 2]) -> [u32; 2] {
+    [width.div_ceil(PIXELS_PER_WORD), height]
+}
 
 /// Bytes in a packed map for `extent`.
-pub(crate) fn map_bytes([width, height]: [u32; 2]) -> u64 {
-    u64::from(width.div_ceil(PIXELS_PER_WORD)) * u64::from(height) * 4
+pub(crate) fn map_bytes(extent: [u32; 2]) -> u64 {
+    let [words, height] = map_extent(extent);
+    u64::from(words) * u64::from(height) * 4
 }
 
 #[cfg(test)]

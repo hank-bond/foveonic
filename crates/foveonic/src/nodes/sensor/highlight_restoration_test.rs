@@ -1,5 +1,24 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::gpu::{Context, ReadGuard};
+
+fn pooled(
+    gpu: &Context,
+    input: &ReadGuard,
+    prepared: &Prepared,
+    grid: crate::nodes::sensor::pool::Prepared,
+) -> Image<Clipping> {
+    crate::graph::contract::run_for_test(
+        gpu.executor(),
+        "HighlightEvidence",
+        &prepared.evidence(grid).unwrap(),
+        grid.extent(),
+        &[input],
+        &mut Profile::default(),
+    )
+    .unwrap()
+}
+
 use crate::gpu::shader::sensor::{
     highlight_evidence as evidence, highlight_restoration as restoration,
 };
@@ -77,12 +96,8 @@ fn full_quattro_extreme_evidence_keeps_original_peaks_and_halo() {
     .with_extent([136, 136])
     .unwrap()
     .with_origin([64, 64]);
-    let output = prepared
-        .evidence(grid)
-        .unwrap()
-        .apply(&gpu, &input)
-        .unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let output = pooled(&gpu, &input, &prepared, grid);
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let values: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
     for value in values {
         assert_eq!(&value[..4], &[3000., 3000., 3000., 0.]);
@@ -129,11 +144,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
             .unwrap()
             .with_origin([3, 3]);
         let before = gpu.executor().activity();
-        let actual = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input)
-            .unwrap();
+        let actual = pooled(&gpu, &input, &prepared, grid);
         assert_eq!(
             gpu.executor().activity().since(before).dispatches,
             if divisor == 256 { 1 } else { 2 }
@@ -161,7 +172,7 @@ fn large_evidence_cells_match_ordered_single_pass_with_partial_edges() {
             ],
             [logical[0].div_ceil(8), logical[1].div_ceil(8)],
         );
-        let actual = gpu.readback(&actual).unwrap();
+        let actual = gpu.readback(actual.buffer()).unwrap();
         let expected = gpu.readback(&expected).unwrap();
         assert_eq!(actual, expected, "divisor {divisor}");
         let values: &[[f32; 8]] = bytemuck::cast_slice(&actual);
@@ -308,12 +319,8 @@ fn pooled_detector_coverage_matches_native_classification() {
         .unwrap()
         .with_extent(output_extent)
         .unwrap();
-        let output = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input)
-            .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = pooled(&gpu, &input, &prepared, grid);
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
         for y in 0..output_extent[1] {
             for x in 0..output_extent[0] {
@@ -398,12 +405,8 @@ fn pooled_evidence_preserves_partial_cell_peaks_and_native_control_coverage() {
         .with_extent(out)
         .unwrap()
         .with_origin([3; 2]);
-        let output = prepared
-            .evidence(grid)
-            .unwrap()
-            .apply(&gpu, &input)
-            .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = pooled(&gpu, &input, &prepared, grid);
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
         for y in 0..out[1] {
             for x in 0..out[0] {

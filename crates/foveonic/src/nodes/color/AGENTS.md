@@ -25,6 +25,7 @@ Keep tiled sample meanings and side-output dependencies explicit. Noise controls
 - **[highlight_stream.rs](./highlight_stream.rs)** Executes delayed five-row highlight neutralization with explicit threshold controls.
 - **[histogram_bilateral.rs](./histogram_bilateral.rs)** Filters a scalar code plane with quantized range weights and an adaptive residual blend.
 - **[log_reconstruction.rs](./log_reconstruction.rs)** Reconstructs signed RGB from guided log residuals with caller-selected filtering controls.
+- **[matrix.rs](./matrix.rs)** Converts a rectangle of calibrated layers to linear RGB.
 - **[mod.rs](./mod.rs)** Owns color noise preparation, reconstruction, and camera color conditioning.
 - **[neighborhood_decorrelate.rs](./neighborhood_decorrelate.rs)** Decorrelates RGB noise through ordered neighborhood updates with supplied variance and weight tables.
 - **[noise.rs](./noise.rs)** Prepares the fixed Merrill noise base, column conditioning, and camera-derived processing couplings.
