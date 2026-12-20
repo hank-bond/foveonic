@@ -146,10 +146,9 @@ impl<T: Codes> PreparedNode for Response<T> {
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        let kind = T::in_space(self.space);
         let input = ctx.read(ports.input);
         let [w, h] = ctx.extent;
-        if ctx.extent.contains(&0) || !input.matches_grid(kind, ctx.extent) {
+        if ctx.extent.contains(&0) {
             return Err("code response input does not match its extent".into());
         }
         let tables = ctx.table("linear code response tables", &self.prepared.tables)?;

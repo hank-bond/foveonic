@@ -56,6 +56,7 @@ impl PreparedNode for Prepared {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.shape[0], self.shape[1]]);
         Ports {
             input: b.input(NormalizedCodeRgb, SupportRule::Pointwise, Window::Whole),
             output: b.output("color.gained-codes", LinearCodeRgb, Inherited),
@@ -64,9 +65,6 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.shape[..2] != ctx.extent || !input.matches_grid(NormalizedCodeRgb, ctx.extent) {
-            return Err("signed code gain extent mismatch".into());
-        }
         let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
         shader::Main {
             source: input.binding(),

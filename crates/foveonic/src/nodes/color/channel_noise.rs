@@ -98,6 +98,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
         Ports {
             rgb: b.output_with_support_rule("noise.rgb", Sensor, Fixed(self.extent), Global),
             source: b.rewrite(
@@ -111,9 +112,6 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if ctx.extent != self.extent {
-            return Err("channel noise filter extent mismatch".into());
-        }
         let source = ctx.forward(ports.source)?;
         if !ctx.needed(&ports.rgb) {
             return Ok((None, source));

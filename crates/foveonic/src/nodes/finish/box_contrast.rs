@@ -88,6 +88,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             input: b.input(
                 UnsignedCodeRgb,
@@ -104,9 +105,6 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if !input.matches_grid(UnsignedCodeRgb, self.extent()) {
-            return Err("box local-contrast input extent mismatch".into());
-        }
         let mut horizontal =
             ctx.scratch_plane("Rounded horizontal luma mean", InitialContents::Zeroed)?;
         let mut pass = |ctx: &mut Run<Ports>,

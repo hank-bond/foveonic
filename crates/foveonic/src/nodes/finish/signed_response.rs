@@ -605,7 +605,6 @@ fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
     tables: &[i32],
 ) -> crate::source::Result<Image<T>> {
     let [w, h] = ctx.extent;
-    let pixels = u64::from(w) * u64::from(h);
     let count = if params.size[2] == ResponseMode::LinearDetail as u32 {
         1
     } else {
@@ -620,13 +619,6 @@ fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
         .any(|&groups| groups > ctx.gpu.limits().max_compute_workgroups_per_dimension)
     {
         return Err("signed response exceeds GPU dispatch limits".into());
-    }
-    if source.buffer().size() != pixels * 12
-        || detail
-            .as_ref()
-            .is_some_and(|d| d.buffer().size() != pixels * 4)
-    {
-        return Err("signed response requires matching packed RGB and mono planes".into());
     }
     let mut output = ctx.output(output)?;
     shader::Main {

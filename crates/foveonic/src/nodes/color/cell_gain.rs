@@ -143,6 +143,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
         b.unary(
             "shading.blue",
             CorrectedSensorBlue,
@@ -154,16 +155,10 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.extent != ctx.extent {
-            return Err("cell gain input extent mismatch".into());
-        }
         let (input, output) = match ports {
             Ports::Pass(pair) => return ctx.forward(pair),
             Ports::Compute { input, output } => (ctx.read(input), output),
         };
-        if !input.matches_grid(CorrectedSensorBlue, ctx.extent) {
-            return Err("cell gain input extent mismatch".into());
-        }
 
         let input = input.buffer();
         let gpu = ctx.gpu;

@@ -81,7 +81,8 @@ macro_rules! curve_node {
                 ctx: &mut Run<Self::Ports>,
                 ports: Self::Ports,
             ) -> Result<Self::Output> {
-                let (input, mut output) = ports.images(ctx, self.rgb)?;
+                let input = ctx.read(ports.input);
+                let mut output = ctx.output(ports.output)?;
                 let [width, height] = ctx.extent;
                 let params = Params {
                     shape: [width, height, 0, 0],

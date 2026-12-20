@@ -176,6 +176,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             input: b.input(Sensor, Global, Whole),
             rgb: b.output("noise.rgb", Sensor, Inherited),
@@ -190,9 +191,6 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if !input.matches_grid(Sensor, self.extent()) {
-            return Err("two-scale RGB filter extent mismatch".into());
-        }
         let gpu = ctx.gpu;
         let first = rgb_prefilter::apply(gpu, input.buffer(), &self.first, ctx.profile)?;
         let mut source = ctx.output(ports.source_after)?;

@@ -98,6 +98,7 @@ impl PreparedNode for Prepared {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
         Ports {
             rgb: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
             detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
@@ -108,12 +109,6 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let detail = ctx.read(ports.detail);
-        if self.params.shape[..2] != ctx.extent
-            || !rgb.matches_grid(UnsignedCodeRgb, ctx.extent)
-            || !detail.matches_grid(Detail, ctx.extent)
-        {
-            return Err("proportional sharpening input geometry mismatch".into());
-        }
         let mut output = ctx.output(ports.output)?;
         let params = ctx.uniform(&self.params)?;
         let table = ctx.upload_table("Adaptive sharpening amounts", &self.table)?;

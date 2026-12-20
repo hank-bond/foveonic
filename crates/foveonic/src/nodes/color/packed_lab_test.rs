@@ -113,7 +113,15 @@ fn packed_lab_rewrites_exact_code_triples_in_both_directions() {
         ),
     ] {
         let prepared = Prepared::new([7, 5], destination, SRGB_TO_XYZ).unwrap();
-        let rewrite = prepared.bindings().1.unwrap();
+        let rewrite = prepared
+            .bind([7, 5], &|_| crate::graph::contract::InputGrid {
+                planned: [7, 5],
+                stored: [7, 5],
+                bytes: 7 * 5 * 12,
+            })
+            .unwrap()
+            .rewrite
+            .unwrap();
         assert_eq!((rewrite.input, rewrite.output), (0, 0));
         let op = Operation::from(prepared);
         assert_eq!(op.first_input_alias(), None);

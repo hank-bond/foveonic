@@ -94,6 +94,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let output = self.destination();
         let (name, input) = match output {
             Codes::Lab => ("local-contrast.lab", Codes::Rgb),

@@ -26,6 +26,7 @@ impl PreparedNode for Prepared {
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.0);
         Ports {
             input: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
             output: b.output("blue-channel.codes", CorrectedSensorBlue, Inherited),
@@ -34,10 +35,7 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let [w, h] = ctx.extent;
-        if self.0 != ctx.extent
-            || ctx.extent.contains(&0)
-            || !input.matches_grid(Sensor, ctx.extent)
-        {
+        if ctx.extent.contains(&0) {
             return Err("blue-channel extraction input geometry mismatch".into());
         }
         let mut blue = ctx.zeroed(ports.output, "Extracted blue channel")?;

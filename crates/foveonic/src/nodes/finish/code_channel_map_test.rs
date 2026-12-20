@@ -114,5 +114,5 @@ fn rejects_transposed_input_with_the_same_byte_length() {
     let error = result.err().expect("accepted transposed RGB input");
     assert!(error
         .to_string()
-        .contains("channel mapping input geometry mismatch"));
+        .contains("prepared for [4, 1], received [1, 4]"));
 }

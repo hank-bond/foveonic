@@ -79,6 +79,7 @@ impl PreparedNode for Params {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.extent[0], self.extent[1]]);
         let support = SupportRule::Halo {
             radius: SUPPORT,
             alignment: PHASE,
@@ -91,14 +92,8 @@ impl PreparedNode for Params {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.extent[..2] != ctx.extent {
-            return Err("blue mismatch extent does not match its input".into());
-        }
         let mut output = ctx.output(ports.output)?;
         let input = input.buffer();
-        if input.size() != output.buffer().size() {
-            return Err("blue mismatch input geometry mismatch".into());
-        }
         let gpu = ctx.gpu;
         gpu.copy(input, output.write(), input.size());
         let params = gpu.uniform(self)?;

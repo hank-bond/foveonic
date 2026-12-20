@@ -62,6 +62,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
         Ports {
             input: b.input(Mask, SupportRule::Pointwise, Window::Whole),
             output: b.output(self.output, SensorMask, Inherited),
@@ -70,9 +71,6 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.params.shape[..2] != ctx.extent || !input.matches_grid(Mask, ctx.extent) {
-            return Err("mask image geometry mismatch".into());
-        }
         let params = ctx.uniform(&self.params)?;
         let mut output = ctx.output(ports.output)?;
         shader::MaskImage {

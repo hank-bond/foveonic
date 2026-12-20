@@ -11,7 +11,7 @@ use crate::{
     recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params;
@@ -118,6 +118,7 @@ impl PreparedNode for Rgb {
     }
 
     fn describe_ports(&self, b: &mut Builder<RgbPorts>) -> RgbPorts {
+        b.require_extent(self.params.extent());
         RgbPorts {
             rgb: b.rewrite(
                 "residual.rgb",
@@ -132,9 +133,6 @@ impl PreparedNode for Rgb {
 
     fn execute(&self, ctx: &mut Run<RgbPorts>, ports: RgbPorts) -> Result<Self::Output> {
         let gain = ctx.read(ports.gain);
-        if self.params.extent() != ctx.extent || !gain.matches_grid(LuminanceRatio, ctx.extent) {
-            return Err("residual RGB grid mismatch".into());
-        }
         let params = &ctx.uniform(&self.params)?;
         let mut target = ctx.rewrite_or_output(ports.rgb)?;
         let (source, destination) = target.bindings();
@@ -176,22 +174,20 @@ impl PreparedNode for Params {
     }
 
     fn describe_ports(&self, b: &mut Builder<DetailPorts>) -> DetailPorts {
+        b.require_extent(self.extent());
         let halo = SupportRule::Halo {
             radius: SUPPORT,
             alignment: 1,
         };
+        let (mask_grid, mask_support) = if self.half_size_mask() {
+            (Fixed(self.extent().map(|v| v / 2)), SupportRule::Global)
+        } else {
+            (Inherited, SupportRule::Pointwise)
+        };
         DetailPorts {
             rgb: b.input(UnsignedCodeRgb, halo, Window::Whole),
             gain: b.input(LuminanceRatio, halo, Window::Whole),
-            mask: b.input(
-                Mask,
-                if self.half_size_mask() {
-                    SupportRule::Global
-                } else {
-                    SupportRule::Pointwise
-                },
-                Window::Whole,
-            ),
+            mask: b.input_grid(Mask, mask_grid, mask_support, Window::Whole),
             output: b.output("reconstruction.detail", Detail, Inherited),
         }
     }
@@ -201,22 +197,8 @@ impl PreparedNode for Params {
         let gain = ctx.read(ports.gain);
         let mask = ctx.read(ports.mask);
         let [w, h] = ctx.extent;
-        if self.extent() != ctx.extent
-            || !rgb.matches_grid(UnsignedCodeRgb, ctx.extent)
-            || !gain.matches_grid(LuminanceRatio, ctx.extent)
-        {
-            return Err("residual detail grid mismatch".into());
-        }
-        let grid = if self.half_size_mask() {
-            if !w.is_multiple_of(2) || !h.is_multiple_of(2) {
-                return Err("half-size mask requires even residual dimensions".into());
-            }
-            [w / 2, h / 2]
-        } else {
-            ctx.extent
-        };
-        if !mask.matches_grid(Mask, grid) {
-            return Err("residual detail mask geometry mismatch".into());
+        if self.half_size_mask() && (!w.is_multiple_of(2) || !h.is_multiple_of(2)) {
+            return Err("half-size mask requires even residual dimensions".into());
         }
         let mut output = ctx.output(ports.output)?;
         shader::ResidualSharp {

@@ -369,6 +369,7 @@ impl PreparedNode for Prepared {
     type Output = Output;
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent(self.extent());
         Ports {
             rgb: builder.output("highlight-restoration.rgb", Sensor, Inherited),
             mask: builder.output("highlight-restoration.mask", Mask, Inherited),
@@ -384,24 +385,13 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Output> {
-        if ctx.extent != self.extent() {
-            return Err("highlight restoration extent does not match its input".into());
-        }
         let [w, h] = self.extent();
         let cells = u64::from(w) * u64::from(h);
         let source = ctx.read(ports.input);
-        if !source.matches_grid(Sensor, ctx.extent) {
-            return Err("highlight RGB geometry mismatch".into());
-        }
         let input = source.buffer();
         let (evidence, unfiltered) = if let Some(c) = ports.clipping {
             let evidence = ctx.read(c.controls);
             let original = ctx.read(c.unfiltered);
-            if !evidence.matches_grid(Clipping, ctx.extent)
-                || !original.matches_grid(Sensor, ctx.extent)
-            {
-                return Err("highlight clipping evidence geometry mismatch".into());
-            }
             (evidence.buffer(), original.buffer())
         } else {
             (input, input)

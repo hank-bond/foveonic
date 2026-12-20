@@ -215,6 +215,7 @@ impl<T: TilePlane> PreparedNode for Stitch<T> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        b.require_extent(self.params.atlas_extent());
         StitchPorts {
             input: b.input(self.tiles, Global, Whole),
             output: b.output(
@@ -329,11 +330,13 @@ impl PreparedNode for NoiseBase {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let p = self.0;
         let (input, context_edges) = if p.uses_global_context() {
+            b.require_extent(context_extent(p));
             (
                 b.input(CalibratedLayers, Global, Whole),
                 Some(b.input(ScalarField, Global, Whole)),
             )
         } else {
+            b.require_extent(p.input_extent());
             (
                 b.input(CalibratedLayers, Fixed(p.required_sensor_bounds()), Reads),
                 None,
@@ -386,11 +389,6 @@ impl PreparedNode for NoiseBase {
         if let Some(context_edges) = ports.context_edges {
             let edges = ctx.read(context_edges);
             let extent = context_extent(p);
-            if !input.matches_grid(CalibratedLayers, extent)
-                || !edges.matches_grid(ScalarField, extent)
-            {
-                return Err("noise context inputs require the reduced sensor grid".into());
-            }
             let context_edges = edges.buffer();
             reduced.source[..2].copy_from_slice(&extent);
             reduced.geometry[3] = 1;
@@ -467,7 +465,7 @@ pub(crate) fn raw_tiles(
     p: Parameters,
     profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    p.validate_input(input.size())?;
+    p.with_input_bounds(p.input_bounds)?;
     let mut raw = gpu.storage("Noise input tiles", p.atlas_pixels() * 12)?;
     pack_tiles(gpu, input, p, raw.write(), profile)?;
     Ok(raw)
@@ -574,6 +572,7 @@ impl PreparedNode for NoiseContext {
     }
 
     fn describe_ports(&self, b: &mut Builder<ContextPorts>) -> ContextPorts {
+        b.require_extent([self.0.source[0], self.0.source[1]]);
         let grid = Geometry::Fixed(context_extent(self.0));
         ContextPorts {
             input: b.input(CalibratedLayers, Global, Whole),
@@ -587,9 +586,6 @@ impl PreparedNode for NoiseContext {
         let native = [whole.source[0], whole.source[1]];
         let size = context_extent(whole);
         let input = ctx.read(ports.input);
-        if !input.matches_grid(CalibratedLayers, native) {
-            return Err("noise context requires the whole sensor grid".into());
-        }
         let raw = raw_tiles(ctx.gpu, input.buffer(), whole, ctx.profile)?;
         let down = resample::Prepared::new(native, size, 1, whole.reduction[0])?;
         let raw = resample::apply(ctx.gpu, raw, &down, ctx.profile)?;
@@ -835,6 +831,7 @@ impl PreparedNode for Column {
     }
 
     fn describe_ports(&self, b: &mut Builder<ColumnPorts>) -> ColumnPorts {
+        b.require_extent(self.params.input_extent());
         let p = self.params;
         ColumnPorts {
             input: b.input(CalibratedLayers, Fixed(p.required_sensor_bounds()), Reads),
@@ -854,7 +851,7 @@ impl PreparedNode for Column {
 
     fn execute(&self, ctx: &mut Run<ColumnPorts>, ports: ColumnPorts) -> Result<Self::Output> {
         let input = ctx.read(ports.input).buffer();
-        self.params.validate_input(input.size())?;
+        self.params.with_input_bounds(self.params.input_bounds)?;
         let keep = ctx.needed(&ports.tiles);
         let mut tiles = ctx.zeroed(ports.tiles, "Column tiles")?;
         if self.enabled {
@@ -978,6 +975,7 @@ impl PreparedNode for Ratio {
     }
 
     fn describe_ports(&self, b: &mut Builder<RatioPorts>) -> RatioPorts {
+        b.require_extent(self.0.atlas_extent());
         RatioPorts {
             conditioned: b.input(ConditionedTiles, Global, Whole),
             base: b.input(FilteredTiles, Global, Whole),
@@ -995,9 +993,6 @@ impl PreparedNode for Ratio {
     }
 
     fn execute(&self, ctx: &mut Run<RatioPorts>, ports: RatioPorts) -> Result<Self::Output> {
-        if ctx.extent != self.0.atlas_extent() {
-            return Err("luminance input does not match the tile grid".into());
-        }
         let keep = ctx.needed(&ports.tiles);
         let mut tiles = ctx.zeroed(ports.tiles, "Conditioned luminance")?;
         {

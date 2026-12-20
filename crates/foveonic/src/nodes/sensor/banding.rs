@@ -358,6 +358,7 @@ impl PreparedNode for Description {
     type Output = (Option<Image<CalibratedLayers>>, Image<RowOffsets>);
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent([self.params.source[0], self.params.source[1]]);
         Ports {
             input: builder.input(
                 CalibratedLayers,
@@ -383,9 +384,6 @@ impl PreparedNode for Description {
     }
 
     fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.params.source[..2] != ctx.extent {
-            return Err("row correction source grid mismatch".into());
-        }
         let p = ctx
             .profile
             .measure("materialize row correction", || self.materialize())?;

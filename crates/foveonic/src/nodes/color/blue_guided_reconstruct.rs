@@ -246,12 +246,18 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let grid = Fixed(self.output_extent());
         Ports {
             guide: b.input(Sensor, Global, Whole),
             preprocessed: b.input(Sensor, Global, Whole),
             color: b.input(Sensor, Global, Whole),
-            blue: b.input(CorrectedSensorBlue, Global, Whole),
+            blue: b.input_grid(
+                CorrectedSensorBlue,
+                foveonic_engine::Geometry::Fixed(self.blue_extent()),
+                Global,
+                Whole,
+            ),
             rgb: b.output("reconstruction.rgb", UnsignedCodeRgb, grid),
             residual: b.output("reconstruction.residual", LuminanceRatio, grid),
         }
@@ -262,15 +268,6 @@ impl PreparedNode for Arc<Prepared> {
         let preprocessed = ctx.read(ports.preprocessed);
         let color = ctx.read(ports.color);
         let blue = ctx.read(ports.blue);
-        if !guide.matches_grid(Sensor, self.extent())
-            || !preprocessed.matches_grid(Sensor, self.extent())
-            || !color.matches_grid(Sensor, self.extent())
-            || !blue.matches_grid(CorrectedSensorBlue, self.blue_extent())
-        {
-            return Err(
-                "blue-guided reconstruction input extents do not match its sampling grid".into(),
-            );
-        }
         let guide = guide.buffer();
         let color = color.buffer();
         let blue = blue.buffer();

@@ -216,6 +216,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     type Output = Image<CorrectedSensorBlue>;
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent(self.extent());
         Ports {
             blue: builder.rewrite(
                 "luma-clusters.blue",

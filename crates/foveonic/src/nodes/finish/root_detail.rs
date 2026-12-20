@@ -114,6 +114,7 @@ impl PreparedNode for Prepared {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let input = b.input(LinearCodeRgb, SupportRule::Pointwise, Window::Whole);
         let rgb = b.output("root.rgb", SignedCodeRgb, Inherited);
         let detail = b.output_with_support_rule(
@@ -129,9 +130,6 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.extent() != ctx.extent {
-            return Err("root detail extent mismatch".into());
-        }
         let source = ctx.read(ports.input);
         let mut rgb = ctx.zeroed(ports.rgb, "Root-space signed RGB")?;
         let mut mono = ctx.scratch_plane("Root-space weighted mono", InitialContents::Zeroed)?;

@@ -66,9 +66,15 @@ impl PreparedNode for Params {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             rgb: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
-            blue: b.input(CorrectedSensorBlue, SupportRule::Global, Window::Whole),
+            blue: b.input_grid(
+                CorrectedSensorBlue,
+                foveonic_engine::Geometry::Fixed(self.extent().map(|d| d * 2)),
+                SupportRule::Global,
+                Window::Whole,
+            ),
             output: b.output("blue-refresh.rgb", Sensor, Inherited),
         }
     }
@@ -76,12 +82,6 @@ impl PreparedNode for Params {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let blue = ctx.read(ports.blue);
-        if self.extent() != ctx.extent
-            || !rgb.matches_grid(Sensor, ctx.extent)
-            || !blue.matches_grid(CorrectedSensorBlue, ctx.extent.map(|d| d * 2))
-        {
-            return Err("blue refresh requires RGB cells and a doubled blue plane".into());
-        }
         let mut output = ctx.output(ports.output)?;
         shader::BlueRefresh {
             rgb: rgb.binding(),

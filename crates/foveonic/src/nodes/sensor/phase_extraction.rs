@@ -183,6 +183,7 @@ impl PreparedNode for Params {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let calibrated = self.is_calibrated();
         let (rgb, blue) = if calibrated {
             ("extraction.rgb", "extraction.blue")
@@ -197,13 +198,7 @@ impl PreparedNode for Params {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.extent() != ctx.extent {
-            return Err("phase extraction extent does not match source cells".into());
-        }
         let source = ctx.read(ports.input);
-        if !source.matches_grid(self.input_kind(), self.extent()) {
-            return Err("sensor input size does not match its extraction layout".into());
-        }
         let mut rgb = ctx.zeroed(ports.rgb, "Extracted RGB codes")?;
         let mut blue = ctx.zeroed(ports.blue, "Extracted blue codes")?;
         shader::PhaseExtraction {

@@ -2,7 +2,7 @@
 
 use super::Engine;
 use crate::gpu::shader;
-use crate::graph::contract::{Invocation, Returned, ScalarParams};
+use crate::graph::contract::{InputGrid, Invocation, Returned, ScalarParams};
 use crate::nodes::{
     color::reconstruction,
     sensor::{color_field, despeckle, highlight},
@@ -952,8 +952,16 @@ impl Traversal {
                 ($prepared:expr) => {{
                     use crate::graph::contract::PreparedNode as _;
                     let prepared = $prepared;
-                    let (ports, rewrite) = prepared.bindings();
-                    let rewrite = if let Some(pair) = rewrite {
+                    let bound = prepared.bind(inherited, &|slot| {
+                        let value = input(slot);
+                        let planned = extents[node.inputs[slot]];
+                        InputGrid {
+                            planned,
+                            stored: value.description.map_or(planned, |d| d.extent),
+                            bytes: value.buffer.size(),
+                        }
+                    })?;
+                    let rewrite = if let Some(pair) = &bound.rewrite {
                         if extents[node.inputs[pair.input]] != extents[node.outputs[pair.output]] {
                             return Err("rewrite input and output extents differ".into());
                         }
@@ -967,16 +975,13 @@ impl Traversal {
                         input: &|slot| {
                             let id = node.inputs[slot];
                             let value = values[id].as_ref().expect("validated input is live");
-                            (
-                                &value.buffer,
-                                value.description.map_or(extents[id], |d| d.extent),
-                            )
+                            &value.buffer
                         },
                         required: &|slot| required[node.outputs[slot]],
                         rewrite,
                     };
                     invocation
-                        .run(prepared, ports, profile, trace)?
+                        .run(prepared, bound, profile, trace)?
                         .visit(|image| {
                             let (slot, buffer) = image.parts();
                             publish(slot, buffer, values);
@@ -2014,7 +2019,91 @@ mod observation_tests {
             .err()
             .unwrap()
             .to_string()
-            .contains("numerical region input geometry mismatch"));
+            .contains("prepared for [12, 8], received [8, 12]"));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn residual_checks_cached_grids_before_rewriting() {
+        use crate::nodes::color::residual_finish::{Params, Rgb};
+        let engine = Engine::test_executor();
+        let size = [8, 12];
+        let image = rendered(&engine, size, Space::UnsignedCodeRgb, &[100., 200., 300.]);
+        let gain = rendered(&engine, size, Space::LuminanceRatio, &[0.9]);
+        let mut graph = Graph::default();
+        let a = graph
+            .add_scoped(
+                Operation::RenderedInput {
+                    data: DataType::UnsignedCodeRgb,
+                },
+                &[],
+                "source",
+            )
+            .unwrap();
+        let b = graph
+            .add_scoped(
+                Operation::RenderedInput {
+                    data: DataType::LuminanceRatio,
+                },
+                &[],
+                "guide",
+            )
+            .unwrap();
+        let params = Params::new(size, 1., 16., 0, 1.6, 0.7).unwrap();
+        let out = graph
+            .add(
+                Rgb {
+                    params,
+                    wait_for_reconstruction: false,
+                }
+                .into(),
+                &[a, b],
+            )
+            .unwrap();
+        let value = |im: &RenderedImage, swapped: bool| {
+            let mut d = im.description;
+            if swapped {
+                d.extent.swap(0, 1);
+            }
+            Value {
+                working_scale: Scale::NATIVE,
+                view: None,
+                view_baked: false,
+                buffer: im.buffer.clone(),
+                description: Some(d),
+            }
+        };
+        for (swap_rgb, swap_gain) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut cache = Cache::holding(
+                &graph,
+                vec![(a, value(&image, swap_rgb)), (b, value(&gain, swap_gain))],
+            );
+            let before = engine.gpu_activity();
+            let context = Input::Rendered(&image);
+            let mut profile = Profile::default();
+            let mut execution = Execution {
+                cache: Some(&mut cache),
+                ..Default::default()
+            };
+            let mut state = engine
+                .start_graph(context, &graph, &[out], &mut profile, &mut execution, None)
+                .unwrap();
+            let result = state.step(&engine, context, &graph, &mut profile, &mut execution);
+            let activity = engine.gpu_activity().since(before);
+            if !swap_rgb && !swap_gain {
+                assert!(!result.unwrap());
+                assert_eq!(activity.dispatches, 1);
+                continue;
+            }
+            let error = result
+                .expect_err("accepted a transposed cached input")
+                .to_string();
+            let first = if swap_rgb { "input 0" } else { "input 1" };
+            assert!(error.contains(first), "{error}");
+            assert!(state.values[a].is_some(), "lost RGB input before binding");
+            assert_eq!(activity.dispatches, 0);
+            assert_eq!(activity.device_copy_bytes, 0);
+        }
     }
 
     fn resumable_fixture(engine: &Engine) -> (RenderedImage, Graph, usize) {
@@ -2520,7 +2609,10 @@ mod observation_tests {
         let engine = Engine::test_executor();
         let extent = [128, 64];
         let mut image = rendered(&engine, extent, Space::CorrectedSensorBlue, &[0.]);
-        for (grid, expected) in [([64, 128], "extent"), (extent, "length")] {
+        for (grid, expected) in [
+            ([64, 128], "prepared for [64, 128]"),
+            (extent, "input 0 expected"),
+        ] {
             if grid == extent {
                 image.buffer = engine
                     .gpu
@@ -3030,7 +3122,9 @@ mod observation_tests {
         );
         let error = result.err().expect("accepted mask padding as samples");
         assert!(
-            error.to_string().contains("pool input extent mismatch"),
+            error
+                .to_string()
+                .contains("prepared for [11, 6], received [10, 6]"),
             "{error}"
         );
     }
@@ -3935,22 +4029,10 @@ mod observation_tests {
             let gain = code_gain::Prepared::new([w, h], 2.).unwrap();
             let root = root_detail::Prepared::new([w, h], [0, 0, w, h], 0.001, 200, 1.).unwrap();
             let phases = phase_extraction::Params::new(w, h).unwrap().with_triplets();
-            for (space, operation, message) in [
-                (
-                    Space::NormalizedCodeRgb,
-                    Operation::CodeGain(gain),
-                    "signed code gain extent mismatch",
-                ),
-                (
-                    Space::LinearCodeRgb,
-                    Operation::RootDetail(root),
-                    "root detail extent mismatch",
-                ),
-                (
-                    Space::SensorLayers,
-                    Operation::PhaseExtraction(phases),
-                    "phase extraction extent does not match source cells",
-                ),
+            for (space, operation) in [
+                (Space::NormalizedCodeRgb, Operation::CodeGain(gain)),
+                (Space::LinearCodeRgb, Operation::RootDetail(root)),
+                (Space::SensorLayers, Operation::PhaseExtraction(phases)),
             ] {
                 let image = rendered(&engine, extent, space, &[100., -40., 260.]);
                 let mut graph = Graph::default();
@@ -3968,7 +4050,8 @@ mod observation_tests {
                 let Err(error) = result else {
                     panic!("accepted {w} x {h} for {space:?} on {extent:?}")
                 };
-                assert_eq!(error.to_string(), message);
+                let expected = format!("prepared for [{w}, {h}], received {extent:?}");
+                assert!(error.to_string().contains(&expected), "{error}");
             }
         }
     }

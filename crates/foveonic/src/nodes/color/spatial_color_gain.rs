@@ -169,6 +169,7 @@ impl PreparedNode for Named {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.gain.shape[0], self.gain.shape[1]]);
         b.unary(
             self.output,
             Sensor,
@@ -181,9 +182,6 @@ impl PreparedNode for Named {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let gain = &self.gain;
-        if gain.shape[..2] != ctx.extent {
-            return Err("spatial color-gain extent mismatch".into());
-        }
         let (input, output) = match ports {
             Ports::Pass(pair) => return ctx.forward(pair),
             Ports::Compute { input, output } => (ctx.read(input), output),
@@ -196,9 +194,6 @@ impl PreparedNode for Named {
         let tables = ctx.upload_table("Spatial color gain knots", &gain.tables)?;
         let axes = ctx.upload_table("Spatial color gain axes", &gain.axes)?;
         let mut output = ctx.output(output)?;
-        if input.buffer().size() != output.buffer().size() {
-            return Err("spatial color-gain input geometry differs".into());
-        }
         shader::SpatialColorGain {
             source: input.binding(),
             params: &params,

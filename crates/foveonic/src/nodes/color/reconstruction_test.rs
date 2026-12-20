@@ -37,7 +37,7 @@ fn base(gpu: &Context, input: &ReadGuard, p: Parameters, profile: &mut Profile) 
             (context_extent(p), vec![layers.buffer(), edges.buffer()])
         }
         Some(_) => panic!("missing whole-image noise outputs"),
-        None => ([p.source[0], p.source[1]], vec![input]),
+        None => (p.input_extent(), vec![input]),
     };
     crate::graph::contract::run_for_test(
         gpu.executor(),
@@ -56,12 +56,11 @@ fn column(
     enabled: bool,
     profile: &mut Profile,
 ) -> Result<ReadGuard> {
-    let [left, top, right, bottom] = params.input_bounds;
     let (tiles, _) = crate::graph::contract::run_for_test(
         gpu.executor(),
         "Column",
         &Column { params, enabled },
-        [right - left, bottom - top],
+        params.input_extent(),
         &[input],
         profile,
     )?;
@@ -845,7 +844,16 @@ fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
                 "region {region:?}, filter {filter}"
             );
         }
-        assert!(compact_params.validate_input(local.size() + 12).is_err());
+        compact.extend([0.; 3]);
+        let larger = gpu.upload("Extra sensor pixel", &compact).unwrap();
+        assert!(column(
+            &gpu,
+            &larger,
+            compact_params,
+            false,
+            &mut Profile::default()
+        )
+        .is_err());
         assert!(params.with_input_bounds([l + 1, t, r, b]).is_err());
         let mut global = compact_params;
         global.reduction[0] = 0.5;

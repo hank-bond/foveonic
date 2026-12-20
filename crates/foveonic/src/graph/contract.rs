@@ -59,13 +59,24 @@ pub(crate) trait PreparedNode {
     ) -> Result<Self::Output>;
 
     fn handles(&self) -> Self::Ports {
-        self.bindings().0
+        self.describe_ports(&mut Builder::new(Mode::Handles))
     }
 
-    fn bindings(&self) -> (Self::Ports, Option<RewriteSlots>) {
-        let mut builder = Builder::new(Mode::Handles);
+    /// Validate the complete input set before the executor takes a rewrite buffer.
+    fn bind(
+        &self,
+        extent: [u32; 2],
+        input: &dyn Fn(usize) -> InputGrid,
+    ) -> Result<Bound<Self::Ports>> {
+        let mut builder = Builder::new(Mode::Bind { extent, input });
         let ports = self.describe_ports(&mut builder);
-        (ports, builder.rewrite)
+        if let Some(message) = builder.error {
+            return Err(format!("{}: {message}", self.node_label()).into());
+        }
+        Ok(Bound {
+            ports,
+            rewrite: builder.rewrite,
+        })
     }
 
     fn regions(&self) -> RegionRequirements {
@@ -203,7 +214,7 @@ impl<T> Unary<T> {
     }
 }
 
-impl<T: Kind + Copy> Builder<Unary<T>> {
+impl<T: Kind + Copy> Builder<'_, Unary<T>> {
     pub(crate) fn unary(
         &mut self,
         name: &'static str,
@@ -229,16 +240,32 @@ pub(crate) struct RewriteSlots {
     pub output: usize,
 }
 
+pub(crate) struct Bound<P> {
+    ports: P,
+    pub(crate) rewrite: Option<RewriteSlots>,
+}
+
+pub(crate) struct InputGrid {
+    pub planned: [u32; 2],
+    pub stored: [u32; 2],
+    pub bytes: u64,
+}
+
 // Requesting just the handles during dispatch must not allocate the graph's
 // type and support rule vectors again.
-enum Mode {
+enum Mode<'a> {
+    Bind {
+        extent: [u32; 2],
+        input: &'a dyn Fn(usize) -> InputGrid,
+    },
     Handles,
     Schema,
     Regions,
 }
 
-pub(crate) struct Builder<P> {
-    mode: Mode,
+pub(crate) struct Builder<'a, P> {
+    mode: Mode<'a>,
+    error: Option<String>,
     inputs: usize,
     output_count: usize,
     rewrite: Option<RewriteSlots>,
@@ -249,10 +276,11 @@ pub(crate) struct Builder<P> {
     marker: PhantomData<fn() -> P>,
 }
 
-impl<P> Builder<P> {
-    fn new(mode: Mode) -> Self {
+impl<'a, P> Builder<'a, P> {
+    fn new(mode: Mode<'a>) -> Self {
         Self {
             mode,
+            error: None,
             inputs: 0,
             output_count: 0,
             rewrite: None,
@@ -264,9 +292,28 @@ impl<P> Builder<P> {
         }
     }
 
+    /// Only kernels prepared for a particular input grid constrain the invocation.
+    pub(crate) fn require_extent(&mut self, expected: [u32; 2]) {
+        if let Mode::Bind { extent, .. } = self.mode {
+            if extent != expected {
+                self.error = Some(format!("prepared for {expected:?}, received {extent:?}"));
+            }
+        }
+    }
+
     pub(crate) fn input<T: Kind>(
         &mut self,
         t: T,
+        support_rule: SupportRule,
+        window: Window,
+    ) -> In<P, T> {
+        self.input_grid(t, Geometry::Inherited, support_rule, window)
+    }
+
+    pub(crate) fn input_grid<T: Kind>(
+        &mut self,
+        t: T,
+        geometry: Geometry,
         support_rule: SupportRule,
         window: Window,
     ) -> In<P, T> {
@@ -278,6 +325,21 @@ impl<P> Builder<P> {
                 support_rule,
                 window,
             }),
+            Mode::Bind { extent, input } => {
+                if self.error.is_none() {
+                    let expected = geometry.resolve(extent);
+                    let grid = input(slot);
+                    if grid.planned != expected
+                        || grid.stored != expected
+                        || t.data().byte_len(expected) != Some(grid.bytes)
+                    {
+                        self.error = Some(format!(
+                            "input {slot} expected {expected:?}, planned {:?}, received {:?} ({} bytes)",
+                            grid.planned, grid.stored, grid.bytes
+                        ));
+                    }
+                }
+            }
             Mode::Handles => {}
         }
         In(slot, PhantomData)
@@ -434,19 +496,10 @@ impl Graph {
 
 pub(crate) struct Read<'a, T> {
     buffer: &'a ReadGuard,
-    extent: [u32; 2],
     marker: PhantomData<T>,
 }
 
 impl<'a, T: Kind> Read<'a, T> {
-    pub(crate) fn matches_grid(&self, kind: T, extent: [u32; 2]) -> bool {
-        self.extent == extent && kind.data().byte_len(extent) == Some(self.buffer.size())
-    }
-
-    pub(crate) fn extent(&self) -> [u32; 2] {
-        self.extent
-    }
-
     pub(crate) fn buffer(&self) -> &'a ReadGuard {
         self.buffer
     }
@@ -607,7 +660,7 @@ impl<'a, T> From<&'a Table<T>> for Binding<'a> {
 pub(crate) struct Invocation<'a> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    pub(crate) input: &'a dyn Fn(usize) -> (&'a ReadGuard, [u32; 2]),
+    pub(crate) input: &'a dyn Fn(usize) -> &'a ReadGuard,
     pub(crate) rewrite: Option<ReadGuard>,
     pub(crate) required: &'a dyn Fn(usize) -> bool,
 }
@@ -616,7 +669,7 @@ impl<'a> Invocation<'a> {
     pub(crate) fn run<N: PreparedNode>(
         self,
         node: &N,
-        ports: N::Ports,
+        bound: Bound<N::Ports>,
         profile: &mut Profile,
         trace: &mut GpuTrace,
     ) -> Result<N::Output> {
@@ -632,7 +685,7 @@ impl<'a> Invocation<'a> {
             trace,
             marker: PhantomData,
         };
-        let result = node.execute(&mut ctx, ports)?;
+        let result = node.execute(&mut ctx, bound.ports)?;
         ctx.finish_local_trace()?;
         Ok(result)
     }
@@ -678,17 +731,27 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         declared.iter().map(|d| d.bytes).sum(),
         extent,
     );
-    let (ports, rewrite) = prepared.bindings();
+    let bound = prepared.bind(extent, &|slot| {
+        let (buffer, grid) = inputs[slot];
+        InputGrid {
+            planned: grid,
+            stored: grid,
+            bytes: buffer.size(),
+        }
+    })?;
     Invocation {
         gpu: &node,
-        rewrite: rewrite.map(|pair| inputs[pair.input].0.clone()),
+        rewrite: bound
+            .rewrite
+            .as_ref()
+            .map(|pair| inputs[pair.input].0.clone()),
         extent,
         required: &|_| true,
-        input: &|slot| inputs[slot],
+        input: &|slot| inputs[slot].0,
     }
     .run(
         prepared,
-        ports,
+        bound,
         profile,
         &mut crate::gpu::GpuTrace::default(),
     )
@@ -697,7 +760,7 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
 pub(crate) struct Run<'a, 'r, P> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    input: &'a dyn Fn(usize) -> (&'a ReadGuard, [u32; 2]),
+    input: &'a dyn Fn(usize) -> &'a ReadGuard,
     rewrite: Option<ReadGuard>,
     required: &'a dyn Fn(usize) -> bool,
     pub(crate) profile: &'r mut Profile,
@@ -709,10 +772,8 @@ pub(crate) struct Run<'a, 'r, P> {
 
 impl<'a, 'r, P> Run<'a, 'r, P> {
     pub(crate) fn read<T: Kind>(&self, p: In<P, T>) -> Read<'a, T> {
-        let (buffer, extent) = (self.input)(p.0);
         Read {
-            buffer,
-            extent,
+            buffer: (self.input)(p.0),
             marker: PhantomData,
         }
     }

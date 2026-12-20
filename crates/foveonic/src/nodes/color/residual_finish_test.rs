@@ -2,9 +2,41 @@
 use super::*;
 use crate::{
     gpu::{Context, DeclaredOutput},
-    graph::contract::{run_for_test_with_grids, Invocation},
+    graph::contract::{run_for_test_with_grids, InputGrid, Invocation},
     profile::Profile,
 };
+
+#[test]
+fn binding_checks_the_prepared_grid_before_visiting_inputs() {
+    let extent = [8, 12];
+    let swapped = [12, 8];
+    let node = Rgb {
+        params: Params::new(extent, 1., 16., 0, 1.6, 0.7).unwrap(),
+        wait_for_reconstruction: false,
+    };
+    let error = node
+        .bind(swapped, &|_| {
+            panic!("input read before checking preparation")
+        })
+        .err()
+        .expect("accepted an incorrect invocation grid");
+    assert!(error.to_string().contains("prepared for [8, 12]"));
+
+    for (planned, stored) in [(extent, swapped), (swapped, extent), (swapped, swapped)] {
+        let error = node
+            .bind(extent, &|slot| {
+                assert_eq!(slot, 0, "continued past the first error");
+                InputGrid {
+                    planned,
+                    stored,
+                    bytes: 8 * 12 * 12,
+                }
+            })
+            .err()
+            .expect("accepted a transposed RGB grid");
+        assert!(error.to_string().contains("input 0"));
+    }
+}
 
 #[test]
 #[ignore = "gpu"]
@@ -29,7 +61,18 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
         name: "residual.rgb",
         bytes,
     }];
-    let run = |input| {
+    let run = |input: crate::gpu::ReadGuard| {
+        let bound = prepared
+            .bind(extent, &|slot| InputGrid {
+                planned: extent,
+                stored: extent,
+                bytes: if slot == 0 {
+                    input.size()
+                } else {
+                    residual.size()
+                },
+            })
+            .unwrap();
         let node = gpu
             .executor()
             .node_context("ResidualRgb", &outputs, bytes, extent);
@@ -38,14 +81,14 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
             extent,
             input: &|slot| {
                 assert_eq!(slot, 1);
-                (&residual, extent)
+                &residual
             },
             rewrite: Some(input),
             required: &|_| true,
         }
         .run(
             &prepared,
-            prepared.handles(),
+            bound,
             &mut Profile::default(),
             &mut Default::default(),
         )

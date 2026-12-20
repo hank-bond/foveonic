@@ -123,6 +123,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     type Output = Image<CorrectedSensorBlue>;
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             input: b.input(CorrectedSensorBlue, SupportRule::Pointwise, Window::Whole),
             output: b.output("phase-gain.blue", CorrectedSensorBlue, Inherited),
@@ -130,9 +131,6 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.extent() != ctx.extent || !input.matches_grid(CorrectedSensorBlue, ctx.extent) {
-            return Err("phase gain input does not match its extent".into());
-        }
         let mut output = ctx.zeroed(ports.output, "Phase gain corrected blue")?;
         let uniform = ctx.uniform(&self.params)?;
         let map = ctx.upload_table("Phase gain map", &self.map)?;

@@ -140,9 +140,6 @@ impl PreparedNode for Guide {
     fn execute(&self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let [w, h] = ctx.extent;
-        if !input.matches_grid(Linear(self.space), ctx.extent) {
-            return Err("Neutralize shadows requires linear RGB".into());
-        }
         let params = |axis| Params {
             geometry: [w, h, self.radius, axis],
             selectivity: [0.; 4],
@@ -234,11 +231,6 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.rgb);
         let guide = ctx.read(ports.guide);
-        if !input.matches_grid(Linear(self.guide.space), ctx.extent)
-            || !guide.matches_grid(ShadowColorGuide, ctx.extent)
-        {
-            return Err("Neutralize shadows image and guide geometry mismatch".into());
-        }
         let mut output = ctx.output(ports.output)?;
         shader::Neutralize {
             input_pixels: input.binding(),

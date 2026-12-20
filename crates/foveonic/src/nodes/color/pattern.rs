@@ -145,6 +145,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.geometry.atlas_extent());
         let image = Fixed(self.geometry.output_extent());
         Ports {
             original: b.input(RatioTiles, Global, Whole),
@@ -168,9 +169,6 @@ impl PreparedNode for Prepared {
         let want_mask = ctx.needed(&ports.mask);
         let params = self.params();
         let [w, h, tiles, _] = params.shape;
-        if ctx.extent != self.geometry.atlas_extent() || seed.extent() != ctx.extent {
-            return Err("pattern input does not match the tile grid".into());
-        }
         let bytes = self.geometry.atlas_pixels() * 4;
         let (tiles, mask_tiles) = {
             let mut masks = gpu.storage("Native pattern selection", bytes)?;

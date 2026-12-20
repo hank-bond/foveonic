@@ -100,6 +100,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             input: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
             output: b.output("channel-map.rgb", UnsignedCodeRgb, Fixed(self.extent())),
@@ -108,9 +109,6 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.extent() != ctx.extent || !input.matches_grid(UnsignedCodeRgb, ctx.extent) {
-            return Err("channel mapping input geometry mismatch".into());
-        }
         let uniform = ctx.uniform(&self.params)?;
         let weights =
             ctx.upload_table("Integral channel mixing coefficients", &self.coefficients)?;

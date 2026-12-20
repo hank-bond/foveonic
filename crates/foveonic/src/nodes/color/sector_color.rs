@@ -85,7 +85,6 @@ impl PreparedNode for Prepared {
         let source = ctx.read(ports.input);
         if ctx.extent.contains(&0)
             || u64::from(ctx.extent[0]) * u64::from(ctx.extent[1]) > u64::from(u32::MAX) / 3
-            || !source.matches_grid(Sensor, ctx.extent)
         {
             return Err("chroma-sector input geometry differs".into());
         }

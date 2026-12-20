@@ -67,6 +67,7 @@ impl PreparedNode for Params {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.shape[0], self.shape[1]]);
         Ports {
             input: b.input(
                 UnsignedCodeRgb,
@@ -82,9 +83,6 @@ impl PreparedNode for Params {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if self.shape[..2] != ctx.extent || !input.matches_grid(UnsignedCodeRgb, ctx.extent) {
-            return Err("channel sharpening input geometry mismatch".into());
-        }
         let table: Vec<f32> = (0..=MAX_SIGNAL)
             .map(|i| {
                 // The reference leaves entry 16384 unwritten. Complete the continuous

@@ -187,6 +187,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         Ports {
             input: b.input(
                 Codes::Lab,
@@ -206,9 +207,6 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if !input.matches_grid(Codes::Lab, self.extent()) {
-            return Err("wavelet contrast packed geometry mismatch".into());
-        }
         let [w, h] = self.extent();
         let input = input.buffer();
         let gpu = ctx.gpu;

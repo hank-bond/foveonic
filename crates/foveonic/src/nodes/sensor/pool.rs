@@ -281,6 +281,7 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.grid.extent());
         let name = if LAYERS {
             "preview.layers"
         } else {
@@ -299,14 +300,11 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let grid = &self.grid;
-        if grid.extent() != ctx.extent {
-            return Err("pool input extent mismatch".into());
-        }
         let (input, output) = match ports {
             Ports::Pass(pair) => return ctx.forward(pair),
             Ports::Compute { input, output } => (ctx.read(input), output),
         };
-        if !input.matches_grid(self.samples, ctx.extent) || !grid.valid_output_geometry() {
+        if !grid.valid_output_geometry() {
             return Err("corrected-signal pooling input or origin geometry mismatch".into());
         }
         let uniform = ctx.uniform(grid)?;

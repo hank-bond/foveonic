@@ -65,7 +65,8 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        let (input, mut output) = ports.images(ctx, Linear(self.space))?;
+        let input = ctx.read(ports.input);
+        let mut output = ctx.output(ports.output)?;
         let [width, height] = ctx.extent;
 
         let p = Params {

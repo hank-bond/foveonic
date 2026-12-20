@@ -416,7 +416,10 @@ pub(crate) fn apply_stage(
 ) -> Result<ReadGuard> {
     let p = prepared.params;
     if matches!(stage, Stage::Tiles) {
-        if input.size() != u64::from(p.source[0]) * u64::from(p.source[1]) * COMPONENT_BYTES {
+        if p.input_extent() != [p.source[0], p.source[1]]
+            || crate::graph::DataType::CalibratedLayers.byte_len(p.input_extent())
+                != Some(input.size())
+        {
             return Err("Banding input does not match sensor extent".into());
         }
         return super::reconstruction::raw_tiles(gpu, input, p, profile);

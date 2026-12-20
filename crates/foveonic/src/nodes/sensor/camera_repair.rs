@@ -398,6 +398,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     type Output = Image<CalibratedLayers>;
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent([self.params.source[0], self.params.source[1]]);
         Ports {
             layers: builder.rewrite(
                 "repair.layers",
@@ -412,10 +413,6 @@ impl PreparedNode for std::sync::Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
         let original = ctx.read(ports.original);
-        if self.params.source[..2] != ctx.extent || !original.matches_grid(SensorLayers, ctx.extent)
-        {
-            return Err("camera repair grid mismatch".into());
-        }
         let mut output = ctx.rewrite(ports.layers)?;
         let gpu = ctx.gpu;
         let mut records = gpu.upload("Main JPEG and detected repair records", &self.records)?;

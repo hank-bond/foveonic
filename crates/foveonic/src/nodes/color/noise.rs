@@ -78,13 +78,9 @@ impl Parameters {
         Ok(self)
     }
 
-    pub fn validate_input(self, bytes: u64) -> Result<()> {
-        self.with_input_bounds(self.input_bounds)?;
+    pub(super) fn input_extent(self) -> [u32; 2] {
         let [l, t, r, b] = self.input_bounds;
-        if u64::from(r - l) * u64::from(b - t) * 12 != bytes {
-            return Err("sensor input allocation does not match its declared storage".into());
-        }
-        Ok(())
+        [r.saturating_sub(l), b.saturating_sub(t)]
     }
 
     pub fn atlas_extent(self) -> [u32; 2] {

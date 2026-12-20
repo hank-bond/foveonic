@@ -86,6 +86,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let triplets = self.is_triplets();
         let name = if triplets {
             "column-gain.layers"
@@ -101,9 +102,6 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
-        if self.extent() != ctx.extent || input.buffer().size() != output.buffer().size() {
-            return Err("column-gain input does not match its extent".into());
-        }
         let gains = ctx.upload_table("Column gain coefficients", &self.gains)?;
         shader::ColumnGain {
             source: input.binding(),

@@ -156,7 +156,16 @@ fn rejects_transposed_and_short_sources() {
             &[(&input, actual)],
             &mut Default::default(),
         );
-        assert!(matches!(result, Err(e) if e.to_string() == "code crop input geometry mismatch"));
+        let error = result
+            .err()
+            .expect("accepted invalid crop input")
+            .to_string();
+        let reason = if planned == source {
+            "input 0"
+        } else {
+            "prepared for"
+        };
+        assert!(error.contains(reason), "{error}");
     }
 }
 

@@ -45,6 +45,8 @@ read_when: "Read first when entering the repository."
 
 ## Tick and tock
 
+For routine node migrations, follow an established pattern directly, then simplify and check the integrated result. Use competing prototypes for a new decision or recurring friction. Give parallel migrations separate copies and one integration owner. Run focused checks in each group. Review the combined change independently before the longer integrated checks.
+
 Use both passes for new work and refactors. Define the observable goal, representative cases and comparison criteria before trying designs.
 
 - **Tick.** Build two to four rough prototypes that differ in how they solve the problem. Keep them isolated and exercise the same real use case in each. Compare behaviour, ownership and dependencies. Measure relevant costs under matched conditions. Record what each trial taught us, which unrelated changes it forced and what remains uncertain. When [isolation exposes hidden assumptions](./docs/architecture/principles.md#judge-a-boundary-by-what-has-to-change), pause and widen the search.

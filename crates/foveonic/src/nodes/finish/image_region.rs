@@ -160,6 +160,7 @@ impl PreparedNode for Region {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.crop.source);
         Ports {
             input: b.input(
                 self.samples,
@@ -176,9 +177,6 @@ impl PreparedNode for Region {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if ctx.extent != self.crop.source || !input.matches_grid(self.samples, self.crop.source) {
-            return Err("numerical region input geometry mismatch".into());
-        }
         let mut output = ctx.output(ports.output)?;
         self.crop.copy(ctx.gpu, input.buffer(), output.write());
         Ok(output)

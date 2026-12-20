@@ -3,7 +3,7 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Kind, Linear, Out, Read, Run},
+        contract::{Builder, In, Linear, Out},
         SupportRule, Window,
     },
     source::Result,
@@ -128,16 +128,6 @@ impl Ports<Linear> {
             ),
             output: b.output(label, rgb, Inherited),
         }
-    }
-}
-
-impl<T: Kind> Ports<T> {
-    fn images<'a>(self, ctx: &Run<'a, '_, Self>, rgb: T) -> Result<(Read<'a, T>, Image<T>)> {
-        let input = ctx.read(self.input);
-        if !input.matches_grid(rgb, ctx.extent) {
-            return Err("photographic input geometry mismatch".into());
-        }
-        Ok((input, ctx.output(self.output)?))
     }
 }
 

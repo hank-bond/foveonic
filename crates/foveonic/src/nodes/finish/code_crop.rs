@@ -260,6 +260,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.input_extent());
         Ports {
             input: b.input(UnsignedCodeRgb, SupportRule::Global, Window::Whole),
             output: b.output("crop.rgb", UnsignedCodeRgb, Fixed(self.extent())),
@@ -268,9 +269,6 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        if ctx.extent != self.input_extent() || !input.matches_grid(UnsignedCodeRgb, ctx.extent) {
-            return Err("code crop input geometry mismatch".into());
-        }
         let uniform = ctx.uniform(&self.params)?;
         let weights = ctx.upload_table("Code interpolation phases", &self.kernel)?;
         let mut output = ctx.output(ports.output)?;

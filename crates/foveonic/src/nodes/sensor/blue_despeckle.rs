@@ -163,6 +163,7 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.0.extent());
         let (name, radius, alignment) = if self.0.shape[2] == Stage::DarkPairs as u32 {
             // Dark pairs on even rows are judged over an 11x12 window.
             ("luma-despeckle.dark-pairs", 6, 2)
@@ -186,9 +187,6 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
-        if self.0.extent() != ctx.extent || input.buffer().size() != output.buffer().size() {
-            return Err("blue despeckle extent does not match its input".into());
-        }
         ctx.gpu
             .copy(input.buffer(), output.write(), input.buffer().size());
         self.0

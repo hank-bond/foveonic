@@ -22,7 +22,9 @@ For mixed parameters that affect every output, derive [`NodeParameters`](../reci
 
 Choose the required initial contents at each `scratch_plane` call. Use `InitialContents::Zeroed` when the algorithm relies on zeros. Use `InitialContents::Unspecified` only when every value is written before use. Exercise actual reuse with dirty planes as in the [photographic tests](./finish/photographic_test.rs). Compare submissions as well as dispatches because a clear adds a submission.
 
-When inputs have a required spatial relationship, check each grid with `Read::matches_grid` as in [BlueRefresh](./sensor/blue_refresh.rs). Equal byte lengths can hide transposed dimensions. For a node returning an unchanged input alongside a filtered output, [ChannelNoise](./color/channel_noise.rs) shows how to forward the source and skip filtering when only that source is needed. Declare its storage alias for the planner.
+Inputs inherit the invocation grid. If the algorithm was prepared for fixed dimensions, call `builder.require_extent` once in `describe_ports`. Use `builder.input_grid` when one input has different dimensions, as in [BlueRefresh](./sensor/blue_refresh.rs). Binding checks dimensions and logical bytes before execution. Keep algorithm-specific checks such as the even dimensions needed to double a mask.
+
+For a node returning an unchanged input alongside a filtered output, [ChannelNoise](./color/channel_noise.rs) shows how to forward the source and skip filtering when only that source is needed. Declare its storage alias for the planner.
 
 For architecture migration batches, use the [kernel migration checklist](../../../../plans/self-contained-nodes.md#kernel-migration-checklist) to find shared fixes and record exceptions.
 

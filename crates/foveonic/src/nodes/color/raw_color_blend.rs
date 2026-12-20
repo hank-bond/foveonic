@@ -220,6 +220,7 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent());
         let halo = SupportRule::Halo {
             radius: CHROMA_RADIUS,
             alignment: 1,
@@ -240,14 +241,6 @@ impl PreparedNode for Arc<Prepared> {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let mask = ports.mask.map(|p| ctx.read(p));
-        if ctx.extent != self.extent()
-            || !rgb.matches_grid(Sensor, self.extent())
-            || mask
-                .as_ref()
-                .is_some_and(|m| !m.matches_grid(Mask, self.extent()))
-        {
-            return Err("raw-color extent mismatch".into());
-        }
         let params = ctx.uniform(&self.params)?;
         let mut neutralized = ctx
             .scratch_plane::<[f32; 3]>("Highlight neutralized RGB", InitialContents::Zeroed)?
