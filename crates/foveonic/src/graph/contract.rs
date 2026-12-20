@@ -502,6 +502,12 @@ impl<T: Kind> RewriteTarget<T> {
     }
 }
 
+pub(crate) enum InitialContents {
+    Zeroed,
+    /// Every sample must be written before it is read. Recycled bytes may remain.
+    Unspecified,
+}
+
 /// A temporary plane can supply shader arguments but has no output slot.
 pub(crate) struct Scratch<T>(ReadGuard, PhantomData<T>);
 
@@ -779,12 +785,20 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         Ok(Table(buffer, PhantomData))
     }
 
-    pub(crate) fn scratch_plane<T: bytemuck::Pod>(&self, label: &str) -> Result<Scratch<T>> {
+    pub(crate) fn scratch_plane<T: bytemuck::Pod>(
+        &self,
+        label: &str,
+        initial: InitialContents,
+    ) -> Result<Scratch<T>> {
         let [w, h] = self.extent;
         let bytes = (u64::from(w) * u64::from(h))
             .checked_mul(size_of::<T>() as u64)
             .ok_or("scratch plane size overflow")?;
-        Ok(Scratch(self.gpu.storage(label, bytes)?, PhantomData))
+        let buffer = match initial {
+            InitialContents::Zeroed => self.gpu.storage(label, bytes)?,
+            InitialContents::Unspecified => self.gpu.output_storage(label, bytes)?,
+        };
+        Ok(Scratch(buffer, PhantomData))
     }
 
     pub(crate) fn upload_table<T: bytemuck::Pod>(

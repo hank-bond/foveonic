@@ -482,15 +482,12 @@ fn retained_broad_adaptive_storage_remains_usable_by_a_compact_hdr_output() {
 }
 
 #[test]
-fn unconverted_finishing_filter_keeps_its_preceding_adaptive_and_hdr_work_whole() {
+fn local_contrast_keeps_its_preceding_adaptive_and_hdr_work_whole() {
     use crate::{color_space::ColorSpace, nodes::finish::photographic};
     let (mut graph, adaptive, _, hdr, _) = finishing_graph();
     let filter = graph
         .add(
-            Operation::LinearLocalContrast {
-                params: photographic::Params::new([4096, 3072], ColorSpace::Srgb),
-                space: ColorSpace::Srgb,
-            },
+            photographic::local_contrast::Prepared::new(ColorSpace::Srgb, 1., 1., 1.).into(),
             &[hdr],
         )
         .unwrap();

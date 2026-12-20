@@ -1,9 +1,15 @@
 //! Defines shared photographic controls and luminance-scaled GPU finishing parameters.
 
-use crate::{color_space::ColorSpace, recipe::Key, source::Result};
+use crate::{
+    color_space::ColorSpace,
+    graph::{
+        contract::{Builder, Image, In, Kind, Linear, Out, Read, Run},
+        SupportRule, Window,
+    },
+    source::Result,
+};
+use foveonic_engine::Geometry::Inherited;
 
-// Three Gaussian standard deviations bound the sharpening filter footprint.
-pub(super) const GAUSSIAN_SUPPORT_SIGMAS: f32 = 3.;
 pub(crate) mod local_contrast;
 pub(crate) mod sharpen;
 pub(crate) mod tone;
@@ -98,48 +104,40 @@ pub struct Params {
     /// Width, height, spatial stride/radius and axis for filter dispatches.
     pub shape: [u32; 4],
     /// Tone: contrast. Brightness: rational-curve gain. Sharpen: amount/threshold/halo/sigma.
-    /// Local contrast: amount/native-grid scale. Unused fields stay zero.
+    /// Local contrast uses the gain adjustment for the current band.
     pub values: [f32; 4],
     pub luma: [f32; 4],
 }
-impl Params {
-    pub fn new(extent: [u32; 2], space: ColorSpace) -> Self {
+
+pub(crate) struct Ports<T> {
+    pub input: In<Self, T>,
+    pub output: Out<Self, T>,
+}
+
+impl Ports<Linear> {
+    fn spatial(b: &mut Builder<Self>, label: &'static str, space: ColorSpace, radius: u32) -> Self {
+        let rgb = Linear(space);
         Self {
-            shape: [extent[0], extent[1], 0, 0],
-            values: [0.; 4],
-            luma: luminance(space),
+            input: b.input(
+                rgb,
+                SupportRule::Halo {
+                    radius,
+                    alignment: 1,
+                },
+                Window::Whole,
+            ),
+            output: b.output(label, rgb, Inherited),
         }
     }
-    pub fn key(self) -> Key {
-        Key::pod(&self)
-    }
+}
 
-    pub(crate) fn sharpening(
-        extent: [u32; 2],
-        space: ColorSpace,
-        controls: Sharpening,
-        scale: f32,
-    ) -> Self {
-        const MIN_SIGMA: f32 = 0.3;
-        let mut p = Self::new(extent, space);
-        p.values = [
-            controls.amount,
-            controls.threshold,
-            controls.halo_suppression,
-            (controls.radius * scale).max(MIN_SIGMA),
-        ];
-        p
-    }
-
-    pub(crate) fn local_contrast(
-        extent: [u32; 2],
-        space: ColorSpace,
-        amount: f32,
-        scale: f32,
-    ) -> Self {
-        let mut p = Self::new(extent, space);
-        p.values = [amount, scale, 0., 0.];
-        p
+impl<T: Kind> Ports<T> {
+    fn images<'a>(self, ctx: &Run<'a, '_, Self>, rgb: T) -> Result<(Read<'a, T>, Image<T>)> {
+        let input = ctx.read(self.input);
+        if !input.matches_grid(rgb, ctx.extent) {
+            return Err("photographic input geometry mismatch".into());
+        }
+        Ok((input, ctx.output(self.output)?))
     }
 }
 
@@ -156,10 +154,3 @@ pub(crate) fn luminance(space: ColorSpace) -> [f32; 4] {
 #[cfg(test)]
 #[path = "photographic_test.rs"]
 mod tests;
-
-fn validate_geometry(input: &crate::gpu::ReadGuard, extent: [u32; 2]) -> Result<()> {
-    if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
-        return Err("photographic finishing input geometry mismatch".into());
-    }
-    Ok(())
-}

@@ -20,6 +20,8 @@ Use `Bindings::Layout` for uniform checks alone. For manual dispatch import the 
 
 For mixed parameters that affect every output, derive [`NodeParameters`](../recipe.rs) on the effective inputs as in [Tone](./finish/tone.rs). Keep dispatch-only values outside that struct. Build variable-length tables in local vectors and convert them to `Shared<T>` after the last adjustment. The derive accepts shared tables and rejects vectors. Keep fixed-length data in arrays where practical. Check [cache identity](../../../../docs/specs/render-nodes.md#cache-identity) separately for outputs that depend on different fields.
 
+Choose the required initial contents at each `scratch_plane` call. Use `InitialContents::Zeroed` when the algorithm relies on zeros. Use `InitialContents::Unspecified` only when every value is written before use. Exercise actual reuse with dirty planes as in the [photographic tests](./finish/photographic_test.rs). Compare submissions as well as dispatches because a clear adds a submission.
+
 When inputs have a required spatial relationship, check each grid with `Read::matches_grid` as in [BlueRefresh](./sensor/blue_refresh.rs). Equal byte lengths can hide transposed dimensions. For a node returning an unchanged input alongside a filtered output, [ChannelNoise](./color/channel_noise.rs) shows how to forward the source and skip filtering when only that source is needed. Declare its storage alias for the planner.
 
 For architecture migration batches, use the [kernel migration checklist](../../../../plans/self-contained-nodes.md#kernel-migration-checklist) to find shared fixes and record exceptions.

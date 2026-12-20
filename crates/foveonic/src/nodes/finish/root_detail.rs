@@ -3,7 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, Detail, Image, In, LinearCodeRgb, Out, PreparedNode, Run, SignedCodeRgb,
+            Builder, Detail, Image, In, InitialContents, LinearCodeRgb, Out, PreparedNode, Run,
+            SignedCodeRgb,
         },
         SupportRule, Window,
     },
@@ -133,8 +134,9 @@ impl PreparedNode for Prepared {
         }
         let source = ctx.read(ports.input);
         let mut rgb = ctx.zeroed(ports.rgb, "Root-space signed RGB")?;
-        let mut mono = ctx.scratch_plane("Root-space weighted mono")?;
-        let mut vertical = ctx.scratch_plane("Signed detail first pass")?;
+        let mut mono = ctx.scratch_plane("Root-space weighted mono", InitialContents::Zeroed)?;
+        let mut vertical =
+            ctx.scratch_plane("Signed detail first pass", InitialContents::Zeroed)?;
         let mut detail = ctx.zeroed(ports.detail, "Signed detail")?;
         let params = &ctx.uniform(&self.params)?;
         let tables = &ctx.upload_table("Root and green response tables", &self.tables)?;

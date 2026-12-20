@@ -411,18 +411,6 @@ impl RenderNode for Operation {
                     LinearRgb(*space),
                     Inherited,
                 ),
-                Self::LinearUniversalSharpen { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "linear.sharpen",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::LinearLocalContrast { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "linear.local-contrast",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
                 Self::ImageAlias { data, output, .. } => {
                     Ports::new(vec![*data], output, *data, Inherited)
                 }

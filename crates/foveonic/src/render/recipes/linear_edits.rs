@@ -7,7 +7,7 @@ use crate::{
     interactive::Execution,
     nodes::finish::{
         color_editor, perceptual_grade,
-        photographic::{tone, Params},
+        photographic::{local_contrast, sharpen, tone},
         tone_equalizer,
     },
     profile::Profile,
@@ -605,29 +605,31 @@ pub(super) fn build(
         }
     }
     if settings.photographic.local_contrast != 0. {
-        let mut params =
-            Params::local_contrast(extent, space, settings.photographic.local_contrast, scale);
-        params.luma = params.luma.map(|v| v / white);
+        let filter = local_contrast::Prepared::new(
+            space,
+            settings.photographic.local_contrast,
+            scale,
+            white,
+        );
         alias(recipe, space, "local-contrast.input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearLocalContrast { params, space },
-            &[recipe.final_id],
-        )?;
+        let node = recipe
+            .graph
+            .connect(filter, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
         }
     }
     if settings.sharpening_enabled && settings.photographic.sharpening.is_active() {
-        let mut params = Params::sharpening(extent, space, settings.photographic.sharpening, scale);
-        params.luma = params.luma.map(|v| v / white);
+        let filter = sharpen::Prepared::new(space, settings.photographic.sharpening, scale, white);
         alias(recipe, space, "linear.sharpen-input")?;
         recipe.graph.retain_for_session(recipe.final_id);
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearUniversalSharpen { params, space },
-            &[recipe.final_id],
-        )?;
+        let node = recipe
+            .graph
+            .connect(filter, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -1101,7 +1103,7 @@ pub(super) fn prioritize_cache(graph: &mut Graph) {
             matches!(
                 node.operation,
                 Operation::TonalRanges { .. }
-                    | Operation::LinearLocalContrast { .. }
+                    | Operation::LinearLocalContrast(_)
                     | Operation::PerceptualGrade { .. }
             )
         })

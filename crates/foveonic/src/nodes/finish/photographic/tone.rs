@@ -1,10 +1,10 @@
 //! Applies anchored linear brightness and post-appearance contrast.
 
-use super::{luminance, Params};
+use super::{luminance, Params, Ports};
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run},
+        contract::{Builder, Image, Linear, Mapped, PreparedNode, Run},
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -15,11 +15,6 @@ use foveonic_engine::Geometry::Inherited;
 mod shader {
     use super::Params;
     crate::gpu::bindings!(finish::photographic::tone);
-}
-
-pub(crate) struct Ports<T> {
-    pub input: In<Self, T>,
-    pub output: Out<Self, T>,
 }
 
 pub(crate) type Brightness = Curve<Linear>;
@@ -86,17 +81,13 @@ macro_rules! curve_node {
                 ctx: &mut Run<Self::Ports>,
                 ports: Self::Ports,
             ) -> Result<Self::Output> {
-                let input = ctx.read(ports.input);
-                if !input.matches_grid(self.rgb, ctx.extent) {
-                    return Err("photographic input geometry mismatch".into());
-                }
+                let (input, mut output) = ports.images(ctx, self.rgb)?;
                 let [width, height] = ctx.extent;
                 let params = Params {
                     shape: [width, height, 0, 0],
                     values: [self.amount, 0., 0., 0.],
                     luma: self.luma,
                 };
-                let mut output = ctx.output(ports.output)?;
                 shader::$kernel {
                     source: input.binding(),
                     p: &ctx.uniform(&params)?,

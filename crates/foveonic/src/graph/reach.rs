@@ -76,7 +76,7 @@ impl Operation {
     /// grids, sensor tables, repair sites); their windows will need a shader
     /// origin as well as a rectangle.
     pub(crate) fn region_requirements(&self) -> RegionRequirements {
-        use crate::nodes::finish::{adaptive_tone, photographic, tone_equalizer};
+        use crate::nodes::finish::{adaptive_tone, tone_equalizer};
         crate::graph::on_nodes!(
             |p, _k| p.regions(),
             match (self) {
@@ -129,12 +129,6 @@ impl Operation {
                 ))]),
                 Self::PurpleFringe(_) => reads(vec![whole(halo(
                     crate::nodes::color::purple_fringe::SUPPORT,
-                ))]),
-                Self::LinearUniversalSharpen { params, .. } => {
-                    reads(vec![whole(halo(photographic::sharpen::support(params)))])
-                }
-                Self::LinearLocalContrast { params, .. } => reads(vec![whole(halo(
-                    photographic::local_contrast::support(params),
                 ))]),
                 Self::RedDetail(_) => {
                     reads(vec![whole(halo(crate::nodes::sensor::red_detail::SUPPORT))])

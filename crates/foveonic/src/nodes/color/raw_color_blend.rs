@@ -2,7 +2,9 @@
 
 use super::uv_repair;
 use crate::graph::{
-    contract::{Builder, Image, In, Mask, NodeIdentity, Out, PreparedNode, Run, Sensor},
+    contract::{
+        Builder, Image, In, InitialContents, Mask, NodeIdentity, Out, PreparedNode, Run, Sensor,
+    },
     SupportRule, Window,
 };
 use crate::{
@@ -248,7 +250,7 @@ impl PreparedNode for Arc<Prepared> {
         }
         let params = ctx.uniform(&self.params)?;
         let mut neutralized = ctx
-            .scratch_plane::<[f32; 3]>("Highlight neutralized RGB")?
+            .scratch_plane::<[f32; 3]>("Highlight neutralized RGB", InitialContents::Zeroed)?
             .flatten();
         if let Some(mask) = mask {
             shader::RawColorNeutralizeMasked {

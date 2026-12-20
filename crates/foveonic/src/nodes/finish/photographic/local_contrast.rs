@@ -1,94 +1,100 @@
 //! Adjusts six log-brightness texture bands without coupling noise or sharpening.
 
-use super::{validate_geometry, Params};
-use crate::gpu::shader::finish::photographic::local_contrast as shader;
+use super::{luminance, Params, Ports};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
-    profile::Profile,
+    color_space::ColorSpace,
+    graph::contract::{Builder, Image, InitialContents, Linear, PreparedNode, Run},
     source::Result,
 };
 
-/// Each level is a separable five-tap blur at this stride.
-fn stride(level: u32, scale: f32) -> u32 {
-    ((1u32 << level) as f32 * scale).round().max(1.) as u32
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::photographic::local_contrast);
 }
 
-/// The levels run one after another, each reaching two strides.
-pub(crate) fn support(p: &Params) -> u32 {
-    (0..LEVELS)
-        .map(|level| 2 * stride(level, p.values[1]))
-        .sum()
+const LEVELS: usize = 6;
+
+#[derive(foveonic_derive::NodeParameters)]
+pub(crate) struct Prepared {
+    space: ColorSpace,
+    luma: [f32; 4],
+    amount: f32,
+    strides: [u32; LEVELS],
 }
 
-pub(crate) const LEVELS: u32 = 6;
-// One base and one accumulated exposure correction per pixel.
-const STATE_BYTES: u64 = size_of::<[f32; 2]>() as u64;
-
-pub(crate) fn apply(
-    gpu: &Context,
-    source: &ReadGuard,
-    mut p: Params,
-    extent: [u32; 2],
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    validate_geometry(source, extent)?;
-    p.shape[..2].copy_from_slice(&extent);
-    let count = u64::from(extent[0]) * u64::from(extent[1]);
-    let groups = [extent[0].div_ceil(8), extent[1].div_ceil(8)];
-    let mut output = gpu.output_storage("Local Contrast", count * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2 * LEVELS + 2);
-
-    let mut state = gpu.output_storage("Local contrast brightness", count * STATE_BYTES)?;
-    let mut horizontal =
-        gpu.output_storage("Local contrast horizontal", count * size_of::<f32>() as u64)?;
-    let uniform = gpu.uniform(&p)?;
-    gpu.dispatch(
-        shader::LOCAL_EXTRACT,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&uniform)),
-            (7, Write(state.write())),
-        ],
-        groups,
-        &mut trace,
-    );
-    let amount = p.values[0];
-    let gains = super::super::wavelet_contrast::photographic_gains();
-    // The native table runs from coarsest to finest. This undecimated
-    // decomposition builds outward from the finest band instead.
-    for (level, gain) in gains.into_iter().rev().enumerate() {
-        p.shape[2] = stride(level as u32, p.values[1]);
-        p.values[0] = (gain - 1.) * amount;
-        for axis in 0..2 {
-            p.shape[3] = axis;
-            let uniform = gpu.uniform(&p)?;
-            gpu.dispatch(
-                shader::LOCAL_BLUR,
-                &mut [
-                    (1, Read(&uniform)),
-                    (7, Write(state.write())),
-                    (8, Write(horizontal.write())),
-                ],
-                groups,
-                &mut trace,
-            );
+impl Prepared {
+    pub(crate) fn new(space: ColorSpace, amount: f32, sampling: f32, white: f32) -> Self {
+        Self {
+            space,
+            luma: luminance(space).map(|v| v / white),
+            amount,
+            strides: std::array::from_fn(|level| {
+                ((1u32 << level) as f32 * sampling).round().max(1.) as u32
+            }),
         }
     }
-    let uniform = gpu.uniform(&p)?;
-    gpu.dispatch(
-        shader::LOCAL_APPLY,
-        &mut [
-            (0, Read(source)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-            (7, Read(&state)),
-        ],
-        groups,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
-    Ok(output)
+
+    /// Each successive five-tap blur reaches two strides in both directions.
+    pub(super) fn support(&self) -> u32 {
+        2 * self.strides.iter().sum::<u32>()
+    }
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports<Linear>;
+    type Output = Image<Linear>;
+    const LOCAL_TRACE_PASSES: Option<u32> = Some(2 * LEVELS as u32 + 2);
+
+    fn node_label(&self) -> &'static str {
+        "linear.local-contrast"
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        Ports::spatial(b, self.node_label(), self.space, self.support())
+    }
+
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let (input, mut output) = ports.images(ctx, Linear(self.space))?;
+        let [width, height] = ctx.extent;
+
+        let mut p = Params {
+            shape: [width, height, 0, 0],
+            values: [0.; 4],
+            luma: self.luma,
+        };
+        let mut state = ctx
+            .scratch_plane::<[f32; 2]>("Local contrast brightness", InitialContents::Unspecified)?;
+        let mut horizontal =
+            ctx.scratch_plane::<f32>("Local contrast horizontal", InitialContents::Unspecified)?;
+        shader::LocalExtract {
+            source: input.binding(),
+            p: &ctx.uniform(&p)?,
+            state: state.write(),
+        }
+        .dispatch(ctx);
+
+        // The gain table starts with the coarsest band. This filter starts with the finest.
+        let gains: [f32; LEVELS] = super::super::wavelet_contrast::photographic_gains();
+        for (stride, gain) in self.strides.into_iter().zip(gains.into_iter().rev()) {
+            p.values[0] = (gain - 1.) * self.amount;
+            for axis in 0..2 {
+                p.shape = [width, height, stride, axis];
+                shader::LocalBlur {
+                    p: &ctx.uniform(&p)?,
+                    state: state.write(),
+                    horizontal: horizontal.write(),
+                }
+                .dispatch(ctx);
+            }
+        }
+
+        shader::LocalApply {
+            source: input.binding(),
+            p: &ctx.uniform(&p)?,
+            output: output.binding(),
+            state: state.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
+    }
 }

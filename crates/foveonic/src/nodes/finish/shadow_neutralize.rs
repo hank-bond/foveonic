@@ -3,7 +3,9 @@
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     graph::{
-        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run, ShadowColorGuide},
+        contract::{
+            Builder, Image, In, InitialContents, Linear, Out, PreparedNode, Run, ShadowColorGuide,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -148,7 +150,9 @@ impl PreparedNode for Guide {
             from_srgb: [[0.; 4]; 3],
         };
         let first = ctx.uniform(&params(0))?;
-        let mut guide = ctx.scratch_plane::<[f32; 4]>("Shadow color")?.flatten();
+        let mut guide = ctx
+            .scratch_plane::<[f32; 4]>("Shadow color", InitialContents::Zeroed)?
+            .flatten();
         shader::Analyze {
             input_pixels: input.binding(),
             p: &first,
@@ -156,7 +160,7 @@ impl PreparedNode for Guide {
         }
         .dispatch(ctx);
         let mut horizontal = ctx
-            .scratch_plane::<[f32; 4]>("Horizontal shadow color")?
+            .scratch_plane::<[f32; 4]>("Horizontal shadow color", InitialContents::Zeroed)?
             .flatten();
         shader::RegionalFilter {
             input_pixels: guide.read(),

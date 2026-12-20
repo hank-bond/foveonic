@@ -276,7 +276,10 @@ impl NodeParameters for f32 {
     }
 }
 
-impl NodeParameters for [u32; 2] {
+impl<T, const N: usize> NodeParameters for [T; N]
+where
+    [T; N]: Pod,
+{
     fn visit(&self, visitor: &mut impl ParameterVisitor) {
         visitor.scalar(self);
     }

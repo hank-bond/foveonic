@@ -1004,3 +1004,53 @@ fn curve_parameters_follow_edits_independently_of_the_working_grid() {
     let (_, b, c) = keys(1, 0.25, 0.4, 1.);
     assert!(b != brightness && c == contrast);
 }
+
+#[test]
+#[ignore = "gpu originals"]
+fn spatial_parameters_distinguish_sampling_from_patch_dimensions() {
+    use super::super::{Recipe, RecipeInput};
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let keys = |region, divisor| {
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.preview_region = region;
+        settings.parameters.working_scale = Scale::new(divisor).unwrap();
+        settings.photographic.tone_method = Method::Universal;
+        settings.photographic.local_contrast = 0.35;
+        settings.photographic.sharpening.method = Method::Universal;
+        settings.photographic.sharpening.amount = 0.55;
+        settings.photographic.sharpening.radius = 2.;
+        let (prepared, _) = engine
+            .prepare_recipe(
+                RecipeInput::Original(&source),
+                &settings,
+                Recipe::Photographic(&["final"]),
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        let recipe = prepared.built;
+        let key = |name| {
+            let output = recipe
+                .graph
+                .outputs
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap();
+            recipe.graph.nodes[output.producer].operation.key(name)
+        };
+        (
+            recipe.rgb_extent,
+            key("linear.local-contrast"),
+            key("linear.sharpen"),
+        )
+    };
+    let (whole, contrast, sharpen) = keys(None, 1);
+    let (patch, c, s) = keys(Some([400, 400, 820, 670]), 1);
+    assert_ne!(whole, patch);
+    assert_eq!(c, contrast);
+    assert_eq!(s, sharpen);
+    let (_, c, s) = keys(None, 4);
+    assert_ne!(c, contrast);
+    assert_ne!(s, sharpen);
+}

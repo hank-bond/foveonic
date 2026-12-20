@@ -5,9 +5,9 @@ use crate::gpu::Binding::{Read, Write};
 use crate::gpu::{ReadGuard, WriteGuard};
 use crate::graph::{
     contract::{
-        Builder, CalibratedLayers, ConditionedTiles, EdgeTiles, FilteredTiles, Image, In, Kind,
-        LuminanceRatio, NodeIdentity, Out, PatternSeedTiles, PreparedNode, RatioTiles, Returned,
-        Run, ScalarField,
+        Builder, CalibratedLayers, ConditionedTiles, EdgeTiles, FilteredTiles, Image, In,
+        InitialContents, Kind, LuminanceRatio, NodeIdentity, Out, PatternSeedTiles, PreparedNode,
+        RatioTiles, Returned, Run, ScalarField,
     },
     SupportRule::{Fixed, Global},
     Window::{Reads, Whole},
@@ -1001,7 +1001,7 @@ impl PreparedNode for Ratio {
         let keep = ctx.needed(&ports.tiles);
         let mut tiles = ctx.zeroed(ports.tiles, "Conditioned luminance")?;
         {
-            let mut scratch = ctx.scratch_plane("Luminance diffusion")?;
+            let mut scratch = ctx.scratch_plane("Luminance diffusion", InitialContents::Zeroed)?;
             let params = &ctx.uniform(&self.0)?;
             luminance::Luminance {
                 input_values: ctx.read(ports.conditioned).binding(),

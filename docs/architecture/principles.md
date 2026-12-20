@@ -49,6 +49,12 @@ Judge progress by how quickly someone can cull and edit a collection. Avoid unne
 
 Requested edits, work coordination, numerical validity and displayed results have different responsibilities. Each needs a clear authority. A derived summary or cache must not become another writable copy of requested state. Share decisions at their owning boundary so callers do not reconstruct policy through scattered conditions.
 
+## Make meaningful choices explicit at their owner
+
+When a choice affects correctness, performance or ownership, require the code that owns it to state the choice. Prefer a required typed argument when callers own the decision. Adding that argument lets the compiler identify every caller that needs review. If the implementation already knows the answer, keep the decision there.
+
+Use a default when one natural choice works in every context, such as starting an empty collection. For [scratch planes](../specs/render-nodes.md), the node knows whether it needs zeros. The allocator knows whether it needs to clear a recycled buffer to meet that requirement.
+
 ## Use few concepts with explicit boundaries
 
 Prefer ordinary functions and collections. A planner can be a function of current requests and availability. It need not be another manager, thread or registry. Add a mechanism with its first concrete use. Keep operation implementation separate from the control flow that decides whether and when it runs.

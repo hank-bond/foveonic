@@ -205,10 +205,8 @@ pub enum Operation {
     },
     #[node]
     PhotographicTone(crate::nodes::finish::photographic::tone::Contrast),
-    LinearUniversalSharpen {
-        params: crate::nodes::finish::photographic::Params,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearUniversalSharpen(crate::nodes::finish::photographic::sharpen::Prepared),
     #[node]
     ShadowNeutralGuide(crate::nodes::finish::shadow_neutralize::Guide),
     #[node]
@@ -248,10 +246,8 @@ pub enum Operation {
     },
     #[node]
     LinearBrightness(crate::nodes::finish::photographic::tone::Brightness),
-    LinearLocalContrast {
-        params: crate::nodes::finish::photographic::Params,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearLocalContrast(crate::nodes::finish::photographic::local_contrast::Prepared),
     AdaptiveToneGuide {
         guide: crate::nodes::finish::tone_equalizer::Guide,
         space: ColorSpace,
@@ -398,7 +394,6 @@ impl Operation {
                 | Self::Texture { .. }
                 | Self::Sharpen { .. }
                 | Self::ImageAlias { .. }
-                | Self::LinearUniversalSharpen { .. }
                 | Self::LinearColorEditor { .. }
                 | Self::PerceptualGrade { .. }
                 | Self::DehazeEstimate { .. }
@@ -406,7 +401,6 @@ impl Operation {
                 | Self::LinearBasis { .. }
                 | Self::LinearWhiteBalance { .. }
                 | Self::TransferLinearGain { .. }
-                | Self::LinearLocalContrast { .. }
                 | Self::AdaptiveToneGuide { .. }
                 | Self::ExpandBrightnessGuide { .. }
                 | Self::ToneMask { .. }
@@ -582,7 +576,7 @@ impl Operation {
             | Self::Sharpen { .. }
             | Self::ImageAlias { .. }
             | Self::PhotographicTone(_)
-            | Self::LinearUniversalSharpen { .. }
+            | Self::LinearUniversalSharpen(_)
             | Self::ShadowNeutralGuide(_)
             | Self::ShadowNeutralize(_)
             | Self::LinearColorEditor { .. }
@@ -594,7 +588,7 @@ impl Operation {
             | Self::LinearWhiteBalance { .. }
             | Self::TransferLinearGain { .. }
             | Self::LinearBrightness(_)
-            | Self::LinearLocalContrast { .. }
+            | Self::LinearLocalContrast(_)
             | Self::AdaptiveToneGuide { .. }
             | Self::AdaptiveToneFit { .. }
             | Self::AdaptiveTone { .. }
@@ -683,8 +677,6 @@ impl Operation {
                     dehaze_basis.map_or_else(Key::default, |b| b.key())
                 }
                 Self::TransferLinearGain { .. } => Key::default(),
-                Self::LinearLocalContrast { params, .. }
-                | Self::LinearUniversalSharpen { params, .. } => params.key(),
                 Self::AdaptiveToneGuide { guide, .. }
                 | Self::ToneMask { guide, .. }
                 | Self::ExpandBrightnessGuide { guide, .. } => guide.key(),
@@ -780,7 +772,6 @@ impl Operation {
                 Self::Texture { .. } => "Texture",
                 Self::Sharpen { .. } => "Sharpen",
                 Self::ImageAlias { .. } => "ImageAlias",
-                Self::LinearUniversalSharpen { .. } => "LinearUniversalSharpen",
                 Self::LinearColorEditor { .. } => "LinearColorEditor",
                 Self::PerceptualGrade { .. } => "PerceptualGrade",
                 Self::AdvancedColor { .. } => "AdvancedColor",
@@ -789,7 +780,6 @@ impl Operation {
                 Self::LinearBasis { .. } => "LinearBasis",
                 Self::LinearWhiteBalance { .. } => "LinearWhiteBalance",
                 Self::TransferLinearGain { .. } => "TransferLinearGain",
-                Self::LinearLocalContrast { .. } => "LinearLocalContrast",
                 Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
                 Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
                 Self::AdaptiveTone { .. } => "AdaptiveTone",
@@ -808,7 +798,6 @@ impl Operation {
                 Self::HighlightEvidence(_) => "pool original highlight evidence",
                 Self::LinearCodeBase => "retain linear RGB code base",
                 Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
-                Self::LinearUniversalSharpen { .. } => "linear.sharpen",
                 Self::BluePattern(_) => "correct directional blue patterns",
                 Self::CalibratedDefects(_) => "repair calibrated sensor defects",
                 Self::Multiscale(_) => "filter layer color at physical scales",
@@ -860,7 +849,6 @@ impl Operation {
                 Self::LinearBasis { .. } => "bake linear color edits",
                 Self::LinearWhiteBalance { .. } => "white balance bias",
                 Self::TransferLinearGain { .. } => "bake linear brightness edits",
-                Self::LinearLocalContrast { .. } => "linear.local-contrast",
                 Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
                 Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
                 Self::AdaptiveTone { .. } => "apply regional base response",

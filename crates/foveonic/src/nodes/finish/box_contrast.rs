@@ -3,8 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, Image, In, Out, PreparedNode, ReadBinding, Run, Uniform, UnsignedCodeRgb,
-            WriteBinding,
+            Builder, Image, In, InitialContents, Out, PreparedNode, ReadBinding, Run, Uniform,
+            UnsignedCodeRgb, WriteBinding,
         },
         SupportRule, Window,
     },
@@ -107,7 +107,8 @@ impl PreparedNode for Prepared {
         if !input.matches_grid(UnsignedCodeRgb, self.extent()) {
             return Err("box local-contrast input extent mismatch".into());
         }
-        let mut horizontal = ctx.scratch_plane("Rounded horizontal luma mean")?;
+        let mut horizontal =
+            ctx.scratch_plane("Rounded horizontal luma mean", InitialContents::Zeroed)?;
         let mut pass = |ctx: &mut Run<Ports>,
                         params: &Uniform<Params>,
                         source: ReadBinding<f32>,
@@ -128,7 +129,7 @@ impl PreparedNode for Prepared {
         };
         let params = ctx.uniform(&self.passes[0])?;
         let mut first = ctx
-            .scratch_plane::<[f32; 3]>("Box local-contrast RGB")?
+            .scratch_plane::<[f32; 3]>("Box local-contrast RGB", InitialContents::Zeroed)?
             .flatten();
         pass(ctx, &params, input.binding(), first.write());
         let params = ctx.uniform(&self.passes[1])?;

@@ -1607,24 +1607,6 @@ impl Traversal {
                         )?)
                     }
                     Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
-                    Operation::LinearUniversalSharpen { params, .. } => {
-                        Some(crate::nodes::finish::photographic::sharpen::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
-                    Operation::LinearLocalContrast { params, .. } => {
-                        Some(crate::nodes::finish::photographic::local_contrast::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *params,
-                            inherited,
-                            profile,
-                        )?)
-                    }
                     Operation::ToneMask { guide, .. }
                     | Operation::AdaptiveToneGuide { guide, .. } => {
                         Some(crate::nodes::finish::tone_equalizer::build_guide(
