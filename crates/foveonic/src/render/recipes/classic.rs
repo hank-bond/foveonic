@@ -153,9 +153,6 @@ fn compose(
     let mut params = prepare::geometry(metadata)?;
     let native_view = super::camera_view(params);
 
-    if let Some(size) = settings.processing_output_size() {
-        params.output[..2].copy_from_slice(&size);
-    }
     engine.check_extent([params.output[0], params.output[1]])?;
     let mut graph = Graph::default();
     let mut final_id = graph.add(Operation::Source, &[])?;
@@ -245,14 +242,7 @@ fn compose(
         .parameters
         .working_scale
         .is_reduced()
-        .then(|| {
-            preview::Grid::new(
-                params,
-                settings.parameters.working_scale,
-                settings.processing_output_size(),
-                halo,
-            )
-        })
+        .then(|| preview::Grid::new(params, settings.parameters.working_scale, halo))
         .transpose()?;
     if let Some(grid) = &preview {
         final_id = grid.append(&mut graph, final_id)?;
@@ -453,7 +443,6 @@ fn compose(
                 settings,
                 matrix: dehaze_matrix,
             },
-            resize: preview.as_ref().map(preview::Grid::resize),
             reference_saturation: false,
             patch_view: false,
         };

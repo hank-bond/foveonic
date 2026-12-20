@@ -17,18 +17,7 @@ The shared RGB boundary is where a family's image becomes linear RGB that holds 
 
 ### Today
 
-All three families call the one shared list of edits, `linear_edits::build`. What each one repeats is the code around that call, about 330 lines in all (`merrill/photographic.rs`, the linear route of `classic.rs`, the linear route of `quattro.rs`):
-
-- the alias to `linear.base` and its inspection check;
-- the Dehaze basis: monochrome, or the camera matrix with fixed luminance weights;
-- the Adaptive Tone response curve, from the camera response at a neutral baseline;
-- the `Context` for the shared edits;
-- the closure that prepares the response once for the brightness pivot and keeps it for the response node;
-- the framing of a reduced grid after the shared edits;
-- the response node;
-- Reference saturation after the response.
-
-Classic and Merrill use `BuiltRecipe::cut` to frame the photograph. Quattro crops with `CodeCrop` before the boundary. [Region extraction](../../crates/foveonic/src/render/recipes/mod.rs) also serves monochrome and guide inputs independently of framing.
+All three families call [the shared handover](../../crates/foveonic/src/render/recipes/handover.rs) on their linear RGB paths. Classic and Merrill use `BuiltRecipe::cut` to keep the image frame. Quattro uses `CodeCrop` to establish the camera’s framing. [Delivery size](./processing-graphs.md#regional-demand) takes effect when displaying or encoding the composed photograph.
 
 Shared edits also call back into the family. Adaptive Tone builds a whole-photo image at another scale, the Color Editor builds a neutral color guide, and the DNG bake builds a reference of the edits. Each goes through `build_camera`, which looks the family up from X3F metadata. The color guide sets Foveon-only fields itself: reconstruction, ColorDQ, despeckle sharpening and the color mode preset.
 
@@ -37,17 +26,16 @@ Shared edits also call back into the family. Adaptive Tone builds a whole-photo 
 A family's build ends by returning one handover value. One shared function takes it and runs everything from white balance to Reference saturation. The handover states:
 
 - **Image:** the built recipe at the boundary, its color space, its nominal white, and the photograph's window within it.
-- **Guides:** the white that shared guides classify against, and the working scale, which each family computes in its own way.
+- **Guides:** the white that shared guides classify against, and the [sampling](./render-nodes.md#one-node-one-place) of the image grid.
 - **Dehaze basis:** prepared on demand. Classic and Merrill derive the camera matrix lazily, and a malformed matrix must fail only when Dehaze needs it.
 - **Response:** the family's camera response. It prepares itself for the recipe and for a neutral baseline, gives the brightness pivot, and adds its node. Merrill takes the pivot from its tone table and the others from the response, so the response supplies the pivot. Classic's baseline also resets saturation, so the baseline is the response's own.
-- **Framing:** what a reduced grid does after the shared edits, if anything.
 - **Reference saturation:** whether it follows the response.
 
 A family whose response fuses with its last sensor step when no shared edit is active keeps that branch before the handover, as Classic and Quattro do. A new camera needs only the handover.
 
 Re-entry goes through the family, not a metadata lookup. The shared edits ask the family for a whole-photo image at a scale and for a neutral color guide. Each family decides what those mean for its own settings, so the Foveon-only fields leave the shared code. DNG export stays an X3F feature, and its methods (`build_dng`, `dng_appearance`, the white balance bias space) leave `FamilyRecipe` for an X3F-only trait, so a family without DNG export implements nothing for it. Both wait for the capture record and the owner of a supported original (plan items 5 and 6), which give a photograph's family a camera-neutral answer, and are done when the mosaic probe (item 8) needs them (owner, 2026-11-30).
 
-Every family cuts to the photograph's window the same way, through `BuiltRecipe::cut`. This removes Merrill's hand-built cut sites. `calibration::encode` takes the window from the family instead of reading the photograph's area by name.
+Each family supplies the photograph’s window within the image frame. A cut must keep any exposed margin needed by shared filters.
 
 ## Resolved settings
 

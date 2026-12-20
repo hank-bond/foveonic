@@ -17,12 +17,7 @@ pub(super) struct Grid {
     pub divisor: u32,
 }
 impl Grid {
-    pub fn new(
-        mut encode: EncodeParams,
-        scale: Scale,
-        output_size: Option<[u32; 2]>,
-        halo: u32,
-    ) -> Result<Self> {
+    pub fn new(mut encode: EncodeParams, scale: Scale, halo: u32) -> Result<Self> {
         let native = encode;
         let divisor = scale.divisor();
         let [left, top, right, bottom] = native.crop;
@@ -39,7 +34,7 @@ impl Grid {
         } else {
             cells
         };
-        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
+        encode.output[..2].copy_from_slice(&shown);
         Ok(Self {
             native,
             window: [left, top, left + size[0], top + size[1]],
@@ -81,19 +76,6 @@ impl Grid {
         input = pooled.id(pooled.ports.output())?.index();
         graph.retain_as_sensor_data(input);
         Ok(input)
-    }
-
-    /// The size a request names for the photograph's cells, in stored
-    /// orientation. When it equals the cells' own size nothing is resized.
-    pub fn resize(&self) -> super::super::handover::Resize {
-        let mut output = [self.encode.output[0], self.encode.output[1]];
-        if matches!(self.native.source[2], 90 | 270) {
-            output.swap(0, 1);
-        }
-        super::super::handover::Resize {
-            output,
-            window: self.window,
-        }
     }
 }
 

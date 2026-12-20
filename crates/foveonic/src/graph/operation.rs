@@ -20,10 +20,6 @@ pub enum Operation {
     /// Average disjoint sensor blocks onto an explicit working grid.
     #[node]
     ReduceLayers(pool::Layers),
-    ResampleRgb {
-        params: EncodeParams,
-        space: ColorSpace,
-    },
     #[node]
     ImageRegion(crate::nodes::finish::image_region::Region),
     /// Publish a recipe-established linear-light interpretation without changing its codes.
@@ -396,7 +392,6 @@ impl Operation {
                 Self::Source
                 | Self::RenderedInput { .. }
                 | Self::Black(_)
-                | Self::ResampleRgb { .. }
                 | Self::LinearCodeBase
                 | Self::LinearCodeRgb { .. }
                 | Self::Color { .. }
@@ -499,7 +494,6 @@ impl Operation {
             | Self::HighlightEvidence(_)
             | Self::PoolSignal(_)
             | Self::ReduceLayers(_)
-            | Self::ResampleRgb { .. }
             | Self::LinearCodeBase
             | Self::LinearCodeRgb { .. }
             | Self::CodeChannelMap(_)
@@ -618,7 +612,6 @@ impl Operation {
             |p, _k| p.node_key(output),
             match (self) {
                 Self::HighlightEvidence(p) => p.key(),
-                Self::ResampleRgb { params, space } => Key::pod(params).with(&(*space as u32)),
                 Self::LinearBasis { rows, .. } => Key::pod(rows),
                 Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
                 Self::LinearCodeBase => Key::default(),
@@ -742,7 +735,6 @@ impl Operation {
             |_p, k| k,
             match (self) {
                 Self::HighlightEvidence(_) => "HighlightEvidence",
-                Self::ResampleRgb { .. } => "ResampleRgb",
                 Self::LinearCodeBase => "LinearCodeBase",
                 Self::LinearCodeRgb { .. } => "LinearCodeRgb",
                 Self::CalibratedDefects(_) => "CalibratedDefects",
@@ -814,7 +806,6 @@ impl Operation {
             |p, _k| p.node_label(),
             match (self) {
                 Self::HighlightEvidence(_) => "pool original highlight evidence",
-                Self::ResampleRgb { .. } => "frame linear photograph preview",
                 Self::LinearCodeBase => "retain linear RGB code base",
                 Self::LinearCodeRgb { .. } => "declare linear RGB primaries",
                 Self::LinearUniversalSharpen { .. } => "linear.sharpen",

@@ -510,6 +510,10 @@ impl Traversal {
         self.graph_id
     }
 
+    pub(super) fn output_extent(&self, id: usize) -> [u32; 2] {
+        self.extents[id]
+    }
+
     pub(super) fn next_node(&self) -> usize {
         self.next_node
     }
@@ -992,15 +996,6 @@ impl Traversal {
             let output = crate::graph::on_nodes!(
                 |p, _k| run_node!(p),
                 match (&node.operation) {
-                    Operation::ResampleRgb { params, .. } => Some(
-                        crate::nodes::finish::resize::apply(
-                            gpu,
-                            &input(0).buffer,
-                            params,
-                            profile
-                        )?
-                        .0,
-                    ),
                     Operation::HighlightEvidence(prepared) => {
                         Some(prepared.apply(gpu, &input(0).buffer, profile)?)
                     }

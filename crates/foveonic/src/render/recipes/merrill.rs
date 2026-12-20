@@ -133,8 +133,8 @@ impl FamilyRecipe for Merrill {
             && (settings.is_monochrome() || settings.automatic_color_dq_matches(other))
     }
 
-    fn regional_available(&self, settings: &Settings, _: &Metadata) -> bool {
-        settings.parameters.output_size.is_none()
+    fn regional_available(&self, _: &Metadata) -> bool {
+        true
     }
 }
 

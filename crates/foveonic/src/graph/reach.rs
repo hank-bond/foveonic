@@ -211,7 +211,7 @@ impl Operation {
                 Self::Encode { params, .. } if super::operation::native_encoding(params) => {
                     reads(vec![read(SupportRule::Fixed(params.crop))])
                 }
-                Self::Encode { params, .. } | Self::ResampleRgb { params, .. } => {
+                Self::Encode { params, .. } => {
                     reads(vec![whole(SupportRule::Resample(*params))])
                 }
                 Self::Color {

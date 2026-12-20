@@ -1358,7 +1358,7 @@ impl Gpu {
         &self,
         input: &ReadGuard,
         params: &crate::nodes::sensor::calibration::EncodeParams,
-        sampling: &[u32; 12],
+        sampling: &crate::image::SamplingUniform,
         texture: &wgpu::TextureView,
         kernel: Kernel,
         trace: &mut GpuTrace,

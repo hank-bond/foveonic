@@ -48,7 +48,7 @@ The shared reconstruction toggle enables or omits spatial reconstruction, includ
 
 Classic uses its own [family editing panel](./family-controls.md). Show supported controls and omit unsupported noise/detail sliders and overrides, highlight-method/threshold selection and intrinsic row correction. Keep reconstruction and highlight restoration as independent on/off controls. When camera metadata arrives, normalize incompatible saved settings through the processing-owned control contract while preserving compatible edits and those on/off choices.
 
-Sharpen Off omits signed detail addition. Amount one selects the measured request's unit detail addition. Auto currently selects that same Classic unit base. Exposure, tone, saturation, output size and TIFF destination remain shared controls. Native-size output is the photographic parity boundary. Requested resizing uses the existing final linear-image resampler, rather than recreating the reference implementation's preview-stage resampling.
+Sharpen Off omits signed detail addition. Amount one selects the measured request's unit detail addition. Auto currently selects that same Classic unit base. Exposure, tone, saturation, output size and TIFF destination remain shared controls. Native-size output is the photographic parity boundary. Requested resizing uses the shared [delivery path](./processing-graphs.md#regional-demand).
 
 ## Monochrome rendering
 

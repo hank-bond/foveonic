@@ -37,6 +37,7 @@ Before splitting, check whether a named output is enough. A named output lets th
 - Adding a node **should** need only its module and one line registering it.
 - Engine code outside a node **must not** single out particular nodes to decide behaviour that belongs to the node. Working scale, view facts, the interactive cache pivot, edit checkpoint priority and graph validation **must** come from node declarations or from one named rule outside the nodes that reads only declarations.
 - Recipes **must** supply the output working scale when preparing a pooling grid, including when it forwards the input. The pooling divisor describes input samples per cell along each axis. The working scale describes native pixels per pixel of the photograph’s working grid along each axis. These can differ for a component sampled at lower resolution.
+- Working scale guides planning. Shared RGB edits **should** use the input grid’s sampling (RGB pixels per native image pixel) only when a spatial effect needs it to keep a similar appearance across resolutions. For example, sharpening uses sampling to convert a radius in native pixels to a radius on its input grid. Resizing before the edit can change that ratio without changing the requested working scale.
 
 ### Camera metadata
 

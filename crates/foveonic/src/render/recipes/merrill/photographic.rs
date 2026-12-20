@@ -27,7 +27,7 @@ pub(super) fn build(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<BuiltRecipe> {
-    let (recipe, mode, grid) = match technical::build(
+    let (recipe, mode) = match technical::build(
         engine,
         source,
         settings,
@@ -37,7 +37,7 @@ pub(super) fn build(
         execution,
     )? {
         technical::Prepared::Requested(recipe) => return Ok(recipe),
-        technical::Prepared::Linear(recipe, mode, grid) => (recipe, mode, grid),
+        technical::Prepared::Linear(recipe, mode) => (recipe, mode),
     };
     let patch = recipe.sampling.is_some();
     let handover = Handover {
@@ -58,7 +58,6 @@ pub(super) fn build(
             mode,
             curve: None,
         },
-        resize: grid.map(|grid| grid.resize()),
         reference_saturation: true,
         patch_view: patch,
     };

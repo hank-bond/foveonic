@@ -29,10 +29,10 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
             // whole cell are left out, and a scale too coarse for one cell is refused.
             let cells = [242 / d, 182 / d];
             if cells.contains(&0) {
-                assert!(Grid::new(native, scale, None, 8).is_err());
+                assert!(Grid::new(native, scale, 8).is_err());
                 continue;
             }
-            let grid = Grid::new(native, scale, None, 8).unwrap();
+            let grid = Grid::new(native, scale, 8).unwrap();
             assert_eq!(grid.grid.logical, cells);
             assert_eq!(grid.window, [7, 5, 7 + cells[0] * d, 5 + cells[1] * d]);
             assert_eq!(
@@ -86,13 +86,6 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
                     [0., f64::from(d), 5. + center]
                 ]
             );
-            // The cells are the reduced image: nothing resamples them.
-            let nodes = recipe.graph.nodes.len();
-            let resize = grid.resize();
-            recipe
-                .resize(resize.output, resize.window, ColorSpace::ProPhotoRgb)
-                .unwrap();
-            assert_eq!(recipe.graph.nodes.len(), nodes);
             assert_eq!(recipe.params.source[2], rotation);
             let shown = if matches!(rotation, 90 | 270) {
                 [cells[1], cells[0]]
@@ -102,43 +95,6 @@ fn a_reduced_grid_holds_the_photographs_whole_cells_and_nothing_else() {
             assert_eq!(recipe.params.output[..2], shown);
         }
     }
-}
-
-#[test]
-fn a_named_output_size_resizes_the_whole_cells() {
-    let grid = Grid::new(native(0), Scale::new(8).unwrap(), Some([19, 13]), 8).unwrap();
-    assert_eq!(grid.grid.logical, [30, 22]);
-    assert_eq!(grid.encode.output[..2], [19, 13]);
-    let mut graph = Graph::default();
-    let rgb = graph
-        .add(
-            Operation::RenderedInput {
-                data: crate::graph::DataType::LinearRgb(ColorSpace::ProPhotoRgb),
-            },
-            &[],
-        )
-        .unwrap();
-    let mut recipe = BuiltRecipe {
-        sampling: None,
-        graph,
-        final_id: rgb,
-        params: grid.encode,
-        rgb_to_native: grid.to_native(),
-        rgb_extent: grid.extent(),
-        rgb_bounds: grid.encode.crop,
-    };
-    recipe.cut(grid.encode.crop).unwrap();
-    let resize = grid.resize();
-    recipe
-        .resize(resize.output, resize.window, ColorSpace::ProPhotoRgb)
-        .unwrap();
-    let Operation::ResampleRgb { params, .. } =
-        &recipe.graph.nodes[recipe.graph.outputs[recipe.final_id].producer].operation
-    else {
-        panic!("missing resize")
-    };
-    assert_eq!(params.mapping, [[30., 0., -0.5, 1.], [0., 22., -0.5, 1.]]);
-    assert_eq!(recipe.rgb_extent, [19, 13]);
 }
 
 #[test]

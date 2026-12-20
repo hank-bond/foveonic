@@ -23,13 +23,15 @@ implementation: incomplete
 - User-adjustable values **must** be node settings. Graph structure and wiring remain internal to the application.
 - Nodes **may** keep intermediate data internal, including color fields created during highlight reconstruction.
 
+For a whole photograph at a fixed working scale and processing quality, changing the saved crop, rotation, delivery dimensions, destination color space or encoder options **must not** change photographic processing or invalidate its cached results. The delivered image **must** reflect the new settings. A regional request **may** need different source pixels after a framing change.
+
 ## Conformance
 
 The engine constructs and runs both output recipes using shared operations. It rejects an unsupported data-space connection. Selecting a supported algorithm or changing its settings selects the corresponding processing behavior.
 
 ## Regional demand
 
-Working resolution and requested coverage **must** be distinct inputs to planning. Map the requested rectangle from oriented native pixels onto the whole result’s sampling grid at the selected resolution. A supported patch **must** preserve those sample positions and follow the [processing policy](./processing-quality.md) for agreement with the whole image. Each image output **must** describe its own grid. Two components can have different sample spacing and storage dimensions at one requested scale. Preserve each camera pipeline’s early sensor reduction and the corrections that need native coordinates. A later resize to delivery dimensions serves a separate purpose.
+Working resolution and requested coverage **must** be distinct inputs to planning. Map the requested rectangle from oriented native pixels onto the whole result’s sampling grid at the selected resolution. A supported patch **must** preserve those sample positions and follow the [processing policy](./processing-quality.md) for agreement with the whole image. Each image output **must** describe its own grid. Two components can have different sample spacing and storage dimensions at one requested scale. Preserve each camera pipeline’s early sensor reduction and the corrections that need native coordinates. Resize to the requested delivery dimensions **only after** photographic processing and [composition](./cropping.md). At a given working scale, changing the delivery size **must not** change the grids used for photographic edits. An explicit delivery size requests the whole composed photograph, even if the request also carries a preview region. Native detail requests leave delivery size unset.
 
 The **render region** is the area requested from an output on its sampling grid. Whole and partial renders **must** use the same planning rules. A whole render covers the entire output grid.
 

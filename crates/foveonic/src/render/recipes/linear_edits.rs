@@ -681,7 +681,6 @@ fn whole_photo_rgb(
 ) -> Result<(Settings, BuiltRecipe)> {
     settings.parameters.working_scale = scale;
     settings.parameters.preview_region = None;
-    settings.parameters.output_size = None;
     let recipe = super::build_camera(engine, source, &settings, names, profile, execution)?;
     Ok((settings, recipe))
 }
@@ -1136,7 +1135,6 @@ pub(super) fn bake(
     settings.parameters.working_scale = Scale::NATIVE;
     settings.parameters.preview_region = None;
     settings.parameters.color_range_preview = None;
-    settings.parameters.output_size = None;
     let effective = settings.processing_settings(source.metadata().record.family);
     let active = effective.active_tone_settings();
     if !baked_active(&active) {

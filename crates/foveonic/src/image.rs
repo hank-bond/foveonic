@@ -145,6 +145,8 @@ pub struct View {
     pub sampling: Option<Sampling>,
 }
 
+pub(crate) type SamplingUniform = [u32; 12];
+
 /// The whole photograph's sampling, kept by a patch. Each of its samples is
 /// read exactly where the whole image reads it, so the patch equals the same
 /// part of the whole.
@@ -209,7 +211,7 @@ impl View {
 
     /// The view kernel's uniform: the whole view's crop, extent, this image's
     /// offset in it and its storage origin.
-    pub(crate) fn sampling_uniform(self) -> [u32; 12] {
+    pub(crate) fn sampling_uniform(self) -> SamplingUniform {
         let Sampling {
             crop,
             extent,

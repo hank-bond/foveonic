@@ -1021,6 +1021,73 @@ fn native_final_missing_failure_and_submitted_cancel_preserve_attempted_settings
 
 #[test]
 #[ignore = "gpu originals"]
+fn view_reservation_follows_the_delivered_grid() {
+    let engine = Engine::test_executor();
+    let source = Source::open(crate::test_originals().join("sd-quattro-h.x3f")).unwrap();
+    let mut working = WorkingSet::new();
+    working
+        .insert_native(
+            1,
+            crate::interactive::NativePhoto::new(Arc::new(source)),
+            &engine,
+            Purpose::Edit,
+        )
+        .unwrap();
+    let key = PhotoKey {
+        photo: 1,
+        resolution: Resolution::Native,
+    };
+    let mut profile = Profile::default();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    let reduced = Scale::new(8).unwrap();
+    for (target, scale, size) in [
+        (
+            "highlight-restoration.recovery-mask",
+            Scale::NATIVE,
+            [600, 400],
+        ),
+        ("final", reduced, [301, 201]),
+        ("final", reduced, [1200, 800]),
+    ] {
+        settings.parameters.working_scale = scale;
+        settings.parameters.output_size = Some(size);
+        let RenderExecutionStart::Ready(mut execution) = engine
+            .begin_render_execution(
+                &mut working,
+                key,
+                &settings,
+                &[target],
+                &|| false,
+                &mut profile,
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("native source must be available")
+        };
+        let delivery = execution.delivery_bytes().unwrap();
+        while step_job(&engine, &mut working, &mut execution) {}
+        let delivered = image(
+            execution
+                .finish(&engine, &mut working, Ok(()), &mut profile)
+                .unwrap(),
+        );
+        let before = engine.gpu_activity();
+        let texture = engine.view_texture(&delivered, None, &mut profile).unwrap();
+        let uniforms = engine.gpu_activity().since(before).uniform_bytes;
+        let expected = if target == "final" {
+            size
+        } else {
+            [3328, 2240]
+        };
+        assert_eq!(delivered.view().extent, expected);
+        assert_eq!(texture.description().extent, expected);
+        assert_eq!(delivery, texture.description().byte_len() + uniforms);
+    }
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn resolved_warm_chroma_forecast_covers_actual_gpu_allocations_and_transfers_outputs() {
     let engine = Engine::new().unwrap();
     let source = fixture();

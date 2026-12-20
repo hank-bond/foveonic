@@ -2,7 +2,7 @@
 
 use crate::{
     graph::Operation,
-    nodes::{color::texture, finish::resize, sensor::calibration},
+    nodes::{color::texture, sensor::calibration},
 };
 
 /// Operations without an audited contract reserve temporaries at three times
@@ -257,7 +257,6 @@ pub(super) fn estimate(
         (Operation::ColorDq(node), [true]) => node.allocation(output_bytes),
         (Operation::StitchLayers(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::StitchEdges(stitch), [true]) => stitch.allocation(output_bytes),
-        (Operation::ResampleRgb { params, .. }, [true]) => resize::allocation(params),
         (Operation::AdaptiveToneFit { curve, .. }, [true]) => {
             crate::nodes::finish::adaptive_tone::fit_allocation(curve.len())
         }

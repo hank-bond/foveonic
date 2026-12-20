@@ -22,12 +22,6 @@ impl RenderNode for Operation {
                     HighlightEvidence,
                     Fixed(p.grid().output_extent()),
                 ),
-                Self::ResampleRgb { params, space } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "preview.framed-linear",
-                    LinearRgb(*space),
-                    Fixed([params.output[0], params.output[1]]),
-                ),
                 Self::FppdMono(_) => Ports::new(
                     vec![CorrectedSensorBlue],
                     "phase-detection.blue",

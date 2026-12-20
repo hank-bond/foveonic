@@ -141,11 +141,7 @@ pub(super) trait FamilyRecipe: super::Family {
     fn automatic_sharpening_matches(&self, settings: &Settings, other: &Settings) -> bool;
 
     /// Whether the recipe can process a visible region alone, with neighboring context.
-    fn regional_available(
-        &self,
-        _settings: &Settings,
-        _metadata: &crate::source::Metadata,
-    ) -> bool {
+    fn regional_available(&self, _metadata: &crate::source::Metadata) -> bool {
         false
     }
 
@@ -240,52 +236,6 @@ impl BuiltRecipe {
         self.params.crop = inside(self.params.crop);
         self.rgb_to_native[0][2] += self.rgb_to_native[0][0] * f64::from(left);
         self.rgb_to_native[1][2] += self.rgb_to_native[1][1] * f64::from(top);
-        self.graph.set_view(self.final_id, self.view());
-        Ok(())
-    }
-
-    /// Resize the photograph this image shows to `output` samples, for a
-    /// request that names its own size. `window` is that photograph on the
-    /// stored samples. An image already that size is left alone.
-    pub(super) fn resize(
-        &mut self,
-        output: [u32; 2],
-        window: [u32; 4],
-        space: crate::color_space::ColorSpace,
-    ) -> Result<()> {
-        let [left, top, right, bottom] = self.params.crop;
-        if output == [right - left, bottom - top] {
-            return Ok(());
-        }
-        let extent = self.rgb_extent;
-        self.final_id = self.graph.add(
-            crate::graph::Operation::ResampleRgb {
-                params: calibration::EncodeParams {
-                    mapping: [
-                        [(right - left) as f32, 0., left as f32 - 0.5, 1.],
-                        [0., (bottom - top) as f32, top as f32 - 0.5, 1.],
-                    ],
-                    source: [extent[0], extent[1], 0, 0],
-                    crop: [0, 0, extent[0], extent[1]],
-                    output: [output[0], output[1], 0, 0],
-                },
-                space,
-            },
-            &[self.final_id],
-        )?;
-        self.params.source[..2].copy_from_slice(&output);
-        self.params.crop = [0, 0, output[0], output[1]];
-        let [l, t, r, b] = window.map(f64::from);
-        let step = [
-            (r - l) / f64::from(output[0]),
-            (b - t) / f64::from(output[1]),
-        ];
-        self.rgb_to_native = [
-            [step[0], 0., l + 0.5 * step[0] - 0.5],
-            [0., step[1], t + 0.5 * step[1] - 0.5],
-        ];
-        self.rgb_extent = output;
-        self.rgb_bounds = self.params.crop;
         self.graph.set_view(self.final_id, self.view());
         Ok(())
     }
@@ -394,6 +344,9 @@ impl Engine {
         execution.check()?;
         profile.mode.check_gpu_features(self.device().features())?;
         settings.validate_values()?;
+        if let Some(size) = settings.parameters.output_size {
+            self.check_extent(size)?;
+        }
         if names.is_empty() {
             return Err("empty recipe request".into());
         }

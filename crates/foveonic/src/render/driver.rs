@@ -525,12 +525,27 @@ fn estimate(
     context: Input<'_>,
 ) -> Option<Reservation> {
     let costs = traversal.allocation_plan(gpu, &prepared.built.graph, context)?;
-    // The caller creates one unresized view. Its texture and uniform are a
-    // future charge, separate from the graph's retained photographic buffer.
-    let extent = prepared.built.params.output[..2].try_into().ok()?;
-    let delivery_bytes = super::allocation::image_bytes(extent, 4)?.checked_add(
-        super::allocation::uploaded_bytes::<crate::nodes::sensor::calibration::EncodeParams>(1)?,
-    )?;
+    // Reserve one full-precision display texture and the two uniforms used by Gpu::view.
+    let built = &prepared.built;
+    let stored = traversal.output_extent(built.final_id);
+    let description = built.graph.outputs[built.final_id]
+        .data
+        .image_description(stored);
+    let extent = if description.is_some_and(|image| image.space.uses_full_sensor_view()) {
+        stored
+    } else {
+        prepared
+            .settings
+            .parameters
+            .output_size
+            .unwrap_or_else(|| built.view().extent)
+    };
+    use super::allocation::{image_bytes, uploaded_bytes};
+    let delivery_bytes = image_bytes(extent, 4)?
+        .checked_add(uploaded_bytes::<
+            crate::nodes::sensor::calibration::EncodeParams,
+        >(1)?)?
+        .checked_add(uploaded_bytes::<crate::image::SamplingUniform>(1)?)?;
     let reservation = Reservation {
         costs,
         delivery_bytes,

@@ -196,9 +196,5 @@ pub(super) fn build(
     if requested(&recipe.graph, names) {
         return Ok(Prepared::Requested(recipe));
     }
-    Ok(Prepared::Linear(
-        recipe,
-        super::dng_base::unselected_mode(),
-        None,
-    ))
+    Ok(Prepared::Linear(recipe, super::dng_base::unselected_mode()))
 }

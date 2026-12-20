@@ -283,10 +283,9 @@ impl Settings {
 
     /// Supported camera recipes can process native visible detail with neighboring context.
     pub fn regional_preview_available(&self, metadata: &crate::source::Metadata) -> bool {
-        ((self.crop.is_full() && self.rotation.is_neutral())
-            || self.parameters.output_size.is_none())
+        self.parameters.output_size.is_none()
             && super::recipes::family_recipe_of(metadata)
-                .is_ok_and(|recipe| recipe.regional_available(self, metadata))
+                .is_ok_and(|recipe| recipe.regional_available(metadata))
     }
 
     pub fn adaptive_tone_active(&self) -> bool {
@@ -294,13 +293,6 @@ impl Settings {
             && self.parameters.processing_sections.tone
             && self.photographic.tone_method == PhotographicMethod::Universal
             && self.photographic.base_response.is_adaptive()
-    }
-
-    /// An authored crop must precede resizing, including recipes that bake camera framing.
-    pub(crate) fn processing_output_size(&self) -> Option<[u32; 2]> {
-        (self.crop.is_full() && self.rotation.is_neutral())
-            .then_some(self.parameters.output_size)
-            .flatten()
     }
 
     pub fn dehaze_auto(&self) -> bool {

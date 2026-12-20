@@ -249,7 +249,7 @@ impl FamilyRecipe for Quattro {
         settings.is_monochrome() == other.is_monochrome()
     }
 
-    fn regional_available(&self, _settings: &Settings, metadata: &crate::source::Metadata) -> bool {
+    fn regional_available(&self, metadata: &crate::source::Metadata) -> bool {
         fast_available(metadata)
     }
 }
@@ -830,8 +830,7 @@ fn compose(
     let window = params.crop;
     params.source[..2].copy_from_slice(&output_geometry.extent);
     // A reduced image is the photograph's whole cells: samples that do not
-    // fill a cell are left out and nothing is interpolated. A request that
-    // names its own size has those cells resized to it.
+    // fill a cell are left out and nothing is interpolated.
     let whole_cells = if reduced {
         let window = output_geometry.scale.snap(window);
         if window[0] >= window[2] || window[1] >= window[3] {
@@ -854,9 +853,6 @@ fn compose(
     } else {
         let output_extent = grid.extent([params.output[0], params.output[1]]);
         params.output[..2].copy_from_slice(&output_extent);
-    }
-    if let Some(size) = settings.processing_output_size() {
-        params.output[..2].copy_from_slice(&size);
     }
     let reference_sharpening = settings.sharpening_enabled
         && settings.photographic.sharpening.method == crate::render::PhotographicMethod::Reference;
@@ -1138,7 +1134,6 @@ fn compose(
             },
             thumb_scale: crate::render::Family::thumb_scale(&Quattro),
             response,
-            resize: None,
             reference_saturation: true,
             patch_view: false,
         };

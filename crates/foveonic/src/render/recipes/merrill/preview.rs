@@ -17,11 +17,6 @@ pub(super) struct Grid {
     pub frame_cells: Option<[u32; 4]>,
     reduction: pool::Prepared,
     pub grid: WorkingGrid,
-    native: EncodeParams,
-    /// The photograph's whole cells on the stored samples. This grid counts
-    /// cells from the sensor's first sample, so a photograph that starts or
-    /// ends inside a cell gives up that part of a cell.
-    window: [u32; 4],
     pub encode: EncodeParams,
 }
 impl Grid {
@@ -99,11 +94,7 @@ impl Grid {
         Ok(params)
     }
 
-    pub fn new(
-        mut encode: EncodeParams,
-        output_size: Option<[u32; 2]>,
-        quality: Scale,
-    ) -> Result<Self> {
+    pub fn new(mut encode: EncodeParams, quality: Scale) -> Result<Self> {
         let native = encode;
         let grid = WorkingGrid::new([encode.source[0], encode.source[1]], quality, 8)?
             .with_halo(FILTER_HALO)?;
@@ -130,13 +121,11 @@ impl Grid {
         } else {
             cells
         };
-        encode.output[..2].copy_from_slice(&output_size.unwrap_or(shown));
+        encode.output[..2].copy_from_slice(&shown);
         Ok(Self {
             frame_cells: None,
             reduction,
             grid,
-            native,
-            window,
             encode,
         })
     }
@@ -153,19 +142,6 @@ impl Grid {
             frame[3] / divisor + y,
         ]);
         self
-    }
-
-    /// The size a request names for the photograph's cells, in stored
-    /// orientation. When it equals the cells' own size nothing is resized.
-    pub fn resize(&self) -> super::super::handover::Resize {
-        let mut output = [self.encode.output[0], self.encode.output[1]];
-        if matches!(self.native.source[2], 90 | 270) {
-            output.swap(0, 1);
-        }
-        super::super::handover::Resize {
-            output,
-            window: self.window,
-        }
     }
 }
 

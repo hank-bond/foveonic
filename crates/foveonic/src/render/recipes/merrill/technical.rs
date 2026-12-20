@@ -15,11 +15,9 @@ use crate::{
     source::Result,
 };
 
-// This transient recipe handoff stays on the stack rather than adding a heap owner.
-#[allow(clippy::large_enum_variant)]
 pub(super) enum Prepared {
     Requested(BuiltRecipe),
-    Linear(BuiltRecipe, color_mode::Settings, Option<preview::Grid>),
+    Linear(BuiltRecipe, color_mode::Settings),
 }
 
 pub(super) fn build(
@@ -40,19 +38,12 @@ pub(super) fn build(
         && mode.is_some()
         && settings.parameters.preview_region.is_none())
     .then(|| {
-        preview::Grid::new(
-            params,
-            settings.processing_output_size(),
-            settings.parameters.working_scale,
-        )
-        .map(|grid| grid.with_image_frame(image_frame))
+        preview::Grid::new(params, settings.parameters.working_scale)
+            .map(|grid| grid.with_image_frame(image_frame))
     })
     .transpose()?;
     if let Some(grid) = &preview {
         params = grid.encode;
-    }
-    if let Some(size) = settings.processing_output_size() {
-        params.output[..2].copy_from_slice(&size);
     }
     let region = settings
         .parameters
@@ -152,11 +143,11 @@ pub(super) fn build(
             speckles,
             region.as_ref(),
         )? {
-            Prepared::Linear(mut recipe, mode, _) => {
+            Prepared::Linear(mut recipe, mode) => {
                 if let Some(cells) = preview.as_ref().and_then(|grid| grid.frame_cells) {
                     recipe.cut(cells)?;
                 }
-                Ok(Prepared::Linear(recipe, mode, preview))
+                Ok(Prepared::Linear(recipe, mode))
             }
             requested => Ok(requested),
         };
@@ -398,5 +389,5 @@ pub(super) fn build(
             .map_or(params.crop, |region| region.rgb_bounds),
         sampling: region.as_ref().and_then(|region| region.sampling),
     };
-    Ok(Prepared::Linear(recipe, mode, preview))
+    Ok(Prepared::Linear(recipe, mode))
 }

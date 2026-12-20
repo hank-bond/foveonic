@@ -41,10 +41,7 @@ fn framed(grid: &Grid) -> BuiltRecipe {
         rgb_bounds: grid.encode.crop,
     };
     recipe.cut(grid.frame_cells.unwrap()).unwrap();
-    let resize = grid.resize();
-    recipe
-        .resize(resize.output, resize.window, ColorSpace::Srgb)
-        .unwrap();
+
     recipe
 }
 
@@ -57,21 +54,10 @@ fn a_reduced_photograph_is_its_whole_cells_and_is_never_resampled() {
             // Start the photograph inside a cell on both axes.
             native.crop[0] += 1;
             native.crop[1] += 3;
-            let grid = Grid::new(native, None, scale)
-                .unwrap()
-                .with_image_frame(FRAME);
+            let grid = Grid::new(native, scale).unwrap().with_image_frame(FRAME);
             let recipe = framed(&grid);
-            assert!(
-                !recipe
-                    .graph
-                    .nodes
-                    .iter()
-                    .any(|node| matches!(node.operation, Operation::ResampleRgb { .. })),
-                "nothing resamples the cells"
-            );
             // The window keeps only cells that lie wholly inside the photograph.
             let window = scale.snap(native.crop);
-            assert_eq!(grid.window, window);
             let [left, top, right, bottom] = recipe.params.crop;
             let cells = [right - left, bottom - top];
             assert_eq!(
@@ -125,7 +111,7 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
         mapping: [[0.; 4]; 2],
     };
     for divisor in [2, 4, 8] {
-        let grid = Grid::new(native, None, Scale::new(divisor).unwrap()).unwrap();
+        let grid = Grid::new(native, Scale::new(divisor).unwrap()).unwrap();
         let pooled = pool::apply(
             &gpu.test_context(),
             &input,
@@ -167,8 +153,8 @@ fn pooled_ramps_keep_native_registration_in_the_photographs_cells() {
 fn recovery_and_speckle_share_one_sensor_reduction_per_grid() {
     let mut graph = Graph::default();
     let source = graph.add(Operation::Source, &[]).unwrap();
-    let draft = Grid::new(encoding(0), None, Scale::new(4).unwrap()).unwrap();
-    let thumb = Grid::new(encoding(0), None, Scale::new(8).unwrap()).unwrap();
+    let draft = Grid::new(encoding(0), Scale::new(4).unwrap()).unwrap();
+    let thumb = Grid::new(encoding(0), Scale::new(8).unwrap()).unwrap();
     let pooled = draft.append(&mut graph, source).unwrap();
     assert_eq!(draft.append(&mut graph, source).unwrap(), pooled);
     assert_eq!(graph.nodes.len(), 2);
@@ -178,10 +164,10 @@ fn recovery_and_speckle_share_one_sensor_reduction_per_grid() {
 }
 
 #[test]
-fn half_grid_preserves_crop_orientation_and_explicit_output_size() {
+fn half_grid_preserves_crop_and_orientation() {
     for rotation in [0, 90, 180, 270] {
         let native = encoding(rotation);
-        let grid = Grid::new(native, None, crate::render::Scale::new(2).unwrap()).unwrap();
+        let grid = Grid::new(native, crate::render::Scale::new(2).unwrap()).unwrap();
         assert_eq!(grid.grid.logical, [2464, 1632]);
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
         assert_eq!(
@@ -193,22 +179,15 @@ fn half_grid_preserves_crop_orientation_and_explicit_output_size() {
             grid.encode.output[..2],
             native.output[..2].iter().map(|v| v / 2).collect::<Vec<_>>()
         );
-        let sized = Grid::new(
-            native,
-            Some([1200, 800]),
-            crate::render::Scale::new(2).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(sized.encode.output[..2], [1200, 800]);
     }
     let mut odd = encoding(0);
     odd.crop[0] += 1;
-    assert!(Grid::new(odd, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(odd, crate::render::Scale::new(2).unwrap()).is_ok());
     let mut misaligned = encoding(0);
     misaligned.source[0] -= 1;
-    assert!(Grid::new(misaligned, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(misaligned, crate::render::Scale::new(2).unwrap()).is_ok());
     misaligned.source[0] -= 1;
-    assert!(Grid::new(misaligned, None, crate::render::Scale::new(2).unwrap()).is_ok());
+    assert!(Grid::new(misaligned, crate::render::Scale::new(2).unwrap()).is_ok());
 }
 
 #[test]
@@ -222,10 +201,10 @@ fn arbitrary_sensor_scales_cover_edges_and_align_every_reconstruction_ratio() {
         let window = scale.snap(native.crop);
         if window[0] >= window[2] || window[1] >= window[3] {
             // No whole cell lies inside the photograph.
-            assert!(Grid::new(native, None, scale).is_err());
+            assert!(Grid::new(native, scale).is_err());
             continue;
         }
-        let grid = Grid::new(native, None, scale).unwrap();
+        let grid = Grid::new(native, scale).unwrap();
         assert_eq!(grid.grid.logical, scale.extent([4927, 3264]));
         assert!(grid.grid.extent.into_iter().all(|v| v.is_multiple_of(8)));
         assert_eq!(
@@ -477,9 +456,7 @@ fn row_correction_follows_sensor_pooling_for_color_and_monochrome() {
             .unwrap();
             let recipe = match recipe {
                 crate::render::recipes::merrill::technical::Prepared::Requested(recipe)
-                | crate::render::recipes::merrill::technical::Prepared::Linear(recipe, _, _) => {
-                    recipe
-                }
+                | crate::render::recipes::merrill::technical::Prepared::Linear(recipe, _) => recipe,
             };
             let nodes: Vec<_> = recipe
                 .graph
@@ -956,7 +933,7 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
     // The photograph starts half a cell into Thumb's grid.
     native.crop[1] += 4;
     for quality in [Scale::new(4).unwrap(), Scale::new(8).unwrap()] {
-        let grid = Grid::new(native, None, quality).unwrap();
+        let grid = Grid::new(native, quality).unwrap();
         let divisor = quality.divisor();
         assert_eq!(grid.reduction.working_scale(), quality);
         assert_eq!(grid.reduction.output_extent(), grid.grid.extent);
@@ -1115,7 +1092,7 @@ fn a_patch_stops_at_the_image_frame_and_the_whole_frame_shows_the_photograph() {
 #[test]
 fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     // Eightfold cells with a sixteen-cell halo. The frame's edges fall inside cells.
-    let grid = Grid::new(encoding(0), None, Scale::new(8).unwrap())
+    let grid = Grid::new(encoding(0), Scale::new(8).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(grid.frame_cells, Some([16 + 3, 16 + 2, 16 + 612, 16 + 406]));
@@ -1131,7 +1108,7 @@ fn a_reduced_image_frame_keeps_whole_cells_around_the_photographs() {
     assert_eq!(recipe.params.output[..2], [588, 392]);
 
     // At a very coarse scale the frame's first whole cell lies inside the photograph's.
-    let coarse = Grid::new(encoding(0), None, Scale::new(128).unwrap())
+    let coarse = Grid::new(encoding(0), Scale::new(128).unwrap())
         .unwrap()
         .with_image_frame([20, 10, 4900, 3250]);
     assert_eq!(coarse.frame_cells.unwrap()[..2], coarse.encode.crop[..2]);
