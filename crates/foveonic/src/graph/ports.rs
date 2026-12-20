@@ -78,25 +78,6 @@ impl RenderNode for Operation {
                     LinearCodeRgb,
                     Inherited,
                 ),
-                Self::DirectionalBlueRepair(_) => Ports::new(
-                    vec![CorrectedSensorBlue],
-                    "luma-repair.directional",
-                    CorrectedSensorBlue,
-                    Inherited,
-                )
-                .with_output("luma-repair.defects", DefectMap, Inherited),
-                Self::DarkOffsetBlueRepair(_) => Ports::new(
-                    vec![CorrectedSensorBlue],
-                    "luma-repair.dark-offsets",
-                    CorrectedSensorBlue,
-                    Inherited,
-                ),
-                Self::GeneralBlueRepair(_) => Ports::new(
-                    vec![CorrectedSensorBlue, DefectMap],
-                    "luma-repair.blue",
-                    CorrectedSensorBlue,
-                    Inherited,
-                ),
                 Self::HlpCalibration(p) => Ports::new(
                     vec![CorrectedSensorRgb, CorrectedSensorBlue],
                     "hlp.rgb",
@@ -122,23 +103,6 @@ impl RenderNode for Operation {
                 ),
                 Self::RenderedInput { data } =>
                     Ports::new(vec![], "import.image", *data, Inherited),
-                Self::FixedPointCalibration(_) => Ports::new(
-                    vec![SensorLayers],
-                    "calibration.layers",
-                    CalibratedLayers,
-                    Inherited,
-                ),
-                Self::FixedPointColor(p) => Ports::new(
-                    vec![CalibratedLayers],
-                    "color.codes",
-                    match p.output_scale {
-                        crate::nodes::sensor::fixed_point::CodeScale::Normalized =>
-                            NormalizedCodeRgb,
-                        crate::nodes::sensor::fixed_point::CodeScale::Ready => LinearCodeRgb,
-                    },
-                    Inherited,
-                )
-                .with_output("color.corrected-layers", CalibratedLayers, Inherited),
                 Self::Black(_) => {
                     use crate::nodes::sensor::calibration::{BLACK_CHANNELS, HISTOGRAM_BINS};
                     Ports::new(
@@ -256,18 +220,6 @@ impl RenderNode for Operation {
                         Fixed(params.output_extent()),
                     )
                 }
-                Self::LinearBasis { data, space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "dng.linear-color-edits",
-                    *data,
-                    Inherited,
-                ),
-                Self::LinearWhiteBalance { space, .. } => Ports::new(
-                    vec![LinearRgb(*space)],
-                    "white-balance.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
                 Self::DehazeEstimate { space, .. } => Ports::new(
                     vec![LinearRgb(*space)],
                     "dehaze.analysis",
@@ -278,12 +230,6 @@ impl RenderNode for Operation {
                     vec![LinearRgb(*space), DehazeAnalysis],
                     "dehaze.rgb",
                     LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::TransferLinearGain { data, space } => Ports::new(
-                    vec![*data, LinearRgb(*space), LinearRgb(*space)],
-                    "dng.linear-edits",
-                    *data,
                     Inherited,
                 ),
                 Self::LinearCodeRgb { space, .. } => Ports::new(

@@ -4,8 +4,65 @@ use super::*;
 use crate::gpu::shader::sensor::fixed_point_correction as shader;
 use crate::gpu::{
     Binding::{Read, Write},
-    Context,
+    Context, ReadGuard,
 };
+use crate::graph::contract::{run_for_test, InputGrid};
+
+#[test]
+fn fixed_point_nodes_keep_table_keys_and_require_the_prepared_grid() {
+    fn check_grid(node: &impl PreparedNode) {
+        let grid = |extent| InputGrid {
+            planned: extent,
+            stored: extent,
+            bytes: 5 * 3 * 12,
+        };
+        assert!(node.bind([5, 3], &|_| grid([5, 3])).is_ok());
+        assert!(node.bind([3, 5], &|_| grid([3, 5])).is_err());
+    }
+    let correction = Arc::new(Correction {
+        params: CorrectionParams {
+            source: [5, 3, 2, 0],
+            ..Default::default()
+        },
+        knots: vec![1.; 3 * 2 * 3].into(),
+    });
+    check_grid(&correction);
+    assert_eq!(
+        correction.node_key("calibration.layers"),
+        Key::pod(&correction.params).join(correction.knots.key())
+    );
+    let transform = Arc::new(Transform {
+        output_scale: CodeScale::Ready,
+        params: TransformParams {
+            source: [5, 3, 2, 14],
+            matrix: [[0; 4]; 3],
+            bounds: [-500, 24000, 0, 0],
+        },
+        tables: vec![0; 6].into(),
+    });
+    check_grid(&transform);
+    let expected = Key::pod(&transform.params)
+        .slice(&transform.tables)
+        .with(&(transform.output_scale as u32));
+    for name in ["color.codes", "color.corrected-layers"] {
+        assert_eq!(transform.node_key(name), expected);
+    }
+}
+
+fn correct(gpu: &Context, input: &ReadGuard, prepared: Correction) -> Vec<u8> {
+    let [w, h, _, _] = prepared.params.source;
+    let output = run_for_test(
+        gpu.executor(),
+        "FixedPointCalibration",
+        &Arc::new(prepared),
+        [w, h],
+        &[input],
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert_eq!(output.buffer().size(), u64::from(w * h) * 12);
+    gpu.readback(output.buffer()).unwrap()
+}
 
 #[test]
 #[ignore = "gpu"]
@@ -78,30 +135,36 @@ fn flare_tiles_preserve_sequential_float_rounding() {
 #[test]
 #[ignore = "gpu"]
 fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
-    let gpu = Context::test();
-    let values: Vec<f32> = (0..7 * 5 * 3).map(|i| (i - 60) as f32).collect();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let device = gpu.executor();
+    let _scope = device.reuse_scope();
+    // Each RGB plane must exceed the 1 MiB threshold for recycling.
+    let [w, h] = [353, 251];
+    let values: Vec<f32> = (0..w * h * 3).map(|i| (i % 121) as f32 - 60.).collect();
     let input = gpu.upload("Integral correction samples", &values).unwrap();
     let mut prepared = Correction {
         params: CorrectionParams {
-            source: [7, 5, 2, 0],
-            flare: [0.; 4],
+            source: [w, h, 2, 0],
             final_gain: [1.; 4],
-            linear: [0; 4],
-            quadratic: [0; 4],
-            segment_scale: [0; 4],
-            segment_bias: [0; 4],
-            controls: [0; 4],
             ..Default::default()
         },
-        knots: vec![1.; 5 * 2 * 3].into(),
+        knots: vec![1.; h as usize * 2 * 3].into(),
     };
-    let unchanged = apply_correction(&gpu, &input, &prepared).unwrap();
+    let unchanged = correct(&gpu, &input, prepared.clone());
     prepared.params.source[3] = 16384;
-    let unit = apply_correction(&gpu, &input, &prepared).unwrap();
+    device.drop_spare();
+    let dirty = [0, 1].map(|_| {
+        gpu.upload("Dirty correction plane", &vec![12345_f32; values.len()])
+            .unwrap()
+    });
+    drop(dirty);
+    let before = device.activity();
+    let unit = correct(&gpu, &input, prepared);
     assert_eq!(
-        gpu.readback(&unchanged).unwrap(),
-        gpu.readback(&unit).unwrap()
+        device.activity().since(before).reused_bytes,
+        input.size() * 2
     );
+    assert!(unchanged == unit);
     assert_eq!(
         gpu.readback(&input).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&values)
@@ -160,8 +223,7 @@ fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
             params: p,
             knots: knots.into(),
         };
-        let output = apply_correction(&gpu, &input, &prepared).unwrap();
-        let actual = gpu.readback(&output).unwrap();
+        let actual = correct(&gpu, &input, prepared.clone());
         let actual: &[f32] = bytemuck::cast_slice(&actual);
         let mut expected = Vec::new();
         let scaled: Vec<i32> = source

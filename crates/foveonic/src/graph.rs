@@ -294,10 +294,6 @@ impl Graph {
             if matches!(operation, Operation::LinearCodeRgb { white: 0, .. }) {
                 return Err("linear RGB requires a nonzero nominal white".into());
             }
-            if matches!(operation, Operation::TransferLinearGain { data, .. } | Operation::LinearBasis { data, .. } if !matches!(data, DataType::LinearRgb(_) | DataType::LinearCodeRgb))
-            {
-                return Err("linear edit baking requires a linear sample base".into());
-            }
             let ports = operation.ports();
             foveonic_engine::validate(inputs, &ports, operation.region_requirements(), |id| {
                 self.outputs.get(id).map(|o| o.data)
@@ -454,9 +450,12 @@ impl Graph {
                 unreachable!("identity has a single output")
             };
             let input = source[node.inputs[0]];
-            // A malformed repair must still run its input validation.
-            if self.outputs[input].geometry.resolve(input_extent)
-                != self.outputs[output].geometry.resolve(input_extent)
+            // A malformed repair must still validate every input, including its map.
+            let grid = self.outputs[output].geometry.resolve(input_extent);
+            if node
+                .inputs
+                .iter()
+                .any(|&id| self.outputs[source[id]].geometry.resolve(input_extent) != grid)
             {
                 continue;
             }

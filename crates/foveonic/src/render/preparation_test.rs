@@ -5,6 +5,7 @@ use crate::{
     nodes::{color::color_mode, finish::tone, sensor::chroma_repair},
     source::{Matrix, MatrixEncoding},
 };
+use ordered_blue_repair::{DARK_OFFSETS, DIRECTIONAL, GENERAL};
 
 impl Cache {
     /// What `Engine::prepared` does, without the lock.
@@ -54,7 +55,7 @@ impl Cache {
     }
 }
 
-fn blue(stage: ordered_blue_repair::Stage) -> ordered_blue_repair::Prepared {
+fn blue<const STAGE: u32>() -> ordered_blue_repair::Prepared<STAGE> {
     ordered_blue_repair::Prepared::new(
         [128, 128],
         (0..1000)
@@ -62,7 +63,6 @@ fn blue(stage: ordered_blue_repair::Stage) -> ordered_blue_repair::Prepared {
             .collect(),
         0,
         1.,
-        stage,
     )
     .unwrap()
 }
@@ -72,19 +72,15 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
     let metadata = metadata();
     let mut cache = Cache::default();
     let mut builds = 0;
-    for stage in [
-        ordered_blue_repair::Stage::Directional,
-        ordered_blue_repair::Stage::DarkOffsets,
-        ordered_blue_repair::Stage::General,
-    ] {
+    fn check<const STAGE: u32>(cache: &mut Cache, metadata: &Arc<Metadata>, builds: &mut usize) {
         let first = cache
-            .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-                builds += 1;
-                Ok(blue(stage))
+            .prepared(metadata, Key::default(), Keep::ForPhoto, || {
+                *builds += 1;
+                Ok(blue::<STAGE>())
             })
             .unwrap();
         let second = cache
-            .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+            .prepared(metadata, Key::default(), Keep::ForPhoto, || {
                 panic!("warm repair was rebuilt")
             })
             .unwrap();
@@ -99,19 +95,17 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
             "keys must share catalogue bytes"
         );
     }
+    check::<DIRECTIONAL>(&mut cache, &metadata, &mut builds);
+    check::<DARK_OFFSETS>(&mut cache, &metadata, &mut builds);
+    check::<GENERAL>(&mut cache, &metadata, &mut builds);
     assert_eq!(builds, 3);
     assert_eq!(Arc::strong_count(&metadata), 1);
     let distinct = Arc::new((*metadata).clone());
     cache
-        .prepared(
-            &distinct,
-            Key::pod(&(ordered_blue_repair::Stage::Directional as u32)),
-            Keep::ForPhoto,
-            || {
-                builds += 1;
-                Ok(blue(ordered_blue_repair::Stage::Directional))
-            },
-        )
+        .prepared(&distinct, Key::default(), Keep::ForPhoto, || {
+            builds += 1;
+            Ok(blue::<DIRECTIONAL>())
+        })
         .unwrap();
     assert_eq!(builds, 4);
     let chroma = || {
@@ -140,12 +134,12 @@ fn repair_preparation_is_lazy_shared_and_separate_for_metadata_and_stage() {
 fn repair_history_evicts_old_sources_and_releases_expired_ones() {
     let mut cache = Cache::default();
     let sources: Vec<_> = (0..=PREPARED_SOURCES).map(|_| metadata()).collect();
-    let stage = ordered_blue_repair::Stage::Directional;
+
     let mut oldest = None;
     for source in &sources {
         let prepared = cache
-            .prepared(source, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-                Ok(blue(stage))
+            .prepared(source, Key::default(), Keep::ForPhoto, || {
+                Ok(blue::<DIRECTIONAL>())
             })
             .unwrap();
         oldest.get_or_insert_with(|| Arc::downgrade(&prepared));
@@ -153,9 +147,9 @@ fn repair_history_evicts_old_sources_and_releases_expired_ones() {
     assert_eq!(cache.prepared.len(), PREPARED_SOURCES);
     assert!(oldest.unwrap().upgrade().is_none());
     let newest = cache
-        .prepared::<ordered_blue_repair::Prepared>(
+        .prepared::<ordered_blue_repair::Directional>(
             sources.last().unwrap(),
-            Key::pod(&(stage as u32)),
+            Key::default(),
             Keep::ForPhoto,
             || panic!("a recent source's repair was rebuilt"),
         )
@@ -165,8 +159,8 @@ fn repair_history_evicts_old_sources_and_releases_expired_ones() {
     drop(sources);
     let other = metadata();
     cache
-        .prepared(&other, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-            Ok(blue(stage))
+        .prepared(&other, Key::default(), Keep::ForPhoto, || {
+            Ok(blue::<DIRECTIONAL>())
         })
         .unwrap();
     assert_eq!(
@@ -400,10 +394,10 @@ fn preparation_inventory_deduplicates_payloads_retained_by_graph_keys() {
 fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
     let metadata = metadata();
     let mut cache = Cache::default();
-    let stage = ordered_blue_repair::Stage::General;
+
     let constant = cache
-        .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-            Ok(blue(stage))
+        .prepared(&metadata, Key::default(), Keep::ForPhoto, || {
+            Ok(blue::<GENERAL>())
         })
         .unwrap();
     let curve = |cache: &mut Cache, contrast: f64, keep: Keep| {
@@ -417,7 +411,9 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
     let basis = curve(&mut cache, 0., Keep::Recent);
     let recent_repair = |cache: &mut Cache, step: u32| {
         cache
-            .prepared(&metadata, Key::pod(&step), Keep::Recent, || Ok(blue(stage)))
+            .prepared(&metadata, Key::pod(&step), Keep::Recent, || {
+                Ok(blue::<GENERAL>())
+            })
             .unwrap()
     };
     let repair = recent_repair(&mut cache, 0);
@@ -431,17 +427,14 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
     // Responses turned over without displacing the other recent type.
     assert!(Arc::ptr_eq(&repair, &recent_repair(&mut cache, 0)));
     let same_constant = cache
-        .prepared::<ordered_blue_repair::Prepared>(
-            &metadata,
-            Key::pod(&(stage as u32)),
-            Keep::ForPhoto,
-            || panic!("a photo constant was displaced by responses"),
-        )
+        .prepared::<ordered_blue_repair::General>(&metadata, Key::default(), Keep::ForPhoto, || {
+            panic!("a photo constant was displaced by responses")
+        })
         .unwrap();
     assert!(Arc::ptr_eq(&constant, &same_constant));
     // One key holds one type: another type under the same key is its own entry.
     let table: Arc<Shared<f32>> = cache
-        .prepared(&metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
+        .prepared(&metadata, Key::default(), Keep::ForPhoto, || {
             Ok(vec![1.].into())
         })
         .unwrap();
@@ -449,9 +442,9 @@ fn setting_dependent_entries_turn_over_without_displacing_photo_constants() {
     assert!(Arc::ptr_eq(
         &constant,
         &cache
-            .prepared::<ordered_blue_repair::Prepared>(
+            .prepared::<ordered_blue_repair::General>(
                 &metadata,
-                Key::pod(&(stage as u32)),
+                Key::default(),
                 Keep::ForPhoto,
                 || panic!("another type replaced the entry under its key"),
             )
@@ -464,15 +457,15 @@ fn a_failed_build_stores_nothing() {
     let metadata = metadata();
     let mut cache = Cache::default();
     let key = Key::default();
-    let failed: Result<Arc<ordered_blue_repair::Prepared>> =
+    let failed: Result<Arc<ordered_blue_repair::General>> =
         cache.prepared(&metadata, key.clone(), Keep::Recent, || {
             Err("invalid input".into())
         });
     assert!(failed.is_err());
     assert!(cache.prepared.is_empty());
-    let stage = ordered_blue_repair::Stage::General;
+
     cache
-        .prepared(&metadata, key, Keep::Recent, || Ok(blue(stage)))
+        .prepared(&metadata, key, Keep::Recent, || Ok(blue::<GENERAL>()))
         .unwrap();
 }
 
@@ -480,11 +473,11 @@ fn a_failed_build_stores_nothing() {
 fn a_build_that_finishes_second_returns_the_first_stored() {
     let metadata = metadata();
     let mut cache = Cache::default();
-    let stage = ordered_blue_repair::Stage::General;
-    let key = Key::pod(&(stage as u32));
+
+    let key = Key::default();
     // Two renders found nothing and built the same inputs unlocked.
-    let first = cache.insert(&metadata, key.clone(), Keep::ForPhoto, blue(stage));
-    let second = cache.insert(&metadata, key, Keep::ForPhoto, blue(stage));
+    let first = cache.insert(&metadata, key.clone(), Keep::ForPhoto, blue::<GENERAL>());
+    let second = cache.insert(&metadata, key, Keep::ForPhoto, blue::<GENERAL>());
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(cache.prepared.len(), 1);
 }
@@ -493,11 +486,11 @@ fn a_build_that_finishes_second_returns_the_first_stored() {
 fn one_photograph_too_many_evicts_only_the_least_recent_photograph() {
     let photos: Vec<_> = (0..PREPARED_SOURCES).map(|_| metadata()).collect();
     let mut cache = Cache::default();
-    let stage = ordered_blue_repair::Stage::General;
+
     let constant = |cache: &mut Cache, photo: &Arc<Metadata>| {
         cache
-            .prepared(photo, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-                Ok(blue(stage))
+            .prepared(photo, Key::default(), Keep::ForPhoto, || {
+                Ok(blue::<GENERAL>())
             })
             .unwrap()
     };

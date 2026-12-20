@@ -288,10 +288,11 @@ fn a_node_rewrites_its_input_only_as_the_sole_owner() {
     let gpu = Gpu::test_executor();
     let values = [1_u32, 2, 3, 4];
     let shared = gpu.test_context().upload("shared input", &values).unwrap();
-    let mut copy = gpu
+    let (mut copy, copied) = gpu
         .test_context()
         .own_or_copy(shared.clone(), "copy")
         .unwrap();
+    assert!(copied);
     assert_ne!(copy.identity().0, shared.identity().0);
     assert_eq!(gpu.readback(&copy).unwrap(), gpu.readback(&shared).unwrap());
     // Rewriting the copy leaves the shared input as it was.
@@ -303,7 +304,8 @@ fn a_node_rewrites_its_input_only_as_the_sole_owner() {
     );
 
     let identity = shared.identity().0;
-    let owned = gpu.test_context().own_or_copy(shared, "unused").unwrap();
+    let (owned, copied) = gpu.test_context().own_or_copy(shared, "unused").unwrap();
+    assert!(!copied);
     assert_eq!(owned.identity().0, identity);
     assert_eq!(
         gpu.readback(&owned).unwrap(),

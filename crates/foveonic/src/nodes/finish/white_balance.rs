@@ -69,10 +69,7 @@ impl Controls {
         multiply(inverse(rgb_to_cone), scaled)
     }
     pub(crate) fn rows(self, space: ColorSpace) -> [[f32; 4]; 3] {
-        let m = self.matrix(space);
-        std::array::from_fn(|r| {
-            std::array::from_fn(|c| if c < 3 { m[r * 3 + c] as f32 } else { 0. })
-        })
+        super::linear_basis::rows(self.matrix(space))
     }
 }
 const BRADFORD: [f64; 9] = [
@@ -110,9 +107,7 @@ impl PickParams {
         Self {
             shape: [extent[0], extent[1], pixel[0], pixel[1]],
             crop,
-            xyz: std::array::from_fn(|r| {
-                std::array::from_fn(|c| if c < 3 { xyz[r * 3 + c] as f32 } else { 0. })
-            }),
+            xyz: super::linear_basis::rows(xyz),
             white: [white, 0., 0., 0.],
         }
     }

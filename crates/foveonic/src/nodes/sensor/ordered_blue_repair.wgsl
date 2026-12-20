@@ -193,22 +193,20 @@ fn general(p: vec2<i32>, lane: u32) {
     }
 }
 
+// One lane per dark offset. Directional and general searches cooperate
+// across a whole workgroup and need a uniform bounds check before barriers.
 @compute @workgroup_size(64)
-
-fn ordered_blue_repair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+fn dark_offsets(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = id.y*params.counts.z+id.x;
-    // Per-invocation bounds stay inside these branches. An early return that
-    // depends on the invocation would make the later barriers non-uniform,
-    // which browser shader compilers reject.
-    // Dark offsets read only their own neighbourhood, so each lane takes a job.
-    if params.shape.z == 1u {
-        if slot < params.controls.y {
-            let job = jobs[params.controls.x+slot];
-            dark_offset(vec2<i32>(i32(job.y), i32(job.x)), job.z);
-        }
-        return;
+    if slot < params.controls.y {
+        let job = jobs[params.controls.x+slot];
+        dark_offset(vec2<i32>(i32(job.y), i32(job.x)), job.z);
     }
-    let job_index = group.y*(params.counts.z/64u)+group.x;
+}
+
+@compute @workgroup_size(64)
+fn ordered_blue_repair(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let job_index = group.y*params.counts.z+group.x;
     if job_index >= params.controls.y { return; }
     if lane == 0u { shared_job = jobs[params.controls.x+job_index]; }
     let job = workgroupUniformLoad(&shared_job);

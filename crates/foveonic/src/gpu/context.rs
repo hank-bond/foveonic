@@ -38,7 +38,6 @@ struct NodeRun<'a> {
     returned_bytes: std::cell::Cell<u64>,
     /// Whether it returned storage that was not its own.
     passed_on: std::cell::Cell<bool>,
-    copied_input: std::cell::Cell<bool>,
 }
 
 /// One query set covers short nodes. Longer runs reserve the next whole batch.
@@ -99,7 +98,6 @@ impl Gpu {
                 input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
                 returned_bytes: Default::default(),
                 passed_on: Default::default(),
-                copied_input: Default::default(),
             }),
         }
     }
@@ -508,24 +506,15 @@ impl Context<'_> {
         exclusive
     }
 
-    /// Storage a node may rewrite: the input itself when the node is its only
-    /// owner, otherwise a copy, so retained and still-needed images stay unchanged.
-    pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<ReadGuard> {
+    /// Return writable storage and whether it needed a copy. An exclusive
+    /// input transfers to this node, while other readers keep their original.
+    pub(crate) fn own_or_copy(&self, input: ReadGuard, label: &str) -> Result<(ReadGuard, bool)> {
         if self.take_for_rewrite(&input) {
-            return Ok(input);
+            return Ok((input, false));
         }
         let mut copy = self.output_storage(label, input.size())?;
         self.copy(&input, copy.write(), input.size());
-        if let Some(node) = &self.node {
-            node.copied_input.set(true);
-        }
-        Ok(copy)
-    }
-
-    pub(crate) fn copied_input(&self) -> bool {
-        self.node
-            .as_ref()
-            .is_some_and(|node| node.copied_input.get())
+        Ok((copy, true))
     }
 
     pub(crate) fn copy(&self, source: &ReadGuard, target: WriteGuard<'_>, size: u64) {

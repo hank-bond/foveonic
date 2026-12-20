@@ -561,9 +561,9 @@ impl Traversal {
             let input_extent = node.input_extent(&self.extents, context.extent());
             let mut output_bytes = 0_u64;
             for (&id, required) in node.outputs.iter().zip(&outputs) {
-                if *required {
+                if *required && alias != Some(id) {
                     let output = planned_output(&graph.outputs[id], self.extents[id])?;
-                    if alias != Some(id) && last_read[id] != retained {
+                    if last_read[id] != retained {
                         let reader = &mut costs[last_read[id]];
                         reader.released_bytes = reader.released_bytes.checked_add(output.bytes)?;
                     }
@@ -922,19 +922,18 @@ impl Traversal {
             let dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
                 gpu.dispatch(kernel, buffers, groups)
             };
-            let mut copy = None;
-            let mut take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
+            let take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
                 let id = node.inputs[input];
                 let buffer = last_read_or_share(values, consumers, id);
-                if profile.mode.enabled() {
+                let copy = profile.mode.enabled().then(|| {
                     let reason = copy_reason(values, consumers, targets, execution, id, &buffer);
-                    copy = Some(crate::profile::ForcedCopy {
+                    crate::profile::ForcedCopy {
                         stage: node.operation.label(),
                         bytes: buffer.size(),
                         reason,
-                    });
-                }
-                buffer
+                    }
+                });
+                crate::graph::contract::Transfer { buffer, copy }
             };
             macro_rules! run_node {
                 ($prepared:expr) => {{
@@ -957,16 +956,21 @@ impl Traversal {
                     } else {
                         None
                     };
+                    let scratch_input = bound
+                        .scratch_input
+                        .map(|slot| take_for_rewrite(slot, values));
                     let invocation = Invocation {
                         gpu,
                         extent: inherited,
                         input: &|slot| {
                             let id = node.inputs[slot];
                             let value = values[id].as_ref().expect("validated input is live");
-                            &value.buffer
+                            (&value.buffer, value.description.as_ref())
                         },
                         required: &|slot| required[node.outputs[slot]],
                         rewrite,
+                        scratch_input,
+                        copies: &mut profile.copies,
                     };
                     invocation.run(prepared, bound)?.visit(|image| {
                         let (slot, buffer) = image.parts();
@@ -1004,44 +1008,6 @@ impl Traversal {
                             return Err("source storage does not match graph input".into());
                         }
                         Some(gpu.upload_sensor("Original sensor layers", &source.pixels)?)
-                    }
-                    Operation::DirectionalBlueRepair(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "ordered blue repair extent does not match its input",
-                        )?;
-                        let output = crate::nodes::sensor::ordered_blue_repair::directional(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?;
-                        publish(1, output.map, values);
-                        required[index].then_some(output.blue)
-                    }
-                    Operation::DarkOffsetBlueRepair(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "ordered blue repair extent does not match its input",
-                        )?;
-                        Some(crate::nodes::sensor::ordered_blue_repair::dark_offsets(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?)
-                    }
-                    Operation::GeneralBlueRepair(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "ordered blue repair extent does not match its input",
-                        )?;
-                        let map = last_read_or_share(values, consumers, node.inputs[1]);
-                        let blue = &values[node.inputs[0]]
-                            .as_ref()
-                            .expect("validated input is live")
-                            .buffer;
-                        Some(crate::nodes::sensor::ordered_blue_repair::general(
-                            gpu, blue, map, prepared,
-                        )?)
                     }
                     Operation::BluePattern(prepared) => {
                         check_extent(prepared.extent(), "blue-pattern extent mismatch")?;
@@ -1211,22 +1177,6 @@ impl Traversal {
                             );
                         }
                         Some(image.buffer.clone())
-                    }
-                    Operation::FixedPointCalibration(prepared) => {
-                        Some(crate::nodes::sensor::fixed_point::apply_correction(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?)
-                    }
-                    Operation::FixedPointColor(prepared) => {
-                        let (rgb, layers) = crate::nodes::sensor::fixed_point::apply_transform(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?;
-                        publish(1, layers, values);
-                        required[index].then_some(rgb)
                     }
                     Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
                         Some(input(0).buffer.clone())
@@ -1425,33 +1375,6 @@ impl Traversal {
                         *params,
                         inherited,
                     )?),
-                    Operation::LinearBasis { rows, .. } => {
-                        Some(crate::nodes::finish::linear_basis::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *rows,
-                            inherited,
-                            input(0).description.unwrap().linear_white,
-                        )?)
-                    }
-                    Operation::LinearWhiteBalance { rows, .. } => {
-                        Some(crate::nodes::finish::linear_basis::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *rows,
-                            inherited,
-                            1,
-                        )?)
-                    }
-                    Operation::TransferLinearGain { .. } => {
-                        Some(crate::nodes::finish::linear_gain::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            &input(2).buffer,
-                            inherited,
-                        )?)
-                    }
                     Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
                     Operation::ToneMask { guide, .. }
                     | Operation::AdaptiveToneGuide { guide, .. } => {
@@ -1593,9 +1516,6 @@ impl Traversal {
                         node_gpu.returned(slot, &value.buffer);
                     }
                 }
-            }
-            if let Some(event) = copy.filter(|_| node_gpu.copied_input()) {
-                profile.copies.push(event);
             }
             execution.store_checkpoints(graph, &node.outputs, values);
             let learned = node_gpu.learn();
@@ -1972,6 +1892,62 @@ mod observation_tests {
             owner: engine.owner.clone(),
             regional: None,
             dehaze_basis: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn linear_basis_uses_input_white_after_white_balance_preserves_code_units() {
+        use crate::{
+            color_space::ColorSpace,
+            nodes::finish::linear_basis::{Basis, DngSamples, WhiteBalance},
+        };
+
+        let engine = Engine::test_executor();
+        let space = ColorSpace::AdobeRgb;
+        let mut image = rendered(
+            &engine,
+            [9, 3],
+            Space::LinearRgb(space),
+            &[-512., 1024., 8192.],
+        );
+        image.description.linear_white = 4096;
+        let rows = [[0., 1., 0., 0.], [0., 0., 1., 0.], [1., 0., 0., 0.]];
+        let mut graph = Graph::default();
+        let data = DataType::LinearRgb(space);
+        let input = graph.add(Operation::RenderedInput { data }, &[]).unwrap();
+        let balance = graph
+            .add(WhiteBalance { rows, space }.into(), &[input])
+            .unwrap();
+        let samples = DngSamples::new(DataType::LinearCodeRgb).unwrap();
+        let basis = graph
+            .add(
+                Basis {
+                    rows,
+                    space,
+                    samples,
+                }
+                .into(),
+                &[balance],
+            )
+            .unwrap();
+        let values = engine
+            .run_graph(
+                Input::Rendered(&image),
+                &graph,
+                &[balance, basis],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert_eq!(values[0].description, Some(image.description));
+        assert_eq!(values[1].description.unwrap().space, Space::LinearCodeRgb);
+        for (value, pixel) in values
+            .iter()
+            .zip([[1024_f32, 8192., -512.], [2., -0.125, 0.25]])
+        {
+            let bytes = engine.gpu.readback(&value.buffer).unwrap();
+            assert_eq!(bytemuck::cast_slice::<_, f32>(&bytes), pixel.repeat(27));
         }
     }
 
@@ -3959,23 +3935,101 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn quattro_color_preserves_either_cached_noise_or_reconstruction_output() {
+        check_camera_partial_hits(
+            "dp2-quattro.x3f",
+            Scale::new(4).unwrap(),
+            &[
+                ["noise.rgb", "noise.source-after"],
+                ["reconstruction.rgb", "reconstruction.residual"],
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn fixed_point_color_preserves_either_cached_codes_or_corrected_layers() {
+        check_camera_partial_hits(
+            "sd9.x3f",
+            Scale::new(4).unwrap(),
+            &[["color.codes", "color.corrected-layers"]],
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn empty_directional_repair_only_reserves_and_expands_requested_marks() {
+        use crate::nodes::sensor::ordered_blue_repair::Directional;
+        let engine = Engine::test_executor();
+        let extent = [33, 32];
+        let image = rendered(&engine, extent, Space::CorrectedSensorBlue, &[5.]);
+        let input = Input::Rendered(&image);
+        let mut graph = Graph::default();
+        let source = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorBlue,
+                },
+                &[],
+            )
+            .unwrap();
+        let repair = Directional::new(extent, vec![[12, 17, 1]], 0, 1.).unwrap();
+        let blue = graph
+            .add(Operation::DirectionalBlueRepair(repair.into()), &[source])
+            .unwrap();
+        let map = graph.named_output(blue, "luma-repair.defects").unwrap();
+        for targets in [&[blue][..], &[blue, map]] {
+            let before = engine.gpu_activity();
+            let results = engine
+                .run_graph(
+                    input,
+                    &graph,
+                    targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            assert!(results[0].buffer.shares_storage(image.buffer()));
+            let activity = engine.gpu_activity().since(before);
+            let costs = planned_costs(&engine, &graph, input, targets, None);
+            let allocation = costs[graph.outputs[blue].producer].allocation;
+            let map_bytes = results.get(1).map_or(0, |result| result.buffer.size());
+            assert_eq!(
+                (allocation.output_bytes, activity.dispatches),
+                (map_bytes, u64::from(map_bytes != 0))
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn directional_repair_preserves_either_cached_blue_or_defect_map() {
+        check_camera_partial_hits(
+            "dp2-quattro.x3f",
+            Scale::NATIVE,
+            &[["luma-repair.directional", "luma-repair.defects"]],
+        );
+    }
+
+    fn check_camera_partial_hits(filename: &str, scale: Scale, pairs: &[[&str; 2]]) {
         use crate::render::recipes;
 
         let engine = Engine::test_executor();
-        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let source = Source::open(crate::test_originals().join(filename)).unwrap();
         let input = recipes::RecipeInput::Original(&source);
         let mut settings = Settings::new("Sunlight", "Standard");
         settings.reconstruction = Some(Default::default());
-        settings.parameters.working_scale = Scale::new(4).unwrap();
-        for names in [
-            ["noise.rgb", "noise.source-after"],
-            ["reconstruction.rgb", "reconstruction.residual"],
-        ] {
+        settings.parameters.working_scale = scale;
+        for &names in pairs {
             let graph = recipes::build_camera(
                 &engine,
                 input,
                 &settings,
-                &names,
+                // The defect map is internal. Validate both inspection names for public pairs.
+                if names[1] == "luma-repair.defects" {
+                    &names[..1]
+                } else {
+                    &names
+                },
                 &mut Profile::default(),
                 &mut Execution::default(),
             )
@@ -3984,6 +4038,95 @@ mod observation_tests {
             let targets =
                 names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
             check_partial_hits(&engine, input.context(), graph, targets);
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn general_blue_repair_only_copies_the_inputs_still_requested() {
+        use crate::{profile::CopyReason, render::recipes};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let names = [
+            "luma-repair.blue",
+            "luma-despeckle.dark-pairs",
+            "luma-repair.defects",
+        ];
+        let graph = recipes::build_camera(
+            &engine,
+            input,
+            &Settings::new("Sunlight", "Standard"),
+            &names[..1],
+            &mut Profile::default(),
+            &mut Execution::default(),
+        )
+        .unwrap()
+        .graph;
+        let [result, blue, map] =
+            names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+        let node = &graph.nodes[graph.outputs[result].producer];
+        let run = |targets: &[usize], profile: &mut Profile| {
+            engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    targets,
+                    profile,
+                    &mut Execution::default(),
+                )
+                .unwrap()
+                .into_iter()
+                .map(|v| engine.gpu.readback(&v.buffer).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let [original_blue, original_map]: [Vec<u8>; 2] =
+            run(&[blue, map], &mut Profile::default())
+                .try_into()
+                .unwrap();
+        let mut repaired = None;
+        for keep in [&[][..], &[blue], &[map], &[blue, map]] {
+            let mut profile = Profile::new(Mode::Wall);
+            let targets = [std::slice::from_ref(&result), keep].concat();
+            let mut images = run(&targets, &mut profile).into_iter();
+            let output = images.next().unwrap();
+            if let Some(expected) = &repaired {
+                assert!(&output == expected);
+            } else {
+                repaired = Some(output);
+            }
+            let mut expected = Vec::new();
+            for (&id, image) in keep.iter().zip(images) {
+                let original = if id == blue {
+                    &original_blue
+                } else {
+                    &original_map
+                };
+                assert!(&image == original);
+                expected.push(original.len() as u64);
+            }
+            let mut copies = Vec::new();
+            for copy in profile
+                .copies
+                .iter()
+                .filter(|c| c.stage == node.operation.label())
+            {
+                assert_eq!(copy.reason, CopyReason::Requested);
+                copies.push(copy.bytes);
+            }
+            copies.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(copies, expected);
+            let observation = profile
+                .nodes
+                .iter()
+                .find(|n| n.operation == node.operation.kind())
+                .unwrap();
+            assert_eq!(
+                observation.activity.as_ref().unwrap().device_copy_bytes,
+                expected.iter().sum::<u64>()
+            );
         }
     }
 
@@ -4124,6 +4267,8 @@ mod observation_tests {
         let producer = &graph.nodes[graph.outputs[targets[0]].producer].operation;
         let operation = producer.kind();
         let label = producer.label();
+        // The session keeps the input to this in-place repair as a checkpoint.
+        let rewrites_blue = matches!(producer, Operation::DirectionalBlueRepair(_));
         let fresh = engine
             .run_graph(
                 input,
@@ -4171,9 +4316,15 @@ mod observation_tests {
                     .run_graph(input, &graph, &targets, &mut profile, &mut execution)
                     .unwrap();
                 assert!(retained.buffer.shares_storage(&results[cached_slot].buffer));
+                let mut copies = profile.copies.iter().filter(|copy| copy.stage == label);
+                if rewrites_blue {
+                    let copy = copies.next().expect("retained blue requires a copy");
+                    assert_eq!(copy.reason, crate::profile::CopyReason::Checkpoint);
+                    assert_eq!(copy.bytes, fresh[0].buffer.size());
+                }
                 assert!(
-                    !profile.copies.iter().any(|copy| copy.stage == label),
-                    "{operation} reported a forced copy on a partial hit"
+                    copies.next().is_none(),
+                    "{operation} reported an unexpected copy"
                 );
                 for (expected, actual) in expected.iter().zip(&results) {
                     assert_eq!(expected.description, actual.description);

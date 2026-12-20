@@ -597,7 +597,7 @@ pub(super) fn prepare_dng_appearance(
     if settings.adaptive_tone_active() {
         prepared.defer_range_compensation();
     }
-    if !settings.is_monochrome() && !settings.white_balance_bias.is_neutral() {
+    if settings.white_balance_bias_active() {
         let space = family.white_balance_bias_space(metadata)?;
         prepared.white_balance_bias(settings.white_balance_bias.matrix(space))?;
     }

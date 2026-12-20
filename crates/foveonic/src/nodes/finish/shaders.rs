@@ -68,8 +68,8 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(dehaze_minimum),
         shader!(dehaze_test, dehaze_common).compile(Compilation::Test),
         shader!(encode, sample),
-        shader!(linear_basis),
-        shader!(linear_gain),
+        shader!(linear_basis).bindings(Bindings::Calls),
+        shader!(linear_gain).bindings(Bindings::Calls),
         shader!(mask_image, byte_mask).bindings(Bindings::Calls),
         shader!(perceptual_grade, perceptual_color, perceptual_saturation)
             .bindings(Bindings::Calls),

@@ -236,7 +236,8 @@ fn an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it() {
     let node = gpu.node_context("rewrite", &outputs, 0, [1, 1]);
     let input = gpu.test_context().storage("input", MIB).unwrap();
     let shared = input.clone();
-    let copy = node.own_or_copy(shared, "copy").unwrap();
+    let (copy, copied) = node.own_or_copy(shared, "copy").unwrap();
+    assert!(copied);
     node.returned(0, &copy);
     assert_eq!(input.owner(), Owner::Test, "a shared input is copied");
     let output = Owner::Output {
@@ -244,7 +245,8 @@ fn an_input_rewritten_in_place_moves_to_the_node_that_rewrote_it() {
         output: "rewritten",
     };
     assert_eq!(copy.owner(), output);
-    let rewritten = node.own_or_copy(input, "copy").unwrap();
+    let (rewritten, copied) = node.own_or_copy(input, "copy").unwrap();
+    assert!(!copied);
     node.returned(0, &rewritten);
     assert_eq!(rewritten.owner(), output);
     drop((copy, rewritten));

@@ -9,7 +9,9 @@ use crate::nodes::{
     color::{color_dq, pattern, reconstruction},
     finish::sharpen,
     monochrome::{texture, Prepared as MonoPrepared, Stage as MonoStage},
-    sensor::{banding, calibration, camera_repair, color_field, despeckle, highlight},
+    sensor::{
+        banding, calibration, camera_repair, color_field, despeckle, highlight, ordered_blue_repair,
+    },
 };
 use crate::render::TiffColorSpace;
 
@@ -95,11 +97,14 @@ pub enum Operation {
     BlueRefresh(crate::nodes::sensor::blue_refresh::Params),
     HlpCalibration(std::sync::Arc<crate::nodes::sensor::hlp_calibration::Prepared>),
     /// Directional blue repair. It also returns the packed defect map that general repair continues.
-    DirectionalBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    #[node]
+    DirectionalBlueRepair(std::sync::Arc<ordered_blue_repair::Directional>),
     /// Dark-offset blue repair.
-    DarkOffsetBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    #[node]
+    DarkOffsetBlueRepair(std::sync::Arc<ordered_blue_repair::DarkOffsets>),
     /// General blue repair, continuing the directional defect map.
-    GeneralBlueRepair(std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>),
+    #[node]
+    GeneralBlueRepair(std::sync::Arc<ordered_blue_repair::General>),
     #[node]
     BlueMismatch(crate::nodes::sensor::blue_mismatch::Params),
     #[node]
@@ -118,7 +123,9 @@ pub enum Operation {
     RenderedInput {
         data: DataType,
     },
+    #[node]
     FixedPointCalibration(std::sync::Arc<crate::nodes::sensor::fixed_point::Correction>),
+    #[node]
     FixedPointColor(std::sync::Arc<crate::nodes::sensor::fixed_point::Transform>),
     #[node]
     ChromaSmooth(crate::nodes::color::chroma::Tapered),
@@ -231,19 +238,12 @@ pub enum Operation {
         params: crate::nodes::finish::dehaze::Params,
         space: ColorSpace,
     },
-    LinearBasis {
-        rows: [[f32; 4]; 3],
-        space: ColorSpace,
-        data: DataType,
-    },
-    LinearWhiteBalance {
-        rows: [[f32; 4]; 3],
-        space: ColorSpace,
-    },
-    TransferLinearGain {
-        data: DataType,
-        space: ColorSpace,
-    },
+    #[node]
+    LinearBasis(crate::nodes::finish::linear_basis::Basis),
+    #[node]
+    LinearWhiteBalance(crate::nodes::finish::linear_basis::WhiteBalance),
+    #[node]
+    TransferLinearGain(crate::nodes::finish::linear_gain::Prepared),
     #[node]
     LinearBrightness(crate::nodes::finish::photographic::tone::Brightness),
     #[node]
@@ -312,6 +312,8 @@ impl Operation {
             Self::Sharpen(p) => p.is_identity(),
             Self::MonoSharpen(p) => p.is_identity(),
             Self::MonoTexture(p) => p.is_identity(),
+            Self::DarkOffsetBlueRepair(p) => p.is_identity(),
+            Self::GeneralBlueRepair(p) => p.is_identity(),
             Self::LumaClusters(p) => p.is_identity(),
             Self::SignedRepair(p) => p.is_identity(),
             Self::SignedDespeckle(p) => p.is_identity(),
@@ -329,6 +331,9 @@ impl Operation {
             Self::LinearColorEditor(p) if p.passes_through() => Some(0),
             Self::CellGain(p) if p.passes_through() => Some(0),
             Self::SpatialColorGain(p) if p.passes_through() => Some(0),
+            Self::DirectionalBlueRepair(p) if p.is_identity() => {
+                Some(p.handles().blue.output().slot())
+            }
             Self::ChannelNoise(p) => Some(p.handles().source.output().slot()),
             Self::PoolSignal(p) if p.grid().passes_through() => Some(0),
             Self::ReduceLayers(p) if p.grid().passes_through() => Some(0),
@@ -345,18 +350,6 @@ impl Operation {
             Self::FppdMono(prepared)
         } else {
             Self::FppdColor(prepared)
-        }
-    }
-
-    /// The ordered blue repair operation for the stage its records were prepared for.
-    pub(crate) fn ordered_blue_repair(
-        prepared: std::sync::Arc<crate::nodes::sensor::ordered_blue_repair::Prepared>,
-    ) -> Self {
-        use crate::nodes::sensor::ordered_blue_repair::Stage;
-        match prepared.stage() {
-            Stage::Directional => Self::DirectionalBlueRepair(prepared),
-            Stage::DarkOffsets => Self::DarkOffsetBlueRepair(prepared),
-            Stage::General => Self::GeneralBlueRepair(prepared),
         }
     }
 
@@ -396,9 +389,6 @@ impl Operation {
                 | Self::ImageAlias { .. }
                 | Self::DehazeEstimate { .. }
                 | Self::Dehaze { .. }
-                | Self::LinearBasis { .. }
-                | Self::LinearWhiteBalance { .. }
-                | Self::TransferLinearGain { .. }
                 | Self::AdaptiveToneGuide { .. }
                 | Self::ExpandBrightnessGuide { .. }
                 | Self::ToneMask { .. }
@@ -583,9 +573,9 @@ impl Operation {
             | Self::AdvancedColor(_)
             | Self::DehazeEstimate { .. }
             | Self::Dehaze { .. }
-            | Self::LinearBasis { .. }
-            | Self::LinearWhiteBalance { .. }
-            | Self::TransferLinearGain { .. }
+            | Self::LinearBasis(_)
+            | Self::LinearWhiteBalance(_)
+            | Self::TransferLinearGain(_)
             | Self::LinearBrightness(_)
             | Self::LinearLocalContrast(_)
             | Self::AdaptiveToneGuide { .. }
@@ -605,8 +595,6 @@ impl Operation {
             |p, _k| p.node_key(output),
             match (self) {
                 Self::HighlightEvidence(p) => p.key(),
-                Self::LinearBasis { rows, .. } => Key::pod(rows),
-                Self::LinearWhiteBalance { rows, .. } => Key::pod(rows),
                 Self::LinearCodeBase => Key::default(),
                 Self::LinearCodeRgb { white, .. } => Key::default().with(white),
                 Self::BluePattern(p) => p.key(),
@@ -619,12 +607,7 @@ impl Operation {
                 Self::Source | Self::RenderedInput { .. } => Key::default(),
                 Self::SourcePhaseCells { extent } => Key::pod(extent),
                 Self::HlpCalibration(p) => p.key(),
-                Self::DirectionalBlueRepair(p)
-                | Self::DarkOffsetBlueRepair(p)
-                | Self::GeneralBlueRepair(p) => p.key(),
                 Self::SparseRepair(p) => p.key(),
-                Self::FixedPointCalibration(p) => p.key(),
-                Self::FixedPointColor(p) => p.key(),
                 Self::Black(p) => Key::pod(p),
                 Self::Calibrate(p) => p.key(),
                 Self::Color {
@@ -645,7 +628,6 @@ impl Operation {
                 Self::ImageAlias { dehaze_basis, .. } => {
                     dehaze_basis.map_or_else(Key::default, |b| b.key())
                 }
-                Self::TransferLinearGain { .. } => Key::default(),
                 Self::AdaptiveToneGuide { guide, .. }
                 | Self::ToneMask { guide, .. }
                 | Self::ExpandBrightnessGuide { guide, .. } => guide.key(),
@@ -709,13 +691,8 @@ impl Operation {
                 Self::Source => "Source",
                 Self::SourcePhaseCells { .. } => "SourcePhaseCells",
                 Self::HlpCalibration(_) => "HlpCalibration",
-                Self::DirectionalBlueRepair(_) => "DirectionalBlueRepair",
-                Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
-                Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
                 Self::SparseRepair(_) => "SparseRepair",
                 Self::RenderedInput { .. } => "RenderedInput",
-                Self::FixedPointCalibration(_) => "FixedPointCalibration",
-                Self::FixedPointColor(_) => "FixedPointColor",
                 Self::Black(_) => "Black",
                 Self::Calibrate(_) => "Calibrate",
                 Self::Color { .. } => "Color",
@@ -728,9 +705,6 @@ impl Operation {
                 Self::ImageAlias { .. } => "ImageAlias",
                 Self::DehazeEstimate { .. } => "DehazeEstimate",
                 Self::Dehaze { .. } => "Dehaze",
-                Self::LinearBasis { .. } => "LinearBasis",
-                Self::LinearWhiteBalance { .. } => "LinearWhiteBalance",
-                Self::TransferLinearGain { .. } => "TransferLinearGain",
                 Self::AdaptiveToneGuide { .. } => "AdaptiveToneGuide",
                 Self::AdaptiveToneFit { .. } => "AdaptiveToneFit",
                 Self::AdaptiveTone { .. } => "AdaptiveTone",
@@ -760,13 +734,8 @@ impl Operation {
                 Self::Source => "upload sensor",
                 Self::SourcePhaseCells { .. } => "upload sensor phase cells",
                 Self::HlpCalibration(_) => "calibrate sparse highlight pixels",
-                Self::DirectionalBlueRepair(_) => "repair directional blue defects",
-                Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
-                Self::GeneralBlueRepair(_) => "repair general blue defects",
                 Self::SparseRepair(_) => "repair sparse highlight samples",
                 Self::RenderedInput { .. } => "import rendered image",
-                Self::FixedPointCalibration(_) => "submit fixed-point calibration",
-                Self::FixedPointColor(_) => "submit fixed-point color",
                 Self::Black(_) => "submit black",
                 Self::Calibrate(_) => "submit calibration",
                 Self::Color { .. } => "submit color",
@@ -779,9 +748,6 @@ impl Operation {
                 Self::DehazeEstimate { .. } => "estimate haze color",
                 Self::Dehaze { .. } => "Dehaze",
                 Self::ImageAlias { .. } => "retain image alias",
-                Self::LinearBasis { .. } => "bake linear color edits",
-                Self::LinearWhiteBalance { .. } => "white balance bias",
-                Self::TransferLinearGain { .. } => "bake linear brightness edits",
                 Self::AdaptiveToneGuide { .. } => "prepare adaptive base guide",
                 Self::AdaptiveToneFit { .. } => "fit whole-photo base response",
                 Self::AdaptiveTone { .. } => "apply regional base response",

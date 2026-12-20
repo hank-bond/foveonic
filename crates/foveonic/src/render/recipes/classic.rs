@@ -16,7 +16,7 @@ mod white_balance;
 use super::{requested, BuiltRecipe, FamilyRecipe, RecipeInput};
 use crate::{
     graph::{
-        contract::{CalibratedLayers, LinearCodeRgb},
+        contract::{CalibratedLayers, LinearCodeRgb, NormalizedCodeRgb},
         Graph, Operation,
     },
     interactive::Execution,
@@ -197,12 +197,11 @@ fn compose(
     // are shared, so it is small.
     let mut prepared = (*prepared).clone();
     let gains = prepared.final_gain;
-    final_id = graph.add(
-        Operation::FixedPointCalibration(Arc::new(prepared.correction)),
-        &[final_id],
-    )?;
-    finish!();
-    let mut layers = graph.output_id(final_id, CalibratedLayers)?;
+    let calibration = graph.connect(Arc::new(prepared.correction), "", |p| {
+        Ok([p.input.from(final_id)])
+    })?;
+    let mut layers = calibration.id(&calibration.ports.output)?;
+    finish!(layers.index());
     if route.repair {
         let repair = prepare::prepare_signed_repair(metadata)?;
         let node = graph.connect(repair, "", |p| Ok([p.input().bind(layers)]))?;
@@ -303,11 +302,12 @@ fn compose(
                 f64::from(p.matrix[i / 3][i % 3]) / f64::from(1u32 << p.source[3])
             }));
         }
-        final_id = graph.add(
-            Operation::FixedPointColor(Arc::new(color.transform)),
-            &[layers.index()],
-        )?;
-        finish!();
+        let transform = graph.connect(Arc::new(color.transform), "", |p| {
+            Ok([p.input.bind(layers)])
+        })?;
+        let codes = transform.id(&transform.ports.codes)?;
+        let corrected = transform.id(&transform.ports.corrected)?;
+        finish!(codes.index());
         let mut codes = if route.logarithmic()? {
             let key = Key::pod(&[color.matrix_green_sum, color.digital_gain]);
             let fir = engine.prepared(metadata, key, Keep::Recent, || {
@@ -321,9 +321,9 @@ fn compose(
             if let Some(grid) = &preview {
                 fir = fir.on_grid(grid.grid)?;
             }
-            let corrected = graph.named_output(final_id, "color.corrected-layers")?;
+            let normalized = graph.output_id(codes.index(), NormalizedCodeRgb)?;
             let node = graph.connect(fir, "", |p| {
-                Ok([p.original.from(final_id), p.filtered.from(corrected)])
+                Ok([p.original.bind(normalized), p.filtered.bind(corrected)])
             })?;
             let codes = node.id(&node.ports.output)?;
             finish!(codes.index());
@@ -335,12 +335,13 @@ fn compose(
                 color.matrix_green_sum,
                 color.digital_gain,
             )?;
-            let node = graph.connect(gain, "", |p| Ok([p.input.from(final_id)]))?;
+            let normalized = graph.output_id(codes.index(), NormalizedCodeRgb)?;
+            let node = graph.connect(gain, "", |p| Ok([p.input.bind(normalized)]))?;
             let codes = node.id(&node.ports.output)?;
             finish!(codes.index());
             codes
         } else {
-            graph.output_id(final_id, LinearCodeRgb)?
+            graph.output_id(codes.index(), LinearCodeRgb)?
         };
         if route.recursive_chroma()? {
             let mut chroma = prepare::prepare_recursive_chroma(

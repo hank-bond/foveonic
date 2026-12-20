@@ -517,7 +517,7 @@ fn code_scale_requires_finalization_once_before_root_detail() {
                 matrix: [[0; 4]; 3],
                 bounds: [-500, 24000, 0, 0],
             },
-            tables: vec![0; 6],
+            tables: vec![0; 6].into(),
         }))
     };
     let normalized = graph
@@ -976,6 +976,34 @@ mod typed_ports {
             assert_eq!(d[rgb], Demand::Region(expected));
             assert_eq!(d[signal], request);
         }
+    }
+}
+
+#[test]
+fn empty_general_repair_keeps_validation_for_a_transposed_map() {
+    use crate::nodes::sensor::ordered_blue_repair::{Directional, General};
+    let extent = [32, 48];
+    for grid in [extent, [48, 32]] {
+        let mut graph = Graph::default();
+        let blue = graph
+            .add(
+                Operation::RenderedInput {
+                    data: DataType::CorrectedSensorBlue,
+                },
+                &[],
+            )
+            .unwrap();
+        let direction = Directional::new(grid, vec![], 0, 1.).unwrap();
+        let output = graph
+            .add(Operation::DirectionalBlueRepair(direction.into()), &[blue])
+            .unwrap();
+        let map = graph.named_output(output, "luma-repair.defects").unwrap();
+        let general = General::new(extent, vec![], 0, 1.).unwrap();
+        let mut result = graph
+            .add(Operation::GeneralBlueRepair(general.into()), &[blue, map])
+            .unwrap();
+        graph.resolve_identities(extent, [&mut result].into_iter());
+        assert_eq!(result == blue, grid == extent);
     }
 }
 

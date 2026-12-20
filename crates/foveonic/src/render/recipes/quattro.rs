@@ -486,7 +486,7 @@ fn compose(
     })?;
     let chroma = node.id(node.ports.rgb.output())?;
     finish!(chroma.index());
-    use crate::nodes::sensor::ordered_blue_repair::Stage as Repair;
+    use crate::nodes::sensor::ordered_blue_repair::{DARK_OFFSETS, DIRECTIONAL, GENERAL};
     // Sparse phase-detection sites survive a 2x2 mean on both sd models.
     // Apply their own native-grid correction before any preview reduction.
     let phase_corrected_blue = if is_interchangeable && !low {
@@ -527,45 +527,41 @@ fn compose(
         } else {
             phase_corrected_blue
         };
-        let directional = graph.add(
-            Operation::ordered_blue_repair(luma_repair::prepare_records(
-                engine,
-                metadata,
-                Repair::Directional,
-                profile,
-            )?),
-            &[blue],
+        let node = graph.connect(
+            luma_repair::prepare_records::<DIRECTIONAL>(engine, metadata, profile)?,
+            "",
+            |p| Ok([p.blue.input().from(blue)]),
         )?;
-        finish!(directional);
-        let directional_map = graph.named_output(directional, "luma-repair.defects")?;
+        let directional = node.id(node.ports.blue.output())?;
+        let directional_map = node.id(&node.ports.map)?;
+        finish!(directional.index());
         // The selected reference SuperBlue worker has no reachable pixel writes.
-        let offsets = graph.add(
-            Operation::ordered_blue_repair(luma_repair::prepare_records(
-                engine,
-                metadata,
-                Repair::DarkOffsets,
-                profile,
-            )?),
-            &[directional],
+        let node = graph.connect(
+            luma_repair::prepare_records::<DARK_OFFSETS>(engine, metadata, profile)?,
+            "",
+            |p| Ok([p.blue.input().bind(directional)]),
         )?;
-        finish!(offsets);
+        let offsets = node.id(node.ports.blue.output())?;
+        finish!(offsets.index());
         let node = graph.connect(luma_repair::dark_pairs(metadata)?, "", |p| {
-            Ok([p.input.from(offsets)])
+            Ok([p.input.bind(offsets)])
         })?;
-        let dark_filtered = node.id(&node.ports.output)?.index();
-        finish!(dark_filtered);
-        let repaired = graph.add(
-            Operation::ordered_blue_repair(luma_repair::prepare_records(
-                engine,
-                metadata,
-                Repair::General,
-                profile,
-            )?),
-            &[dark_filtered, directional_map],
+        let dark_filtered = node.id(&node.ports.output)?;
+        finish!(dark_filtered.index());
+        let node = graph.connect(
+            luma_repair::prepare_records::<GENERAL>(engine, metadata, profile)?,
+            "",
+            |p| {
+                Ok([
+                    p.blue.input().bind(dark_filtered),
+                    p.map.bind(directional_map),
+                ])
+            },
         )?;
-        finish!(repaired);
+        let repaired = node.id(node.ports.blue.output())?;
+        finish!(repaired.index());
         let node = graph.connect(luma_repair::general_despeckle(metadata)?, "", |p| {
-            Ok([p.input.from(repaired)])
+            Ok([p.input.bind(repaired)])
         })?;
         let filtered = node.id(&node.ports.output)?;
         finish!(filtered.index());
@@ -1064,6 +1060,10 @@ fn compose(
     } else {
         cropped
     };
+    // CodeCrop has already applied the camera crop and orientation for both outputs.
+    let [width, height] = [params.output[0], params.output[1]];
+    params.source[..3].copy_from_slice(&[width, height, 0]);
+    params.crop = [0, 0, width, height];
     if dng {
         // The reconstruction and Lab conversion operate on linear-light codes.
         // Keep their 16384-code nominal white for the export basis to interpret.
@@ -1079,12 +1079,6 @@ fn compose(
             rgb_bounds: [0, 0, params.output[0], params.output[1]],
         });
     }
-    // The crop turned the photograph to the camera's orientation and kept
-    // only it, so the images after it show all they store, as stored, with
-    // no orientation, the third entry of `source`.
-    let [width, height] = [params.output[0], params.output[1]];
-    params.source[..3].copy_from_slice(&[width, height, 0]);
-    params.crop = [0, 0, width, height];
     let space = ColorSpace::Srgb;
     let response = CodeResponse {
         engine,

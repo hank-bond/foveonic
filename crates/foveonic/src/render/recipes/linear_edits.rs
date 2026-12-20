@@ -6,7 +6,7 @@ use crate::{
     graph::{DataType, Graph, Operation},
     interactive::Execution,
     nodes::finish::{
-        advanced_color, color_editor, perceptual_grade,
+        advanced_color, color_editor, linear_basis, linear_gain, perceptual_grade,
         photographic::{local_contrast, sharpen, tone},
         tone_equalizer,
     },
@@ -95,7 +95,7 @@ pub(super) fn response_curve(response: impl Fn(f64) -> f64) -> Vec<f32> {
 }
 
 pub(super) fn active(settings: &Settings) -> bool {
-    (!settings.is_monochrome() && !settings.white_balance_bias.is_neutral())
+    settings.white_balance_bias_active()
         || settings.advanced_color_active()
         || baked_active(settings)
 }
@@ -951,14 +951,16 @@ fn haze_analysis(
 }
 
 fn white_balance(recipe: &mut BuiltRecipe, settings: &Settings, space: ColorSpace) -> Result<()> {
-    if !settings.is_monochrome() && !settings.white_balance_bias.is_neutral() {
-        recipe.final_id = recipe.graph.add(
-            Operation::LinearWhiteBalance {
-                rows: settings.white_balance_bias.rows(space),
-                space,
-            },
-            &[recipe.final_id],
-        )?;
+    // Inspection resolves names before pruning. A neutral bias offers no image.
+    if settings.white_balance_bias_active() {
+        let balance = linear_basis::WhiteBalance {
+            rows: settings.white_balance_bias.rows(space),
+            space,
+        };
+        let node = recipe
+            .graph
+            .connect(balance, "", |p| Ok([p.input.from(recipe.final_id)]))?;
+        recipe.final_id = node.id(&node.ports.output)?.index();
     }
     Ok(())
 }
@@ -1156,7 +1158,7 @@ pub(super) fn bake(
     let DataType::LinearRgb(space) = reference.graph.outputs[after].data else {
         return Err("linear edit reference must be RGB".into());
     };
-    let data = recipe.graph.outputs[recipe.final_id].data;
+    let samples = linear_basis::DngSamples::new(recipe.graph.outputs[recipe.final_id].data)?;
     let mapping = recipe.graph.append(reference.graph, "dng-edit-reference");
     recipe.final_id = if active.linear_chromatic_active() || active.dehaze_active() {
         let statistics =
@@ -1167,24 +1169,25 @@ pub(super) fn bake(
         } else {
             appearance.technical_from_native()?
         };
-        let rows = std::array::from_fn(|r| {
-            std::array::from_fn(|c| {
-                if c < 3 {
-                    matrix.0[r * 3 + c] as f32
-                } else {
-                    0.
-                }
-            })
-        });
-        recipe.graph.add(
-            Operation::LinearBasis { rows, space, data },
-            &[mapping[after]],
-        )?
+        let basis = linear_basis::Basis {
+            rows: linear_basis::rows(matrix.0),
+            space,
+            samples,
+        };
+        let node = recipe
+            .graph
+            .connect(basis, "", |p| Ok([p.input.from(mapping[after])]))?;
+        node.id(&node.ports.output)?.index()
     } else {
-        recipe.graph.add(
-            Operation::TransferLinearGain { data, space },
-            &[recipe.final_id, mapping[before], mapping[after]],
-        )?
+        let gain = linear_gain::Prepared { samples, space };
+        let node = recipe.graph.connect(gain, "", |p| {
+            Ok([
+                p.source.from(recipe.final_id),
+                p.before.from(mapping[before]),
+                p.after.from(mapping[after]),
+            ])
+        })?;
+        node.id(&node.ports.output)?.index()
     };
     execution.check()
 }

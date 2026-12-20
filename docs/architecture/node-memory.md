@@ -40,6 +40,8 @@ Check the [node contract](../specs/render-nodes.md#conformance) for every output
 | Per-output demand | Use `ctx.needed(&ports.image)` or the corresponding handle before work that serves only that output. Compare allocations and dispatches for separate requests, joint requests and partial cache hits. Verify that unrequested results are released and cached siblings stay unchanged. Record any extra work that remains and why. |
 | Profiling | Match measured runs to planned nodes as described below. Record missing observations, including pass-throughs, separately from prediction errors. Check whole-job latency and memory. |
 
+When one output forwards an input, reserve only the other requested allocations and extend the original storage through the last reader. Check the empty workload with and without the other output. On an active workload, caching a large output may turn that whole allocation into scratch while the node computes a small companion output. Measure each partial hit separately.
+
 Choose trace cases from the control flow. Find conditions that skip a later use of scratch. Include a request on each side, including partial cache hits when they change which work runs. For example, joint Merrill tile and edge requests reuse raw tiles as prefix storage. Requesting only `noise.edges` skips the local mean that uses that storage. Varying scale alone never tests that difference. Record branches the traces did not exercise.
 
 For example, Phase Extraction on a 5 × 3 cell grid produces 180 bytes of RGB and a 10 × 6 blue plane of 240 bytes. Triplet input keeps the 180-byte RGB result and produces a 5 × 3 blue plane of 60 bytes. Either choice can have a valid scalar layout. The example checks which grid the node actually needs.

@@ -214,11 +214,7 @@ fn generate_bindings(
     for binding in shader.bindings {
         let var = &module.global_variables[binding.variable];
         let ty = &module.types[var.ty];
-        if var.space == AddressSpace::Uniform {
-            uniforms += 1;
-            check_record(module, ty, out);
-        }
-        if call.is_none() {
+        if call.is_none() && var.space != AddressSpace::Uniform {
             continue;
         }
         let slot = binding.slot;
@@ -226,7 +222,11 @@ fn generate_bindings(
         let write = binding.writes;
         let argument = match var.space {
             AddressSpace::Uniform => {
-                let params = ty.name.as_deref().expect("named uniform");
+                uniforms += 1;
+                let (params, _) = match ty.inner {
+                    TypeInner::Vector { size, scalar } => vector_type(size, scalar),
+                    _ => check_record(module, ty, out),
+                };
                 format!("&'a $crate::graph::contract::Uniform<{params}>")
             }
             AddressSpace::Storage { .. } if ty.name.as_deref() == Some("Table") => {

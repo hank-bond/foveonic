@@ -1859,3 +1859,32 @@ fn a_colour_guide_window_places_each_sample_on_a_turned_lattice() {
         assert_eq!(super::grid_window(guide, [14, 9], main, main_extent), None);
     }
 }
+
+#[test]
+#[ignore = "gpu originals"]
+fn white_balance_inspection_requires_an_active_bias() {
+    let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+    let engine = Engine::test_executor();
+    let mut settings = Settings::new("Sunlight", "Standard");
+    settings.parameters.working_scale = Scale::new(4).unwrap();
+    let inspect = |settings: &Settings| {
+        engine.render_artifacts(
+            &source,
+            settings,
+            &["white-balance.rgb", "linear.edits-input"],
+            &mut Profile::default(),
+        )
+    };
+    settings.white_balance_bias.warmth = 0.4;
+    let pixels = inspect(&settings)
+        .unwrap()
+        .into_iter()
+        .map(|artifact| {
+            let image = artifact.content.into_image().unwrap();
+            engine.readback_image(&image).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(pixels[0] == pixels[1]);
+    settings.white_balance_bias.warmth = 0.;
+    assert!(inspect(&settings).is_err());
+}

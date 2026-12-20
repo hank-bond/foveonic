@@ -19,23 +19,19 @@ fn extent(metadata: &Metadata) -> Result<[u32; 2]> {
     ])
 }
 
-pub(super) fn prepare_records(
+pub(super) fn prepare_records<const STAGE: u32>(
     engine: &Engine,
     metadata: &Arc<Metadata>,
-    stage: ordered_blue_repair::Stage,
     profile: &mut Profile,
-) -> Result<Arc<ordered_blue_repair::Prepared>> {
-    engine.prepared(metadata, Key::pod(&(stage as u32)), Keep::ForPhoto, || {
-        profile.measure("prepare ordered blue repair", || records(metadata, stage))
+) -> Result<Arc<ordered_blue_repair::Prepared<STAGE>>> {
+    engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
+        profile.measure("prepare ordered blue repair", || records(metadata))
     })
 }
 
-fn records(
-    metadata: &Metadata,
-    stage: ordered_blue_repair::Stage,
-) -> Result<ordered_blue_repair::Prepared> {
+fn records<const STAGE: u32>(metadata: &Metadata) -> Result<ordered_blue_repair::Prepared<STAGE>> {
     let extent = extent(metadata)?;
-    let gain = if stage == ordered_blue_repair::Stage::DarkOffsets {
+    let gain = if STAGE == ordered_blue_repair::DARK_OFFSETS {
         let name = if super::tiger::supported(metadata) {
             "SensorAdjustmentGainFact_BR_3COL_HI_RGBave"
         } else if super::calibration::is_ordinary_sd(metadata) {
@@ -56,7 +52,6 @@ fn records(
         super::defects::expand_records(metadata, "BadPixelsLumaF23")?,
         super::defects::severity(metadata)?.pixels,
         gain,
-        stage,
     )
 }
 
@@ -150,15 +145,15 @@ mod tests {
         assert!(weak.upgrade().is_none());
         let engine = Engine::test_executor();
         let mut profile = Profile::new(crate::profile::Mode::Wall);
-        for stage in [
-            ordered_blue_repair::Stage::Directional,
-            ordered_blue_repair::Stage::DarkOffsets,
-            ordered_blue_repair::Stage::General,
-        ] {
-            let first = prepare_records(&engine, &metadata, stage, &mut profile).unwrap();
+        fn check<const STAGE: u32>(
+            engine: &Engine,
+            metadata: &Arc<Metadata>,
+            profile: &mut Profile,
+        ) {
+            let first = prepare_records::<STAGE>(engine, metadata, profile).unwrap();
             let spans = profile.host.len();
             for _ in 0..10 {
-                let repeated = prepare_records(&engine, &metadata, stage, &mut profile).unwrap();
+                let repeated = prepare_records::<STAGE>(engine, metadata, profile).unwrap();
                 assert!(Arc::ptr_eq(&first, &repeated));
                 assert_eq!(first.key(), repeated.key());
             }
@@ -168,6 +163,10 @@ mod tests {
                 "warm graph authoring must not rebuild a catalogue"
             );
         }
+        use ordered_blue_repair::{DARK_OFFSETS, DIRECTIONAL, GENERAL};
+        check::<DIRECTIONAL>(&engine, &metadata, &mut profile);
+        check::<DARK_OFFSETS>(&engine, &metadata, &mut profile);
+        check::<GENERAL>(&engine, &metadata, &mut profile);
         let first = super::super::defects::prepare(&engine, &metadata, &mut profile).unwrap();
         let spans = profile.host.len();
         let repeated = super::super::defects::prepare(&engine, &metadata, &mut profile).unwrap();

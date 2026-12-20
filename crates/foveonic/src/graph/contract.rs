@@ -6,6 +6,7 @@ use crate::{
         reach::{Input, RegionRequirements, SupportRule, Window},
         DataType, Graph, Ports,
     },
+    profile::ForcedCopy,
     recipe::{Key, NodeParameters, RetainedBytes},
     source::Result,
 };
@@ -68,6 +69,7 @@ pub(crate) trait PreparedNode {
         Ok(Bound {
             ports,
             rewrite: builder.rewrite,
+            scratch_input: builder.scratch_input,
         })
     }
 
@@ -134,6 +136,7 @@ fixed_kind!(SensorLayers, SensorLayers, f32);
 fixed_kind!(CorrectedSensorBlue, CorrectedSensorBlue, f32);
 fixed_kind!(Sensor, CorrectedSensorRgb, f32);
 fixed_kind!(Mask, HighlightMask, u32);
+fixed_kind!(DefectMap, DefectMap, u32);
 fixed_kind!(SensorMask, SensorMask, f32);
 fixed_kind!(Clipping, HighlightEvidence, [f32; 4]);
 
@@ -161,6 +164,15 @@ impl Kind for Mapped {
 /// P ties a slot to its node's port set. T follows the samples through the
 /// buffer borrow or allocation. The shader still sees ordinary GPU bindings.
 pub(crate) struct In<P, T>(usize, PhantomData<fn() -> (P, T)>);
+
+/// An input that the node may change privately without returning it.
+pub(crate) struct ScratchInput<P, T>(In<P, T>);
+
+impl<P, T> ScratchInput<P, T> {
+    pub(crate) fn bind(&self, source: OutputId<T>) -> Link<P, usize> {
+        self.0.bind(source)
+    }
+}
 
 pub(crate) struct Out<P, T>(usize, PhantomData<fn() -> (P, T)>);
 
@@ -247,6 +259,7 @@ pub(crate) struct RewriteSlots {
 pub(crate) struct Bound<P> {
     ports: P,
     pub(crate) rewrite: Option<RewriteSlots>,
+    pub(crate) scratch_input: Option<usize>,
 }
 
 pub(crate) struct InputGrid {
@@ -273,6 +286,7 @@ pub(crate) struct Builder<'a, P> {
     inputs: usize,
     output_count: usize,
     rewrite: Option<RewriteSlots>,
+    scratch_input: Option<usize>,
     overrides: Vec<(usize, SupportRule)>,
     types: Vec<DataType>,
     outputs: Vec<OutputPort<DataType>>,
@@ -288,6 +302,7 @@ impl<'a, P> Builder<'a, P> {
             inputs: 0,
             output_count: 0,
             rewrite: None,
+            scratch_input: None,
             overrides: vec![],
             types: vec![],
             outputs: vec![],
@@ -365,6 +380,20 @@ impl<'a, P> Builder<'a, P> {
             });
         }
         Out(slot, PhantomData)
+    }
+
+    pub(crate) fn scratch_input<T: Kind>(
+        &mut self,
+        t: T,
+        support_rule: SupportRule,
+        window: Window,
+    ) -> ScratchInput<P, T> {
+        let input = self.input(t, support_rule, window);
+        assert!(
+            self.scratch_input.replace(input.0).is_none(),
+            "only one scratch input per node"
+        );
+        ScratchInput(input)
     }
 
     pub(crate) fn rewrite<T: Kind + Copy>(
@@ -500,6 +529,7 @@ impl Graph {
 
 pub(crate) struct Read<'a, T> {
     buffer: &'a ReadGuard,
+    pub description: Option<&'a crate::image::Description>,
     marker: PhantomData<T>,
 }
 
@@ -661,11 +691,35 @@ impl<'a, T> From<&'a Table<T>> for Binding<'a> {
     }
 }
 
+type InputValue<'a> = (&'a ReadGuard, Option<&'a crate::image::Description>);
+
+pub(crate) struct Transfer {
+    pub buffer: ReadGuard,
+    pub copy: Option<ForcedCopy>,
+}
+
+impl Transfer {
+    fn writable(
+        self,
+        gpu: &Context,
+        label: &str,
+        copies: &mut Vec<ForcedCopy>,
+    ) -> Result<ReadGuard> {
+        let (buffer, copied) = gpu.own_or_copy(self.buffer, label)?;
+        if let Some(event) = self.copy.filter(|_| copied) {
+            copies.push(event)
+        }
+        Ok(buffer)
+    }
+}
+
 pub(crate) struct Invocation<'a> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    pub(crate) input: &'a dyn Fn(usize) -> &'a ReadGuard,
-    pub(crate) rewrite: Option<ReadGuard>,
+    pub(crate) input: &'a dyn Fn(usize) -> InputValue<'a>,
+    pub(crate) rewrite: Option<Transfer>,
+    pub(crate) scratch_input: Option<Transfer>,
+    pub(crate) copies: &'a mut Vec<ForcedCopy>,
     pub(crate) required: &'a dyn Fn(usize) -> bool,
 }
 
@@ -680,6 +734,8 @@ impl<'a> Invocation<'a> {
             extent: self.extent,
             input: self.input,
             rewrite: self.rewrite,
+            scratch_input: self.scratch_input,
+            copies: self.copies,
             required: self.required,
             marker: PhantomData,
         };
@@ -739,13 +795,18 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
     })?;
     let value = Invocation {
         gpu: &node,
-        rewrite: bound
-            .rewrite
-            .as_ref()
-            .map(|pair| inputs[pair.input].0.clone()),
+        rewrite: bound.rewrite.as_ref().map(|pair| Transfer {
+            buffer: inputs[pair.input].0.clone(),
+            copy: None,
+        }),
+        scratch_input: bound.scratch_input.map(|slot| Transfer {
+            buffer: inputs[slot].0.clone(),
+            copy: None,
+        }),
+        copies: &mut profile.copies,
         extent,
         required: &|_| true,
-        input: &|slot| inputs[slot].0,
+        input: &|slot| (inputs[slot].0, None),
     }
     .run(prepared, bound)?;
     for pending in node.finish_timings() {
@@ -757,16 +818,20 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
 pub(crate) struct Run<'a, P> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
-    input: &'a dyn Fn(usize) -> &'a ReadGuard,
-    rewrite: Option<ReadGuard>,
+    input: &'a dyn Fn(usize) -> InputValue<'a>,
+    rewrite: Option<Transfer>,
+    scratch_input: Option<Transfer>,
+    copies: &'a mut Vec<ForcedCopy>,
     required: &'a dyn Fn(usize) -> bool,
     marker: PhantomData<fn() -> P>,
 }
 
 impl<'a, P> Run<'a, P> {
     pub(crate) fn read<T: Kind>(&self, p: In<P, T>) -> Read<'a, T> {
+        let (buffer, description) = (self.input)(p.0);
         Read {
-            buffer: (self.input)(p.0),
+            buffer,
+            description,
             marker: PhantomData,
         }
     }
@@ -783,25 +848,27 @@ impl<'a, P> Run<'a, P> {
         })
     }
 
-    fn take_rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<(Image<T>, &'static str)> {
+    fn take_rewrite<T>(&mut self, port: Rewrite<P, T>, write: bool) -> Result<Image<T>> {
         let slot = port.output.slot();
-        let buffer = self.rewrite.take().expect("declared rewrite input");
+        let transfer = self.rewrite.take().expect("declared rewrite input");
         let crate::gpu::DeclaredOutput { name, bytes } = self.gpu.declared_output(slot);
-        if buffer.size() != bytes {
+        if transfer.buffer.size() != bytes {
             return Err("rewrite input length differs from the declared output".into());
         }
-        Ok((
-            Image {
-                slot,
-                buffer,
-                marker: PhantomData,
-            },
-            name,
-        ))
+        let buffer = if write {
+            transfer.writable(self.gpu, name, self.copies)?
+        } else {
+            transfer.buffer
+        };
+        Ok(Image {
+            slot,
+            buffer,
+            marker: PhantomData,
+        })
     }
 
     pub(crate) fn forward<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {
-        self.take_rewrite(port).map(|(image, _)| image)
+        self.take_rewrite(port, false)
     }
 
     /// Use when a kernel can write every output sample from a separate source.
@@ -817,9 +884,19 @@ impl<'a, P> Run<'a, P> {
     }
 
     pub(crate) fn rewrite<T>(&mut self, port: Rewrite<P, T>) -> Result<Image<T>> {
-        let (mut image, name) = self.take_rewrite(port)?;
-        image.buffer = self.gpu.own_or_copy(image.buffer, name)?;
-        Ok(image)
+        self.take_rewrite(port, true)
+    }
+
+    pub(crate) fn scratch_from<T: Kind>(
+        &mut self,
+        _port: ScratchInput<P, T>,
+        label: &str,
+    ) -> Result<Scratch<T::Element>> {
+        let transfer = self.scratch_input.take().expect("declared scratch input");
+        Ok(Scratch(
+            transfer.writable(self.gpu, label, self.copies)?,
+            PhantomData,
+        ))
     }
 
     pub(crate) fn zeroed<T>(&self, p: Out<P, T>, label: &str) -> Result<Image<T>> {

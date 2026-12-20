@@ -81,16 +81,12 @@ impl Operation {
             |p, _k| p.regions(),
             match (self) {
                 // Pointwise on one input, with no window yet.
-                Self::LinearCodeBase | Self::LinearCodeRgb { .. } | Self::LinearBasis { .. } =>
-                    reads(vec![whole(Pointwise)]),
+                Self::LinearCodeBase | Self::LinearCodeRgb { .. } => reads(vec![whole(Pointwise)]),
                 Self::Color {
                     rectangle: None, ..
                 } => reads(vec![whole(Pointwise)]),
                 // Pointwise and run on whatever rectangle they are given.
-                Self::ImageAlias { .. } | Self::LinearWhiteBalance { .. } =>
-                    reads(vec![kept(Pointwise)]),
-                Self::TransferLinearGain { .. } => reads(vec![whole(Pointwise); 3]),
-                Self::FixedPointColor(_) => reads(vec![whole(Pointwise)]),
+                Self::ImageAlias { .. } => reads(vec![kept(Pointwise)]),
                 Self::FppdMono(_) =>
                     reads(vec![whole(halo(crate::nodes::sensor::fppd::MONO_SUPPORT))]),
                 Self::FppdColor(_) => reads(vec![whole(Pointwise)]),
@@ -204,9 +200,6 @@ impl Operation {
                         Stage::Correct(..) => reads(vec![whole(Pointwise), whole(Global)]),
                     }
                 }
-                Self::GeneralBlueRepair(_) => reads(global(2)),
-                Self::DirectionalBlueRepair(_) => reads(global(1)),
-                Self::DarkOffsetBlueRepair(_) => reads(global(1)),
                 Self::SparseRepair(_) => reads(global(2)),
                 Self::Black(_) => reads(global(1)),
                 Self::Texture { prepared, .. } => {
@@ -219,7 +212,6 @@ impl Operation {
                 // Whole-image statistics, scans, fits, tables and changes of grid.
                 Self::HighlightEvidence(_)
                 | Self::BluePattern(_)
-                | Self::FixedPointCalibration(_)
                 | Self::Highlights(_)
                 | Self::DehazeEstimate { .. } => reads(global(1)),
                 Self::AdaptiveToneFit { .. } => reads(global(2)),

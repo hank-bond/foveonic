@@ -70,6 +70,7 @@ A diagnostic capture observes a particular dispatch when it runs. A cache hit ca
 
 - An input is read-only by default. A node **may** return a read-only input as an output, and the output then shares the input's buffer.
 - A node that rewrites an input in place **must** declare which input becomes which output. The graph **must** hand over the buffer only when this node is its last reader and the buffer is not a requested target, a retained checkpoint or a cache entry. With a shared input, the graph **must** supply separate writable storage. It **must** copy the original into that storage before an in-place update. A kernel that writes every sample from a separate read-only input can use fresh storage directly. Only an actual copy counts as a forced copy. Nodes **must not** count consumers themselves.
+- A node **may** take an input as writable scratch and discard it after use. The same ownership and copying rules apply to each input independently. When several inputs need copies, the executor **must** report each copy and its reason.
 
 ### Identity
 

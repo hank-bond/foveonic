@@ -81,9 +81,14 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
             extent,
             input: &|slot| {
                 assert_eq!(slot, 1);
-                &residual
+                (&residual, None)
             },
-            rewrite: Some(input),
+            rewrite: Some(crate::graph::contract::Transfer {
+                buffer: input,
+                copy: None,
+            }),
+            scratch_input: None,
+            copies: &mut Vec::new(),
             required: &|_| true,
         }
         .run(&prepared, bound)

@@ -402,6 +402,10 @@ impl Settings {
         }
     }
 
+    pub(crate) fn white_balance_bias_active(&self) -> bool {
+        !self.is_monochrome() && !self.white_balance_bias.is_neutral()
+    }
+
     /// Effective Color Editor state, after output-section policy is resolved.
     pub(crate) fn color_editor_active(&self) -> bool {
         self.color_editor_enabled

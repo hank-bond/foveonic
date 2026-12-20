@@ -48,7 +48,7 @@ impl<T: NodeParameters + Send + Sync + 'static> Preparation for T {
         self.visit(retained);
     }
 }
-impl Preparation for ordered_blue_repair::Prepared {
+impl<const STAGE: u32> Preparation for ordered_blue_repair::Prepared<STAGE> {
     fn account(&self, retained: &mut RetainedBytes) {
         ordered_blue_repair::Prepared::account(self, retained);
     }
