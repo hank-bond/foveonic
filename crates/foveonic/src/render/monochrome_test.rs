@@ -537,6 +537,11 @@ fn mono_sensitivity_and_detail_preserve_mix_cache_and_dng_boundaries() {
     s.monochrome.mix = [0., 0., 1.];
     let mut session = NativePhoto::new(source.clone());
     let mut last = None;
+    s.monochrome.texture = Default::default();
+    assert!(matches!(
+        engine.render_artifacts(&source, &s, &["mono.texture"], &mut Profile::default()),
+        Err(error) if error.to_string().contains("unavailable output mono.texture")
+    ));
     for (sensitivity, fine, mix) in [
         (0., 1., [0., 0., 1.]),
         (0.3, 1., [0., 0., 1.]),

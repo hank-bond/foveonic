@@ -437,28 +437,28 @@ fn rejects_wrong_space_and_forward_dependencies() {
         .unwrap();
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::AdobeRgb
-            },
+            }),
             &[toned, toned]
         )
         .is_err());
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::Srgb
-            },
+            }),
             &[toned]
         )
         .is_err());
     assert!(graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 1.,
                 space: ColorSpace::Srgb
-            },
+            }),
             &[linear, sharp]
         )
         .is_ok());
@@ -535,14 +535,17 @@ fn code_scale_requires_finalization_once_before_root_detail() {
     };
     assert!(graph.add(root().into(), &[normalized]).is_err());
     assert!(graph.add(gain().into(), &[ready]).is_err());
-    let log = || {
-        Operation::LogReconstruct(
-            crate::nodes::color::log_reconstruction::Prepared::new([4, 4], [1.; 10]).unwrap(),
-        )
-    };
-    assert!(graph.add(log(), &[ready, layers]).is_err());
-    let reconstructed = graph.add(log(), &[normalized, layers]).unwrap();
-    assert!(graph.add(root().into(), &[reconstructed]).is_ok());
+    let log = || crate::nodes::color::log_reconstruction::Prepared::new([4, 4], [1.; 10]).unwrap();
+    assert!(graph.add(log().into(), &[ready, layers]).is_err());
+    let node = graph
+        .connect(log(), "", |p| {
+            Ok([p.original.from(normalized), p.filtered.from(layers)])
+        })
+        .unwrap();
+    let reconstructed = node.id(&node.ports.output).unwrap();
+    assert!(graph
+        .connect(root(), "", |p| Ok([p.input.bind(reconstructed)]))
+        .is_ok());
     assert!(graph.add(root().into(), &[ready]).is_ok());
 
     let node = graph
@@ -1061,15 +1064,7 @@ fn shared_chroma_preparation_only_keeps_stages_with_work() {
             .unwrap(),
         );
         for stage in [Stage::Single, Stage::General] {
-            output = graph
-                .add(
-                    Operation::ChromaRepair {
-                        prepared: prepared.clone(),
-                        stage,
-                    },
-                    &[output],
-                )
-                .unwrap();
+            output = graph.add(prepared.stage(stage).into(), &[output]).unwrap();
         }
         output = graph
             .add(

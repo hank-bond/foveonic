@@ -284,7 +284,10 @@ mod tests {
             )
             .unwrap();
         let final_id = graph
-            .add(Operation::Sharpen { space, amount: 0. }, &[input, detail])
+            .add(
+                Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 0. }),
+                &[input, detail],
+            )
             .unwrap();
         BuiltRecipe {
             graph,
@@ -316,10 +319,10 @@ mod tests {
         built.final_id = built
             .graph
             .add(
-                Operation::Sharpen {
+                Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                     space: ColorSpace::Srgb,
                     amount: 1.,
-                },
+                }),
                 &[built.final_id, 1],
             )
             .unwrap();
@@ -369,12 +372,18 @@ mod tests {
         let space = ColorSpace::Srgb;
         let mono = graph
             .add(
-                Operation::MonoSharpen { space, amount: 0. },
+                Operation::MonoSharpen(crate::nodes::finish::sharpen::Monochrome {
+                    space,
+                    amount: 0.,
+                }),
                 &[built.final_id, 1],
             )
             .unwrap();
         let mut active = graph
-            .add(Operation::Sharpen { space, amount: 1. }, &[mono, 1])
+            .add(
+                Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 1. }),
+                &[mono, 1],
+            )
             .unwrap();
         for id in [0, active, mono] {
             graph.retain_for_session(id);

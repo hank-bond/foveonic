@@ -8,7 +8,7 @@ use crate::{
         Context, ReadGuard,
     },
     graph::{
-        contract::{Builder, Image, In, InitialContents, Linear, Out, PreparedNode, Rewrite, Run},
+        contract::{Builder, Image, In, InitialContents, Linear, PreparedNode, Run, Transform},
         SupportRule::{Halo, Pointwise},
         Window::Whole,
     },
@@ -211,29 +211,8 @@ pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
 }
 
 pub(crate) struct Ports {
-    image: Main,
+    pub image: Transform<Self, Linear>,
     pub guide: In<Self, Linear>,
-}
-
-enum Main {
-    Pass(Rewrite<Ports, Linear>),
-    Edit(In<Ports, Linear>, Out<Ports, Linear>),
-}
-
-impl Ports {
-    pub(crate) fn image(&self) -> &In<Self, Linear> {
-        match &self.image {
-            Main::Pass(pair) => pair.input(),
-            Main::Edit(input, _) => input,
-        }
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, Linear> {
-        match &self.image {
-            Main::Pass(pair) => pair.output(),
-            Main::Edit(_, output) => output,
-        }
-    }
 }
 
 impl PreparedNode for Prepared {
@@ -246,29 +225,27 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let rgb = Linear(self.space);
-        let name = "color-editor.rgb";
-        let image = if self.passes_through() {
-            Main::Pass(b.rewrite(name, rgb, Inherited, Pointwise, Whole))
-        } else {
-            Main::Edit(
-                b.input(rgb, Pointwise, Whole),
-                b.output(name, rgb, Inherited),
-            )
-        };
         let halo = Halo {
             radius: self.guide_radius(),
             alignment: 1,
         };
         Ports {
-            image,
+            image: b.transform(
+                "color-editor.rgb",
+                rgb,
+                Inherited,
+                Pointwise,
+                Whole,
+                self.passes_through(),
+            ),
             guide: b.input(rgb, halo, Whole),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let (image, output) = match ports.image {
-            Main::Pass(pair) => return ctx.forward(pair),
-            Main::Edit(image, output) => (ctx.read(image), output),
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
         };
         let guide = ctx.read(ports.guide);
         let [w, h] = ctx.extent;

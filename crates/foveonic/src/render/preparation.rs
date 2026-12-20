@@ -3,11 +3,11 @@
 use super::Engine;
 use crate::{
     nodes::{
-        color::{log_reconstruction, weighted_white_balance},
+        color::weighted_white_balance,
         finish::signed_response,
         sensor::{
-            calibration, camera_repair, chroma_clusters, chroma_repair, defect_set::DefectSet,
-            fppd, highlight, hlp_calibration, ordered_blue_repair,
+            calibration, camera_repair, defect_set::DefectSet, fppd, highlight, hlp_calibration,
+            ordered_blue_repair,
         },
     },
     recipe::{Key, NodeParameters, RetainedBytes, Shared},
@@ -53,16 +53,6 @@ impl Preparation for ordered_blue_repair::Prepared {
         ordered_blue_repair::Prepared::account(self, retained);
     }
 }
-impl Preparation for chroma_repair::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        chroma_repair::Prepared::account(self, retained);
-    }
-}
-impl Preparation for chroma_clusters::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        chroma_clusters::Prepared::account(self, retained);
-    }
-}
 impl Preparation for hlp_calibration::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         hlp_calibration::Prepared::account(self, retained);
@@ -71,11 +61,6 @@ impl Preparation for hlp_calibration::Prepared {
 impl Preparation for signed_response::Prepared {
     fn account(&self, retained: &mut RetainedBytes) {
         signed_response::Prepared::account(self, retained);
-    }
-}
-impl Preparation for log_reconstruction::Prepared {
-    fn account(&self, retained: &mut RetainedBytes) {
-        log_reconstruction::Prepared::account(self, retained);
     }
 }
 impl Preparation for weighted_white_balance::Prepared {}

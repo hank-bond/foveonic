@@ -1,7 +1,28 @@
 //! Checks range reconstruction contracts and GPU matrix ordering.
 use super::*;
-use crate::gpu::shader::color::range_reconstruction as shader;
+use crate::gpu::{
+    shader::color::range_reconstruction as kernels,
+    Binding::{Read, Write},
+    Context, ReadGuard,
+};
+use crate::graph::contract::run_for_test;
 use crate::test_fixtures::{self, fixture};
+
+fn reconstruct(gpu: &Context, input: &ReadGuard, prepared: &Arc<Prepared>) -> Vec<u8> {
+    let [w, h, _, _] = prepared.params.shape;
+    let output = run_for_test(
+        gpu.executor(),
+        "RangeReconstruct",
+        prepared,
+        [w, h],
+        &[input],
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert_eq!(output.buffer().size(), u64::from(w * h) * 12);
+    gpu.readback(output.buffer()).unwrap()
+}
+
 fn controls() -> Controls {
     Controls {
         enabled: true,
@@ -71,6 +92,13 @@ fn sampled_controls_preserve_code_units_and_native_physical_support() {
             .unwrap();
         let prepared = Prepared::new(grid.extent, sampled).unwrap();
         assert!(prepared.params.shape[..2].iter().all(|v| *v >= 8));
+        let expected = Key::pod(&prepared.params)
+            .slice(&prepared.tables)
+            .slice(&prepared.iterations);
+        assert_eq!(
+            Arc::new(prepared).node_key("reconstruction.codes"),
+            expected
+        );
     }
 }
 
@@ -102,9 +130,8 @@ fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
     let mut results = Vec::new();
     for enabled in [false, true] {
         c.enabled = enabled;
-        let prepared = Prepared::new([32, 32], c.clone()).unwrap();
-        let result = apply(&gpu, &source, &prepared).unwrap();
-        results.push(gpu.readback(&result).unwrap());
+        let prepared = Arc::new(Prepared::new([32, 32], c.clone()).unwrap());
+        results.push(reconstruct(&gpu, &source, &prepared));
     }
     let off = bytemuck::cast_slice::<u8, f32>(&results[0]);
     let on = bytemuck::cast_slice::<u8, f32>(&results[1]);
@@ -128,11 +155,9 @@ fn gpu_range_constant_and_deterministic_diffusion() {
         c.local_iterations = 1;
         c.diffusion_iterations = 2;
         c.constant_iterations = 1;
-        let p = Prepared::new([32, 32], c).unwrap();
-        let a = apply(&gpu, &src, &p).unwrap();
-        let b = apply(&gpu, &src, &p).unwrap();
-        let a = gpu.readback(&a).unwrap();
-        assert_eq!(a, gpu.readback(&b).unwrap());
+        let p = Arc::new(Prepared::new([32, 32], c).unwrap());
+        let a = reconstruct(&gpu, &src, &p);
+        assert_eq!(a, reconstruct(&gpu, &src, &p));
         let values = bytemuck::cast_slice::<u8, f32>(&a);
         assert!(values
             .iter()
@@ -203,7 +228,7 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     let black = gpu.upload("finalizer black", &[0_f32; 4]).unwrap();
     let mut output = gpu.storage("finalizer result", 64 * 12).unwrap();
     gpu.dispatch(
-        shader::FINISH,
+        kernels::FINISH,
         &mut [
             (0, Read(&input)),
             (1, Read(&uniform)),
@@ -253,8 +278,7 @@ fn disabled_filter_retains_spatial_samples_and_floating_color() {
         .map(|i| 1000. + (i * 173 % 4000) as f32)
         .collect();
     let input = gpu.upload("unfiltered color fixture", &values).unwrap();
-    let result = apply(&gpu, &input, &p).unwrap();
-    let bytes = gpu.readback(&result).unwrap();
+    let bytes = reconstruct(&gpu, &input, &Arc::new(p));
     for (actual, original) in bytemuck::cast_slice::<u8, f32>(&bytes).iter().zip(values) {
         assert!((*actual - original).abs() <= 1., "{actual} vs {original}");
     }
@@ -287,7 +311,7 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
             .storage("reduction output", u64::from(rw * rh) * 16)
             .unwrap();
         gpu.dispatch(
-            shader::REDUCE,
+            kernels::REDUCE,
             &mut [
                 (0, Read(&src)),
                 (1, Read(&uniform)),
@@ -320,7 +344,10 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
 #[ignore = "gpu"]
 fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
     let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
-    let extent = [320_u32, 240_u32];
+    let device = gpu.executor();
+    let _scope = device.reuse_scope();
+    // The full-resolution scalar planes must clear the 1 MiB recycling threshold.
+    let extent = [529_u32, 501_u32];
     let mut c = controls();
     c.downsample = 2;
     c.local_iterations = 2;
@@ -328,7 +355,7 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
     c.constant_iterations = 2;
     c.residual_strength = 0.6;
     c.channel_noise = [35., 45., 30.];
-    let p = Prepared::new(extent, c).unwrap();
+    let p = Arc::new(Prepared::new(extent, c).unwrap());
     let pixels: Vec<f32> = (0..(extent[0] * extent[1]) as usize)
         .flat_map(|i| {
             let x = (i % extent[0] as usize) as f32;
@@ -344,31 +371,21 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
         .upload("spatially varying range input", &pixels)
         .unwrap();
 
-    // Fresh run with empty spare pool.
-    gpu.executor().drop_spare();
-    let fresh = apply(&gpu, &input, &p).unwrap();
-    let fresh_bytes = gpu.readback(&fresh).unwrap();
+    device.drop_spare();
+    let fresh_bytes = reconstruct(&gpu, &input, &p);
+    device.drop_spare();
 
-    // Pre-seed the spare pool with non-zero >= 1 MiB buffers matching the full-res
-    // and output sizes so recycled output_storage buffers must fully overwrite them.
-    let full = u64::from(extent[0]) * u64::from(extent[1]) * 16;
-    let out_bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    let poison_full = gpu
-        .upload("poison full", &vec![12345.0_f32; (full / 4) as usize])
-        .unwrap();
-    let poison_out = gpu
-        .upload("poison out", &vec![-9999.0_f32; (out_bytes / 4) as usize])
-        .unwrap();
-    let mut s1 = gpu.output_storage("seed full", full).unwrap();
-    gpu.copy(&poison_full, s1.write(), full);
-    let mut s2 = gpu.output_storage("seed out", out_bytes).unwrap();
-    gpu.copy(&poison_out, s2.write(), out_bytes);
-    drop((s1, s2));
-
-    let recycled = apply(&gpu, &input, &p).unwrap();
-    let recycled_bytes = gpu.readback(&recycled).unwrap();
-    assert_eq!(
-        recycled_bytes, fresh_bytes,
-        "output_storage reuse must be bit-identical to a fresh zeroed run"
-    );
+    let [w, h, rw, rh] = p.params.shape;
+    let reduced = rw * rh * 4;
+    let full = w * h;
+    let dirty = [reduced, reduced, reduced, full * 4, full, full, full * 3].map(|len| {
+        gpu.upload("Dirty range plane", &vec![12345_f32; len as usize])
+            .unwrap()
+    });
+    let seeded_bytes: u64 = dirty.iter().map(|plane| plane.size()).sum();
+    drop(dirty);
+    let before = device.activity();
+    let recycled_bytes = reconstruct(&gpu, &input, &p);
+    assert_eq!(device.activity().since(before).reused_bytes, seeded_bytes);
+    assert!(recycled_bytes == fresh_bytes);
 }

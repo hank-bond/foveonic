@@ -2,7 +2,10 @@
 
 use super::{defects, stage2};
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{OutputId, Sensor},
+        Graph, Operation,
+    },
     nodes::{
         color::purple_fringe,
         sensor::{chroma_clusters, highlight_restoration, pool},
@@ -13,7 +16,7 @@ use crate::{
 use std::sync::Arc;
 
 pub(super) struct NativeRepairs {
-    pub rgb: usize,
+    pub rgb: OutputId<Sensor>,
     pub restoration: highlight_restoration::Prepared,
     pub clusters: Arc<chroma_clusters::Prepared>,
     pub optical: Option<Arc<purple_fringe::Prepared>>,
@@ -36,16 +39,15 @@ pub(super) fn build(
     white_balance: &str,
 ) -> Result<WorkingInputs> {
     let geometry = super::color_grid(metadata, scale)?;
-    let mut repaired = graph.add_scoped(
-        Operation::ChromaClusters(native.clusters),
-        &[native.rgb],
-        "preview-native-repairs",
-    )?;
+    let node = graph.connect(native.clusters, "preview-native-repairs", |p| {
+        Ok([p.rgb.input().bind(native.rgb)])
+    })?;
+    let mut repaired = node.id(node.ports.rgb.output())?;
     if let Some(prepared) = native.optical {
         let node = graph.connect(prepared, "preview-native-repairs", |p| {
-            Ok([p.input.from(repaired)])
+            Ok([p.input.bind(repaired)])
         })?;
-        repaired = node.id(&node.ports.output)?.index();
+        repaired = node.id(&node.ports.output)?;
     }
     let pool = |signal| {
         pool::Prepared::new(geometry.native, geometry.scale.divisor(), scale, signal)?
@@ -55,13 +57,13 @@ pub(super) fn build(
     let pooled = graph.connect(
         pool(pool::Signal::Rgb)?.corrected(),
         "sensor-rgb-grid",
-        |p| Ok([p.input().from(repaired)]),
+        |p| Ok([p.input().from(repaired.index())]),
     )?;
     let rgb = pooled.id(pooled.ports.output())?.index();
     let restoration = native.restoration;
     let evidence = graph.add_scoped(
         Operation::HighlightEvidence(restoration.evidence(pool(pool::Signal::Rgb)?)?),
-        &[repaired],
+        &[repaired.index()],
         "sensor-clipping-grid",
     )?;
     for input in [rgb, evidence] {
@@ -70,20 +72,19 @@ pub(super) fn build(
     }
     let unfiltered = rgb;
     let energy = super::pool_noise_energy(geometry.native, geometry.scale);
-    let rgb = graph.add_scoped(
-        Operation::RgbDespeckle(Arc::new(
-            defects::prepare_despeckle(metadata)?.on_grid(geometry, energy)?,
-        )),
-        &[rgb],
+    let node = graph.connect(
+        Arc::new(defects::prepare_despeckle(metadata)?.on_grid(geometry, energy)?),
         "working-grid",
+        |p| Ok([p.input.from(rgb)]),
     )?;
+    let rgb = node.id(&node.ports.output)?;
     let node = graph.connect(restoration.on_grid(geometry)?, "working-grid", |p| {
         let clipping = p
             .clipping
             .as_ref()
             .ok_or("preview requires clipping inputs")?;
         Ok([
-            p.input.from(rgb),
+            p.input.bind(rgb),
             clipping.controls.from(evidence),
             clipping.unfiltered.from(unfiltered),
         ])

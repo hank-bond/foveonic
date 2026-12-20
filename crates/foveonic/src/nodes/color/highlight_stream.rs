@@ -1,12 +1,31 @@
 //! Executes delayed five-row highlight neutralization with explicit threshold controls.
-use crate::gpu::shader::color::highlight_stream as shader;
+
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, Out, PreparedNode, Run,
+        },
+        SupportRule, Window,
     },
+    recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::highlight_stream);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    size: [u32; 4],
+    fix: [i32; 4],
+    apriori: [i32; 4],
+    scaled: [i32; 4],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Prepared {
     pub extent: [u32; 2],
@@ -26,7 +45,8 @@ impl Prepared {
         gain: f32,
         bulb: bool,
     ) -> Result<Self> {
-        if neutral.iter().any(|v| !v.is_finite() || *v <= 0.)
+        if extent.contains(&0)
+            || neutral.iter().any(|v| !v.is_finite() || *v <= 0.)
             || saturation.iter().any(|v| *v <= 0)
             || !shutter.is_finite()
             || !gain.is_finite()
@@ -59,63 +79,72 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
-    #[repr(C)]
-    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-    struct Params {
-        size: [u32; 4],
-        fix: [i32; 4],
-        apriori: [i32; 4],
-        scaled: [i32; 4],
+impl NodeParameters for Prepared {
+    fn visit(&self, visitor: &mut impl ParameterVisitor) {
+        visitor.scalar(&self.extent);
+        visitor.scalar(&self.fix);
+        visitor.scalar(&self.apriori);
+        visitor.scalar(&self.scaled);
+        visitor.scalar(&u32::from(self.bulb));
     }
-    let [w, h] = p.extent;
-    if w == 0 || h == 0 || input.size() != u64::from(w) * u64::from(h) * 12 {
-        return Err("highlight stream requires matching signed RGB geometry".into());
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, CalibratedLayers>,
+    pub output: Out<Self, CalibratedLayers>,
+}
+
+impl PreparedNode for Prepared {
+    type Ports = Ports;
+    type Output = Image<CalibratedLayers>;
+
+    fn node_label(&self) -> &'static str {
+        "submit streaming signed highlight neutralization"
     }
-    // Keep this matched to WORKGROUP_THREADS in the adjacent shader.
-    const WORKGROUP_THREADS: u32 = 256;
-    const INITIALIZE: u32 = 0;
-    const ORDERED_SWEEP: u32 = 1;
-    let pad = |v: [i32; 3]| [v[0], v[1], v[2], 0];
-    let params = Params {
-        size: [w, h, u32::from(p.bulb), INITIALIZE],
-        fix: pad(p.fix),
-        apriori: pad(p.apriori),
-        scaled: pad(p.scaled),
-    };
-    let initialize = gpu.uniform(&params)?;
-    let mut ordered_params = params;
-    ordered_params.size[3] = ORDERED_SWEEP;
-    let ordered = gpu.uniform(&ordered_params)?;
-    let mut output = gpu.storage("Highlight neutralized signed RGB", input.size())?;
-    let mut history = gpu.storage(
-        "Highlight flag bits and row bounds",
-        (2 * u64::from(h) + (u64::from(w) * u64::from(h)).div_ceil(32)) * 4,
-    )?;
-    let mut scratch = gpu.storage("Highlight three-row RGB", u64::from(w) * 3 * 3 * 4)?;
-    gpu.dispatch(
-        shader::MAIN,
-        &mut [
-            (0, Read(&initialize)),
-            (1, Read(input)),
-            (2, Write(output.write())),
-            (3, Write(history.write())),
-            (4, Write(scratch.write())),
-        ],
-        [w.div_ceil(WORKGROUP_THREADS), h],
-    );
-    gpu.dispatch(
-        shader::MAIN,
-        &mut [
-            (0, Read(&ordered)),
-            (1, Read(input)),
-            (2, Write(output.write())),
-            (3, Write(history.write())),
-            (4, Write(scratch.write())),
-        ],
-        [1, 1],
-    );
-    Ok(output)
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent(self.extent);
+        Ports {
+            input: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
+            output: b.output("highlight.layers", CalibratedLayers, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        const INITIALIZE: u32 = 0;
+        const ORDERED_SWEEP: u32 = 1;
+        let [w, h] = ctx.extent;
+        let input = ctx.read(ports.input);
+        let pad = |[r, g, b]: [i32; 3]| [r, g, b, 0];
+        let mut output = ctx.zeroed(ports.output, "Highlight neutralized signed RGB")?;
+        let words = 2 * u64::from(h) + (u64::from(w) * u64::from(h)).div_ceil(32);
+        let mut history = ctx.scratch_plane_over(
+            "Highlight flag bits and row bounds",
+            Zeroed,
+            [words.try_into()?, 1],
+        )?;
+        let mut scratch = ctx
+            .scratch_plane_over::<[i32; 3]>("Highlight three-row RGB", Zeroed, [w, 3])?
+            .flatten();
+
+        for (stage, extent) in [(INITIALIZE, [w, h]), (ORDERED_SWEEP, [1, 1])] {
+            let params = ctx.uniform(&Params {
+                size: [w, h, u32::from(self.bulb), stage],
+                fix: pad(self.fix),
+                apriori: pad(self.apriori),
+                scaled: pad(self.scaled),
+            })?;
+            shader::Main {
+                params: &params,
+                input_rgb: input.binding(),
+                rgb: output.binding(),
+                history: history.write(),
+                scratch: scratch.write(),
+            }
+            .dispatch_over(ctx, extent);
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +153,7 @@ pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<Re
 fn gpu_stream_keeps_its_stateful_output() {
     use crate::test_fixtures::{self, fixture};
     let cases = fixture!("highlight-stream.json");
-    let gpu = Context::test();
+    let gpu = crate::gpu::Context::test();
     let mut outputs = Vec::new();
     for case in cases.as_array().unwrap() {
         let p = Prepared {
@@ -141,8 +170,18 @@ fn gpu_stream_keeps_its_stateful_output() {
             .map(|x| x.as_f64().unwrap() as f32)
             .collect();
         let input = gpu.upload("Highlight stream fixture", &source).unwrap();
-        let output = apply(&gpu, &input, &p).unwrap();
-        let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
+        let output = crate::graph::contract::run_for_test(
+            gpu.executor(),
+            "HighlightStream",
+            &p,
+            p.extent,
+            &[&input],
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert_eq!(output.buffer().size(), source.len() as u64 * 4);
+        let actual =
+            bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<f32, u8>(&source)

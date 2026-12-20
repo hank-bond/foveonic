@@ -6,7 +6,10 @@ use crate::{
     graph::Operation,
     image::ColorSpace,
     interactive::Execution,
-    nodes::monochrome::{Prepared as MonoPrepared, Stage},
+    nodes::{
+        finish::sharpen,
+        monochrome::{texture, Prepared as MonoPrepared, Stage},
+    },
     profile::Profile,
     render::Settings,
     source::{Metadata, Result},
@@ -165,14 +168,16 @@ pub(super) fn build(
     } else {
         mono
     };
-    if let Some(texture) = settings.monochrome.detail() {
-        corrected = recipe.graph.add(
-            Operation::MonoTexture {
-                controls: texture,
+    if settings.monochrome.detail_enabled {
+        let node = recipe.graph.connect(
+            texture::Prepared {
+                controls: settings.monochrome.texture,
                 scale: settings.parameters.working_scale.factor(),
             },
-            &[corrected],
+            "",
+            |p| Ok([p.input().from(corrected)]),
         )?;
+        corrected = node.id(node.ports.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(Prepared::Requested(recipe));
@@ -184,9 +189,12 @@ pub(super) fn build(
         let amount = profile.measure("prepare sharpening amount", || {
             super::applied_sharpen_amount(settings, metadata)
         })?;
-        linear = recipe
+        let node = recipe
             .graph
-            .add(Operation::MonoSharpen { amount, space }, &[linear, signal])?;
+            .connect(sharpen::Monochrome { space, amount }, "", |p| {
+                Ok([p.rgb.input().from(linear), p.detail.from(signal)])
+            })?;
+        linear = node.id(node.ports.rgb.output())?.index();
         execution.check()?;
     }
     recipe.final_id = linear;

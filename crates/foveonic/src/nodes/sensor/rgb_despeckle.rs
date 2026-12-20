@@ -1,14 +1,21 @@
 //! Removes isolated RGB excursions using immutable five-by-five neighborhoods.
 
-use crate::gpu::shader::sensor::rgb_despeckle as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor},
+        SupportRule, Window,
     },
-    recipe::Key,
+    recipe::NodeParameters,
     source::Result,
 };
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(sensor::rgb_despeckle);
+}
+
+const NATIVE_RADIUS: u32 = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -16,13 +23,21 @@ struct Params {
     strength: f32,
     radius: u32,
     bright_only: u32,
-    _padding: [u32; 3],
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
-#[derive(Clone, Debug)]
+impl NodeParameters for Params {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(self);
+    }
+}
+
+#[derive(Clone, Debug, NodeParameters)]
 pub struct Prepared {
     params: Params,
     noise: [f32; 9],
-    projection: Vec<[f32; 2]>,
+    projection: [[f32; 2]; 18],
 }
 impl Prepared {
     /// This contract uses ordinary first extrema. The separate long-exposure
@@ -46,16 +61,15 @@ impl Prepared {
             params: Params {
                 extent,
                 strength,
-                radius: 2,
+                radius: NATIVE_RADIUS,
                 bright_only: 0,
-                _padding: [0; 3],
+                pad0: 0,
+                pad1: 0,
+                pad2: 0,
             },
             noise,
             projection: super::chroma_repair::projection(matrix)?,
         })
-    }
-    pub(crate) fn radius(&self) -> u32 {
-        self.params.radius
     }
     pub(crate) fn extent(&self) -> [u32; 2] {
         self.params.extent
@@ -68,42 +82,65 @@ impl Prepared {
             return Err("invalid RGB despeckle working grid".into());
         }
         self.params.extent = grid.extent;
-        self.params.radius = 2_u32.div_ceil(grid.scale.divisor()).max(1);
+        self.params.radius = NATIVE_RADIUS.div_ceil(grid.scale.divisor()).max(1);
         self.params.bright_only = u32::from(grid.scale.is_reduced());
         for coefficient in &mut self.noise {
             *coefficient *= energy as f32;
         }
         Ok(self)
     }
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params)
-            .slice(&self.noise)
-            .slice(&self.projection)
+}
+
+pub(crate) struct Ports {
+    pub input: In<Self, Sensor>,
+    pub output: Out<Self, Sensor>,
+}
+
+impl PreparedNode for std::sync::Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<Sensor>;
+
+    fn node_label(&self) -> &'static str {
+        "filter camera RGB speckles"
+    }
+
+    fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
+        builder.require_extent(self.extent());
+        Ports {
+            input: builder.input(
+                Sensor,
+                SupportRule::Halo {
+                    radius: self.params.radius,
+                    alignment: 1,
+                },
+                Window::Whole,
+            ),
+            output: builder.output(
+                "chroma-despeckle.rgb",
+                Sensor,
+                foveonic_engine::Geometry::Inherited,
+            ),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let mut output = ctx.output(ports.output)?;
+        shader::RgbDespeckle {
+            pixels: ctx.read(ports.input).binding(),
+            p: &ctx.uniform(&self.params)?,
+            noise: ctx
+                .upload_table("RGB despeckle noise", &self.noise)?
+                .binding(),
+            matrix: ctx
+                .upload_table("RGB despeckle projection", &self.projection)?
+                .binding(),
+            output: output.binding(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
 }
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let cells = u64::from(w) * u64::from(h);
-    if input.size() != cells * 12 {
-        return Err("RGB despeckle input geometry mismatch".into());
-    }
-    let mut output = gpu.storage("RGB despeckle", input.size())?;
-    let params = gpu.uniform(&prepared.params)?;
-    let noise = gpu.upload("RGB despeckle noise", &prepared.noise)?;
-    let matrix = gpu.upload("RGB despeckle projection", &prepared.projection)?;
-    gpu.dispatch(
-        shader::RGB_DESPECKLE,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&params)),
-            (2, Read(&noise)),
-            (3, Read(&matrix)),
-            (4, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-    );
-    Ok(output)
-}
+
 #[cfg(test)]
 #[path = "rgb_despeckle_test.rs"]
 mod tests;

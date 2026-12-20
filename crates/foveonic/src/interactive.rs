@@ -1688,10 +1688,10 @@ mod tests {
             .unwrap();
         let sharpened = graph
             .add(
-                O::Sharpen {
+                O::Sharpen(crate::nodes::finish::sharpen::Color {
                     amount: 0.75,
                     space: C::Srgb,
-                },
+                }),
                 &[rgb, signal],
             )
             .unwrap();

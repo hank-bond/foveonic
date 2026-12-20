@@ -14,10 +14,7 @@ fn scalar(metadata: &Metadata, name: &str, fallback: f64) -> Result<f64> {
     }
 }
 
-pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Option<Prepared>> {
-    if scalar(metadata, "SkipStepFlags", 0.)? as u32 & (1 << 11) != 0 {
-        return Ok(None);
-    }
+pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Prepared> {
     let model = metadata
         .record
         .properties
@@ -101,14 +98,7 @@ pub(crate) fn prepare(metadata: &Metadata, final_gain: [f64; 3]) -> Result<Optio
     let calibrated = std::array::from_fn(|c| (pregain * final_gain[c] * values.values[c]) as i32);
     let sat = adjusted_saturation(&model, calibrated, factor);
     let extent = metadata.record.extent.stored;
-    Ok(Some(Prepared::new(
-        extent,
-        [1.; 3],
-        sat,
-        shutter as f32,
-        gain,
-        false,
-    )?))
+    Prepared::new(extent, [1.; 3], sat, shutter as f32, gain, false)
 }
 
 // The earliest sensors lower their channel limits before the final threshold
@@ -180,7 +170,6 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
         &metadata,
         [0.9180922243820624, 0.7721018791002336, 0.8447293243413362],
     )
-    .unwrap()
     .unwrap();
     assert_eq!(p.extent, [2688, 1792]);
     assert_eq!(p.fix, [3926; 3]);
@@ -207,7 +196,6 @@ fn selected_sd15_metadata_reproduces_native_threshold_triples() {
         &metadata,
         [0.9180922243820624, 0.7721018791002336, 0.8447293243413362],
     )
-    .unwrap()
     .unwrap();
     assert_eq!(p, fallback);
 }
@@ -245,7 +233,7 @@ fn early_cameras_keep_capture_shutter_in_seconds() {
         .collect(),
         ..Default::default()
     });
-    let actual = prepare(&metadata, [1.; 3]).unwrap().unwrap();
+    let actual = prepare(&metadata, [1.; 3]).unwrap();
     let expected = Prepared::new([2304, 1531], [1.; 3], [3545, 3780, 4015], 4., 1., false).unwrap();
     assert_eq!(actual.fix, expected.fix);
     assert_eq!(actual.apriori, expected.apriori);

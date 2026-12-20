@@ -480,9 +480,12 @@ pub(super) fn build(
         )
         .with_clipping_protection(settings.prevent_color_clipping);
         let node = recipe.graph.connect(editor, "", |p| {
-            Ok([p.image().from(recipe.final_id), p.guide.from(guide_id)])
+            Ok([
+                p.image.input().from(recipe.final_id),
+                p.guide.from(guide_id),
+            ])
         })?;
-        recipe.final_id = node.id(node.ports.output())?.index();
+        recipe.final_id = node.id(node.ports.image.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(());

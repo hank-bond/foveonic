@@ -1,6 +1,24 @@
 //! Checks ordered chroma repair parameters, dependency batches and serial-order equivalence.
 
 use super::*;
+use crate::{gpu::Context, graph::contract::run_for_test, profile::Profile};
+use std::sync::Arc;
+
+#[test]
+fn empty_chroma_stages_keep_no_repair_records() {
+    let prepared = Prepared::new(
+        [12, 12],
+        vec![],
+        0,
+        [1.; 9],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(prepared.records.is_empty());
+}
+
 #[test]
 fn rejects_singular_projection_and_invalid_geometry() {
     assert!(Prepared::new([12, 12], vec![], 0, [1.; 9], [0.; 9], false, false).is_err());
@@ -81,8 +99,16 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
     .unwrap();
     let gpu = Context::test();
     let input = gpu.upload("Directional tie patch", &values).unwrap();
-    let output = apply(&gpu, input.clone(), &prepared, Stage::Single).unwrap();
-    let bytes = gpu.readback(&output).unwrap();
+    let output = run_for_test(
+        gpu.executor(),
+        "ChromaRepair",
+        &Arc::new(prepared).stage(Stage::Single),
+        [12, 12],
+        &[&input],
+        &mut Profile::default(),
+    )
+    .unwrap();
+    let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     assert!((actual[(6 * 12 + 6) * 3 + 2] - 251.39392).abs() < 0.0001);
 }
@@ -144,17 +170,28 @@ fn parallel_batches_match_serial_record_order_exactly() {
             .map(|r| [r[0], r[1], r[2], 0])
             .collect::<Vec<_>>()
             .into();
-        let stage_index = if matches!(stage, Stage::Single) { 0 } else { 1 };
         serial.batches = Default::default();
-        serial.batches[stage_index] = (0..serial.records.len() as u32)
+        serial.batches[stage as usize] = (0..serial.records.len() as u32)
             .map(|i| [i, 1])
             .collect::<Vec<_>>()
             .into();
-        let run = |prepared: &Prepared| {
-            let output = apply(&gpu, input.clone(), prepared, stage).unwrap();
-            gpu.readback(&output).unwrap()
+        let run = |prepared: Prepared| {
+            let output = run_for_test(
+                gpu.executor(),
+                "ChromaRepair",
+                &Arc::new(prepared).stage(stage),
+                extent,
+                &[&input],
+                &mut Profile::default(),
+            )
+            .unwrap();
+            gpu.readback(output.buffer()).unwrap()
         };
-        assert_eq!(run(&parallel), run(&serial), "{stage:?}");
+        let result = run(parallel);
+        assert_eq!(result, run(serial), "{stage:?}");
+        let original = bytemuck::cast_slice::<_, u8>(&values);
+        assert!(result != original, "{stage:?}");
+        assert!(gpu.readback(&input).unwrap() == original, "{stage:?}");
     }
 }
 

@@ -445,19 +445,19 @@ fn zero_auto_strength_keeps_signed_rgb_and_headroom_unchanged() {
         .unwrap();
     let color = graph
         .add(
-            Operation::Sharpen {
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color {
                 amount: 0.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[input, signal],
         )
         .unwrap();
     let mono = graph
         .add(
-            Operation::MonoSharpen {
+            Operation::MonoSharpen(crate::nodes::finish::sharpen::Monochrome {
                 amount: 0.,
                 space: ColorSpace::Srgb,
-            },
+            }),
             &[input, signal],
         )
         .unwrap();

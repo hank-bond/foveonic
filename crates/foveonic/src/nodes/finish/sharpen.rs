@@ -1,24 +1,19 @@
-//! Computes the signed high-pass signal and the edge margin needed for regional sharpening.
+//! Computes a signed high-pass signal and applies color or monochrome sharpening.
 
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run},
+        contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run, Transform},
         SupportRule, Window,
     },
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
 
-/// A nonpositive amount leaves the RGB input untouched. Dispatching the
-/// kernel at zero would still clamp signed values.
-pub(crate) fn is_identity(amount: f32) -> bool {
-    amount <= 0.
-}
-
 mod shader {
     use crate::graph::contract::ScalarParams;
     crate::gpu::bindings!(finish::sharp_signal);
+    crate::gpu::bindings!(finish::sharpen);
 }
 
 /// The high-pass is zero within this many samples of the image edge and
@@ -77,5 +72,143 @@ impl PreparedNode for SharpSignal {
         }
         .dispatch(ctx);
         Ok(detail)
+    }
+}
+
+pub(crate) type Color = Sharpen<false>;
+pub(crate) type Monochrome = Sharpen<true>;
+
+pub(crate) struct Sharpen<const MONO: bool> {
+    pub space: ColorSpace,
+    pub amount: f32,
+}
+
+impl<const MONO: bool> Sharpen<MONO> {
+    pub(crate) fn is_identity(&self) -> bool {
+        // Dispatching either kernel at zero would still clamp signed values.
+        self.amount <= 0.
+    }
+}
+
+impl<const MONO: bool> crate::recipe::NodeParameters for Sharpen<MONO> {
+    fn visit(&self, visitor: &mut impl crate::recipe::ParameterVisitor) {
+        visitor.scalar(&self.amount);
+    }
+}
+
+pub(crate) struct Ports {
+    pub rgb: Transform<Self, Linear>,
+    pub detail: In<Self, Detail>,
+}
+
+impl<const MONO: bool> PreparedNode for Sharpen<MONO> {
+    type Ports = Ports;
+    type Output = Image<Linear>;
+
+    fn node_label(&self) -> &'static str {
+        if MONO {
+            "submit monochrome sharpening"
+        } else {
+            "submit sharpen"
+        }
+    }
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        Ports {
+            rgb: b.transform(
+                "sharpen.rgb",
+                Linear(self.space),
+                Inherited,
+                SupportRule::Pointwise,
+                Window::Whole,
+                self.is_identity(),
+            ),
+            detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let (rgb, output) = match ports.rgb {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
+        };
+        let detail = ctx.read(ports.detail);
+        let mut output = ctx.output(output)?;
+        let params = ctx.params([self.amount, 0., 0., 0.])?;
+        if MONO {
+            shader::Monochrome {
+                rgb: rgb.binding(),
+                detail: detail.binding(),
+                params: &params,
+                output_pixels: output.binding(),
+            }
+            .dispatch(ctx);
+        } else {
+            shader::Main {
+                rgb: rgb.binding(),
+                detail: detail.binding(),
+                params: &params,
+                output_pixels: output.binding(),
+            }
+            .dispatch(ctx);
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::contract::{run_for_test, InputGrid};
+
+    #[test]
+    fn sharpening_checks_both_grids_even_when_forwarding() {
+        let extent = [5, 3];
+        let space = ColorSpace::Srgb;
+        for amount in [0., 1.] {
+            let node = Color { space, amount };
+            for swapped in [0, 1] {
+                assert!(node
+                    .bind(extent, &|slot| {
+                        let grid = if swapped == slot { [3, 5] } else { extent };
+                        InputGrid {
+                            planned: grid,
+                            stored: grid,
+                            bytes: [180, 60][slot],
+                        }
+                    })
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "gpu"]
+    fn sharpening_applies_detail_by_proportion_or_equally() {
+        let gpu = crate::gpu::Context::test();
+        let space = ColorSpace::Srgb;
+        let rgb = gpu.upload("Neutral RGB", &[10_f32; 45]).unwrap();
+        let detail = gpu.upload("Signed detail", &[3_f32; 15]).unwrap();
+        fn check(
+            gpu: &crate::gpu::Context,
+            node: impl PreparedNode<Output = Image<Linear>>,
+            inputs: &[&crate::gpu::ReadGuard],
+            expected: f32,
+        ) {
+            let result = run_for_test(
+                gpu.executor(),
+                node.node_label(),
+                &node,
+                [5, 3],
+                inputs,
+                &mut Default::default(),
+            )
+            .unwrap();
+            let bytes = gpu.readback(result.buffer()).unwrap();
+            assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), [expected; 45]);
+        }
+        let inputs = [&rgb, &detail];
+        check(&gpu, Color { space, amount: 1. }, &inputs, 11.);
+        check(&gpu, Monochrome { space, amount: 1. }, &inputs, 13.);
     }
 }

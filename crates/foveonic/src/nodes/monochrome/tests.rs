@@ -456,15 +456,15 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
 #[test]
 fn monochrome_detail_preserves_values_and_resolves_neutral_once() {
     let mut controls = Controls::default();
-    assert!(controls.detail().is_none());
+    assert!(!controls.has_texture_output());
     controls.texture.fine = 1.4;
-    assert_eq!(controls.detail(), Some(controls.texture));
+    assert!(controls.has_texture_output());
     controls.detail_enabled = false;
-    assert!(controls.detail().is_none());
+    assert!(!controls.has_texture_output());
     assert_eq!(controls.texture.fine, 1.4);
     let restored: Controls = serde_json::from_str(r#"{"mix":[0,0,1]}"#).unwrap();
     assert!(restored.detail_enabled);
-    assert!(restored.detail().is_none());
+    assert!(!restored.has_texture_output());
     controls.texture.coarse_size = f32::NAN;
     assert!(controls.validate().is_err());
 }

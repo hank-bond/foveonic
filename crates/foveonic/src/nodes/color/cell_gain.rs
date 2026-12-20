@@ -5,7 +5,9 @@ use crate::gpu::shader::color::cell_gain as shader;
 use crate::{
     gpu::Binding::{Read, Write},
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, Unary},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, Transform, Unary,
+        },
         SupportRule::Pointwise,
         Window::Whole,
     },
@@ -144,20 +146,22 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent);
-        b.unary(
-            "shading.blue",
-            CorrectedSensorBlue,
-            Inherited,
-            Pointwise,
-            Whole,
-            self.passes_through(),
-        )
+        Unary {
+            image: b.transform(
+                "shading.blue",
+                CorrectedSensorBlue,
+                Inherited,
+                Pointwise,
+                Whole,
+                self.passes_through(),
+            ),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let (input, output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => (ctx.read(input), output),
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
         };
 
         let input = input.buffer();

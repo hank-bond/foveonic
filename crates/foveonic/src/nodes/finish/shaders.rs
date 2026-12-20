@@ -80,7 +80,7 @@ pub(super) fn modules() -> Vec<Module> {
         shader!(root_detail).bindings(Bindings::Calls),
         shader!(shadow_neutralize, boundary, oklab).bindings(Bindings::Calls),
         shader!(sharp_signal, sharpen_common).bindings(Bindings::Calls),
-        shader!(sharpen, sharpen_common),
+        shader!(sharpen, sharpen_common).bindings(Bindings::Calls),
         shader!(signed_response, saturation_guard).bindings(Bindings::Calls),
         shader!(tone).bindings(Bindings::Calls),
         shader!(tone_equalizer, boundary, brightness_guide, hdr_response),

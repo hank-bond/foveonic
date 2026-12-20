@@ -119,6 +119,7 @@ fixed_kind!(LinearCodeRgb, LinearCodeRgb, f32);
 fixed_kind!(SignedCodeRgb, SignedCodeRgb, f32);
 fixed_kind!(UnsignedCodeRgb, UnsignedCodeRgb, f32);
 fixed_kind!(Detail, SignedDetail, f32);
+fixed_kind!(Monochrome, Monochrome, f32);
 fixed_kind!(ShadowColorGuide, ShadowColorGuide, f32);
 fixed_kind!(CalibratedLayers, CalibratedLayers, f32);
 fixed_kind!(FilteredTiles, FilteredTiles, f32);
@@ -182,23 +183,20 @@ impl<P, T> Rewrite<P, T> {
 
 /// One input and output of the same kind. A prepared pass-through shares the
 /// input, while an active operation writes a separate output.
-pub(crate) enum Unary<T> {
-    Pass(Rewrite<Self, T>),
-    Compute {
-        input: In<Self, T>,
-        output: Out<Self, T>,
-    },
+pub(crate) enum Transform<P, T> {
+    Pass(Rewrite<P, T>),
+    Compute { input: In<P, T>, output: Out<P, T> },
 }
 
-impl<T> Unary<T> {
-    pub(crate) fn input(&self) -> &In<Self, T> {
+impl<P, T> Transform<P, T> {
+    pub(crate) fn input(&self) -> &In<P, T> {
         match self {
             Self::Pass(pair) => pair.input(),
             Self::Compute { input, .. } => input,
         }
     }
 
-    pub(crate) fn output(&self) -> &Out<Self, T> {
+    pub(crate) fn output(&self) -> &Out<P, T> {
         match self {
             Self::Pass(pair) => pair.output(),
             Self::Compute { output, .. } => output,
@@ -206,8 +204,8 @@ impl<T> Unary<T> {
     }
 }
 
-impl<T: Kind + Copy> Builder<'_, Unary<T>> {
-    pub(crate) fn unary(
+impl<P> Builder<'_, P> {
+    pub(crate) fn transform<T: Kind + Copy>(
         &mut self,
         name: &'static str,
         kind: T,
@@ -215,15 +213,29 @@ impl<T: Kind + Copy> Builder<'_, Unary<T>> {
         support_rule: SupportRule,
         window: Window,
         passes_through: bool,
-    ) -> Unary<T> {
+    ) -> Transform<P, T> {
         if passes_through {
-            Unary::Pass(self.rewrite(name, kind, geometry, support_rule, window))
+            Transform::Pass(self.rewrite(name, kind, geometry, support_rule, window))
         } else {
-            Unary::Compute {
+            Transform::Compute {
                 input: self.input(kind, support_rule, window),
                 output: self.output(name, kind, geometry),
             }
         }
+    }
+}
+
+pub(crate) struct Unary<T> {
+    pub image: Transform<Self, T>,
+}
+
+impl<T> Unary<T> {
+    pub(crate) fn input(&self) -> &In<Self, T> {
+        self.image.input()
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, T> {
+        self.image.output()
     }
 }
 
@@ -849,6 +861,14 @@ impl<'a, P> Run<'a, P> {
             InitialContents::Unspecified => self.gpu.output_storage(label, bytes)?,
         };
         Ok(Scratch(buffer, PhantomData))
+    }
+
+    pub(crate) fn upload_scratch<T: bytemuck::Pod>(
+        &self,
+        label: &str,
+        values: &[T],
+    ) -> Result<Scratch<T>> {
+        Ok(Scratch(self.gpu.upload(label, values)?, PhantomData))
     }
 
     pub(crate) fn upload_table<T: bytemuck::Pod>(

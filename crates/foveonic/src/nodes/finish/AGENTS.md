@@ -43,7 +43,7 @@ Linear gain transfer accepts a reference pair related by scalar brightness multi
 - **[saturation_guard.rs](./saturation_guard.rs)** Samples the native saturation shoulder for DNG appearance fitting.
 - **[shaders.rs](./shaders.rs)** Assembles the finish shaders and their shared WGSL for kernel discovery.
 - **[shadow_neutralize.rs](./shadow_neutralize.rs)** Selectively reduces green and magenta chroma in dark, nearly neutral regions on GPU.
-- **[sharpen.rs](./sharpen.rs)** Computes the signed high-pass signal and the edge margin needed for regional sharpening.
+- **[sharpen.rs](./sharpen.rs)** Computes a signed high-pass signal and applies color or monochrome sharpening.
 - **[signed_response.rs](./signed_response.rs)** Restores linear detail or applies photographic response to signed root-domain samples.
 - **[tone.rs](./tone.rs)** Prepares the camera-derived tone table and maps linear RGB through it on the GPU.
 - **[tone_equalizer.rs](./tone_equalizer.rs)** Prepares coordinated HDR ranges and a reusable multiscale log-brightness base.

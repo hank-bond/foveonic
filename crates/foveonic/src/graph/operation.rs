@@ -7,7 +7,8 @@ use crate::nodes::sensor::calibration::{Calibration, ColorParams, EncodeParams};
 use crate::nodes::sensor::pool;
 use crate::nodes::{
     color::{color_dq, pattern, reconstruction},
-    monochrome::{Prepared as MonoPrepared, Stage as MonoStage},
+    finish::sharpen,
+    monochrome::{texture, Prepared as MonoPrepared, Stage as MonoStage},
     sensor::{banding, calibration, camera_repair, color_field, despeckle, highlight},
 };
 use crate::render::TiffColorSpace;
@@ -108,12 +109,12 @@ pub enum Operation {
     #[node]
     LumaClusters(std::sync::Arc<crate::nodes::sensor::luma_cluster::Prepared>),
     SparseRepair(std::sync::Arc<crate::nodes::sensor::sparse_repair::Prepared>),
+    #[node]
     RgbDespeckle(std::sync::Arc<crate::nodes::sensor::rgb_despeckle::Prepared>),
+    #[node]
     ChromaClusters(std::sync::Arc<crate::nodes::sensor::chroma_clusters::Prepared>),
-    ChromaRepair {
-        prepared: std::sync::Arc<crate::nodes::sensor::chroma_repair::Prepared>,
-        stage: crate::nodes::sensor::chroma_repair::Stage,
-    },
+    #[node]
+    ChromaRepair(crate::nodes::sensor::chroma_repair::Repair),
     RenderedInput {
         data: DataType,
     },
@@ -129,10 +130,13 @@ pub enum Operation {
     SignedDespeckle(crate::nodes::sensor::signed_repair::Despeckle),
     #[node]
     RedDetail(crate::nodes::sensor::red_detail::Params),
+    #[node]
     HighlightStream(crate::nodes::color::highlight_stream::Prepared),
+    #[node]
     LogReconstruct(crate::nodes::color::log_reconstruction::Prepared),
     #[node]
     CodeGain(crate::nodes::color::code_gain::Prepared),
+    #[node]
     RangeReconstruct(std::sync::Arc<crate::nodes::color::range_reconstruction::Prepared>),
     #[node]
     RootDetail(crate::nodes::finish::root_detail::Prepared),
@@ -167,14 +171,10 @@ pub enum Operation {
         prepared: std::sync::Arc<MonoPrepared>,
         space: ColorSpace,
     },
-    MonoTexture {
-        controls: crate::noise::TextureControls,
-        scale: f32,
-    },
-    MonoSharpen {
-        amount: f32,
-        space: ColorSpace,
-    },
+    #[node]
+    MonoTexture(texture::Prepared),
+    #[node]
+    MonoSharpen(sharpen::Monochrome),
     #[node]
     NoiseContext(reconstruction::NoiseContext),
     #[node]
@@ -198,11 +198,9 @@ pub enum Operation {
     #[node]
     Saturation(crate::nodes::finish::reference_saturation::Prepared),
     #[node]
-    SharpSignal(crate::nodes::finish::sharpen::SharpSignal),
-    Sharpen {
-        amount: f32,
-        space: ColorSpace,
-    },
+    SharpSignal(sharpen::SharpSignal),
+    #[node]
+    Sharpen(sharpen::Color),
     /// Retain an image under a recipe-owned inspection name without copying it.
     ImageAlias {
         dehaze_basis: Option<crate::nodes::finish::dehaze::Basis>,
@@ -311,14 +309,14 @@ impl Operation {
     /// The entire operation returns its first input unchanged, as its only output.
     pub(crate) fn passes_through(&self) -> bool {
         match self {
-            Self::Sharpen { amount, .. } | Self::MonoSharpen { amount, .. } => {
-                crate::nodes::finish::sharpen::is_identity(*amount)
-            }
+            Self::Sharpen(p) => p.is_identity(),
+            Self::MonoSharpen(p) => p.is_identity(),
+            Self::MonoTexture(p) => p.is_identity(),
             Self::LumaClusters(p) => p.is_identity(),
             Self::SignedRepair(p) => p.is_identity(),
             Self::SignedDespeckle(p) => p.is_identity(),
             Self::ChromaClusters(p) => p.is_identity(),
-            Self::ChromaRepair { prepared, stage } => prepared.is_identity(*stage),
+            Self::ChromaRepair(p) => p.is_identity(),
             _ => false,
         }
     }
@@ -395,7 +393,6 @@ impl Operation {
                 | Self::LinearCodeRgb { .. }
                 | Self::Color { .. }
                 | Self::Texture { .. }
-                | Self::Sharpen { .. }
                 | Self::ImageAlias { .. }
                 | Self::DehazeEstimate { .. }
                 | Self::Dehaze { .. }
@@ -535,7 +532,7 @@ impl Operation {
             | Self::SparseRepair(_)
             | Self::RgbDespeckle(_)
             | Self::ChromaClusters(_)
-            | Self::ChromaRepair { .. }
+            | Self::ChromaRepair(_)
             | Self::RenderedInput { .. }
             | Self::FixedPointCalibration(_)
             | Self::FixedPointColor(_)
@@ -563,8 +560,8 @@ impl Operation {
             | Self::ColorField(_)
             | Self::Banding(_)
             | Self::Monochrome { .. }
-            | Self::MonoTexture { .. }
-            | Self::MonoSharpen { .. }
+            | Self::MonoTexture(_)
+            | Self::MonoSharpen(_)
             | Self::NoiseContext(_)
             | Self::Ratio(_)
             | Self::Pattern(_)
@@ -574,7 +571,7 @@ impl Operation {
             | Self::ColorDq(_)
             | Self::Saturation(_)
             | Self::SharpSignal(_)
-            | Self::Sharpen { .. }
+            | Self::Sharpen(_)
             | Self::ImageAlias { .. }
             | Self::PhotographicTone(_)
             | Self::LinearUniversalSharpen(_)
@@ -626,25 +623,8 @@ impl Operation {
                 | Self::DarkOffsetBlueRepair(p)
                 | Self::GeneralBlueRepair(p) => p.key(),
                 Self::SparseRepair(p) => p.key(),
-                Self::RgbDespeckle(p) => p.key(),
-                Self::ChromaClusters(p) => p.key(),
-                Self::ChromaRepair { prepared, stage } => {
-                    let stage = match stage {
-                        crate::nodes::sensor::chroma_repair::Stage::Single => 0_u32,
-                        crate::nodes::sensor::chroma_repair::Stage::General => 1_u32,
-                    };
-                    prepared.key().join(Key::pod(&stage))
-                }
                 Self::FixedPointCalibration(p) => p.key(),
                 Self::FixedPointColor(p) => p.key(),
-                Self::RangeReconstruct(p) => p.key(),
-                Self::LogReconstruct(p) => p.key(),
-                Self::HighlightStream(p) => Key::default()
-                    .with(&p.extent)
-                    .with(&p.fix)
-                    .with(&p.apriori)
-                    .with(&p.scaled)
-                    .with(&(p.bulb as u32)),
                 Self::Black(p) => Key::pod(p),
                 Self::Calibrate(p) => p.key(),
                 Self::Color {
@@ -659,14 +639,9 @@ impl Operation {
                 Self::Monochrome {
                     stage, prepared, ..
                 } => prepared.key(*stage),
-                Self::MonoSharpen { amount, .. } => Key::pod(amount),
                 Self::Texture { params, prepared } => params.key(N::Texture).join(prepared.key()),
-                Self::Sharpen { amount, .. } => Key::pod(amount),
                 Self::DehazeEstimate { params, .. } => params.key(),
                 Self::Dehaze { params, .. } => params.key(),
-                Self::MonoTexture { controls: c, scale } => {
-                    Key::pod(&[c.fine, c.coarse, c.fine_size, c.coarse_size, *scale])
-                }
                 Self::ImageAlias { dehaze_basis, .. } => {
                     dehaze_basis.map_or_else(Key::default, |b| b.key())
                 }
@@ -738,15 +713,9 @@ impl Operation {
                 Self::DarkOffsetBlueRepair(_) => "DarkOffsetBlueRepair",
                 Self::GeneralBlueRepair(_) => "GeneralBlueRepair",
                 Self::SparseRepair(_) => "SparseRepair",
-                Self::RgbDespeckle(_) => "RgbDespeckle",
-                Self::ChromaClusters(_) => "ChromaClusters",
-                Self::ChromaRepair { .. } => "ChromaRepair",
                 Self::RenderedInput { .. } => "RenderedInput",
                 Self::FixedPointCalibration(_) => "FixedPointCalibration",
                 Self::FixedPointColor(_) => "FixedPointColor",
-                Self::HighlightStream(_) => "HighlightStream",
-                Self::LogReconstruct(_) => "LogReconstruct",
-                Self::RangeReconstruct(_) => "RangeReconstruct",
                 Self::Black(_) => "Black",
                 Self::Calibrate(_) => "Calibrate",
                 Self::Color { .. } => "Color",
@@ -755,10 +724,7 @@ impl Operation {
                 Self::HighlightDensity(_) => "HighlightDensity",
                 Self::ColorField(_) => "ColorField",
                 Self::Monochrome { .. } => "Monochrome",
-                Self::MonoTexture { .. } => "MonoTexture",
-                Self::MonoSharpen { .. } => "MonoSharpen",
                 Self::Texture { .. } => "Texture",
-                Self::Sharpen { .. } => "Sharpen",
                 Self::ImageAlias { .. } => "ImageAlias",
                 Self::DehazeEstimate { .. } => "DehazeEstimate",
                 Self::Dehaze { .. } => "Dehaze",
@@ -798,15 +764,9 @@ impl Operation {
                 Self::DarkOffsetBlueRepair(_) => "offset dark blue defects",
                 Self::GeneralBlueRepair(_) => "repair general blue defects",
                 Self::SparseRepair(_) => "repair sparse highlight samples",
-                Self::ChromaRepair { .. } => "repair ordered RGB defects",
-                Self::RgbDespeckle(_) => "filter camera RGB speckles",
-                Self::ChromaClusters(_) => "repair ordered RGB defect clusters",
                 Self::RenderedInput { .. } => "import rendered image",
                 Self::FixedPointCalibration(_) => "submit fixed-point calibration",
                 Self::FixedPointColor(_) => "submit fixed-point color",
-                Self::RangeReconstruct(_) => "submit range reconstruction",
-                Self::LogReconstruct(_) => "submit logarithmic guided reconstruction",
-                Self::HighlightStream(_) => "submit streaming signed highlight neutralization",
                 Self::Black(_) => "submit black",
                 Self::Calibrate(_) => "submit calibration",
                 Self::Color { .. } => "submit color",
@@ -815,12 +775,9 @@ impl Operation {
                 Self::HighlightDensity(_) => "submit original saturation density",
                 Self::ColorField(_) => "complete color-field highlights",
                 Self::Monochrome { stage, .. } => stage.label(),
-                Self::MonoSharpen { .. } => "submit monochrome sharpening",
                 Self::Texture { .. } => "submit texture restoration",
-                Self::Sharpen { .. } => "submit sharpen",
                 Self::DehazeEstimate { .. } => "estimate haze color",
                 Self::Dehaze { .. } => "Dehaze",
-                Self::MonoTexture { .. } => "submit monochrome texture",
                 Self::ImageAlias { .. } => "retain image alias",
                 Self::LinearBasis { .. } => "bake linear color edits",
                 Self::LinearWhiteBalance { .. } => "white balance bias",

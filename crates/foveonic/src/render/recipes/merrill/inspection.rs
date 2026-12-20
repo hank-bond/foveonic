@@ -41,7 +41,7 @@ pub(super) fn outputs(settings: &Settings) -> Vec<&'static str> {
         if settings.despeckle {
             names.push("mono.despeckle");
         }
-        if settings.monochrome.detail().is_some() {
+        if settings.monochrome.has_texture_output() {
             names.push("mono.texture");
         }
         names.extend(["detail.signal", "monochrome.rgb"]);

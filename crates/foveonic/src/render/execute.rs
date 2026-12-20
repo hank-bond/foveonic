@@ -2,7 +2,7 @@
 
 use super::Engine;
 use crate::gpu::shader;
-use crate::graph::contract::{InputGrid, Invocation, Returned, ScalarParams};
+use crate::graph::contract::{InputGrid, Invocation, Returned};
 use crate::nodes::{
     color::reconstruction,
     sensor::{color_field, despeckle, highlight},
@@ -887,7 +887,6 @@ impl Traversal {
                 }
             };
             let groups = [inherited[0].div_ceil(8), inherited[1].div_ceil(8)];
-            let dimensions = [inherited[0], inherited[1], 0, 0];
             let bytes = u64::from(inherited[0]) * u64::from(inherited[1]) * 12;
             let mut declared = Vec::with_capacity(node.outputs.len());
             let mut planned_bytes = 0_u64;
@@ -1151,37 +1150,6 @@ impl Traversal {
                             prepared,
                         )?)
                     }
-                    Operation::RgbDespeckle(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "RGB despeckle extent does not match its input",
-                        )?;
-                        Some(crate::nodes::sensor::rgb_despeckle::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?)
-                    }
-                    Operation::ChromaClusters(prepared) => {
-                        check_extent(
-                            prepared.extent(),
-                            "RGB cluster extent does not match its input",
-                        )?;
-                        let source = take_for_rewrite(0, values);
-                        Some(crate::nodes::sensor::chroma_clusters::apply(
-                            gpu, source, prepared,
-                        )?)
-                    }
-                    Operation::ChromaRepair { prepared, stage } => {
-                        check_extent(
-                            prepared.extent(),
-                            "chroma repair extent does not match its input",
-                        )?;
-                        let source = take_for_rewrite(0, values);
-                        Some(crate::nodes::sensor::chroma_repair::apply(
-                            gpu, source, prepared, *stage,
-                        )?)
-                    }
                     Operation::SparseRepair(prepared) => {
                         if inherited != prepared.extent()
                             || input(1).description.map(|d| d.extent)
@@ -1259,28 +1227,6 @@ impl Traversal {
                         )?;
                         publish(1, layers, values);
                         required[index].then_some(rgb)
-                    }
-                    Operation::HighlightStream(prepared) => {
-                        Some(crate::nodes::color::highlight_stream::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?)
-                    }
-                    Operation::LogReconstruct(prepared) => {
-                        Some(crate::nodes::color::log_reconstruction::apply(
-                            gpu,
-                            &input(0).buffer,
-                            &input(1).buffer,
-                            prepared,
-                        )?)
-                    }
-                    Operation::RangeReconstruct(prepared) => {
-                        Some(crate::nodes::color::range_reconstruction::apply(
-                            gpu,
-                            &input(0).buffer,
-                            prepared,
-                        )?)
                     }
                     Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
                         Some(input(0).buffer.clone())
@@ -1479,15 +1425,6 @@ impl Traversal {
                         *params,
                         inherited,
                     )?),
-                    Operation::MonoTexture { controls, scale } => {
-                        Some(crate::nodes::monochrome::texture::apply(
-                            gpu,
-                            &input(0).buffer,
-                            *controls,
-                            *scale,
-                            inherited,
-                        )?)
-                    }
                     Operation::LinearBasis { rows, .. } => {
                         Some(crate::nodes::finish::linear_basis::apply(
                             gpu,
@@ -1594,37 +1531,6 @@ impl Traversal {
                         } else {
                             result
                         })
-                    }
-                    Operation::Sharpen { amount, .. } | Operation::MonoSharpen { amount, .. } => {
-                        if input(0).description.unwrap().extent
-                            != input(1).description.unwrap().extent
-                        {
-                            return Err("sharpen inputs have different image extents".into());
-                        }
-                        if node.operation.passes_through() {
-                            Some(input(0).buffer.clone())
-                        } else {
-                            let mut output = gpu.output(0)?;
-                            let uniform = gpu.uniform(&ScalarParams {
-                                source: dimensions,
-                                value: [*amount, 0., 0., 0.],
-                            })?;
-                            dispatch(
-                                if matches!(node.operation, Operation::MonoSharpen { .. }) {
-                                    shader::finish::sharpen::MONOCHROME
-                                } else {
-                                    shader::finish::sharpen::MAIN
-                                },
-                                &mut [
-                                    (0, Read(&input(0).buffer)),
-                                    (1, Read(&input(1).buffer)),
-                                    (2, Read(&uniform)),
-                                    (3, Write(output.write())),
-                                ],
-                                groups,
-                            );
-                            Some(output)
-                        }
                     }
                     Operation::Encode {
                         params,
@@ -2704,7 +2610,10 @@ mod observation_tests {
             )
             .unwrap();
         let sharpened = graph
-            .add(Operation::Sharpen { space, amount: 1. }, &[input, detail])
+            .add(
+                Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 1. }),
+                &[input, detail],
+            )
             .unwrap();
         let id = graph.outputs[sharpened].producer;
         engine
@@ -2720,7 +2629,8 @@ mod observation_tests {
             .gpu
             .learned(graph.nodes[id].operation.kind())
             .is_some());
-        graph.nodes[id].operation = Operation::Sharpen { space, amount: 0. };
+        graph.nodes[id].operation =
+            Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 0. });
         let costs = planned_costs(&engine, &graph, context, &[sharpened], None);
         assert_eq!(
             costs[id].allocation,

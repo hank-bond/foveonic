@@ -106,30 +106,26 @@ pub(crate) fn prepare_reconstruction(
     metadata: &Metadata,
     matrix_green_sum: f32,
     digital_gain: f32,
-) -> Result<Option<log_reconstruction::Prepared>> {
+) -> Result<log_reconstruction::Prepared> {
     let extent = metadata.record.extent.stored;
-    if scalar(metadata, "FIR_DisableStep", 0.)? == 0. {
-        // Recovered FIR descriptor defaults. A stored zero also selects the
-        // default, matching the reference caller's parameter resolution.
-        let parameters = [
-            ("FIR_ProportionLocalMeanRef", 0.0011),
-            ("FIR_ProportionLocalMeanEdgeRef", 0.0019),
-            ("FIR_ProportionLocalMeanImgWithEdgeRef", 0.019),
-            ("FIR_Locality", 1.),
-            ("FIR_SigmoidOffset", 0.55),
-            ("FIR_ScaleFactorEdgeRef", 5.),
-            ("FIR_ScaleFactorLocalMeanEdgeRef", 7.),
-            ("FIR_EdgeMapExponent", 0.7),
-        ];
-        let mut controls = [0.; 10];
-        for (i, (name, default)) in parameters.into_iter().enumerate() {
-            let value = scalar(metadata, name, default)?;
-            controls[i] = if value == 0. { default } else { value } as f32;
-        }
-        controls[8] = matrix_green_sum;
-        controls[9] = digital_gain;
-        let fir = log_reconstruction::Prepared::new(extent, controls)?;
-        return Ok(Some(fir));
+    // Recovered FIR descriptor defaults. A stored zero also selects the
+    // default, matching the reference caller's parameter resolution.
+    let parameters = [
+        ("FIR_ProportionLocalMeanRef", 0.0011),
+        ("FIR_ProportionLocalMeanEdgeRef", 0.0019),
+        ("FIR_ProportionLocalMeanImgWithEdgeRef", 0.019),
+        ("FIR_Locality", 1.),
+        ("FIR_SigmoidOffset", 0.55),
+        ("FIR_ScaleFactorEdgeRef", 5.),
+        ("FIR_ScaleFactorLocalMeanEdgeRef", 7.),
+        ("FIR_EdgeMapExponent", 0.7),
+    ];
+    let mut controls = [0.; 10];
+    for (i, (name, default)) in parameters.into_iter().enumerate() {
+        let value = scalar(metadata, name, default)?;
+        controls[i] = if value == 0. { default } else { value } as f32;
     }
-    Ok(None)
+    controls[8] = matrix_green_sum;
+    controls[9] = digital_gain;
+    log_reconstruction::Prepared::new(extent, controls)
 }

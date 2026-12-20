@@ -97,28 +97,6 @@ impl RenderNode for Operation {
                     CorrectedSensorBlue,
                     Inherited,
                 ),
-                Self::RgbDespeckle(_) => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    "chroma-despeckle.rgb",
-                    CorrectedSensorRgb,
-                    Inherited,
-                ),
-                Self::ChromaClusters(p) => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    "chroma-clusters.rgb",
-                    CorrectedSensorRgb,
-                    Fixed(p.extent()),
-                ),
-                Self::ChromaRepair { stage, prepared: p } => Ports::new(
-                    vec![CorrectedSensorRgb],
-                    match stage {
-                        crate::nodes::sensor::chroma_repair::Stage::Single =>
-                            "chroma-repair.single",
-                        crate::nodes::sensor::chroma_repair::Stage::General => "chroma-repair.rgb",
-                    },
-                    CorrectedSensorRgb,
-                    Fixed(p.extent()),
-                ),
                 Self::HlpCalibration(p) => Ports::new(
                     vec![CorrectedSensorRgb, CorrectedSensorBlue],
                     "hlp.rgb",
@@ -161,24 +139,6 @@ impl RenderNode for Operation {
                     Inherited,
                 )
                 .with_output("color.corrected-layers", CalibratedLayers, Inherited),
-                Self::RangeReconstruct(_) => Ports::new(
-                    vec![CalibratedLayers],
-                    "reconstruction.codes",
-                    LinearCodeRgb,
-                    Inherited,
-                ),
-                Self::LogReconstruct(_) => Ports::new(
-                    vec![NormalizedCodeRgb, CalibratedLayers],
-                    "reconstruction.codes",
-                    LinearCodeRgb,
-                    Inherited,
-                ),
-                Self::HighlightStream(_) => Ports::new(
-                    vec![CalibratedLayers],
-                    "highlight.layers",
-                    CalibratedLayers,
-                    Inherited,
-                ),
                 Self::Black(_) => {
                     use crate::nodes::sensor::calibration::{BLACK_CHANNELS, HISTOGRAM_BINS};
                     Ports::new(
@@ -250,12 +210,6 @@ impl RenderNode for Operation {
                     };
                     Ports::new(inputs, stage.output_name(), data, stage.geometry())
                 }
-                Self::MonoSharpen { space, .. } => Ports::new(
-                    vec![LinearRgb(*space), SignedDetail],
-                    "sharpen.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
                 Self::DirectionalBanding { prepared, stage } => {
                     use crate::nodes::color::directional_banding::{Axis, Band, Stage};
                     let (inputs, data) = match stage {
@@ -301,15 +255,6 @@ impl RenderNode for Operation {
                         LuminanceRatio,
                         Fixed(params.output_extent()),
                     )
-                }
-                Self::Sharpen { space, .. } => Ports::new(
-                    vec![LinearRgb(*space), SignedDetail],
-                    "sharpen.rgb",
-                    LinearRgb(*space),
-                    Inherited,
-                ),
-                Self::MonoTexture { .. } => {
-                    Ports::new(vec![Monochrome], "mono.texture", Monochrome, Inherited)
                 }
                 Self::LinearBasis { data, space, .. } => Ports::new(
                     vec![LinearRgb(*space)],

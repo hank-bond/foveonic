@@ -267,10 +267,10 @@ fn repeated_bindings_union_each_input_slots_requirements() {
     // the same image here.
     let node = graph
         .connect(params, "", |p| {
-            Ok([p.image().from(input), p.guide.from(input)])
+            Ok([p.image.input().from(input), p.guide.from(input)])
         })
         .unwrap();
-    let output = node.id(node.ports.output()).unwrap().index();
+    let output = node.id(node.ports.image.output()).unwrap().index();
     let demands = graph
         .demands(&[(output, Demand::Region([100, 90, 140, 120]))], extent)
         .unwrap();

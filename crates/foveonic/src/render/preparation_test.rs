@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    nodes::{color::color_mode, finish::tone},
+    nodes::{color::color_mode, finish::tone, sensor::chroma_repair},
     source::{Matrix, MatrixEncoding},
 };
 

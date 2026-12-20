@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, NodeIdentity, PreparedNode, Run, Sensor, Unary},
+        contract::{Builder, Image, NodeIdentity, PreparedNode, Run, Sensor, Transform, Unary},
         SupportRule::Pointwise,
         Window::Whole,
     },
@@ -169,21 +169,23 @@ impl PreparedNode for Named {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.gain.shape[0], self.gain.shape[1]]);
-        b.unary(
-            self.output,
-            Sensor,
-            Inherited,
-            Pointwise,
-            Whole,
-            self.passes_through(),
-        )
+        Unary {
+            image: b.transform(
+                self.output,
+                Sensor,
+                Inherited,
+                Pointwise,
+                Whole,
+                self.passes_through(),
+            ),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let gain = &self.gain;
-        let (input, output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => (ctx.read(input), output),
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
         };
         let [hi, lo] = gain.inverse_spacing;
         let params = ctx.uniform(&Params {

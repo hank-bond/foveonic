@@ -47,7 +47,7 @@ use crate::{
     interactive::Execution,
     nodes::{
         finish::{code_channel_map, code_response, mask_image},
-        sensor::{calibration::EncodeParams, phase_extraction},
+        sensor::{calibration::EncodeParams, chroma_repair::Stage, phase_extraction},
     },
     profile::Profile,
     recipe::Key,
@@ -463,35 +463,29 @@ fn compose(
         (sparse, blue)
     };
     let prepared = defects::prepare(engine, metadata, profile)?;
-    let single = graph.add(
-        Operation::ChromaRepair {
-            prepared: prepared.clone(),
-            stage: crate::nodes::sensor::chroma_repair::Stage::Single,
-        },
-        &[sparse],
-    )?;
-    finish!(single);
-    let general = graph.add(
-        Operation::ChromaRepair {
-            prepared,
-            stage: crate::nodes::sensor::chroma_repair::Stage::General,
-        },
-        &[single],
-    )?;
-    finish!(general);
-    let despeckled = graph.add(
-        Operation::RgbDespeckle(std::sync::Arc::new(defects::prepare_despeckle(metadata)?)),
-        &[general],
-    )?;
-    finish!(despeckled);
+    let node = graph.connect(prepared.stage(Stage::Single), "", |p| {
+        Ok([p.rgb.input().from(sparse)])
+    })?;
+    let single = node.id(node.ports.rgb.output())?;
+    finish!(single.index());
+    let node = graph.connect(prepared.stage(Stage::General), "", |p| {
+        Ok([p.rgb.input().bind(single)])
+    })?;
+    let general = node.id(node.ports.rgb.output())?;
+    finish!(general.index());
+    let node = graph.connect(Arc::new(defects::prepare_despeckle(metadata)?), "", |p| {
+        Ok([p.input.bind(general)])
+    })?;
+    let despeckled = node.id(&node.ports.output)?;
+    finish!(despeckled.index());
     let cluster_controls = engine.prepared(metadata, Key::default(), Keep::ForPhoto, || {
         defects::prepare_clusters(metadata)
     })?;
-    let chroma = graph.add(
-        Operation::ChromaClusters(cluster_controls.clone()),
-        &[despeckled],
-    )?;
-    finish!(chroma);
+    let node = graph.connect(cluster_controls.clone(), "", |p| {
+        Ok([p.rgb.input().bind(despeckled)])
+    })?;
+    let chroma = node.id(node.ports.rgb.output())?;
+    finish!(chroma.index());
     use crate::nodes::sensor::ordered_blue_repair::Stage as Repair;
     // Sparse phase-detection sites survive a 2x2 mean on both sd models.
     // Apply their own native-grid correction before any preview reduction.
@@ -594,7 +588,6 @@ fn compose(
     // The DP1 optical correction belongs after factory repairs and before
     // highlight restoration. Other DP recipes keep the same RGB history.
     let optical_controls = optical::prepare(metadata)?.map(std::sync::Arc::new);
-    let chroma = graph.output_id(chroma, Sensor)?;
     let chroma = if let Some(prepared) = &optical_controls {
         let node = graph.connect(prepared.clone(), "", |p| Ok([p.input.bind(chroma)]))?;
         node.id(&node.ports.output)?

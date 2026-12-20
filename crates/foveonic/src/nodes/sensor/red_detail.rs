@@ -2,7 +2,9 @@
 
 use crate::{
     graph::{
-        contract::{Builder, CalibratedLayers, Image, InitialContents, PreparedNode, Run, Unary},
+        contract::{
+            Builder, CalibratedLayers, Image, InitialContents, PreparedNode, Run, Transform, Unary,
+        },
         SupportRule, Window,
     },
     recipe::NodeParameters,
@@ -51,23 +53,25 @@ impl PreparedNode for Params {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.shape[0], self.shape[1]]);
-        b.unary(
-            "red-detail.layers",
-            CalibratedLayers,
-            Inherited,
-            SupportRule::Halo {
-                radius: SUPPORT,
-                alignment: 1,
-            },
-            Window::Whole,
-            self.passes_through(),
-        )
+        Unary {
+            image: b.transform(
+                "red-detail.layers",
+                CalibratedLayers,
+                Inherited,
+                SupportRule::Halo {
+                    radius: SUPPORT,
+                    alignment: 1,
+                },
+                Window::Whole,
+                self.passes_through(),
+            ),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let (input, output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => (ctx.read(input), output),
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
         };
         let mut horizontal = ctx.scratch_plane("Red detail horizontal", InitialContents::Zeroed)?;
         let mut output = ctx.zeroed(output, "Red detail output")?;

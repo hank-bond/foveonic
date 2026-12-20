@@ -7,7 +7,7 @@ use crate::{
 };
 use crate::{
     graph::{
-        contract::{Builder, Image, Kind, PreparedNode, Run, Unary},
+        contract::{Builder, Image, Kind, PreparedNode, Run, Transform, Unary},
         DataType, SupportRule, Window,
     },
     recipe::Key,
@@ -287,21 +287,23 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
             "preview.corrected"
         };
         let geometry = foveonic_engine::Geometry::Fixed(self.grid.output_extent());
-        b.unary(
-            name,
-            self.samples,
-            geometry,
-            SupportRule::Global,
-            Window::Whole,
-            self.grid.passes_through(),
-        )
+        Unary {
+            image: b.transform(
+                name,
+                self.samples,
+                geometry,
+                SupportRule::Global,
+                Window::Whole,
+                self.grid.passes_through(),
+            ),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let grid = &self.grid;
-        let (input, output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => (ctx.read(input), output),
+        let (input, output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => (ctx.read(input), output),
         };
         if !grid.valid_output_geometry() {
             return Err("corrected-signal pooling input or origin geometry mismatch".into());

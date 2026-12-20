@@ -89,7 +89,6 @@ impl Operation {
                 // Pointwise and run on whatever rectangle they are given.
                 Self::ImageAlias { .. } | Self::LinearWhiteBalance { .. } =>
                     reads(vec![kept(Pointwise)]),
-                Self::MonoSharpen { .. } | Self::Sharpen { .. } => reads(vec![whole(Pointwise); 2]),
                 Self::TransferLinearGain { .. } => reads(vec![whole(Pointwise); 3]),
                 Self::FixedPointColor(_) => reads(vec![whole(Pointwise)]),
                 Self::FppdMono(_) =>
@@ -122,7 +121,6 @@ impl Operation {
                 Self::CalibratedDefects(_) => reads(vec![whole(halo(
                     crate::nodes::sensor::calibrated_defects::SUPPORT,
                 ))]),
-                Self::RgbDespeckle(p) => reads(vec![whole(halo(p.radius()))]),
                 // Compact despeckle reads rings up to its maximum radius. Native
                 // extrema repair runs in order and replays its repairs.
                 Self::Despeckle(p) => reads(match p.needs_sensor_codes() {
@@ -153,9 +151,6 @@ impl Operation {
                         Stage::Column => global(2),
                     })
                 }
-                Self::MonoTexture { controls, scale } => reads(vec![whole(halo(
-                    crate::nodes::monochrome::texture::support(*controls, *scale),
-                ))]),
                 Self::AdaptiveToneGuide { .. } => reads(vec![whole(aligned(
                     tone_equalizer::support(),
                     tone_equalizer::GUIDE_ALIGNMENT,
@@ -225,13 +220,9 @@ impl Operation {
                 Self::HighlightEvidence(_)
                 | Self::BluePattern(_)
                 | Self::FixedPointCalibration(_)
-                | Self::HighlightStream(_)
-                | Self::RangeReconstruct(_)
                 | Self::Highlights(_)
-                | Self::ChromaClusters(_)
-                | Self::ChromaRepair { .. }
                 | Self::DehazeEstimate { .. } => reads(global(1)),
-                Self::LogReconstruct(_) | Self::AdaptiveToneFit { .. } => reads(global(2)),
+                Self::AdaptiveToneFit { .. } => reads(global(2)),
                 Self::ColorField(_) => reads(global(5)),
 
                 // Sources have no inputs.

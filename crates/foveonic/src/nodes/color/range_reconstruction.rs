@@ -1,13 +1,23 @@
 //! Reconstructs linear RGB with range filtering, guided means, and deterministic residual diffusion.
 
-use crate::gpu::shader::color::range_reconstruction as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
+    graph::{
+        contract::{
+            Builder, CalibratedLayers, Image, In, InitialContents::Unspecified, LinearCodeRgb,
+            NodeIdentity, Out, PreparedNode, Run,
+        },
+        SupportRule, Window,
     },
+    recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
+use std::sync::Arc;
+
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::range_reconstruction);
+}
 
 /// Functional controls supplied by the recipe, independent of camera identity.
 #[derive(Clone, Debug)]
@@ -82,9 +92,9 @@ impl Controls {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     shape: [u32; 4],
-    filter: [u32; 4],
+    support: [u32; 4],
     noise_a: [f32; 4],
     noise_b: [f32; 4],
     guide: [f32; 4],
@@ -97,7 +107,7 @@ pub(crate) struct Params {
 #[derive(Clone)]
 pub struct Prepared {
     params: Params,
-    tables: Vec<i32>,
+    tables: Shared<i32>,
     iterations: [u32; 3],
 }
 impl Prepared {
@@ -131,7 +141,7 @@ impl Prepared {
                 extent[0] / c.downsample,
                 extent[1] / c.downsample,
             ],
-            filter: [
+            support: [
                 c.downsample,
                 c.window,
                 u32::from(c.subsample),
@@ -188,7 +198,7 @@ impl Prepared {
         }
         Ok(Self {
             params,
-            tables,
+            tables: tables.into(),
             iterations: [
                 c.local_iterations,
                 c.diffusion_iterations,
@@ -196,120 +206,193 @@ impl Prepared {
             ],
         })
     }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params)
-            .slice(&self.tables)
-            .slice(&self.iterations)
+}
+
+impl NodeIdentity for Arc<Prepared> {
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.params)
+            .with_shared(&self.tables)
+            .with(&self.iterations)
+    }
+
+    fn account_node(&self, bytes: &mut RetainedBytes) -> Option<()> {
+        bytes.account_owner(self, |prepared, bytes| prepared.tables.account(bytes));
+        Some(())
     }
 }
 
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
-    let [w, h, rw, rh] = p.params.shape;
-    let full = u64::from(w) * u64::from(h) * 16;
+pub(crate) struct Ports {
+    pub input: In<Self, CalibratedLayers>,
+    pub output: Out<Self, LinearCodeRgb>,
+}
 
-    if p.params.channel_noise[3] == 0.0 {
-        let uniform = gpu.uniform(&p.params)?;
-        let tables = gpu.upload("Floating color lookup", &p.tables)?;
-        let black = gpu.upload("Floating color zero offset", &[0_f32; 4])?;
-        let mut packed = gpu.output_storage("Floating color input", full)?;
-        let mut output =
-            gpu.output_storage("Floating color output", u64::from(w) * u64::from(h) * 12)?;
-        let grid = [w.div_ceil(8), h.div_ceil(8)];
-        gpu.dispatch(
-            shader::PACK,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&uniform)),
-                (3, Write(packed.write())),
-            ],
-            grid,
-        );
-        gpu.dispatch(
-            shader::FINISH,
-            &mut [
-                (0, Read(&packed)),
-                (1, Read(&uniform)),
-                (2, Read(&packed)),
-                (3, Write(output.write())),
-                (4, Read(&tables)),
-                (5, Read(&black)),
-            ],
-            grid,
-        );
-        return Ok(output);
+impl PreparedNode for Arc<Prepared> {
+    type Ports = Ports;
+    type Output = Image<LinearCodeRgb>;
+
+    fn node_label(&self) -> &'static str {
+        "submit range reconstruction"
     }
-    let reduced = u64::from(rw) * u64::from(rh) * 16;
-    let reduced_scalar = u64::from(rw) * u64::from(rh) * 4;
-    let full_scalar = u64::from(w) * u64::from(h) * 4;
-    let mut a = gpu.output_storage("Range reduced RGB", reduced)?;
-    let mut b = gpu.output_storage("Range filtered RGB", reduced)?;
-    let mut guide = gpu.output_storage("Range fixed edge guide", reduced_scalar)?;
-    let mut scratch = gpu.output_storage("Range recursive scratch", reduced)?;
-    let mut black = gpu.output_storage("Range damped black estimate", 16)?;
-    let uniform = gpu.uniform(&p.params)?;
-    let tables = gpu.upload("Range tapered color lookup", &p.tables)?;
-    macro_rules! dispatch {
-        ($kernel:ident,$src:expr,$other:expr,$dest:expr,$grid:expr) => {
-            let mut bindings = vec![
-                (0, Read($src)),
-                (1, Read(&uniform)),
-                (3, Write($dest.write())),
-            ];
-            if matches!(
-                shader::$kernel,
-                shader::MEAN_HORIZONTAL | shader::MEAN_VERTICAL
-            ) {
-                bindings.push((2, Read($other)));
+
+    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        b.require_extent([self.params.shape[0], self.params.shape[1]]);
+        Ports {
+            input: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
+            output: b.output("reconstruction.codes", LinearCodeRgb, Inherited),
+        }
+    }
+
+    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+        let input = ctx.read(ports.input).binding();
+        let params = ctx.uniform(&self.params)?;
+        let tables = ctx.upload_table("Range tapered color lookup", &self.tables)?;
+        let tables = tables.binding();
+        let p = &params;
+        if self.params.channel_noise[3] == 0.0 {
+            let black = ctx.upload_table("Floating color zero offset", &[0_f32; 4])?;
+            let mut packed = ctx
+                .scratch_plane::<[f32; 4]>("Floating color input", Unspecified)?
+                .flatten();
+            let mut output = ctx.output(ports.output)?;
+            shader::Pack {
+                src: input,
+                p,
+                dst: packed.write(),
             }
-            gpu.dispatch(shader::$kernel, &mut bindings, $grid);
-        };
+            .dispatch(ctx);
+            shader::Finish {
+                src: packed.read(),
+                p,
+                other: packed.read(),
+                dst: output.binding(),
+                tables,
+                black: black.binding(),
+            }
+            .dispatch(ctx);
+            return Ok(output);
+        }
+        let [_, _, rw, rh] = self.params.shape;
+        let reduced = [rw, rh];
+        let [local_iterations, noise_iterations, constant_iterations] = self.iterations;
+        let mut a = ctx
+            .scratch_plane_over::<[f32; 4]>("Range reduced RGB", Unspecified, reduced)?
+            .flatten();
+        let mut b = ctx
+            .scratch_plane_over::<[f32; 4]>("Range filtered RGB", Unspecified, reduced)?
+            .flatten();
+        let mut guide = ctx.scratch_plane_over("Range fixed edge guide", Unspecified, reduced)?;
+        let mut scratch = ctx
+            .scratch_plane_over::<[f32; 4]>("Range recursive scratch", Unspecified, reduced)?
+            .flatten();
+        let mut black = ctx
+            .scratch_plane_over::<[f32; 4]>("Range damped black estimate", Unspecified, [1, 1])?
+            .flatten();
+
+        shader::Reduce {
+            src: input,
+            p,
+            dst: a.write(),
+        }
+        .dispatch_over(ctx, reduced);
+        shader::EstimateBlack {
+            src: a.read(),
+            p,
+            dst: black.write(),
+        }
+        .dispatch_over(ctx, [1, 1]);
+        shader::Bilateral {
+            src: a.read(),
+            p,
+            dst: b.write(),
+        }
+        .dispatch_over(ctx, reduced);
+        shader::EdgeGuide {
+            src: b.read(),
+            p,
+            dst: guide.write(),
+        }
+        .dispatch_over(ctx, reduced);
+        shader::Neutralize {
+            src: b.read(),
+            p,
+            dst: a.write(),
+        }
+        .dispatch_over(ctx, reduced);
+        for _ in 0..local_iterations {
+            shader::MeanHorizontal {
+                src: a.read(),
+                p,
+                other: guide.read(),
+                dst: scratch.write(),
+            }
+            .dispatch_over(ctx, [rh, 1]);
+            shader::MeanVertical {
+                src: scratch.read(),
+                p,
+                other: guide.read(),
+                dst: b.write(),
+            }
+            .dispatch_over(ctx, [rw, 1]);
+            std::mem::swap(&mut a, &mut b);
+        }
+        let mut expanded = ctx
+            .scratch_plane::<[f32; 4]>("Range expanded RGB", Unspecified)?
+            .flatten();
+        shader::Expand {
+            src: a.read(),
+            p,
+            dst: expanded.write(),
+        }
+        .dispatch(ctx);
+        // Let the recycler reuse reduced planes for full-resolution luminance and output.
+        drop((a, b, guide, scratch));
+        let mut lum_a = ctx.scratch_plane("Range original luminance", Unspecified)?;
+        let mut lum_b = ctx.scratch_plane("Range diffused luminance", Unspecified)?;
+        shader::Luminance {
+            src: input,
+            p,
+            dst: lum_a.write(),
+        }
+        .dispatch(ctx);
+        // Every iteration owns a complete immutable input. The reference implementation's
+        // overlapping worker strips race across iterations, so it has no unique target.
+        for _ in 0..noise_iterations {
+            shader::DiffuseNoise {
+                src: lum_a.read(),
+                p,
+                dst: lum_b.write(),
+            }
+            .dispatch(ctx);
+            std::mem::swap(&mut lum_a, &mut lum_b);
+        }
+        for _ in 0..constant_iterations {
+            shader::DiffuseConstant {
+                src: lum_a.read(),
+                p,
+                dst: lum_b.write(),
+            }
+            .dispatch(ctx);
+            std::mem::swap(&mut lum_a, &mut lum_b);
+        }
+        shader::Extrema {
+            src: lum_a.read(),
+            p,
+            dst: lum_b.write(),
+        }
+        .dispatch(ctx);
+        drop(lum_a);
+        let mut output = ctx.output(ports.output)?;
+        shader::Finish {
+            src: expanded.read(),
+            p,
+            other: lum_b.read(),
+            dst: output.binding(),
+            tables,
+            black: black.read(),
+        }
+        .dispatch(ctx);
+        Ok(output)
     }
-    let small = [rw.div_ceil(8), rh.div_ceil(8)];
-    let large = [w.div_ceil(8), h.div_ceil(8)];
-    dispatch!(REDUCE, input, input, a, small);
-    dispatch!(ESTIMATE_BLACK, &a, &a, black, [1, 1]);
-    dispatch!(BILATERAL, &a, &a, b, small);
-    dispatch!(EDGE_GUIDE, &b, &b, guide, small);
-    dispatch!(NEUTRALIZE, &b, &b, a, small);
-    for _ in 0..p.iterations[0] {
-        dispatch!(MEAN_HORIZONTAL, &a, &guide, scratch, [rh.div_ceil(64), 1]);
-        dispatch!(MEAN_VERTICAL, &scratch, &guide, b, [rw.div_ceil(64), 1]);
-        std::mem::swap(&mut a, &mut b);
-    }
-    let mut expanded = gpu.output_storage("Range expanded RGB", full)?;
-    dispatch!(EXPAND, &a, &a, expanded, large);
-    // Release reduced buffers before allocating full-resolution luminance and output
-    // storage so the recycler can reuse them immediately and peak VRAM stays lower.
-    drop((a, b, guide, scratch));
-    let mut lum_a = gpu.output_storage("Range original luminance", full_scalar)?;
-    let mut lum_b = gpu.output_storage("Range diffused luminance", full_scalar)?;
-    dispatch!(LUMINANCE, input, input, lum_a, large);
-    // Every iteration owns a complete immutable input. The reference implementation's
-    // overlapping worker strips race across iterations, so it has no unique target.
-    for _ in 0..p.iterations[1] {
-        dispatch!(DIFFUSE_NOISE, &lum_a, &lum_a, lum_b, large);
-        std::mem::swap(&mut lum_a, &mut lum_b);
-    }
-    for _ in 0..p.iterations[2] {
-        dispatch!(DIFFUSE_CONSTANT, &lum_a, &lum_a, lum_b, large);
-        std::mem::swap(&mut lum_a, &mut lum_b);
-    }
-    dispatch!(EXTREMA, &lum_a, &lum_a, lum_b, large);
-    drop(lum_a);
-    let mut output = gpu.output_storage("Range linear RGB", u64::from(w) * u64::from(h) * 12)?;
-    gpu.dispatch(
-        shader::FINISH,
-        &mut [
-            (0, Read(&expanded)),
-            (1, Read(&uniform)),
-            (2, Read(&lum_b)),
-            (3, Write(output.write())),
-            (4, Read(&tables)),
-            (5, Read(&black)),
-        ],
-        large,
-    );
-    Ok(output)
 }
 
 #[cfg(test)]

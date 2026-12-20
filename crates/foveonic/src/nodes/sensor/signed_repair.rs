@@ -3,7 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, In, NodeIdentity, Out, PreparedNode, Read, Run, Unary,
+            Builder, CalibratedLayers, Image, In, NodeIdentity, Out, PreparedNode, Read, Run,
+            Transform, Unary,
         },
         SupportRule, Window,
     },
@@ -66,14 +67,16 @@ impl Params {
     fn ports(&self, b: &mut Builder<Ports>, name: &'static str, identity: bool) -> Ports {
         let extent = [self.source[0], self.source[1]];
         b.require_extent(extent);
-        b.unary(
-            name,
-            CalibratedLayers,
-            Fixed(extent),
-            SupportRule::Global,
-            Window::Whole,
-            identity,
-        )
+        Unary {
+            image: b.transform(
+                name,
+                CalibratedLayers,
+                Fixed(extent),
+                SupportRule::Global,
+                Window::Whole,
+                identity,
+            ),
+        }
     }
 }
 
@@ -102,9 +105,9 @@ impl PreparedNode for Defects {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let (input, mut output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => copy_input(ctx, input, output)?,
+        let (input, mut output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => copy_input(ctx, input, output)?,
         };
         let records = ctx.upload_table("Packed signed repair records", &self.records)?;
         shader::Repair {
@@ -156,9 +159,9 @@ impl PreparedNode for Despeckle {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let (input, mut output) = match ports {
-            Ports::Pass(pair) => return ctx.forward(pair),
-            Ports::Compute { input, output } => copy_input(ctx, input, output)?,
+        let (input, mut output) = match ports.image {
+            Transform::Pass(pair) => return ctx.forward(pair),
+            Transform::Compute { input, output } => copy_input(ctx, input, output)?,
         };
         let [width, height] = ctx.extent;
         // Each batch starts from the completed preceding row. Every tile

@@ -42,8 +42,8 @@ impl Default for Controls {
 }
 impl Controls {
     /// Resolve the saved checkbox and neutral amounts at the recipe boundary.
-    pub(crate) fn detail(self) -> Option<crate::noise::TextureControls> {
-        (self.detail_enabled && !self.texture.is_neutral()).then_some(self.texture)
+    pub(crate) fn has_texture_output(self) -> bool {
+        self.detail_enabled && !self.texture.is_neutral()
     }
     pub fn validate(self) -> crate::source::Result<()> {
         crate::noise::Controls {

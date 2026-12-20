@@ -5,10 +5,14 @@ use super::{dng_base, native_layers, preview, reconstruction, region};
 use crate::color_space::ColorSpace;
 use crate::nodes::{
     color::{color_dq, color_mode},
+    finish::sharpen,
     sensor::calibration,
 };
 use crate::{
-    graph::Operation,
+    graph::{
+        contract::{Linear, OutputId},
+        Graph, Operation,
+    },
     interactive::Execution,
     profile::Profile,
     render::{Engine, Settings},
@@ -260,7 +264,7 @@ pub(super) fn build(
         (Some(region), None) => Some(region.physical),
         _ => None,
     };
-    let mut linear = graph.add(
+    let rgb = graph.add(
         Operation::Color {
             params: color,
             rectangle,
@@ -269,12 +273,13 @@ pub(super) fn build(
         &[layers],
     )?;
     if let Some(view) = framed {
-        reconstruction::show(&mut graph, linear, view);
+        reconstruction::show(&mut graph, rgb, view);
     }
     if patch && rectangle.is_some() {
-        graph.mark_patch_input(linear);
+        graph.mark_patch_input(rgb);
     }
     finish!();
+    let mut linear = graph.output_id(rgb, Linear(space))?;
     if settings.color_dq_selected() {
         let gain = if let Some(gain) = settings.color_dq_gain {
             gain
@@ -296,22 +301,26 @@ pub(super) fn build(
         let prepared = profile.measure("prepare ColorDQ", || {
             color_dq::prepare(space, source.metadata().fixed("ColorDQCamRGB")?, gain)
         })?;
-        let node = graph.connect(prepared, "", |ports| Ok([ports.input.from(linear)]))?;
-        linear = node.id(&node.ports.output)?.index();
+        let node = graph.connect(prepared, "", |ports| Ok([ports.input.bind(linear)]))?;
+        linear = node.id(&node.ports.output)?;
         if let Some(view) = framed {
-            reconstruction::show(&mut graph, linear, view);
+            reconstruction::show(&mut graph, linear.index(), view);
         }
         finish!();
     }
-    if reconstruction.is_some() {
-        linear = graph.add(
+    let alias = |graph: &mut Graph, input: OutputId<Linear>, output| {
+        let id = graph.add(
             Operation::ImageAlias {
                 dehaze_basis: None,
                 data: crate::graph::DataType::LinearRgb(space),
-                output: "reconstruction.rgb",
+                output,
             },
-            &[linear],
+            &[input.index()],
         )?;
+        graph.output_id(id, Linear(space))
+    };
+    if reconstruction.is_some() {
+        linear = alias(&mut graph, linear, "reconstruction.rgb")?;
         finish!();
     }
     // A reduced grid still pads the stored sensor; keep its image frame.
@@ -322,20 +331,17 @@ pub(super) fn build(
             let mut framed = BuiltRecipe {
                 sampling: None,
                 graph,
-                final_id: linear,
+                final_id: linear.index(),
                 params,
                 rgb_to_native: grid.grid.native_mapping(),
                 rgb_extent: [params.source[0], params.source[1]],
                 rgb_bounds: params.crop,
             };
             framed.cut(cells)?;
-            BuiltRecipe {
-                graph,
-                final_id: linear,
-                params,
-                rgb_to_native,
-                ..
-            } = framed;
+            graph = framed.graph;
+            linear = graph.output_id(framed.final_id, Linear(space))?;
+            params = framed.params;
+            rgb_to_native = framed.rgb_to_native;
         }
     }
     let scale = if region.is_some() {
@@ -344,21 +350,14 @@ pub(super) fn build(
         settings.parameters.working_scale.factor()
     };
     if let Some(prepared) = settings.neutralize_shadows.prepare(space, scale) {
-        linear = graph.add(
-            Operation::ImageAlias {
-                dehaze_basis: None,
-                data: crate::graph::DataType::LinearRgb(space),
-                output: "shadow-neutralize.input",
-            },
-            &[linear],
-        )?;
+        linear = alias(&mut graph, linear, "shadow-neutralize.input")?;
         finish!();
-        let guide = graph.connect(prepared.guide(), "", |p| Ok([p.input.from(linear)]))?;
+        let guide = graph.connect(prepared.guide(), "", |p| Ok([p.input.bind(linear)]))?;
         let guide = guide.id(&guide.ports.output)?;
         let node = graph.connect(prepared, "", |p| {
-            Ok([p.rgb.from(linear), p.guide.bind(guide)])
+            Ok([p.rgb.bind(linear), p.guide.bind(guide)])
         })?;
-        linear = node.id(&node.ports.output)?.index();
+        linear = node.id(&node.ports.output)?;
         finish!();
     }
     // Final sharpening uses the actual reconstructed RGB, independently of
@@ -366,21 +365,24 @@ pub(super) fn build(
     let sharpen = settings.native_sharpening_enabled();
     if sharpen || names.contains(&"detail.signal") {
         let scale = settings.parameters.working_scale.factor();
-        let sharp = crate::nodes::finish::sharpen::SharpSignal { space, scale };
-        let node = graph.connect(sharp, "", |p| Ok([p.input.from(linear)]))?;
-        let signal = node.id(&node.ports.output)?.index();
+        let sharp = sharpen::SharpSignal { space, scale };
+        let node = graph.connect(sharp, "", |p| Ok([p.input.bind(linear)]))?;
+        let signal = node.id(&node.ports.output)?;
         finish!();
         if sharpen {
             let amount = profile.measure("prepare sharpening amount", || {
                 super::applied_sharpen_amount(settings, source.metadata())
             })?;
-            linear = graph.add(Operation::Sharpen { amount, space }, &[linear, signal])?;
+            let node = graph.connect(sharpen::Color { space, amount }, "", |p| {
+                Ok([p.rgb.input().bind(linear), p.detail.bind(signal)])
+            })?;
+            linear = node.id(node.ports.rgb.output())?;
             finish!();
         }
     }
     let recipe = BuiltRecipe {
         graph,
-        final_id: linear,
+        final_id: linear.index(),
         params,
         rgb_to_native,
         rgb_extent: [params.source[0], params.source[1]],

@@ -298,14 +298,16 @@ fn array_element(module: &Shader, ty: &Type) -> String {
     };
     let (rust_type, bytes) = match module.types[base].inner {
         // Atomic access changes the shader operations, but the storage layout is scalar.
-        TypeInner::Scalar(element) | TypeInner::Atomic(element) => {
-            (scalar(element).to_owned(), u32::from(element.width))
-        }
+        TypeInner::Scalar(element) | TypeInner::Atomic(element) => scalar_type(element),
         TypeInner::Vector { size, scalar } => vector_type(size, scalar),
         _ => panic!("expected scalar, atomic or vector storage elements"),
     };
     assert_eq!(stride, bytes, "padded storage element");
     rust_type
+}
+
+fn scalar_type(element: Scalar) -> (String, u32) {
+    (scalar(element).to_owned(), u32::from(element.width))
 }
 
 fn vector_type(size: naga::VectorSize, element: Scalar) -> (String, u32) {
@@ -345,6 +347,7 @@ fn check_record(module: &Shader, ty: &Type, out: &mut String) -> (String, u32) {
             _ => (&module.types[field.ty], None),
         };
         let (mut rust_type, bytes) = match item.inner {
+            TypeInner::Scalar(element) => scalar_type(element),
             TypeInner::Vector { size, scalar } => vector_type(size, scalar),
             TypeInner::Struct { .. } => check_record(module, item, out),
             _ => panic!("unsupported shader field {host}.{name}"),
