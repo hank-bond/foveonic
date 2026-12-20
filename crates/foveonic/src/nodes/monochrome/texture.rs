@@ -7,7 +7,6 @@ use crate::{
     },
     nodes::color::texture::{FINE_BOUNDARY_STEP, NATIVE_STEPS},
     noise::TextureControls,
-    profile::Profile,
     source::Result,
 };
 
@@ -42,13 +41,7 @@ struct Params {
     /// Fine amount, coarse amount, binomial step and reserved.
     values: [f32; 4],
 }
-fn pass(
-    gpu: &Context,
-    kernel: Kernel,
-    inputs: &[&ReadGuard],
-    p: Params,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+fn pass(gpu: &Context, kernel: Kernel, inputs: &[&ReadGuard], p: Params) -> Result<ReadGuard> {
     let bytes = u64::from(p.shape[0]) * u64::from(p.shape[1]) * 4;
     if inputs.iter().any(|b| b.size() != bytes) {
         return Err("mono texture geometry mismatch".into());
@@ -63,12 +56,11 @@ fn pass(
     for (i, v) in inputs.iter().enumerate().skip(1) {
         bindings.push((i as u32 + 2, Read(v)));
     }
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         kernel,
         &mut bindings,
         [p.shape[0].div_ceil(8), p.shape[1].div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 pub(crate) fn apply(
@@ -77,7 +69,6 @@ pub(crate) fn apply(
     controls: TextureControls,
     scale: f32,
     extent: [u32; 2],
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     if !scale.is_finite() || scale <= 0. {
         return Err("invalid monochrome texture scale".into());
@@ -94,14 +85,14 @@ pub(crate) fn apply(
         shape: [extent[0], extent[1], 0, 0],
         values: [controls.fine, controls.coarse, 0., 0.],
     };
-    let log = pass(gpu, shader::MONO_TEXTURE_EXTRACT, &[input], p, profile)?;
+    let log = pass(gpu, shader::MONO_TEXTURE_EXTRACT, &[input], p)?;
     let mut current = log.clone();
     let mut fine = log.clone();
     for (index, step) in NATIVE_STEPS.into_iter().enumerate() {
         p.values[2] = step_size(index, step, controls, scale);
         for axis in 0..2 {
             p.shape[3] = axis;
-            current = pass(gpu, shader::MONO_TEXTURE_BLUR, &[&current], p, profile)?;
+            current = pass(gpu, shader::MONO_TEXTURE_BLUR, &[&current], p)?;
         }
         if index == FINE_BOUNDARY_STEP {
             fine = current.clone();
@@ -112,6 +103,5 @@ pub(crate) fn apply(
         shader::MONO_TEXTURE_APPLY,
         &[input, &log, &fine, &current],
         p,
-        profile,
     )
 }

@@ -30,7 +30,7 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
             let input = gpu
                 .upload("Reduced RGB detection fixture", &values)
                 .unwrap();
-            let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+            let output = apply(&gpu, &input, &prepared).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let result: &[f32] = bytemuck::cast_slice(&bytes);
             let expected = if value == 0. { 0. } else { 100. };
@@ -56,7 +56,7 @@ fn isolated_rgb_outlier_is_repaired() {
     let center = (4 * 9 + 4) * 3;
     values[center..center + 3].fill(1000.);
     let input = gpu.upload("RGB outlier fixture", &values).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let output = apply(&gpu, &input, &prepared).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     for value in &actual[center..center + 3] {

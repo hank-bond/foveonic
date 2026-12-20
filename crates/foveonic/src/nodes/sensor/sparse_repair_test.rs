@@ -68,15 +68,7 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
                 prepared
             };
             let start = gpu.executor().activity();
-            let complete = apply(
-                &gpu,
-                &input_rgb,
-                &input_blue,
-                &prepared,
-                true,
-                &mut Profile::default(),
-            )
-            .unwrap();
+            let complete = apply(&gpu, &input_rgb, &input_blue, &prepared, true).unwrap();
             let full_activity = gpu.executor().activity().since(start);
             let expected_rgb = gpu.readback(&complete.rgb).unwrap();
             let expected_blue = gpu.readback(complete.blue.as_ref().unwrap()).unwrap();
@@ -104,15 +96,8 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
             );
             for blue_requested in [false, true] {
                 let start = gpu.executor().activity();
-                let output = apply(
-                    &gpu,
-                    &input_rgb,
-                    &input_blue,
-                    &prepared,
-                    blue_requested,
-                    &mut Profile::default(),
-                )
-                .unwrap();
+                let output =
+                    apply(&gpu, &input_rgb, &input_blue, &prepared, blue_requested).unwrap();
                 let activity = gpu.executor().activity().since(start);
                 assert_eq!(
                     activity.dispatches,

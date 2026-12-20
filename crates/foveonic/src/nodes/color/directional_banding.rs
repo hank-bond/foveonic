@@ -7,7 +7,6 @@ use crate::{
         Context, ReadGuard,
     },
     noise::Parameters,
-    profile::Profile,
     recipe::Key,
     render::{BandingAxisControls, MerrillBandingControls},
     source::Result,
@@ -276,7 +275,6 @@ fn measure_axis(
     prepared: &Prepared,
     direction: usize,
     kind: Band,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
@@ -299,7 +297,6 @@ fn measure_axis(
         "Directional range weights",
         &super::reconstruction::tables(p),
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), if kind == Band::Coarse { 3 } else { 2 });
     gpu.dispatch(
         shader::NEIGHBORHOODS,
         &mut [
@@ -310,7 +307,6 @@ fn measure_axis(
             (6, Read(&uniform)),
         ],
         p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
-        &mut trace,
     );
     let groups = [width.div_ceil(DELTA_WORKGROUP), height];
     gpu.dispatch(
@@ -323,9 +319,8 @@ fn measure_axis(
             (6, Read(&uniform)),
         ],
         groups,
-        &mut trace,
     );
-    let result = if kind == Band::Coarse {
+    if kind == Band::Coarse {
         let mut coherent = gpu.storage("Axis-coherent Coarse offsets", raw.size())?;
         gpu.dispatch(
             shader::FIT_OFFSETS,
@@ -336,14 +331,11 @@ fn measure_axis(
                 (6, Read(&uniform)),
             ],
             groups,
-            &mut trace,
         );
-        coherent
+        Ok(coherent)
     } else {
-        raw
-    };
-    gpu.finish_trace(&trace, profile)?;
-    Ok(result)
+        Ok(raw)
+    }
 }
 
 fn correct_axis(
@@ -353,7 +345,6 @@ fn correct_axis(
     prepared: &Prepared,
     direction: usize,
     kind: Band,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
@@ -366,7 +357,7 @@ fn correct_axis(
     let mut output = gpu.storage("Corrected band tiles", p.atlas_pixels() * COMPONENT_BYTES)?;
     let noise = gpu.uniform(&p)?;
     let uniform = gpu.uniform(&band)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::CORRECT,
         &mut [
             (0, Read(input)),
@@ -376,8 +367,7 @@ fn correct_axis(
             (6, Read(&uniform)),
         ],
         p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
-        profile,
-    )?;
+    );
     Ok(output)
 }
 // Preserve every native tile's halo and phase when packing a regional atlas.
@@ -412,7 +402,6 @@ pub(crate) fn apply_stage(
     estimates: Option<&ReadGuard>,
     prepared: &Prepared,
     stage: Stage,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let p = prepared.params;
     if matches!(stage, Stage::Tiles) {
@@ -422,7 +411,7 @@ pub(crate) fn apply_stage(
         {
             return Err("Banding input does not match sensor extent".into());
         }
-        return super::reconstruction::raw_tiles(gpu, input, p, profile);
+        return super::reconstruction::raw_tiles(gpu, input, p);
     }
     if stage == Stage::Window {
         return select_window(gpu, input, p);
@@ -431,9 +420,7 @@ pub(crate) fn apply_stage(
         return Err("Band input does not match tile geometry".into());
     }
     match stage {
-        Stage::Measure(kind, axis) => {
-            measure_axis(gpu, input, prepared, axis.index(), kind, profile)
-        }
+        Stage::Measure(kind, axis) => measure_axis(gpu, input, prepared, axis.index(), kind),
         Stage::Correct(kind, axis) => correct_axis(
             gpu,
             input,
@@ -441,7 +428,6 @@ pub(crate) fn apply_stage(
             prepared,
             axis.index(),
             kind,
-            profile,
         ),
         _ => unreachable!(),
     }

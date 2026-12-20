@@ -74,7 +74,7 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
                 .test_context()
                 .storage("Sharpen output", 24 * 20 * 12)
                 .unwrap();
-            gpu.dispatch(
+            gpu.test_context().dispatch(
                 shader::finish::sharpen::MAIN,
                 &mut [
                     (0, Read(&input)),
@@ -83,7 +83,6 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
                     (3, Write(target.write())),
                 ],
                 [3, 3],
-                &mut Default::default(),
             );
             floats(&gpu, &target)
         })
@@ -166,7 +165,7 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                     .test_context()
                     .storage("Resized output", u64::from(size[0] * size[1]) * 8)
                     .unwrap();
-                gpu.dispatch(
+                gpu.test_context().dispatch(
                     shader::finish::encode::MAIN,
                     &mut [
                         (0, Read(&input)),
@@ -175,7 +174,6 @@ fn shader_resize_preserves_crop_orientation_and_both_transfer_routes() {
                         (3, Read(&transform)),
                     ],
                     [1, 1],
-                    &mut Default::default(),
                 );
                 let bytes = gpu.readback(&output).unwrap();
                 for (p, actual) in bytes.as_chunks::<8>().0.iter().enumerate() {

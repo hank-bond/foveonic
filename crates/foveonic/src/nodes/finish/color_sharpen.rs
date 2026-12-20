@@ -64,7 +64,6 @@ impl PreparedNode for Params {
     }
     type Ports = Ports;
     type Output = Image<UnsignedCodeRgb>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.shape[0], self.shape[1]]);

@@ -40,14 +40,7 @@ impl PreparedNode for Prepared {
         }
         let mut blue = ctx.zeroed(ports.output, "Extracted blue channel")?;
         let uniform = ctx.gpu.uniform(&[w, h, 0, 0])?;
-        dispatch(
-            ctx.gpu,
-            input.buffer(),
-            &uniform,
-            blue.write(),
-            ctx.extent,
-            ctx.profile,
-        )?;
+        dispatch(ctx.gpu, input.buffer(), &uniform, blue.write(), ctx.extent);
         Ok(blue)
     }
 }
@@ -58,14 +51,12 @@ pub(super) fn dispatch(
     uniform: &ReadGuard,
     output: WriteGuard<'_>,
     extent: [u32; 2],
-    profile: &mut crate::profile::Profile,
-) -> Result<()> {
+) {
     gpu.dispatch_unary_image(
         crate::gpu::shader::color::extract_blue::EXTRACT_BLUE,
         input,
         uniform,
         output,
         extent,
-        profile,
-    )
+    );
 }

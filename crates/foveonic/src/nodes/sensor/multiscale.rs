@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     render::WorkingGrid,
     source::Result,
@@ -19,7 +18,6 @@ const MINIMUM_ACTIVE_SIDE: u32 = 65;
 const WORKGROUP_SIDE: u32 = 8;
 const HORIZONTAL_WORKGROUP_WIDTH: u32 = 32;
 const HORIZONTAL_WORKGROUP_HEIGHT: u32 = 4;
-const MAXIMUM_TRACE_PASSES: u32 = 20;
 const FLOAT_BYTES: u64 = std::mem::size_of::<f32>() as u64;
 const LAYER_BYTES: u64 = std::mem::size_of::<[f32; 3]>() as u64;
 const MOMENT_COMPONENTS: u32 = 4;
@@ -203,7 +201,6 @@ pub(crate) fn apply(
     input: &ReadGuard,
     evidence: Evidence<'_>,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [width, height] = prepared.extent();
     let bytes = u64::from(width) * u64::from(height) * LAYER_BYTES;
@@ -225,7 +222,6 @@ pub(crate) fn apply(
     let mut spare: Option<ReadGuard> = None;
     let mut params = prepared.params;
     let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), MAXIMUM_TRACE_PASSES);
     let calibration = prepared
         .working
         .as_ref()
@@ -267,7 +263,6 @@ pub(crate) fn apply(
             full[0].div_ceil(WORKGROUP_SIDE),
             full[1].div_ceil(WORKGROUP_SIDE),
         ],
-        &mut trace,
     );
     drop(bindings);
 
@@ -301,7 +296,6 @@ pub(crate) fn apply(
                     (5, Write(coarse.write())),
                 ],
                 groups,
-                &mut trace,
             );
             coarse
         };
@@ -319,7 +313,6 @@ pub(crate) fn apply(
                 (7, Write(moments_c.write())),
             ],
             horizontal_groups,
-            &mut trace,
         );
         let mut a = workspace(gpu, coarse_extent, 3)?;
         let mut b = workspace(gpu, coarse_extent, 3)?;
@@ -336,7 +329,6 @@ pub(crate) fn apply(
                 (7, Write(weight.write())),
             ],
             groups,
-            &mut trace,
         );
         // The coefficient pass submitted the last moment reads. Reuse their
         // storage on the ordered queue. The four-component plane has enough
@@ -356,7 +348,6 @@ pub(crate) fn apply(
                 (7, Write(average_weight.write())),
             ],
             horizontal_groups,
-            &mut trace,
         );
         // The average pass consumed the coefficient planes. Delta can replace
         // one of them without aliasing any input of the following pass.
@@ -373,7 +364,6 @@ pub(crate) fn apply(
                 (5, Write(delta.write())),
             ],
             groups,
-            &mut trace,
         );
         drop((average_a, average_b, average_weight, coarse));
         params.controls[3] = UPDATE_PHASE;
@@ -396,7 +386,6 @@ pub(crate) fn apply(
                 full[0].div_ceil(WORKGROUP_SIDE),
                 full[1].div_ceil(WORKGROUP_SIDE),
             ],
-            &mut trace,
         );
         spare = Some(std::mem::replace(&mut current, next));
     }
@@ -436,9 +425,7 @@ pub(crate) fn apply(
             width.div_ceil(WORKGROUP_SIDE),
             height.div_ceil(WORKGROUP_SIDE),
         ],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

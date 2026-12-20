@@ -13,7 +13,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -235,7 +234,6 @@ pub(crate) fn fit_scene(
     analysis: Samples<'_>,
     curve: &crate::recipe::Shared<f32>,
     params: Params,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     analysis.check(params)?;
     let curve = gpu.upload_shared("adaptive tone parameters", curve)?;
@@ -251,7 +249,6 @@ pub(crate) fn fit_scene(
     let mut samples = gpu.storage("adaptive regional samples", SAMPLE_BYTES)?;
     let context = gpu.uniform(&params)?;
     let groups = [ANALYSIS_LATTICE.div_ceil(8); 2];
-    let mut trace = gpu.trace(profile.mode.gpu(), 32);
     gpu.dispatch(
         adaptive_tone::HISTOGRAM,
         &mut [
@@ -261,7 +258,6 @@ pub(crate) fn fit_scene(
             (4, Write(buffers.histogram.write())),
         ],
         groups,
-        &mut trace,
     );
     gpu.dispatch(
         adaptive_tone::SAMPLE_REGIONS,
@@ -272,7 +268,6 @@ pub(crate) fn fit_scene(
             (8, Write(samples.write())),
         ],
         groups,
-        &mut trace,
     );
     gpu.dispatch(
         adaptive_tone::SUMMARIZE_REGIONS,
@@ -284,26 +279,24 @@ pub(crate) fn fit_scene(
         ],
         // One workgroup summarizes each region.
         [REGION_COUNT, 1],
-        &mut trace,
     );
     let natural = Params {
         values: [params.values[0], params.values[1], 0., params.values[3]],
         limits: params.natural_limits,
         ..params
     };
-    search(gpu, &mut buffers, natural, false, &mut trace)?;
+    search(gpu, &mut buffers, natural, false)?;
     gpu.copy(
         &buffers.chosen,
         buffers.global_reference.write(),
         RESPONSE_BYTES,
     );
     checkpoint(gpu, &mut buffers);
-    search(gpu, &mut buffers, natural, true, &mut trace)?;
+    search(gpu, &mut buffers, natural, true)?;
     if params.values[2] > 0. {
         checkpoint(gpu, &mut buffers);
-        search(gpu, &mut buffers, params, true, &mut trace)?;
+        search(gpu, &mut buffers, params, true)?;
     }
-    gpu.finish_trace(&trace, profile)?;
     let mut fitted = gpu.storage("adaptive scene fit", FIT_BYTES)?;
     // This order matches FITTED_SELECTED, FITTED_REFERENCE and FITTED_INITIAL in the shader.
     for (index, response) in [
@@ -330,7 +323,6 @@ pub(crate) fn apply_response(
     fitted: &ReadGuard,
     curve: &crate::recipe::Shared<f32>,
     params: Params,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     input.check(params)?;
     if fitted.size() != FIT_BYTES {
@@ -350,7 +342,6 @@ pub(crate) fn apply_response(
         u64::from(width) * u64::from(height) * 12,
     )?;
     let context = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         if params.sampling[3] != 0 {
             adaptive_gain_same_grid::MAIN
@@ -366,7 +357,6 @@ pub(crate) fn apply_response(
             (7, Write(gain.write())),
         ],
         [gain_extent[0].div_ceil(8), gain_extent[1].div_ceil(8)],
-        &mut trace,
     );
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -391,9 +381,7 @@ pub(crate) fn apply_response(
             (11, Read(&gain)),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
@@ -416,7 +404,6 @@ fn search(
     buffers: &mut FitBuffers,
     mut params: Params,
     regional: bool,
-    trace: &mut crate::gpu::GpuTrace,
 ) -> Result<()> {
     params.analysis[3] = f32::from(regional);
     for step in [0., 0.16, 0.06] {
@@ -443,7 +430,6 @@ fn search(
             },
             &mut bindings,
             [if step > 0. { REFINE_TRIALS } else { CANDIDATES }, 1],
-            trace,
         );
         gpu.dispatch(
             adaptive_tone::SELECT_FIT,
@@ -453,7 +439,6 @@ fn search(
                 (6, Write(buffers.chosen.write())),
             ],
             [1, 1],
-            trace,
         );
     }
     Ok(())

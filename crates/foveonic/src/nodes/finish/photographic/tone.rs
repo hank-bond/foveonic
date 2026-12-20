@@ -63,7 +63,6 @@ macro_rules! curve_node {
         impl PreparedNode for Curve<$rgb> {
             type Ports = Ports<$rgb>;
             type Output = Image<$rgb>;
-            const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
             fn node_label(&self) -> &'static str {
                 $name

@@ -1,8 +1,9 @@
 //! Checks reconstruction shader arithmetic against recorded synthetic fixtures.
 
 use super::*;
-use crate::gpu::shader::color::{noise_base, noise_luminance};
+use crate::gpu::shader::color::{noise_base, noise_luminance, noise_stitch};
 use crate::gpu::Binding::{Read, Write};
+use crate::profile::Profile;
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
 
@@ -193,25 +194,14 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
         .unwrap();
     let radii = gpu.upload("Unused global radii", &[0_u32]).unwrap();
     let lookup = gpu.upload("Global lookup", &tables(p)).unwrap();
-    let mut trace = gpu.trace(false, 1);
-    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii, &mut trace).unwrap();
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
+    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii).unwrap();
     // Each output's tolerance, in codes, allows for float32 filter weights
     // that differ between graphics adapters.
     outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
     let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
     let mut layers = gpu.storage("Global filter result", 80 * 72 * 12).unwrap();
     let mut edges = gpu.storage("Global edges", p.atlas_pixels() * 4).unwrap();
-    filter(
-        &gpu,
-        filter_input,
-        p,
-        &mut layers,
-        &mut edges,
-        true,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    filter(&gpu, filter_input, p, &mut layers, &mut edges, true).unwrap();
     outputs.push((["global", "filtered"], floats(&gpu, &layers), 0.1));
     outputs.push((["global", "edges"], floats(&gpu, &edges), 0.005));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
@@ -259,7 +249,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.tile = [56, 52, 8, 11];
-    let copied = global_tiles::<FilteredTiles>(&gpu, &input, p, &mut Profile::default()).unwrap();
+    let copied = global_tiles::<FilteredTiles>(&gpu, &input, p).unwrap();
     let actual = floats(&gpu, &copied);
     for tile in 0..4 {
         for y in 0..52 {
@@ -480,30 +470,31 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     let mut block = gpu.storage("Block means", 9 * 4).unwrap();
     let mut radii = gpu.storage("Radii", 9 * 4).unwrap();
     let mut profile = Profile::new(crate::profile::Mode::Gpu);
-    let mut trace = gpu.trace(true, 3);
-    gpu.dispatch(
-        noise_base::BLOCK_MEAN,
-        &mut [
-            (0, Read(&input)),
-            (1, Read(&uniform)),
-            (4, Write(block.write())),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    gpu.dispatch(
-        noise_base::RADIUS_MAP,
-        &mut [
-            (1, Read(&uniform)),
-            (4, Read(&block)),
-            (7, Write(radii.write())),
-        ],
-        [1, 1],
-        &mut trace,
-    );
-    let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12).unwrap();
-    filter_bilateral(&gpu, p, &input, &mut filtered, &lookup, &radii, &mut trace).unwrap();
-    gpu.finish_trace(&trace, &mut profile).unwrap();
+    let filtered = gpu
+        .profiled(&mut profile, |gpu| {
+            gpu.dispatch(
+                noise_base::BLOCK_MEAN,
+                &mut [
+                    (0, Read(&input)),
+                    (1, Read(&uniform)),
+                    (4, Write(block.write())),
+                ],
+                [1, 1],
+            );
+            gpu.dispatch(
+                noise_base::RADIUS_MAP,
+                &mut [
+                    (1, Read(&uniform)),
+                    (4, Read(&block)),
+                    (7, Write(radii.write())),
+                ],
+                [1, 1],
+            );
+            let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12)?;
+            filter_bilateral(gpu, p, &input, &mut filtered, &lookup, &radii)?;
+            Ok(filtered)
+        })
+        .unwrap();
     let mut fixture = fixture!("noise-filters.json");
     let radius_bytes = gpu.readback(&radii).unwrap();
     let radii = bytemuck::cast_slice::<u8, u32>(&radius_bytes);
@@ -530,7 +521,6 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
     check(&floats(&gpu, &base), &mut fixture, "base", 3, 0.1);
     let mut a = gpu.storage("Luminance A", 80 * 72 * 4).unwrap();
     let mut b = gpu.storage("Luminance B", 80 * 72 * 4).unwrap();
-    let mut trace = gpu.trace(false, 5);
     gpu.dispatch(
         noise_luminance::LUMINANCE,
         &mut [
@@ -539,13 +529,11 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
             (2, Write(a.write())),
         ],
         groups(p),
-        &mut trace,
     );
     gpu.dispatch(
         noise_luminance::DIFFUSE,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &b), &mut fixture, "noise_diffusion", 1, 0.001);
     let mut fixed = p;
@@ -555,17 +543,38 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         noise_luminance::DIFFUSE,
         &mut [(0, Read(&b)), (1, Read(&fixed)), (2, Write(a.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &a), &mut fixture, "fixed_diffusion", 1, 0.001);
     gpu.dispatch(
         noise_luminance::OSF,
         &mut [(0, Read(&a)), (1, Read(&uniform)), (2, Write(b.write()))],
         groups(p),
-        &mut trace,
     );
     check(&floats(&gpu, &b), &mut fixture, "osf", 1, 0.001);
+    let start = profile.gpu.len();
     let ratio = ratio(&gpu, &input, &base, p, &mut profile).unwrap();
+    if gpu
+        .executor()
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        let stages: Vec<_> = profile.gpu[start..]
+            .iter()
+            .map(|timing| timing.stage)
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                noise_luminance::LUMINANCE.label(),
+                noise_luminance::DIFFUSE.label(),
+                noise_luminance::DIFFUSE.label(),
+                noise_luminance::OSF.label(),
+                noise_luminance::RATIO.label(),
+                noise_stitch::STITCH.label(),
+            ]
+        );
+    }
     check(&floats(&gpu, &ratio), &mut fixture, "ratio", 1, 0.001);
     assert_eq!(floats(&gpu, &input), source());
     if test_fixtures::updating() {
@@ -606,8 +615,7 @@ fn processing_tile_projection_keeps_overlap_ramps() {
         }
     }
     let tiles = gpu.upload("Projection fixture", &values).unwrap();
-    let mut profile = Profile::default();
-    let output = floats(&gpu, &project(&gpu, &tiles, p, 3, &mut profile).unwrap());
+    let output = floats(&gpu, &project(&gpu, &tiles, p, 3).unwrap());
     if test_fixtures::updating() {
         return test_fixtures::update("noise-filters.json", |f| {
             f["projection"] = serde_json::json!(output);
@@ -683,10 +691,9 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
                 layers: true,
                 change: true,
             },
-            &mut profile,
         )
         .unwrap();
-        let output = project(&gpu, restored.layers.as_ref().unwrap(), p, 3, &mut profile).unwrap();
+        let output = project(&gpu, restored.layers.as_ref().unwrap(), p, 3).unwrap();
         (
             floats(&gpu, &output),
             floats(&gpu, restored.change.as_ref().unwrap()),
@@ -749,7 +756,6 @@ fn edge_map_covers_recursive_mean_outer_column() {
     let mut edges = gpu
         .storage("Recurrence edge weights", count as u64 * 4)
         .unwrap();
-    let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
         noise_base::EDGE_MAP,
         &mut [
@@ -759,9 +765,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
             (6, Read(&lookup)),
         ],
         groups(p),
-        &mut trace,
     );
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
     let weights = floats(&gpu, &edges);
     for y in 8..height - 8 {
         for x in 8..width - 8 {
@@ -779,7 +783,6 @@ fn edge_map_covers_recursive_mean_outer_column() {
     let mut output = gpu.storage("Mean output", count as u64 * 12).unwrap();
     let mut accumulated = gpu.storage("Mean weights", count as u64 * 4).unwrap();
     let mut prefix = gpu.storage("Mean prefix", count as u64 * 12).unwrap();
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         noise_base::LOCAL_MEAN,
         &mut [
@@ -791,9 +794,7 @@ fn edge_map_covers_recursive_mean_outer_column() {
             (5, Write(prefix.write())),
         ],
         [width.div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, &mut Profile::default()).unwrap();
     let actual = floats(&gpu, &output);
     assert!(actual
         .iter()

@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::{Metadata, Result},
 };
@@ -52,7 +51,6 @@ const AXES: u64 = 2;
 const HISTOGRAM_BINS: u64 = 4096;
 const LINE_WORKGROUP: u32 = 64;
 const IMAGE_WORKGROUP: u32 = 8;
-const DISPATCHES: u32 = 7;
 use noise_model::{COLUMN_REFERENCE_LENGTH, MODEL_FLOATS};
 const BASIS_MINIMUM: f32 = 1e-6;
 const DIRECTION_SUM_TOLERANCE: f32 = 1e-5;
@@ -176,12 +174,7 @@ struct Measurement {
     means: ReadGuard,
 }
 
-fn measure(
-    gpu: &Context,
-    original: &ReadGuard,
-    params: &Params,
-    trace: &mut crate::gpu::GpuTrace,
-) -> Result<Measurement> {
+fn measure(gpu: &Context, original: &ReadGuard, params: &Params) -> Result<Measurement> {
     let maximum = params.source[2];
     let axes = if params.source[3] != 0 { AXES } else { 1 };
     let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
@@ -210,7 +203,6 @@ fn measure(
             (5, Write(histogram.write())),
         ],
         [samples.div_ceil(LINE_WORKGROUP), axes as u32],
-        trace,
     );
     gpu.dispatch(
         shader::SHIELD_GUARD,
@@ -220,7 +212,6 @@ fn measure(
             (6, Write(guards.write())),
         ],
         [LAYERS as u32, axes as u32],
-        trace,
     );
     gpu.dispatch(
         shader::SHIELD_PROFILE,
@@ -231,7 +222,6 @@ fn measure(
             (7, Write(profiles.write())),
         ],
         profile_groups,
-        trace,
     );
     gpu.dispatch(
         shader::SHIELD_CENTER,
@@ -241,7 +231,6 @@ fn measure(
             (8, Write(means.write())),
         ],
         [LAYERS as u32, axes as u32],
-        trace,
     );
     Ok(Measurement {
         uniform,
@@ -257,9 +246,7 @@ pub(crate) fn training_profiles(
     regions: Regions,
 ) -> Result<[Vec<[f64; 3]>; 2]> {
     let params = Params::new(extent, regions, true)?;
-    let mut trace = gpu.trace(false, 4);
-    let measured = measure(gpu, original, &params, &mut trace)?;
-    gpu.finish_capture_trace(&trace)?;
+    let measured = measure(gpu, original, &params)?;
     let bytes = gpu.readback(&measured.profiles)?;
     let values: Vec<_> = bytes
         .as_chunks::<4>()
@@ -288,7 +275,6 @@ pub(crate) fn apply(
     original: &ReadGuard,
     black: &ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [width, height] = prepared.extent();
     let image_bytes = u64::from(width) * u64::from(height) * LAYERS * 4;
@@ -302,12 +288,11 @@ pub(crate) fn apply(
         1
     };
     let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let mut trace = gpu.trace(profile.mode.gpu(), DISPATCHES);
     let Measurement {
         uniform,
         profiles,
         means,
-    } = measure(gpu, original, &prepared.params, &mut trace)?;
+    } = measure(gpu, original, &prepared.params)?;
     let model = gpu.upload("Shield-noise model", &prepared.model)?;
     let mut predictions = gpu.storage(
         "Predicted shield color errors",
@@ -326,7 +311,6 @@ pub(crate) fn apply(
             (9, Write(predictions.write())),
         ],
         profile_groups,
-        &mut trace,
     );
     gpu.dispatch(
         shader::SHIELD_REDUCE,
@@ -336,7 +320,6 @@ pub(crate) fn apply(
             (10, Write(prediction_means.write())),
         ],
         [1, axes as u32],
-        &mut trace,
     );
     gpu.dispatch(
         shader::SHIELD_APPLY,
@@ -352,9 +335,7 @@ pub(crate) fn apply(
             width.div_ceil(IMAGE_WORKGROUP),
             height.div_ceil(IMAGE_WORKGROUP),
         ],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

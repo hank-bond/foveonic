@@ -6,7 +6,6 @@ use crate::gpu::shader::finish::resize as shader;
 use crate::{
     gpu::{Binding::Read, Binding::Write, Context, ReadGuard},
     nodes::sensor::calibration::EncodeParams,
-    profile::Profile,
     source::Result,
 };
 use bytemuck::{Pod, Zeroable};
@@ -271,11 +270,8 @@ pub(crate) fn apply(
     gpu: &Context,
     input: &ReadGuard,
     params: &EncodeParams,
-    profile: &mut Profile,
 ) -> Result<(ReadGuard, EncodeParams)> {
-    let Some(prepared) =
-        profile.measure("prepare photographic resize", || Prepared::new(params))?
-    else {
+    let Some(prepared) = Prepared::new(params)? else {
         return Ok((input.clone(), *params));
     };
     let [w, h, _, _] = params.source;
@@ -300,11 +296,9 @@ pub(crate) fn apply(
         .scales
         .map_or([0, 0], |[sx, sy]| [sx.to_bits(), sy.to_bits()]);
     let weights = gpu.cached_upload(key, "Photographic resize phases", || {
-        profile.measure("prepare photographic resize", || {
-            prepared.build_coefficients()
-        })
+        prepared.build_coefficients()
     })?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::MAIN,
         &mut [
             (0, Read(input)),
@@ -314,8 +308,7 @@ pub(crate) fn apply(
             (4, Read(&mapping)),
         ],
         groups,
-        profile,
-    )?;
+    );
     Ok((
         output,
         EncodeParams {

@@ -309,18 +309,36 @@ def scope_attribution(events, tables):
             'measurement':'Instrumented elapsed scope hierarchy. Inclusive and nested stage totals are not additive and are not CPU-active samples.'}
 
 
-def gpu_attribution(events):
-    grouped = defaultdict(list)
-    keys=(*IDENTITY_FIELDS,'node','submission','clock_id')
+def query_key(fields):
+    return tuple(fields.get(field) for field in ('capture_id', 'clock_id', 'query'))
+
+
+def gpu_attribution(events, observations, incomplete_queries):
+    """Match timings by launch identity. GPU start ticks can overlap or arrive out of order."""
+    keys = (*IDENTITY_FIELDS, 'node', 'submission', 'clock_id')
+    launches, timings = defaultdict(list), defaultdict(list)
     for event in events:
-        fields=event['args']
-        if all(key in fields for key in ('clock_id','start_tick','end_tick','duration_ns')):
-            grouped[tuple(fields.get(key) for key in keys)].append(fields['duration_ns']/1e6)
-    return [{**dict(zip(keys,key)),'pass_duration_ms':distribution(values),'pass_duration_total_ms':sum(values)}
-            for key,values in sorted(grouped.items(),key=lambda pair:str(pair[0]))]
+        if event['name'] == 'gpu.encode.dispatch':
+            fields = event['args']
+            launches[tuple(fields.get(key) for key in keys)].append(fields)
+    for fields in observations:
+        timings[tuple(fields.get(key) for key in keys)].append(fields)
+
+    def passes(rows):
+        return Counter((row.get('dispatch'), row.get('kernel')) for row in rows)
+
+    result = []
+    for key in sorted(launches.keys() | timings.keys(), key=str):
+        values = [row['duration_ns'] / 1e6 for row in timings[key]]
+        complete = (passes(launches[key]) == passes(timings[key])
+                    and all(query_key(row) not in incomplete_queries for row in timings[key]))
+        result.append({**dict(zip(keys, key)), 'dispatches': len(launches[key]),
+                       'pass_duration_ms': distribution(values),
+                       'pass_duration_total_ms': sum(values) if complete else None})
+    return result
 
 
-def node_work_census(events):
+def node_work_census(events, gpu):
     """Attribute actual graph work by recorded ownership, including repeated node indices."""
     by_id = {optional_int(event.get('id')): event for event in events}
     nodes = {key: event for key, event in by_id.items()
@@ -356,23 +374,26 @@ def node_work_census(events):
                                ('scale', 'width', 'height', 'input_scale', 'input_width', 'input_height')}
         elif event['name'] == 'gpu.encode.dispatch':
             row['dispatches'] += 1
-            row['dispatch_grids'].append({name: fields.get(name) for name in ('kernel', 'groups_x', 'groups_y')})
-        elif event['name'] == 'gpu.submit':
-            submissions[fields['submission']] = key
+            row['dispatch_grids'].append({name: fields.get(name) for name in
+                                          ('kernel', 'stage', 'groups_x', 'groups_y', 'clock_id', 'submission', 'dispatch')})
+        elif event['name'] == 'gpu.submit' and not fields.get('diagnostic'):
+            submissions[fields['clock_id'], fields['submission']] = key
             row['submissions'] += 1
             row['submit_host_ms'] += max(0, event['dur']) / 1e6
     unattributed_gpu = 0
-    for event in events:
-        fields = event['args']
-        if not all(name in fields for name in ('clock_id', 'start_tick', 'end_tick', 'duration_ns')):
-            continue
-        key = submissions.get(fields.get('submission'))
+    durations = defaultdict(list)
+    for submission in gpu:
+        key = submissions.get((submission['clock_id'], submission['submission']))
+        count = submission['pass_duration_ms']['count']
         if key is None:
-            unattributed_gpu += 1
+            unattributed_gpu += count
             continue
+        rows[key]['gpu_passes_observed'] += count
+        durations[key].append(submission['pass_duration_total_ms'])
+    for key, values in durations.items():
         row = rows[key]
-        row['gpu_passes_observed'] += 1
-        row['gpu_pass_ms'] = (row['gpu_pass_ms'] or 0.) + fields['duration_ns'] / 1e6
+        if None not in values and row['gpu_passes_observed'] == row['dispatches']:
+            row['gpu_pass_ms'] = sum(values)
     totals = Counter()
     for row in rows.values():
         if not row['executed']:
@@ -421,32 +442,45 @@ def photo_lifecycle(window, current, begin_ns):
     return result
 
 
-def gpu_query_status(events):
-    """Report every pending query, including auxiliary work cut by capture stop."""
-    lifecycle=[event for event in events if event['name'].startswith('gpu.query.')]
-    key=lambda event:(event['args'].get('capture_id'),event['args'].get('query'))
-    started={key(event):event['args'] for event in lifecycle if event['name']=='gpu.query.started'}
-    resolved={key(event):event['args'] for event in lifecycle if event['name']=='gpu.query.resolved'}
+def gpu_coverage(events, observations, gpu_mode):
+    """Validate query coverage before totaling the submissions that share each query."""
+    lifecycle = [event for event in events if event['name'].startswith('gpu.query.')]
+    started = {query_key(event['args']): event['args'] for event in lifecycle if event['name'] == 'gpu.query.started'}
+    resolved = {query_key(event['args']): event['args'] for event in lifecycle if event['name'] == 'gpu.query.resolved'}
+    counts = Counter(query_key(row) for row in observations if 'query' in row)
+    queries = {query_key(row): row for row in observations if 'query' in row}
+    queries.update(resolved)
+    mismatches = {identity: {**fields, 'observed': counts[identity]}
+                  for identity, fields in queries.items() if counts[identity] != fields.get('passes')}
+    attributed = gpu_attribution(events, observations, mismatches)
+    submissions = attributed if gpu_mode or lifecycle else []
     failures=[event['args'] for event in lifecycle if event['name'] in ('gpu.query.failed','gpu.query.dropped')]
     pending=started.keys()-resolved.keys()
-    purposes={fields.get('purpose') for fields in [*started.values(),*resolved.values(),*failures]}
+    purposes={fields.get('purpose') for fields in [*started.values(),*resolved.values(),*failures,*submissions]}
     by_purpose=[]
     for purpose in sorted(purposes,key=str):
         begins={identity for identity,fields in started.items() if fields.get('purpose')==purpose}
         ends={identity for identity,fields in resolved.items()
               if started.get(identity,fields).get('purpose')==purpose}
         errors=[fields for fields in failures if fields.get('purpose')==purpose]
+        work = [row for row in submissions if row['purpose'] == purpose]
+        complete = (not errors and begins == ends
+                    and not any(row.get('purpose') == purpose for row in mismatches.values())
+                    and all(row['pass_duration_total_ms'] is not None for row in work))
         by_purpose.append({'purpose':purpose,'started':len(begins),'resolved':len(ends),
                            'unresolved':len(begins-resolved.keys()),'failures':errors,
-                           'complete':False if errors else (not (begins-resolved.keys()) if begins else None)})
-    return {'started':len(started),'resolved':len(resolved),'unresolved':len(pending),
+                           'dispatches':sum(row['dispatches'] for row in work),
+                           'gpu_passes_observed':sum(row['pass_duration_ms']['count'] for row in work),
+                           'complete':complete})
+    status = {'started':len(started),'resolved':len(resolved),'unresolved':len(pending),
             'unresolved_queries':[started[identity] for identity in sorted(pending,key=str)],
             'resolved_without_start':[resolved[identity] for identity in sorted(resolved.keys()-started.keys(),key=str)],
+            'pass_count_mismatches':list(mismatches.values()),
             'by_purpose':by_purpose,'failures':failures,
-            'complete':False if failures else (not pending if started else None),
+            'complete':all(row['complete'] for row in by_purpose) if by_purpose else None,
             'limits':['Status covers this capture window. Pending auxiliary work remains incomplete, even when current images are ready.',
                       'No additional GPU completion wait is introduced to close the recording.']}
-
+    return attributed, status
 
 
 def memory_snapshots(events):
@@ -618,9 +652,9 @@ def analyze_tables(tables, capture_summary):
         if fields.get('interval_kind') == 'elapsed_cpu_clock':
             elapsed[event['name']].append(fields['duration_ns'] / 1e6)
         if all(key in fields for key in ('clock_id','start_tick','end_tick','duration_ns')):
-            gpu.append(fields)
-    gpu_status = gpu_query_status(events)
-    work = node_work_census(events)
+            gpu.append({**fields, 'kernel': event['name']})
+    submissions, gpu_status = gpu_coverage(events, gpu, capture_summary.get('mode') == 'gpu')
+    work = node_work_census(events, submissions)
     memory = memory_snapshots(events)
     return {'schema_version': 1, 'input_kind': 'perfetto', 'validity': validity,
             'behavior_valid': (not failures and bool(steps)) if markers else (smoke['valid'] if smoke else None), 'behavior_failures': failures,
@@ -642,7 +676,7 @@ def analyze_tables(tables, capture_summary):
             'elapsed_observations_ms': {name:distribution(values) for name,values in elapsed.items()},
             'gpu_observations': gpu,
             'scope_attribution':scope_attribution(events,tables),
-            'gpu_node_submission':gpu_attribution(events),
+            'gpu_node_submission':submissions,
             'gpu_query_status': gpu_status,
             'incomplete_scope_count': sum(event['dur'] < 0 for event in events),
             'limits': ['Host scopes are elapsed intervals; nested and parallel scopes are not additive.',
@@ -681,6 +715,7 @@ def analyze_capture(directory, tool, attach=True):
     result['trace_processor'] = {'path': str(Path(tool).resolve()), 'version': version, 'sha256': tool_hash}
     if attach:
         summary['loss_checked'] = result['validity']['loss_checked']
+        summary['gpu_coverage_checked'] = result['gpu_query_status']['complete'] is not None
         summary['analysis'] = result
         summary_path.write_text(json.dumps(summary, indent=2) + '\n')
     return result

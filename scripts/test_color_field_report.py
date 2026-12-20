@@ -1,14 +1,14 @@
 """Check that the comparison report separates warm renders from diagnostics and exports."""
 import importlib.util
 import json
+import sys
 import tempfile
 from pathlib import Path
 import unittest
 from unittest import mock
 
-SPEC = importlib.util.spec_from_file_location('color_field_report', Path(__file__).with_name('color_field_report.py'))
-REPORT = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(REPORT)
+with mock.patch.object(sys, 'path', [str(Path(__file__).parent), *sys.path]):
+    import color_field_report as REPORT
 
 
 class SummaryTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class SummaryTests(unittest.TestCase):
         return dict(event='render', scene='scene', variant='color-field', completed_ms=elapsed,
                     first=iteration == 0, iteration=iteration, mode=mode,
                     profile=dict(gpu=[dict(stage='solve', milliseconds=3.0)]),
-                    settings=dict(exposure=-2), activity={}, sidecar_used=True)
+                    settings=dict(exposure=-2), activity={'dispatches': 1}, sidecar_used=True)
 
     def test_warm_median_excludes_first_gpu_and_export(self):
         records = [self.sample(900, 0), self.sample(200, 1), self.sample(220, 2),
@@ -26,6 +26,13 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result['warm_median_ms'], 210)
         self.assertEqual(result['warm_samples'], 2)
         self.assertEqual(result['gpu_stages'], {'solve': 3.0})
+
+    def test_incomplete_gpu_samples_cannot_rank_solver_stages(self):
+        row = self.sample(800, 3, 'gpu')
+        row['profile']['gpu'][0]['milliseconds'] = None
+        result = REPORT.summarize([row])['scene', 'color-field']
+        self.assertEqual(result['gpu_stages'], {})
+        self.assertEqual(result['incomplete_gpu_profiles'], 1)
 
     def test_first_only_does_not_invent_warm_samples(self):
         result = REPORT.summarize([self.sample(100, 0)])['scene', 'color-field']

@@ -113,7 +113,6 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
                 &gpu,
                 &gpu.upload("Fixture scalar codes", &pixels).unwrap(),
                 &prepared,
-                &mut Profile::default(),
             )
             .unwrap();
             let bytes = gpu.readback(&output).unwrap();

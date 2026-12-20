@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     source::Result,
 };
 
@@ -16,7 +15,6 @@ pub(crate) fn apply(
     stage: Stage,
     inputs: &[&ReadGuard],
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let mut p = prepared.params;
     let [width, height, _, strips] = p.source;
@@ -81,7 +79,7 @@ pub(crate) fn apply(
         Stage::Histogram(_) => [columns.div_ceil(64), 1],
         _ => [width.div_ceil(8), height.div_ceil(8)],
     };
-    gpu.dispatch_profiled(kernel, &mut bindings, groups, profile)?;
+    gpu.dispatch(kernel, &mut bindings, groups);
     drop(bindings);
     Ok(output)
 }

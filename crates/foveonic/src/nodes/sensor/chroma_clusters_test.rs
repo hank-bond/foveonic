@@ -53,7 +53,7 @@ fn parallel_cluster_regions_match_serial_order_exactly() {
     let gpu = Context::test();
     let input = gpu.upload("Cluster dependency input", &values).unwrap();
     let run = |prepared: &Prepared| {
-        let output = apply(&gpu, input.clone(), prepared, &mut Default::default()).unwrap();
+        let output = apply(&gpu, input.clone(), prepared).unwrap();
         gpu.readback(&output).unwrap()
     };
     assert_eq!(run(&parallel), run(&serial));

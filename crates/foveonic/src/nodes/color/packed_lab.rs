@@ -84,7 +84,6 @@ pub(crate) struct Ports {
 impl PreparedNode for Prepared {
     type Ports = Ports;
     type Output = Image<Codes>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         match self.destination() {

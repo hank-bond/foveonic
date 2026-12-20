@@ -121,7 +121,6 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     }
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         Ports {

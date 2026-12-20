@@ -162,7 +162,6 @@ type Ports = Unary<Sensor>;
 impl PreparedNode for Named {
     type Ports = Ports;
     type Output = Image<Sensor>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         "apply spatial color gain"

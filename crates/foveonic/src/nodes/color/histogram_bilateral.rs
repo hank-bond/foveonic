@@ -8,7 +8,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -154,12 +153,7 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let bytes = u64::from(w) * u64::from(h) * 4;
     if input.size() != bytes {
@@ -170,7 +164,7 @@ pub(crate) fn apply(
     let weights = gpu.upload("Quantized bilateral weights", &prepared.weights)?;
     let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;
     let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::HISTOGRAM_BILATERAL,
         &mut [
             (0, Read(input)),
@@ -181,8 +175,7 @@ pub(crate) fn apply(
             (5, Write(output.write())),
         ],
         [w.div_ceil(16), h.div_ceil(16)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 

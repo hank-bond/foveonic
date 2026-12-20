@@ -171,7 +171,7 @@ impl PreparedNode for Arc<Prepared> {
         let segments = gpu.upload("Cell gain horizontal segments", &self.segments)?;
         let mut output = ctx.output(output)?;
         // Each invocation walks a horizontal knot interval on one row of cells.
-        gpu.dispatch_profiled(
+        gpu.dispatch(
             shader::CELL_GAIN,
             &mut [
                 (0, Read(input)),
@@ -182,8 +182,7 @@ impl PreparedNode for Arc<Prepared> {
                 (5, Write(output.write())),
             ],
             [(self.shape[2] - 1).div_ceil(8), self.shape[1].div_ceil(8)],
-            ctx.profile,
-        )?;
+        );
         Ok(output)
     }
 }

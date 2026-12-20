@@ -5,7 +5,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     source::Result,
 };
 #[derive(Clone, Debug, PartialEq)]
@@ -60,12 +59,7 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
     struct Params {
@@ -99,7 +93,6 @@ pub(crate) fn apply(
         (2 * u64::from(h) + (u64::from(w) * u64::from(h)).div_ceil(32)) * 4,
     )?;
     let mut scratch = gpu.storage("Highlight three-row RGB", u64::from(w) * 3 * 3 * 4)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         shader::MAIN,
         &mut [
@@ -110,7 +103,6 @@ pub(crate) fn apply(
             (4, Write(scratch.write())),
         ],
         [w.div_ceil(WORKGROUP_THREADS), h],
-        &mut trace,
     );
     gpu.dispatch(
         shader::MAIN,
@@ -122,9 +114,7 @@ pub(crate) fn apply(
             (4, Write(scratch.write())),
         ],
         [1, 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
@@ -151,7 +141,7 @@ fn gpu_stream_keeps_its_stateful_output() {
             .map(|x| x.as_f64().unwrap() as f32)
             .collect();
         let input = gpu.upload("Highlight stream fixture", &source).unwrap();
-        let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let output = apply(&gpu, &input, &p).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
         assert_eq!(
             gpu.readback(&input).unwrap(),

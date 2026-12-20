@@ -5,7 +5,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -204,12 +203,7 @@ fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
     if input.size() != cells * 12 {
@@ -226,12 +220,6 @@ pub(crate) fn apply(
     let mut scratch = gpu.storage("Cluster mutable weights", weights.size())?;
     gpu.copy(&weights, scratch.write(), weights.size());
     let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-    let dispatch_count: u32 = prepared
-        .batches
-        .iter()
-        .map(|b| b[1].div_ceil(maximum_groups))
-        .sum();
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatch_count);
     for &[start, count] in prepared.batches.iter() {
         for offset in (0..count).step_by(maximum_groups as usize) {
             let count = (count - offset).min(maximum_groups);
@@ -247,11 +235,9 @@ pub(crate) fn apply(
                     (5, Write(scratch.write())),
                 ],
                 [count, 1],
-                &mut trace,
             );
         }
     }
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 #[cfg(test)]

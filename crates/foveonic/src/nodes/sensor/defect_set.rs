@@ -4,7 +4,7 @@ use crate::gpu::shader::sensor::defect_set as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, ReadGuard,
+        Context, ReadGuard,
     },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
@@ -89,7 +89,7 @@ impl DefectSet {
     }
 
     /// A new packed map holding every entry's state, which must fit two bits.
-    pub(crate) fn expand(&self, gpu: &Context, trace: &mut GpuTrace) -> Result<ReadGuard> {
+    pub(crate) fn expand(&self, gpu: &Context) -> Result<ReadGuard> {
         if self.widest > MAXIMUM_MAP_STATE {
             return Err("defect state too wide for a packed map".into());
         }
@@ -110,7 +110,6 @@ impl DefectSet {
                 (2, Write(map.write())),
             ],
             [groups_x, groups.div_ceil(groups_x)],
-            trace,
         );
         Ok(map)
     }

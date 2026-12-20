@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     source::Result,
 };
 
@@ -204,12 +203,7 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
     let [w, h, rw, rh] = p.params.shape;
     let full = u64::from(w) * u64::from(h) * 16;
 
@@ -220,7 +214,6 @@ pub(crate) fn apply(
         let mut packed = gpu.output_storage("Floating color input", full)?;
         let mut output =
             gpu.output_storage("Floating color output", u64::from(w) * u64::from(h) * 12)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 2);
         let grid = [w.div_ceil(8), h.div_ceil(8)];
         gpu.dispatch(
             shader::PACK,
@@ -230,7 +223,6 @@ pub(crate) fn apply(
                 (3, Write(packed.write())),
             ],
             grid,
-            &mut trace,
         );
         gpu.dispatch(
             shader::FINISH,
@@ -243,9 +235,7 @@ pub(crate) fn apply(
                 (5, Read(&black)),
             ],
             grid,
-            &mut trace,
         );
-        gpu.finish_trace(&trace, profile)?;
         return Ok(output);
     }
     let reduced = u64::from(rw) * u64::from(rh) * 16;
@@ -258,8 +248,6 @@ pub(crate) fn apply(
     let mut black = gpu.output_storage("Range damped black estimate", 16)?;
     let uniform = gpu.uniform(&p.params)?;
     let tables = gpu.upload("Range tapered color lookup", &p.tables)?;
-    let count = 9 + p.iterations[0] * 2 + p.iterations[1] + p.iterations[2];
-    let mut trace = gpu.trace(profile.mode.gpu(), count);
     macro_rules! dispatch {
         ($kernel:ident,$src:expr,$other:expr,$dest:expr,$grid:expr) => {
             let mut bindings = vec![
@@ -273,7 +261,7 @@ pub(crate) fn apply(
             ) {
                 bindings.push((2, Read($other)));
             }
-            gpu.dispatch(shader::$kernel, &mut bindings, $grid, &mut trace);
+            gpu.dispatch(shader::$kernel, &mut bindings, $grid);
         };
     }
     let small = [rw.div_ceil(8), rh.div_ceil(8)];
@@ -320,9 +308,7 @@ pub(crate) fn apply(
             (5, Read(&black)),
         ],
         large,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

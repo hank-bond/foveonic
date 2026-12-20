@@ -53,7 +53,6 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
     let uniform = gpu.uniform(&params)?;
     let mut histogram = gpu.storage("Cap black histogram", calibration::HISTOGRAM_BYTES)?;
     let mut black = gpu.storage("Cap black levels", calibration::BLACK_LEVELS_BYTES)?;
-    let mut trace = gpu.trace(false, 2);
     gpu.dispatch(
         shader::sensor::black::HISTOGRAM_PASS,
         &mut [
@@ -62,7 +61,6 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
             (2, Read(&uniform)),
         ],
         [params.source[2].div_ceil(64), 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::sensor::black::MEAN_PASS,
@@ -72,9 +70,7 @@ fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<
             (3, Write(black.write())),
         ],
         [calibration::BLACK_CHANNELS, 1],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     Ok(black)
 }
 fn measure_profiles(
@@ -95,7 +91,6 @@ fn measure_profiles(
         "Active cap profiles",
         2 * u64::from(params.source[3]) * 3 * 4,
     )?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::noise_calibration::training::CAP_PROFILES,
         &mut [
@@ -105,9 +100,7 @@ fn measure_profiles(
             (5, Write(profiles.write())),
         ],
         [params.source[3], 2],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let values = floats(gpu.readback(&profiles)?);
     let profiles: [Vec<[f64; 3]>; 2] = std::array::from_fn(|axis| {
         let n = if axis == 0 {
@@ -209,7 +202,6 @@ fn measure_group(
             })?,
         );
         let uniform = gpu.uniform(params)?;
-        let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             shader::noise_calibration::training::CAP_ACCUMULATE,
             &mut [
@@ -220,9 +212,7 @@ fn measure_group(
                 (4, Read(&black)),
             ],
             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut trace,
         );
-        gpu.finish_capture_trace(&trace)?;
         executor.wait_for_submitted_work()?;
     }
     if cancelled() {
@@ -251,7 +241,6 @@ fn detect_defects(
         "Persistent cap defects",
         u64::from(MAXIMUM_GROUP_DEFECTS) * 16,
     )?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::noise_calibration::training::CAP_DEFECTS,
         &mut [
@@ -262,9 +251,7 @@ fn detect_defects(
             (7, Write(records.write())),
         ],
         [params.source[0].div_ceil(8), params.source[1].div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let n = u32::from_le_bytes(gpu.readback(&count)?[..4].try_into().unwrap());
     if n > MAXIMUM_GROUP_DEFECTS {
         return Err(format!("Too many persistent defect candidates ({n}) for {} ISO {}. Check that all inputs are lens-cap captures.",condition.camera_model,condition.iso).into());
@@ -395,7 +382,6 @@ mod tests {
                     (4, Read(&black)),
                 ],
                 [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-                &mut gpu.trace(false, 1),
             );
             last = samples;
         }
@@ -418,7 +404,6 @@ mod tests {
                 (5, Write(profiles.write())),
             ],
             [extent[0], 2],
-            &mut gpu.trace(false, 1),
         );
         let lines = floats(gpu.readback(&profiles).unwrap());
         assert!((lines[13 * 3 + 1] - (3. + 100. / 40.)).abs() < 1e-5);
@@ -437,7 +422,6 @@ mod tests {
                 (7, Write(records.write())),
             ],
             [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-            &mut gpu.trace(false, 1),
         );
         let n = u32::from_le_bytes(gpu.readback(&count).unwrap()[..4].try_into().unwrap());
         assert_eq!(n, 3);

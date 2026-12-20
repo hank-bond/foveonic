@@ -140,7 +140,6 @@ pub(crate) struct Ports {
 impl PreparedNode for Arc<Prepared> {
     type Ports = Ports;
     type Output = Image<Sensor>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn node_label(&self) -> &'static str {
         "correct spatial purple fringes"

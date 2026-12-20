@@ -6,7 +6,7 @@
 use crate::gpu::shader::sensor::banding as shader;
 use crate::gpu::{
     Binding::{Read, Write},
-    GpuTrace, ReadGuard,
+    ReadGuard,
 };
 use crate::graph::{
     contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
@@ -383,16 +383,13 @@ impl PreparedNode for Description {
         }
     }
 
-    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
-        let p = ctx
-            .profile
-            .measure("materialize row correction", || self.materialize())?;
+    fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
+        let p = self.materialize()?;
         let gpu = ctx.gpu;
         let input = ctx.read(ports.input).buffer();
         let mut offsets = ctx.zeroed(ports.rows, "Applied row biases and sample counts")?;
-        let mut trace = gpu.trace(ctx.profile.mode.gpu(), 3 + 3 * p.batches.len() as u32);
         if !p.patches.is_empty() {
-            fit_rows(gpu, input, &p, &mut offsets, &mut trace)?;
+            fit_rows(gpu, input, &p, &mut offsets)?;
         }
         let image = if ctx.needed(&ports.image) {
             let mut output = ctx.zeroed(ports.image, "Row conditioned layers")?;
@@ -409,14 +406,12 @@ impl PreparedNode for Description {
                         (12, Write(output.write())),
                     ],
                     self.output_extent().map(|v| v.div_ceil(8)),
-                    &mut trace,
                 );
             }
             Some(output)
         } else {
             None
         };
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok((image, offsets))
     }
 }
@@ -426,7 +421,6 @@ fn fit_rows(
     input: &ReadGuard,
     p: &Prepared,
     offsets: &mut Image<RowOffsets>,
-    trace: &mut GpuTrace,
 ) -> Result<()> {
     let uniform = gpu.uniform(&p.params)?;
     let patches = gpu.upload("Row patch traversal", &p.patches)?;
@@ -462,7 +456,6 @@ fn fit_rows(
             (4, Write(coefficients.write())),
         ],
         [(p.params.source[2] * MAX_FIT_COEFFICIENTS).div_ceil(32), 1],
-        trace,
     );
     for batch in p.batches.iter() {
         let batch_uniform = gpu.uniform(batch)?;
@@ -478,7 +471,6 @@ fn fit_rows(
                 (8, Read(&batch_uniform)),
             ],
             [(batch[2] * batch[2]).div_ceil(64), batch[1]],
-            trace,
         );
         gpu.dispatch(
             shader::QUALITY,
@@ -491,7 +483,6 @@ fn fit_rows(
                 (8, Read(&batch_uniform)),
             ],
             [batch[1], 1],
-            trace,
         );
         gpu.dispatch(
             shader::ROW_MEANS,
@@ -503,7 +494,6 @@ fn fit_rows(
                 (8, Read(&batch_uniform)),
             ],
             [batch[2].div_ceil(32), batch[1]],
-            trace,
         );
     }
     drop(residuals);
@@ -517,7 +507,6 @@ fn fit_rows(
             (11, Write(offsets.write())),
         ],
         [p.params.source[1].div_ceil(64), 1],
-        trace,
     );
     Ok(())
 }

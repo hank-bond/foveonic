@@ -90,13 +90,7 @@ fn field_masks_with_clipping(
             .unwrap(),
         ),
     ];
-    dispatch(
-        gpu,
-        shader::PREPARE_SOURCE,
-        &mut resources,
-        n,
-        &mut gpu.trace(false, 2),
-    );
+    dispatch(gpu, shader::PREPARE_SOURCE, &mut resources, n);
     words(gpu, buffer(&resources, 4)).unwrap()
 }
 
@@ -105,6 +99,7 @@ fn field_masks_with_clipping(
 fn gpu_color_field_reliability_quantization_matches_original_sensor_codes() {
     use crate::{
         inspection::Content,
+        profile::Profile,
         render::{Engine, Settings},
         source::Source,
     };

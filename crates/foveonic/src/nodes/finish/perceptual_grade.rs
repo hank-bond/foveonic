@@ -161,7 +161,6 @@ const LABEL: &str = "submit perceptual grading";
 impl PreparedNode for Prepared {
     type Ports = Ports<Linear>;
     type Output = Image<Linear>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         LABEL
@@ -193,7 +192,6 @@ impl PreparedNode for Prepared {
 impl PreparedNode for Mask {
     type Ports = Ports<ScalarField>;
     type Output = Image<ScalarField>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         LABEL

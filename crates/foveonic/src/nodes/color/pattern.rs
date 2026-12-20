@@ -174,7 +174,6 @@ impl PreparedNode for Prepared {
             let mut masks = gpu.storage("Native pattern selection", bytes)?;
             let uniform = gpu.uniform(&params)?;
             let groups = ctx.extent.map(|n| n.div_ceil(8));
-            let mut trace = gpu.trace(ctx.profile.mode.gpu(), 7);
             gpu.dispatch(
                 shader::MASK,
                 &mut [
@@ -184,7 +183,6 @@ impl PreparedNode for Prepared {
                     (3, Write(masks.write())),
                 ],
                 groups,
-                &mut trace,
             );
             let ratio = if want_ratio {
                 let mut counts = gpu.storage(
@@ -201,13 +199,11 @@ impl PreparedNode for Prepared {
                         (4, Write(counts.write())),
                     ],
                     [w.max(h).div_ceil(64), tiles],
-                    &mut trace,
                 );
                 gpu.dispatch(
                     shader::LINE_PREFIX,
                     &mut [(2, Read(&uniform)), (4, Write(counts.write()))],
                     [tiles, 1],
-                    &mut trace,
                 );
                 gpu.copy(input, permuted.write(), bytes);
                 for (kernel, lines) in [(shader::HORIZONTAL, h), (shader::VERTICAL, w)] {
@@ -221,7 +217,6 @@ impl PreparedNode for Prepared {
                             (7, Write(permuted.write())),
                         ],
                         [(lines * tiles).div_ceil(64), 1],
-                        &mut trace,
                     );
                 }
                 let mut output = ctx.output(ports.tiles)?;
@@ -234,7 +229,6 @@ impl PreparedNode for Prepared {
                         (8, Write(output.write())),
                     ],
                     groups,
-                    &mut trace,
                 );
                 Some(output)
             } else {
@@ -250,13 +244,11 @@ impl PreparedNode for Prepared {
                         (8, Write(output.write())),
                     ],
                     groups,
-                    &mut trace,
                 );
                 Some(output)
             } else {
                 None
             };
-            gpu.finish_trace(&trace, ctx.profile)?;
             (ratio, mask)
         };
         let ratio = if let Some(tiles) = &tiles {
@@ -266,7 +258,7 @@ impl PreparedNode for Prepared {
         };
         let mask = if let Some(mask) = mask_tiles {
             let mut image = ctx.output(ports.mask)?;
-            reconstruction::project_into(gpu, &mask, self.geometry, 1, image.write(), ctx.profile)?;
+            reconstruction::project_into(gpu, &mask, self.geometry, 1, image.write())?;
             Some(image)
         } else {
             None

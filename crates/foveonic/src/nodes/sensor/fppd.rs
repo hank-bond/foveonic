@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -101,12 +100,7 @@ impl Prepared {
 }
 
 /// Metadata defect positions expand into an independent packed map on the GPU.
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
     let pixels = u64::from(p.params.shape[0]) * u64::from(p.params.shape[1]);
     let components = if p.mono() { 1 } else { 3 };
     if input.size() != pixels * components * 4 {
@@ -116,9 +110,8 @@ pub(crate) fn apply(
     gpu.copy(input, output.write(), input.size());
     let uniform = gpu.uniform(&p.params)?;
     let gains = gpu.upload("Sparse phase gains", &p.gains)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     let map = if p.mono() {
-        p.defects.expand(gpu, &mut trace)?
+        p.defects.expand(gpu)?
     } else {
         gpu.storage("Unused phase-correction defect map", 4)?
     };
@@ -132,9 +125,7 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [p.params.count[0].div_ceil(8), p.params.count[1].div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

@@ -74,7 +74,7 @@ fn gpu_log_reconstruction_keeps_its_bounded_output() {
             std::array::from_fn(|i| case["controls"][i].as_f64().unwrap() as f32),
         )
         .unwrap();
-        let out = apply(&gpu, &original, &filtered, &p, &mut Profile::default()).unwrap();
+        let out = apply(&gpu, &original, &filtered, &p).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
         assert!(actual.iter().all(|v| v.is_finite()));
         outputs.push(actual);

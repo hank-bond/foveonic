@@ -13,7 +13,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -223,12 +222,7 @@ impl Evidence {
     pub(crate) fn key(&self) -> Key {
         Key::pod(&self.params).with(&self.grid).slice(&self.matrix)
     }
-    pub(crate) fn apply(
-        &self,
-        gpu: &Context,
-        input: &ReadGuard,
-        profile: &mut Profile,
-    ) -> Result<ReadGuard> {
+    pub(crate) fn apply(&self, gpu: &Context, input: &ReadGuard) -> Result<ReadGuard> {
         let native = self.grid.extent();
         if input.size() != u64::from(native[0]) * u64::from(native[1]) * 12 {
             return Err("highlight evidence source geometry mismatch".into());
@@ -245,7 +239,6 @@ impl Evidence {
         // Large native cells need bounded per-invocation work. Ordinary cells
         // keep the single pass. Large cells retain ordered row and column means.
         let rows_bytes = self.row_bytes();
-        let mut trace = gpu.trace(profile.mode.gpu(), if rows_bytes != 0 { 2 } else { 1 });
         if rows_bytes != 0 {
             let mut rows = gpu.storage("Original highlight evidence rows", rows_bytes)?;
             gpu.dispatch(
@@ -258,7 +251,6 @@ impl Evidence {
                     (9, Read(&grid)),
                 ],
                 [logical_width.div_ceil(8), native[1].div_ceil(8)],
-                &mut trace,
             );
             gpu.dispatch(
                 evidence::HIGHLIGHT_EVIDENCE_COLUMNS,
@@ -269,7 +261,6 @@ impl Evidence {
                     (11, Read(&rows)),
                 ],
                 [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-                &mut trace,
             );
         } else {
             gpu.dispatch(
@@ -282,10 +273,8 @@ impl Evidence {
                     (9, Read(&grid)),
                 ],
                 [logical_width.div_ceil(8), logical_height.div_ceil(8)],
-                &mut trace,
             );
         }
-        gpu.finish_trace(&trace, profile)?;
         Ok(output)
     }
 }
@@ -407,7 +396,6 @@ impl PreparedNode for Prepared {
         let mut rgb = ctx.zeroed(ports.rgb, "Restored RGB")?;
         // Coverage and flags use atomic OR on packed bytes.
         let mut mask = ctx.zeroed(ports.mask, "Highlight green mask")?;
-        let mut trace = gpu.trace(ctx.profile.mode.gpu(), 3);
         let recovery_mask = if let Some(flags) = ports.flags {
             Some(super::dynamic_range::prepare(
                 ctx,
@@ -434,7 +422,6 @@ impl PreparedNode for Prepared {
                     (10, Read(unfiltered)),
                 ],
                 [w.div_ceil(8), h.div_ceil(8)],
-                &mut trace,
             );
             None
         };
@@ -448,7 +435,6 @@ impl PreparedNode for Prepared {
                 (10, Read(unfiltered)),
             ],
             [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
         );
         gpu.dispatch(
             restoration::HIGHLIGHT_FINISH,
@@ -462,9 +448,7 @@ impl PreparedNode for Prepared {
                 (10, Read(unfiltered)),
             ],
             [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
         );
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok(Output {
             rgb,
             mask,

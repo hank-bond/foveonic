@@ -9,7 +9,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -124,10 +123,9 @@ pub(crate) fn convert(
     input: &ReadGuard,
     extent: [u32; 2],
     matrix: [f64; 9],
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let output = gpu.output_storage("RGB/YUV conversion", input.size())?;
-    convert_into(gpu, input, output, extent, matrix, profile)
+    convert_into(gpu, input, output, extent, matrix)
 }
 
 pub(super) fn convert_into(
@@ -136,7 +134,6 @@ pub(super) fn convert_into(
     mut output: ReadGuard,
     extent: [u32; 2],
     matrix: [f64; 9],
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let params = conversion_params(extent)?;
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
@@ -146,7 +143,7 @@ pub(super) fn convert_into(
     let matrix = gpu.upload("RGB/YUV double coefficients", &matrix.map(pair))?;
     let uniform = gpu.uniform(&params)?;
 
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         convert::UV_CONVERT,
         &mut [
             (0, Read(input)),
@@ -158,8 +155,7 @@ pub(super) fn convert_into(
             extent[0].div_ceil(WORKGROUP_WIDTH),
             extent[1].div_ceil(WORKGROUP_HEIGHT),
         ],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 
@@ -170,7 +166,6 @@ pub(crate) fn apply(
     rgb: &ReadGuard,
     yuv: &ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<Classification> {
     let extent = prepared.extent();
     let pixels = u64::from(extent[0]) * u64::from(extent[1]);
@@ -185,7 +180,7 @@ pub(crate) fn apply(
         guide: gpu.output_storage("UV signed guide", pixels * 4)?,
         mask: gpu.output_storage("UV classes", pixels * 4)?,
     };
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         classify::UV_CLASSIFY,
         &mut [
             (0, Read(rgb)),
@@ -201,8 +196,7 @@ pub(crate) fn apply(
             extent[0].div_ceil(WORKGROUP_WIDTH),
             extent[1].div_ceil(WORKGROUP_HEIGHT),
         ],
-        profile,
-    )?;
+    );
     Ok(result)
 }
 

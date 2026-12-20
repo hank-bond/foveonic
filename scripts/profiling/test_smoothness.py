@@ -1,4 +1,4 @@
-"""Unit tests for portable hitching, edit consistency, and GPU saturation summaries."""
+"""Unit tests for portable hitching, edit consistency, and GPU pass sums."""
 
 import json
 from pathlib import Path
@@ -129,7 +129,7 @@ class SmoothnessAnalysisTests(unittest.TestCase):
             for r in range(6):
                 rows.append({'foveonic_profile': 1, 'event': 'editing_photo', 'mode': 'gpu', 'data': {
                     'round': r, 'cold': False, 'completed_ms': 10.0 + r * 0.2,
-                    'activity': {'dispatches': 12, 'submissions': 15, 'allocations': 20,
+                    'activity': {'dispatches': 2, 'submissions': 15, 'allocations': 20,
                                  'storage_bytes': 10 << 20, 'reused_bytes': 8 << 20},
                     'profile': {'gpu': [{'stage': 'tone', 'milliseconds': 6.0},
                                         {'stage': 'sharpen', 'milliseconds': 2.0}]},
@@ -141,14 +141,30 @@ class SmoothnessAnalysisTests(unittest.TestCase):
             self.assertEqual(parsed['group_ms']['count'], 5)  # round 0 skipped
             self.assertAlmostEqual(parsed['gpu_pass_sum_ms']['median_ms'], 8.0)
             self.assertEqual(parsed['top_kernels'][0]['stage'], 'tone')
+            self.assertGreater(parsed['gpu_pass_sum_over_photo_wall_pct']['median'], 0.)
+            rows[-2]['data']['profile']['gpu'][0]['milliseconds'] = None
+            jsonl.write_text('\n'.join(json.dumps(r) for r in rows))
+            partial = parse_editing_jsonl(jsonl)
+            self.assertEqual(partial['incomplete_gpu_profiles'], 1)
+            self.assertIsNone(partial['gpu_pass_sum_ms'])
+            self.assertEqual(partial['top_kernels'], [])
+            for row in rows:
+                row['mode'] = 'wall'
+            jsonl.write_text('\n'.join(json.dumps(r) for r in rows))
+            wall = parse_editing_jsonl(jsonl)
+            self.assertEqual(wall['incomplete_gpu_profiles'], 0)
+            self.assertIsNone(wall['gpu_pass_sum_ms'])
             report = {
                 'hardware': {'system': 'Darwin', 'machine': 'arm64', 'logical_cpus': 10},
                 'hitching': {},
                 'gui_edits': {},
-                'headless_edits': {'case-a': {'off': parsed, 'gpu': parsed, 'gpu_over_off_wall_pct': 75.5}},
+                'headless_edits': {'case-a': {'off': parsed, 'gpu': parsed, 'gpu_pass_sum_over_off_wall_pct': 175.5}},
             }
-            self.assertIn('75.5%', format_report(report))
-            self.assertIn('case-a', format_comparison(report, report))
+            for text in (format_report(report), format_comparison(report, report)):
+                self.assertIn('case-a', text)
+                self.assertIn('175.5%', text)
+                self.assertIn('GPU pass sum / Off wall', text)
+                self.assertIn('overlap', text)
 
 
 if __name__ == '__main__':

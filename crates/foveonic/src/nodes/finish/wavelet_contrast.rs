@@ -3,7 +3,7 @@ use crate::gpu::shader::finish::wavelet_contrast as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        GpuTrace, ReadGuard,
+        ReadGuard,
     },
     graph::{
         contract::{Builder, Image, In, Out, PreparedNode, Run},
@@ -218,12 +218,10 @@ impl PreparedNode for Arc<Prepared> {
         let gains = gpu.upload("Wavelet detail gains", &self.gains)?;
         let kernel = gpu.upload("Lowest-band sharpening kernel", &self.kernel)?;
         let levels = self.params.levels[0];
-        let mut trace = gpu.trace(ctx.profile.mode.gpu(), 4 * levels + 3);
         gpu.dispatch(
             shader::DWT_EXTRACT,
             &mut [(0, Read(input)), (1, Read(&params)), (3, Write(a.write()))],
             [pw.div_ceil(8), ph.div_ceil(8)],
-            &mut trace,
         );
         const COLUMN: u32 = 1;
         const ROW: u32 = 0;
@@ -231,8 +229,7 @@ impl PreparedNode for Arc<Prepared> {
                     level: u32,
                     axis: u32,
                     source: &ReadGuard,
-                    target: &mut ReadGuard,
-                    trace: &mut GpuTrace|
+                    target: &mut ReadGuard|
          -> Result<()> {
             let width = pw >> level;
             let height = ph >> level;
@@ -246,14 +243,13 @@ impl PreparedNode for Arc<Prepared> {
                     (4, Read(&step)),
                 ],
                 [width.div_ceil(8), height.div_ceil(8)],
-                trace,
             );
             Ok(())
         };
         // Only the low/low area shrinks. The first plane keeps completed bands.
         for level in 0..levels {
-            lift(shader::DWT_FORWARD, level, COLUMN, &a, &mut b, &mut trace)?;
-            lift(shader::DWT_FORWARD, level, ROW, &b, &mut a, &mut trace)?;
+            lift(shader::DWT_FORWARD, level, COLUMN, &a, &mut b)?;
+            lift(shader::DWT_FORWARD, level, ROW, &b, &mut a)?;
         }
         gpu.dispatch(
             shader::DWT_GAIN,
@@ -265,12 +261,11 @@ impl PreparedNode for Arc<Prepared> {
                 (6, Read(&kernel)),
             ],
             [pw.div_ceil(8), ph.div_ceil(8)],
-            &mut trace,
         );
         // Reconstruct in reverse order with completed bands in the second plane.
         for level in (0..levels).rev() {
-            lift(shader::DWT_INVERSE, level, ROW, &b, &mut a, &mut trace)?;
-            lift(shader::DWT_INVERSE, level, COLUMN, &a, &mut b, &mut trace)?;
+            lift(shader::DWT_INVERSE, level, ROW, &b, &mut a)?;
+            lift(shader::DWT_INVERSE, level, COLUMN, &a, &mut b)?;
         }
         drop(a);
         let mut output = ctx.output(ports.output)?;
@@ -283,9 +278,7 @@ impl PreparedNode for Arc<Prepared> {
                 (3, Write(output.write())),
             ],
             [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
         );
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok(output)
     }
 }

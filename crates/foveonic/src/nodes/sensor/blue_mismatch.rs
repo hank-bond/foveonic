@@ -99,7 +99,7 @@ impl PreparedNode for Params {
         let params = gpu.uniform(self)?;
         // Each invocation scans an entire odd-phase column of the rectangle.
         let columns = (self.rectangle[2] - self.rectangle[0]).div_ceil(PHASE);
-        gpu.dispatch_profiled(
+        gpu.dispatch(
             shader::BLUE_MISMATCH,
             &mut [
                 (0, Read(input)),
@@ -107,8 +107,7 @@ impl PreparedNode for Params {
                 (2, Write(output.write())),
             ],
             [columns.div_ceil(64), 1],
-            ctx.profile,
-        )?;
+        );
         Ok(output)
     }
 }

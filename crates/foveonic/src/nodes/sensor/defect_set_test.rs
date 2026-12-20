@@ -44,13 +44,12 @@ fn expansion_packs_every_state_into_its_row_word() {
         let [x, y] = [index % extent[0], index / extent[0]];
         expected[(y * words + x / PIXELS_PER_WORD) as usize] |= state << ((x % 16) * 2);
     }
-    let mut trace = gpu.trace(false, 1);
-    let map = set.expand(&gpu, &mut trace).unwrap();
+    let map = set.expand(&gpu).unwrap();
     assert_eq!(
         gpu.readback(&map).unwrap(),
         bytemuck::cast_slice::<u32, u8>(&expected)
     );
     // A channel mask's third bit would spill into the next pixel.
     let channels = DefectSet::new(extent, [(5, 4)]).unwrap();
-    assert!(channels.expand(&gpu, &mut trace).is_err());
+    assert!(channels.expand(&gpu).is_err());
 }

@@ -111,7 +111,6 @@ pub(crate) struct RgbPorts {
 impl PreparedNode for Rgb {
     type Ports = RgbPorts;
     type Output = Image<UnsignedCodeRgb>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         "finish reconstruction residual"
@@ -167,7 +166,6 @@ pub(crate) struct DetailPorts {
 impl PreparedNode for Params {
     type Ports = DetailPorts;
     type Output = Image<Detail>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         "derive signed residual detail"

@@ -309,7 +309,6 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
                     .unwrap();
                 let batch = gpu.uniform(&[0_u32, 1, side, 6]).unwrap();
                 let mut accepted = gpu.storage("Patch rejection result", 4).unwrap();
-                let mut trace = gpu.trace(false, 1);
                 gpu.dispatch(
                     shader::QUALITY,
                     &mut [
@@ -321,7 +320,6 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
                         (8, Read(&batch)),
                     ],
                     [1, 1],
-                    &mut trace,
                 );
                 let bytes = gpu.readback(&accepted).unwrap();
                 assert_eq!(

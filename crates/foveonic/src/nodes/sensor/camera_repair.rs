@@ -285,7 +285,6 @@ fn select_bad_reds(
     records: &mut crate::gpu::ReadGuard,
     uniform: &crate::gpu::ReadGuard,
     p: Params,
-    trace: &mut crate::gpu::GpuTrace,
 ) -> Result<()> {
     if p.selection[2] == 0 {
         return Ok(());
@@ -307,7 +306,6 @@ fn select_bad_reds(
             (4, Write(detections.write())),
         ],
         groups,
-        trace,
     );
     gpu.dispatch(
         camera::DETECTION_PREFIX,
@@ -318,7 +316,6 @@ fn select_bad_reds(
             (8, Write(blocks.write())),
         ],
         [p.selection[2].div_ceil(256), 1],
-        trace,
     );
     gpu.dispatch(
         camera::DETECTION_BLOCK_PREFIX,
@@ -328,7 +325,6 @@ fn select_bad_reds(
             (8, Write(blocks.write())),
         ],
         [1, 1],
-        trace,
     );
     gpu.dispatch(
         camera::SCATTER_DETECTIONS,
@@ -340,7 +336,6 @@ fn select_bad_reds(
             (8, Read(&blocks)),
         ],
         groups,
-        trace,
     );
     Ok(())
 }
@@ -351,7 +346,6 @@ fn correct_lists(
     output: &mut Image<CalibratedLayers>,
     uniform: &crate::gpu::ReadGuard,
     p: &Prepared,
-    trace: &mut crate::gpu::GpuTrace,
 ) -> Result<()> {
     if !p.repair_order.is_empty() {
         let order = gpu.upload("Dependency-safe camera repair phases", &p.repair_order)?;
@@ -367,7 +361,6 @@ fn correct_lists(
                     (7, Read(&batch)),
                 ],
                 [phase[1].div_ceil(64), 1],
-                trace,
             );
         }
     }
@@ -380,7 +373,6 @@ fn correct_lists(
             (3, output.binding().into()),
         ],
         [1, 1],
-        trace,
     );
     Ok(())
 }
@@ -411,25 +403,14 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         }
     }
 
-    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
+    fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
         let original = ctx.read(ports.original);
         let mut output = ctx.rewrite(ports.layers)?;
         let gpu = ctx.gpu;
         let mut records = gpu.upload("Main JPEG and detected repair records", &self.records)?;
         let uniform = gpu.uniform(&self.params)?;
-        let mut trace = gpu.trace(
-            ctx.profile.mode.gpu(),
-            (self.phases.len() + self.cluster_batches.len()) as u32 + 6,
-        );
-        select_bad_reds(
-            gpu,
-            original.buffer(),
-            &mut records,
-            &uniform,
-            self.params,
-            &mut trace,
-        )?;
-        correct_lists(gpu, &records, &mut output, &uniform, self, &mut trace)?;
+        select_bad_reds(gpu, original.buffer(), &mut records, &uniform, self.params)?;
+        correct_lists(gpu, &records, &mut output, &uniform, self)?;
         if !self.clusters.is_empty() {
             let clusters = gpu.upload("Camera cluster descriptors", &self.clusters)?;
             let members = gpu.upload("Stable quality ordered cluster members", &self.members)?;
@@ -447,11 +428,9 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                         (4, Read(&uniform)),
                     ],
                     [count, 1],
-                    &mut trace,
                 );
             }
         }
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok(output)
     }
 }

@@ -124,10 +124,10 @@ impl PreparedNode for Arc<Prepared> {
                 shape: [w, h, 0, 0],
             })?;
             let mut blue = gpu.storage("Extracted blue channel", input.size() / 3)?;
-            super::extract_blue::dispatch(gpu, input, &uniform, blue.write(), [w, h], ctx.profile)?;
-            let blue = self.despeckle.apply(gpu, blue, ctx.profile)?;
+            super::extract_blue::dispatch(gpu, input, &uniform, blue.write(), [w, h]);
+            let blue = self.despeckle.apply(gpu, blue)?;
             let mut replaced = gpu.storage("Nonnegative repaired channels", input.size())?;
-            gpu.dispatch_profiled(
+            gpu.dispatch(
                 shader::CHANNEL_NOISE_REPLACE,
                 &mut [
                     (0, Read(input)),
@@ -136,21 +136,14 @@ impl PreparedNode for Arc<Prepared> {
                     (3, Write(replaced.write())),
                 ],
                 [w.div_ceil(8), h.div_ceil(8)],
-                ctx.profile,
-            )?;
+            );
             replaced
         };
         // Each filter reads its neighbors. Alternate the two planes so those reads stay stable.
         let mut rgb = ctx.output(ports.rgb)?;
-        chromatic_ratio::apply(gpu, &channels, &self.ratio, rgb.write(), ctx.profile)?;
-        neighborhood_decorrelate::apply(
-            gpu,
-            rgb.buffer(),
-            &self.decorrelate,
-            channels.write(),
-            ctx.profile,
-        )?;
-        rgb_prefilter::apply_range(gpu, &channels, &self.filter, rgb.write(), ctx.profile)?;
+        chromatic_ratio::apply(gpu, &channels, &self.ratio, rgb.write())?;
+        neighborhood_decorrelate::apply(gpu, rgb.buffer(), &self.decorrelate, channels.write())?;
+        rgb_prefilter::apply_range(gpu, &channels, &self.filter, rgb.write())?;
         Ok((Some(rgb), source))
     }
 }

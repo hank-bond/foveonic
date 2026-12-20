@@ -493,7 +493,6 @@ impl Engine {
             &self.gpu.context(crate::gpu::Owner::Picks),
             image.buffer(),
             params,
-            &mut Profile::default(),
         )?;
         let bytes = self.gpu.readback(&result)?;
         let values: &[f32] = bytemuck::cast_slice(&bytes);
@@ -908,8 +907,11 @@ impl Engine {
             view_formats: &[],
             texture_binding_view_dimension: None,
         })?;
-        let mut trace = self.gpu.trace(profile.mode.gpu(), 1);
-        self.gpu.view(
+        let mut display = self
+            .gpu
+            .context(crate::gpu::Owner::Display)
+            .timed(profile.mode);
+        display.view(
             &image.buffer,
             &params,
             &view.sampling_uniform(),
@@ -917,10 +919,11 @@ impl Engine {
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default()),
             kernel,
-            &mut trace,
         )?;
         profile.record("submit view texture", start);
-        self.gpu.finish_trace(&trace, profile)?;
+        for timings in display.finish_timings() {
+            timings.collect(&self.gpu, profile)?;
+        }
         Ok(ImageTexture {
             texture,
             description: Description {

@@ -1,6 +1,7 @@
 //! Checks mixed signed-guide reconstruction geometry, control validation and same-size cell averaging.
 use super::*;
 use crate::graph::contract::run_for_test_with_grids;
+use crate::profile::Profile;
 
 // Exact selected variance coefficients; the linear term is unrelated to LOG10_E.
 #[allow(clippy::approx_constant)]

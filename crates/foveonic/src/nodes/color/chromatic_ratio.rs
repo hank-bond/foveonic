@@ -8,7 +8,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard, WriteGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -89,7 +88,6 @@ pub(super) fn apply(
     input: &ReadGuard,
     prepared: &Prepared,
     output: WriteGuard,
-    profile: &mut Profile,
 ) -> Result<()> {
     let extent = prepared.extent();
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
@@ -99,7 +97,7 @@ pub(super) fn apply(
     let uniform = gpu.uniform(&prepared.params)?;
     let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
     let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::CHROMATIC_RATIO,
         &mut [
             (0, Read(input)),
@@ -109,8 +107,8 @@ pub(super) fn apply(
             (4, Write(output)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )
+    );
+    Ok(())
 }
 
 #[cfg(test)]

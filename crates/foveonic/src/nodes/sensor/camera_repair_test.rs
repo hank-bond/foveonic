@@ -173,7 +173,6 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                     u64::from(n + capacity + 1) * 8,
                 )
                 .unwrap();
-            let mut trace = Default::default();
             gpu.dispatch(
                 camera::DETECTION_PREFIX,
                 &mut [
@@ -183,7 +182,6 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                     (8, Write(blocks.write())),
                 ],
                 [n.div_ceil(256), 1],
-                &mut trace,
             );
             gpu.dispatch(
                 camera::DETECTION_BLOCK_PREFIX,
@@ -193,7 +191,6 @@ fn capped_integer_prefixes_match_ordered_counts_across_blocks_and_partial_tails(
                     (8, Write(blocks.write())),
                 ],
                 [1, 1],
-                &mut trace,
             );
             let local_bytes = gpu.readback(&local).unwrap();
             let local = bytemuck::cast_slice::<u8, u32>(&local_bytes);
@@ -342,7 +339,6 @@ fn cooperative_cluster_search_preserves_first_tie_and_empty_search() {
                 (4, Read(&params)),
             ],
             [1, 1],
-            &mut Default::default(),
         );
         let bytes = gpu.readback(&output).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -412,15 +408,7 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
     // Independently inspect runtime main overrides and the ordered dynamic list.
     let mut records = gpu.upload("Detector records", &p.records).unwrap();
     let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(
-        &gpu,
-        &original,
-        &mut records,
-        &uniform,
-        p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
+    select_bad_reds(&gpu, &original, &mut records, &uniform, p.params).unwrap();
     let bytes = gpu.readback(&records).unwrap();
     let r = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     let overrides: Vec<u32> = r[..p.params.selection[2] as usize]
@@ -475,15 +463,7 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
     .unwrap();
     let mut records = gpu.upload("Capacity records", &p.records).unwrap();
     let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(
-        &gpu,
-        &original,
-        &mut records,
-        &uniform,
-        p.params,
-        &mut Default::default(),
-    )
-    .unwrap();
+    select_bad_reds(&gpu, &original, &mut records, &uniform, p.params).unwrap();
     let bytes = gpu.readback(&records).unwrap();
     let records = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     assert_eq!(records[150 + 999], [999, 0]);
@@ -719,7 +699,6 @@ fn independent_cluster_batches_match_ordered_dispatches() {
                     (4, Read(&uniform)),
                 ],
                 [count, 1],
-                &mut Default::default(),
             );
         }
         (

@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -238,7 +237,6 @@ pub(crate) fn apply(
     input: ReadGuard,
     prepared: &Prepared,
     stage: Stage,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
@@ -253,7 +251,6 @@ pub(crate) fn apply(
     let records = gpu.upload("Chroma defect records", &prepared.records)?;
     let noise = gpu.upload("Chroma noise model", &prepared.noise)?;
     let matrix = gpu.upload("Chroma color projection", &prepared.transforms)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), stage_batches.len() as u32);
     for &[start, count] in stage_batches.iter() {
         let groups = count.div_ceil(64);
         let groups_x = groups.min(gpu.limits().max_compute_workgroups_per_dimension);
@@ -278,10 +275,8 @@ pub(crate) fn apply(
             },
             &mut bindings,
             [groups_x, groups.div_ceil(groups_x)],
-            &mut trace,
         );
     }
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 #[cfg(test)]

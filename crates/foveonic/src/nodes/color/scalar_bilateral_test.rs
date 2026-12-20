@@ -22,7 +22,7 @@ fn prepared(adaptive: f32) -> Prepared {
 fn filter(input: &[f32], prepared: &Prepared) -> Vec<f32> {
     let gpu = Context::test();
     let source = gpu.upload("Scalar bilateral input", input).unwrap();
-    let output = apply(&gpu, &source, prepared, &mut Profile::default()).unwrap();
+    let output = apply(&gpu, &source, prepared).unwrap();
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
 }
 

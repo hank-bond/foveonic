@@ -10,7 +10,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -26,7 +25,7 @@ const PIVOT_OUTPUT: f32 = 0.25;
 const NOMINAL_WHITE: f32 = 4095.;
 const EDGE_SIGMA_EV: f32 = 0.45;
 const BROAD_EDGE_SIGMA_EV: f32 = 0.9;
-const PASSES_PER_SCALE: u32 = 7;
+const UNIFORMS_PER_SCALE: u64 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -277,27 +276,18 @@ impl GuideStorage {
             coarse_moments,
         }
     }
-
-    fn passes(&self) -> u32 {
-        2 + u32::from(self.coarse_moments.is_some()) + PASSES_PER_SCALE * self.stages.len() as u32
-    }
 }
 
 impl Guide {
     pub(crate) fn scratch_bytes(self) -> u64 {
         let s = GuideStorage::new(self);
-        3 * s.moments
-            + s.coarse_moments.unwrap_or(0)
-            + u64::from(s.passes()) * size_of::<Guide>() as u64
+        let uniforms =
+            2 + u64::from(s.coarse_moments.is_some()) + UNIFORMS_PER_SCALE * s.stages.len() as u64;
+        3 * s.moments + s.coarse_moments.unwrap_or(0) + uniforms * size_of::<Guide>() as u64
     }
 }
 
-pub(crate) fn build_guide(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: Guide,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn build_guide(gpu: &Context, input: &ReadGuard, guide: Guide) -> Result<ReadGuard> {
     let pixels = u64::from(guide.shape[0]) * u64::from(guide.shape[1]);
     if input.size() != pixels * 12 {
         return Err("HDR mask input extent mismatch".into());
@@ -305,7 +295,6 @@ pub(crate) fn build_guide(
     let storage = GuideStorage::new(guide);
     let mut output = gpu.output_storage("Compact HDR brightness base", storage.mask)?;
     let fine_groups = [guide.shape[2].div_ceil(8), guide.shape[3].div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), storage.passes());
     let stages = storage.stages;
     let mut fine = gpu.output_storage("HDR original fine guide", storage.moments)?;
     let coarse_guide = guide.at_scale(true, 8, 0, 0, false);
@@ -327,7 +316,6 @@ pub(crate) fn build_guide(
                 parameters.sampling[0].div_ceil(8),
                 parameters.sampling[1].div_ceil(8),
             ],
-            &mut trace,
         );
     }
     let mut a = gpu.output_storage("HDR statistics and coefficients", storage.moments)?;
@@ -353,7 +341,6 @@ pub(crate) fn build_guide(
                 (3, Write(b.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::STATISTICS,
@@ -364,7 +351,6 @@ pub(crate) fn build_guide(
                 (8, Read(signal)),
             ],
             groups,
-            &mut trace,
         );
         let residual = guide.at_scale(reduced, radius, residual_radius, 1, largest);
         let coefficients = guide.at_scale(reduced, radius, residual_radius, 2, largest);
@@ -380,7 +366,6 @@ pub(crate) fn build_guide(
                 (3, Write(b.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::COEFFICIENTS,
@@ -390,7 +375,6 @@ pub(crate) fn build_guide(
                 (3, Write(a.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::MEAN_HORIZONTAL,
@@ -400,7 +384,6 @@ pub(crate) fn build_guide(
                 (3, Write(b.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::MEAN_VERTICAL,
@@ -410,7 +393,6 @@ pub(crate) fn build_guide(
                 (3, Write(a.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::UPDATE_BASE,
@@ -420,26 +402,18 @@ pub(crate) fn build_guide(
                 (5, Write(output.write())),
             ],
             fine_groups,
-            &mut trace,
         );
     }
     gpu.dispatch(
         shader::FINISH_MASK,
         &mut [(1, Read(&gpu.uniform(&guide)?)), (5, Write(output.write()))],
         fine_groups,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
 /// Materialize the existing full-image scalar inspection without retaining it in edits.
-pub(crate) fn expand_mask(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: Guide,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn expand_mask(gpu: &Context, input: &ReadGuard, guide: Guide) -> Result<ReadGuard> {
     let [width, height] = guide.extent();
     let [compact_width, compact_height] = guide.storage_extent();
     if input.size() != u64::from(compact_width) * u64::from(compact_height) * 4 {
@@ -449,7 +423,7 @@ pub(crate) fn expand_mask(
         "Brightness mask inspection",
         u64::from(width) * u64::from(height) * 4,
     )?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::EXPAND_MASK,
         &mut [
             (1, Read(&gpu.uniform(&guide)?)),
@@ -457,8 +431,7 @@ pub(crate) fn expand_mask(
             (5, Write(output.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 
@@ -532,7 +505,6 @@ pub(crate) fn apply_with_white(
     extent: [u32; 2],
     response: Response,
     white: f32,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let Response {
         controls,
@@ -578,7 +550,6 @@ pub(crate) fn apply_with_white(
         u64::from(half[0]) * u64::from(half[1]) * 4,
     )?;
     let mut output = gpu.output_storage("HDR linear RGB", pixels * 12)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         shader::CALCULATE_GAIN,
         &mut [
@@ -589,7 +560,6 @@ pub(crate) fn apply_with_white(
             (12, Read(&gpu.uniform(&sampling.unwrap_or_default())?)),
         ],
         [half[0].div_ceil(8), half[1].div_ceil(8)],
-        &mut trace,
     );
     gpu.dispatch(
         shader::APPLY_RANGES,
@@ -600,9 +570,7 @@ pub(crate) fn apply_with_white(
             (11, Read(&gains)),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

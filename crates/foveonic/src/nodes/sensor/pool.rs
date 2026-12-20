@@ -278,7 +278,6 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     }
     type Ports = Ports;
     type Output = Image<Samples>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.grid.extent());

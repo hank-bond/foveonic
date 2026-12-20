@@ -11,6 +11,8 @@ from pathlib import Path
 import statistics
 import sys
 
+from profiling.summarize import incomplete_gpu_profile
+
 LABELS = {
     'stock-saved': 'Classic · saved threshold',
     'stock-auto': 'Classic · Auto threshold',
@@ -63,9 +65,10 @@ def summarize(records):
     for (scene, variant), samples in grouped.items():
         warm = [r['completed_ms'] for r in samples if r['mode'] == 'wall' and not r['first']]
         first = [r['completed_ms'] for r in samples if r['mode'] == 'wall' and r['first']]
+        incomplete = sum(map(incomplete_gpu_profile, samples))
         gpu = collections.defaultdict(float)
         for r in samples:
-            if r['mode'] == 'gpu':
+            if r['mode'] == 'gpu' and not incomplete:
                 for stage in r['profile']['gpu']:
                     gpu[stage['stage']] += stage['milliseconds']
         result[scene, variant] = dict(
@@ -73,7 +76,7 @@ def summarize(records):
             warm_median_ms=statistics.median(warm) if warm else None,
             warm_min_ms=min(warm) if warm else None,
             warm_max_ms=max(warm) if warm else None,
-            warm_samples=len(warm), gpu_stages=dict(gpu),
+            warm_samples=len(warm), gpu_stages=dict(gpu), incomplete_gpu_profiles=incomplete,
             settings=samples[0]['settings'], sidecar_used=samples[0]['sidecar_used'],
             activity=samples[-1]['activity'], dataset=samples[0].get('dataset'),
             source_settings=samples[0].get('source_settings'), integration_note=samples[0].get('integration_note'),
@@ -253,7 +256,7 @@ function render(){let s=data.scenes[$('scene').value];if(!s)return;let region=$(
 for(const id of ['A','B']){let key=$(id.toLowerCase()).value,v=variant(s,key);$('label'+id).textContent=label(key);$('metric'+id).textContent='Warm '+num(v.warm_median_ms)+' ms · first '+num(v.first_ms)+' ms';let path=v.full;if(path&&$('view').value!=='full'){let c=v.crops[Number($('view').value.slice(4))];path=c.path;$('metric'+id).textContent+=' · ['+c.box.join(', ')+')';}$('img'+id).hidden=!path;if(path)$('img'+id).src=path;else $('img'+id).removeAttribute('src');if(v.error)$('metric'+id).textContent+=(path?' · PARTIAL: ':' · FAILED: ')+v.error;$('metric'+id).classList.toggle('error',!!v.error);$('link'+id).replaceChildren();if(v.tiff||v.native_preview){let a=document.createElement('a');a.href=v.tiff||v.native_preview;a.target='_blank';a.rel='noopener';a.textContent=v.tiff?'Native RGB16 TIFF':'Native-profile preview · 8-bit';$('link'+id).append(a);}}
 $('paneA').hidden=!side&&showB;$('paneB').hidden=!side&&!showB;$('visible').textContent=side?'Both approaches':showB?'Showing B':'Showing A';$('layout').classList.toggle('active',side);
 $('timings').replaceChildren();for(const k of Object.keys(data.labels)){const v=variant(s,k);if(!v)continue;let tr=document.createElement('tr');if(k===$('b').value)tr.className='selected';for(const t of [label(k)+(v.error?' · FAILED':''),num(v.first_ms),num(v.warm_median_ms),num(v.warm_min_ms)+'–'+num(v.warm_max_ms),v.warm_samples]){let td=document.createElement('td');td.textContent=t;tr.append(td);}tr.onclick=()=>{$('b').value=k;showB=true;render()};$('timings').append(tr);}
-let v=variant(s,$('b').value);$('gpu').replaceChildren();let t=document.createElement('table');for(const [k,ms]of Object.entries(v.gpu_stages).sort((a,b)=>b[1]-a[1])){let r=t.insertRow();r.insertCell().textContent=k;r.insertCell().textContent=num(ms)+' ms';}$('gpu').append(t);
+let v=variant(s,$('b').value);$('gpu').replaceChildren();if(v.incomplete_gpu_profiles)$('gpu').textContent='Incomplete GPU timing coverage';let t=document.createElement('table');for(const [k,ms]of Object.entries(v.gpu_stages).sort((a,b)=>b[1]-a[1])){let r=t.insertRow();r.insertCell().textContent=k;r.insertCell().textContent=num(ms)+' ms';}$('gpu').append(t);
 $('recipe').textContent=JSON.stringify({sessions:data.sessions,datasets:{A:variant(s,$('a').value).dataset,B:v.dataset},display:side?'A/B':showB?'B':'A',settings_A:variant(s,$('a').value).settings,source_settings_B:v.source_settings,integration_note:v.integration_note,transient_tiff_sha256:v.source_tiff_sha256,preview_bits:v.preview_bits,source_sha256:s.source_sha256,sidecar_sha256:s.sidecar_sha256,dimensions:s.dimensions,crop_registration:data.crop_registration,selected_approach:$('b').value,settings:v.settings,activity:v.activity,crops:v.crops},null,2);$('errors').textContent=data.errors.length?JSON.stringify(data.errors,null,2):'No render errors recorded.';}
 $('zoom').onclick=()=>{let active=document.querySelector('.viewer').classList.toggle('native');$('zoom').classList.toggle('active',active);$('zoom').setAttribute('aria-pressed',String(active));};
 for(const id of ['view','a','b'])$(id).onchange=render;$('scene').onchange=choices;$('layout').onclick=()=>{side=!side;render()};const toggle=()=>{side=false;showB=!showB;render()};$('toggle').onclick=toggle;$('imgA').onclick=toggle;$('imgB').onclick=toggle;

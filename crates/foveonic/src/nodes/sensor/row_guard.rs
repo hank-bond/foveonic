@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     render::WorkingGrid,
     source::Result,
@@ -21,7 +20,6 @@ const SPAN_COMPONENTS: u64 = 9;
 const ROW_COMPONENTS: u64 = 9;
 const LINE_WORKGROUP: u32 = 64;
 const IMAGE_WORKGROUP: u32 = 8;
-const PASSES: u32 = 10;
 const MINIMUM_SIDE: u32 = 65;
 
 const GAUSSIANS: [(f64, usize); 4] = [
@@ -210,12 +208,7 @@ pub(crate) enum Inputs<'a> {
 
 /// Measurement always uses paired original/post-shield codes. Later calibrated
 /// repairs remain on the numerical input and cannot become row evidence.
-pub(crate) fn apply(
-    gpu: &Context,
-    inputs: Inputs<'_>,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, inputs: Inputs<'_>, prepared: &Prepared) -> Result<ReadGuard> {
     let [width, height] = prepared.extent();
     let bytes = u64::from(width) * u64::from(height) * LAYERS * FLOAT_BYTES;
     let (original, shield_corrected, black) = match &inputs {
@@ -261,7 +254,6 @@ pub(crate) fn apply(
     let mut output = gpu.storage("Guarded sensor layers", bytes)?;
     let weights = gpu.upload("Row Gaussian weights", &prepared.weights)?;
     let uniform = gpu.uniform(&prepared.params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), PASSES);
     let clipping = match &inputs {
         Inputs::Calibrated { clipping, .. } => Some(*clipping),
         _ => None,
@@ -292,7 +284,6 @@ pub(crate) fn apply(
             prepared.params.source[2].div_ceil(LINE_WORKGROUP),
             prepared.params.source[3],
         ],
-        &mut trace,
     );
     drop(evidence_bindings);
     gpu.dispatch(
@@ -307,7 +298,6 @@ pub(crate) fn apply(
             (13, Read(&variance)),
         ],
         [line_groups[0], prepared.params.sampling[1]],
-        &mut trace,
     );
     drop(variance);
     // The span reduction has submitted its last residual read. The later
@@ -321,7 +311,6 @@ pub(crate) fn apply(
             (6, Write(stats.write())),
         ],
         line_groups,
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_GUARD_RELIABILITY,
@@ -332,7 +321,6 @@ pub(crate) fn apply(
             (7, Write(field.write())),
         ],
         line_groups,
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_GUARD_HIGHPASS,
@@ -343,7 +331,6 @@ pub(crate) fn apply(
             (8, Write(highpass.write())),
         ],
         line_groups,
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_GUARD_MEAN,
@@ -353,7 +340,6 @@ pub(crate) fn apply(
             (9, Write(means.write())),
         ],
         [LAYERS as u32, 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_GUARD_CONFIDENCE,
@@ -367,7 +353,6 @@ pub(crate) fn apply(
             (9, Read(&means)),
         ],
         line_groups,
-        &mut trace,
     );
     let mut final_params = prepared.params;
     final_params.mean_pass = 1;
@@ -380,7 +365,6 @@ pub(crate) fn apply(
             (9, Write(means.write())),
         ],
         [LAYERS as u32, 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_GUARD_HORIZONTAL,
@@ -395,7 +379,6 @@ pub(crate) fn apply(
             prepared.params.source[2].div_ceil(IMAGE_WORKGROUP),
             prepared.params.source[3].div_ceil(IMAGE_WORKGROUP),
         ],
-        &mut trace,
     );
     let calibration = prepared
         .working
@@ -440,9 +423,7 @@ pub(crate) fn apply(
             width.div_ceil(IMAGE_WORKGROUP),
             height.div_ceil(IMAGE_WORKGROUP),
         ],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

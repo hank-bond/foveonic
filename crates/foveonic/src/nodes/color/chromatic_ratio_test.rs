@@ -11,14 +11,7 @@ fn run(input: &[f32], model: [f64; 9]) -> Vec<f32> {
     let mut output = gpu
         .upload("Chromatic ratio output", &vec![f32::NAN; input.len()])
         .unwrap();
-    apply(
-        &gpu,
-        &source,
-        &prepared,
-        output.write(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    apply(&gpu, &source, &prepared, output.write()).unwrap();
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(input)

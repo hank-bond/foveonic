@@ -7,7 +7,6 @@ use crate::{
         contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
         SupportRule, Window,
     },
-    profile::Profile,
     recipe::{Key, NodeParameters},
     source::Result,
 };
@@ -57,21 +56,15 @@ impl Params {
         [self.shape[0], self.shape[1]]
     }
 
-    fn dispatch(
-        &self,
-        gpu: &Context,
-        input: &ReadGuard,
-        output: WriteGuard<'_>,
-        profile: &mut Profile,
-    ) -> Result<()> {
+    fn dispatch(&self, gpu: &Context, input: &ReadGuard, output: WriteGuard<'_>) -> Result<()> {
         gpu.dispatch_unary_image(
             shader::BLUE_DESPECKLE,
             input,
             &gpu.uniform(self)?,
             output,
             self.extent(),
-            profile,
-        )
+        );
+        Ok(())
     }
 }
 
@@ -95,15 +88,10 @@ impl NeighborRange {
         Key::pod(&self.0)
     }
 
-    pub(crate) fn apply(
-        &self,
-        gpu: &Context,
-        input: ReadGuard,
-        profile: &mut Profile,
-    ) -> Result<ReadGuard> {
+    pub(crate) fn apply(&self, gpu: &Context, input: ReadGuard) -> Result<ReadGuard> {
         let mut output = gpu.output_storage("Despeckled blue", input.size())?;
         gpu.copy(&input, output.write(), input.size());
-        self.0.dispatch(gpu, &input, output.write(), profile)?;
+        self.0.dispatch(gpu, &input, output.write())?;
         Ok(output)
     }
 }
@@ -189,8 +177,7 @@ impl PreparedNode for Prepared {
         let mut output = ctx.output(ports.output)?;
         ctx.gpu
             .copy(input.buffer(), output.write(), input.buffer().size());
-        self.0
-            .dispatch(ctx.gpu, input.buffer(), output.write(), ctx.profile)?;
+        self.0.dispatch(ctx.gpu, input.buffer(), output.write())?;
         Ok(output)
     }
 }

@@ -171,7 +171,6 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
                 minimum: 0.,
             },
             output.write(),
-            &mut Default::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();

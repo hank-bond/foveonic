@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -126,7 +125,6 @@ pub(crate) fn apply(
     rgb: &ReadGuard,
     blue: &ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<Output> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
@@ -145,7 +143,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&prepared.params)?;
     let lut = gpu.upload("Sparse correction LUT", &prepared.lut)?;
     let gains = gpu.upload("Sparse shading gains", &prepared.gains)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::HLP_CALIBRATION,
         &mut [
             (0, Read(rgb)),
@@ -158,8 +156,7 @@ pub(crate) fn apply(
             (7, Write(scratch.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(Output {
         rgb: out_rgb,
         blue: out_blue,

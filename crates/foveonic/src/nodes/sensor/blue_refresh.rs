@@ -60,7 +60,6 @@ pub(crate) struct Ports {
 impl PreparedNode for Params {
     type Ports = Ports;
     type Output = Image<Sensor>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
     fn node_label(&self) -> &'static str {
         "refresh RGB blue from spatial phases"
     }

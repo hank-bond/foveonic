@@ -2,7 +2,6 @@
 use crate::gpu::shader::finish::linear_basis as shader;
 use crate::{
     gpu::{Context, ReadGuard},
-    profile::Profile,
     source::Result,
 };
 
@@ -12,7 +11,6 @@ pub(crate) fn apply(
     rows: [[f32; 4]; 3],
     extent: [u32; 2],
     white: u32,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -43,7 +41,6 @@ pub(crate) fn apply(
         &parameters,
         output.write(),
         extent,
-        profile,
-    )?;
+    );
     Ok(output)
 }

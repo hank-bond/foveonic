@@ -272,7 +272,6 @@ fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts
             black: &black_buffer,
         },
         &prepared,
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&output).unwrap();
@@ -315,7 +314,6 @@ fn guided_three_scales_match_independent_equations_and_preserve_sensor_contracts
             black: &black_buffer,
         },
         &prepared,
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&output).unwrap();
@@ -414,7 +412,6 @@ fn calibrated_filter_matches_sensor_basis_and_preserves_original_clipping() {
             clipping: &clipping,
         },
         &p,
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&output).unwrap();
@@ -463,14 +460,7 @@ fn calibrated_filter_handles_one_cell_and_replicated_padding() {
                 &crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; input.len()]),
             )
             .unwrap();
-        let output = apply(
-            &gpu,
-            &source,
-            Evidence::Calibrated { clipping: &flags },
-            &p,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let output = apply(&gpu, &source, Evidence::Calibrated { clipping: &flags }, &p).unwrap();
         for value in bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output).unwrap()) {
             for c in 0..3 {
                 assert!((value[c] - input[0][c]).abs() < 0.001);

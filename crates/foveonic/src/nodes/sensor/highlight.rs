@@ -8,7 +8,6 @@ use crate::gpu::shader::sensor::highlight as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
     gpu::Context,
-    profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
 #[repr(C)]
@@ -387,7 +386,6 @@ pub(crate) fn apply(
     input: Option<&crate::gpu::ReadGuard>,
     p: &Prepared,
     want_density: bool,
-    profile: &mut Profile,
 ) -> Result<Output> {
     let params = p.processing_params();
     let [width, height] = params.extent;
@@ -401,7 +399,6 @@ pub(crate) fn apply(
     )?;
     let mut flags = gpu.storage("Connected saturation processing copy", size)?;
     let groups = [width.div_ceil(8), height.div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 12);
     gpu.dispatch(
         shader::CONNECTED_FLAGS,
         &mut [
@@ -410,7 +407,6 @@ pub(crate) fn apply(
             (2, Read(&uniform)),
         ],
         groups,
-        &mut trace,
     );
     let mut map = gpu.storage("Multi-layer clipped neighborhood map", size)?;
     gpu.dispatch(
@@ -421,7 +417,6 @@ pub(crate) fn apply(
             (3, Write(map.write())),
         ],
         groups,
-        &mut trace,
     );
     let density = if want_density {
         let mut output = gpu.storage("Highlight neighborhood density", size)?;
@@ -433,7 +428,6 @@ pub(crate) fn apply(
                 (4, Write(output.write())),
             ],
             groups,
-            &mut trace,
         );
         Some(output)
     } else {
@@ -463,13 +457,11 @@ pub(crate) fn apply(
                 (7, Write(counts.write())),
             ],
             [blocks, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::DONOR_PREFIX,
             &mut [(7, Write(counts.write()))],
             [1, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::DONOR_SCATTER,
@@ -480,7 +472,6 @@ pub(crate) fn apply(
                 (8, Write(donors.write())),
             ],
             [blocks, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::BIN_HISTOGRAM,
@@ -492,7 +483,6 @@ pub(crate) fn apply(
                 (11, Write(histogram.write())),
             ],
             [blocks, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::BIN_PREFIX,
@@ -502,7 +492,6 @@ pub(crate) fn apply(
                 (12, Write(starts.write())),
             ],
             [1, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::BIN_SCATTER,
@@ -515,7 +504,6 @@ pub(crate) fn apply(
                 (12, Read(&starts)),
             ],
             [blocks, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::CORRECTION_TABLE,
@@ -526,13 +514,11 @@ pub(crate) fn apply(
                 (12, Read(&starts)),
             ],
             [256, 1],
-            &mut trace,
         );
         gpu.dispatch(
             shader::TABLE_INTERPOLATION,
             &mut [(9, Write(lookup.write()))],
             [1, 1],
-            &mut trace,
         );
         drop((marks, counts, donors, sorted, histogram, starts));
         let mut output = gpu.storage("Highlight restored layers", size * 3)?;
@@ -549,13 +535,11 @@ pub(crate) fn apply(
                 (9, Read(&lookup)),
             ],
             groups,
-            &mut trace,
         );
         Some(output)
     } else {
         None
     };
-    gpu.finish_trace(&trace, profile)?;
     Ok(Output { pixels, density })
 }
 #[cfg(test)]

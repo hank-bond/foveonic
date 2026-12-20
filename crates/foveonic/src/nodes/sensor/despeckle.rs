@@ -8,7 +8,6 @@ use crate::gpu::shader::sensor::despeckle as shader;
 use crate::gpu::Binding::{Read, Write};
 use crate::{
     gpu::Context,
-    profile::Profile,
     source::{MatrixEncoding, Metadata, Result},
 };
 
@@ -205,7 +204,6 @@ pub(crate) fn apply(
     input: &crate::gpu::ReadGuard,
     original: Option<&crate::gpu::ReadGuard>,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     let p = prepared.params;
     let count = u64::from(p.source[0]) * u64::from(p.source[1]);
@@ -220,7 +218,7 @@ pub(crate) fn apply(
         }
         let uniform = gpu.uniform(&p)?;
         let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-        gpu.dispatch_profiled(
+        gpu.dispatch(
             shader::COMPACT,
             &mut [
                 (0, Read(input)),
@@ -230,8 +228,7 @@ pub(crate) fn apply(
                 (7, Read(original)),
             ],
             [p.source[0].div_ceil(8), p.source[1].div_ceil(8)],
-            profile,
-        )?;
+        );
         return Ok(output);
     }
 
@@ -249,7 +246,6 @@ pub(crate) fn apply(
     )?;
     let uniform = gpu.uniform(&p)?;
     let lookup = gpu.upload("Speckle threshold tables", &prepared.tables)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 7 + 2 * PARALLEL_ROUNDS);
     gpu.dispatch(
         shader::DETECT,
         &mut [
@@ -261,13 +257,11 @@ pub(crate) fn apply(
             (5, Write(counts.write())),
         ],
         [p.source[2], 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::PREFIX,
         &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
         [BANKS, 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::SCATTER,
@@ -278,7 +272,6 @@ pub(crate) fn apply(
             (6, Write(records.write())),
         ],
         [p.source[2], 1],
-        &mut trace,
     );
     // Scatter replaces block ranks with pending layer flags. Readiness uses a
     // spare record bit, and each dependency round gets a dispatch boundary.
@@ -292,7 +285,6 @@ pub(crate) fn apply(
                 (6, Write(records.write())),
             ],
             [p.source[3].div_ceil(BLOCK), BANKS],
-            &mut trace,
         );
         gpu.dispatch(
             shader::REPAIR_READY,
@@ -304,7 +296,6 @@ pub(crate) fn apply(
                 (6, Read(&records)),
             ],
             [p.source[3].div_ceil(BLOCK), BANKS],
-            &mut trace,
         );
     }
     // Compact unfinished records so the ordered pass visits only the remainder.
@@ -312,13 +303,11 @@ pub(crate) fn apply(
         shader::REMAINING,
         &mut [(4, Write(marks.write())), (5, Write(counts.write()))],
         [p.source[2], 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::PREFIX,
         &mut [(2, Read(&uniform)), (5, Write(counts.write()))],
         [BANKS, 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::SCATTER,
@@ -329,7 +318,6 @@ pub(crate) fn apply(
             (6, Write(records.write())),
         ],
         [p.source[2], 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::REPAIR,
@@ -340,9 +328,7 @@ pub(crate) fn apply(
             (6, Read(&records)),
         ],
         [1, 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

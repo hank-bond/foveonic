@@ -31,6 +31,17 @@ def parse_record(record):
             'external_ns': record.get('monotonic_ns')}
 
 
+def gpu_timings_complete(samples, dispatches):
+    """The CLI can supply dispatch observations without separate activity counters."""
+    return ((dispatches is None or dispatches == len(samples))
+            and all(sample.get('milliseconds') is not None for sample in samples))
+
+
+def incomplete_gpu_profile(row):
+    return row['mode'] == 'gpu' and not gpu_timings_complete(
+        row['profile'].get('gpu', []), row.get('activity', {}).get('dispatches'))
+
+
 def interaction_windows(events, settle):
     windows = []
     start = None
@@ -66,7 +77,7 @@ def summarize(records, pointers=None, settle=1.):
     result = {'modes': {}, 'limits': [
         'Host timings are elapsed wall durations, not CPU-active time; nested spans are not additive.',
         'GPU diagnostic resolutions synchronize; do not use their wall times as acceptance measurements.',
-        'GPU pass durations exclude initialization and inter-pass waits; residual wall time is not pure queue wait.',
+        'GPU intervals can overlap. Their sum excludes initialization and inter-pass waits and can exceed elapsed time.',
         'UI receipt and callback encoding are not GPU drawing completion or screen scanout.',
         'External timestamps select pointer windows, not exact native-event latency.',
         'Activity byte counts are allocation/transfer totals, not residency.',
@@ -136,8 +147,12 @@ def summarize(records, pointers=None, settle=1.):
                 'milliseconds': {key: stats([n[key] for n in executed if n.get(key) is not None])
                     for key in ['host_milliseconds', 'publication_ms', 'completion_wait_ms', 'retirement_ms', 'total_ms']}})
         groups = defaultdict(lambda: {'passes': [], 'totals': [], 'counts': []})
+        summary['incomplete_gpu_profiles'] = 0
         for row in profile_rows:
-            for domain in ['host', 'gpu']:
+            incomplete = incomplete_gpu_profile(row)
+            summary['incomplete_gpu_profiles'] += incomplete
+            domains = ('host', 'gpu') if mode == 'gpu' and not incomplete else ('host',)
+            for domain in domains:
                 per_report = defaultdict(list)
                 for sample in row['profile'].get(domain, []):
                     per_report[sample['stage']].append(sample['milliseconds'])

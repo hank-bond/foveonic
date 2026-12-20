@@ -9,7 +9,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard, WriteGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -137,7 +136,6 @@ fn gain(
     output: WriteGuard,
     prepared: &Prepared,
     inverse: bool,
-    profile: &mut Profile,
 ) -> Result<()> {
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
@@ -148,8 +146,8 @@ fn gain(
         &uniform,
         output,
         [params.shape[0], params.shape[1]],
-        profile,
-    )
+    );
+    Ok(())
 }
 
 pub(super) fn undo_gain(
@@ -157,38 +155,25 @@ pub(super) fn undo_gain(
     balanced: ReadGuard,
     output: WriteGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<()> {
-    gain(gpu, &balanced, output, prepared, true, profile)
+    gain(gpu, &balanced, output, prepared, true)
 }
 
-pub(super) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<Filtered> {
+pub(super) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<Filtered> {
     let extent = prepared.extent();
     if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
         return Err("RGB prefilter input does not match its extent".into());
     }
     let mut balanced = gpu.output_storage("Camera RGB gain", input.size())?;
-    gain(gpu, input, balanced.write(), prepared, false, profile)?;
+    gain(gpu, input, balanced.write(), prepared, false)?;
 
     // Alternate the two conversion buffers once each pass has read its input.
-    let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV, profile)?;
-    let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv, profile)?;
-    let restored = uv_repair::convert_into(
-        gpu,
-        &classified.yuv,
-        yuv,
-        extent,
-        uv_repair::YUV_TO_RGB,
-        profile,
-    )?;
+    let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV)?;
+    let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv)?;
+    let restored =
+        uv_repair::convert_into(gpu, &classified.yuv, yuv, extent, uv_repair::YUV_TO_RGB)?;
     let uniform = gpu.uniform(&prepared.params)?;
     let mut repaired = classified.yuv;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         blend::RGB_PREFILTER_BLEND,
         &mut [
@@ -200,7 +185,6 @@ pub(super) fn apply(
             (5, Write(repaired.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        &mut trace,
     );
     drop(classified.guide);
     let coefficients = gpu.upload(
@@ -225,11 +209,9 @@ pub(super) fn apply(
             extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
             extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
         ],
-        &mut trace,
     );
     drop(classified.mask);
-    gpu.finish_trace(&trace, profile)?;
-    undo_gain(gpu, filtered, repaired.write(), prepared, profile)?;
+    undo_gain(gpu, filtered, repaired.write(), prepared)?;
     Ok(Filtered {
         rgb: repaired,
         balanced,
@@ -315,7 +297,6 @@ pub(crate) fn apply_range(
     input: &ReadGuard,
     prepared: &RangePrepared,
     output: WriteGuard,
-    profile: &mut Profile,
 ) -> Result<()> {
     let extent = prepared.extent();
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
@@ -329,7 +310,7 @@ pub(crate) fn apply_range(
 
     // The standalone mode never reads the mask binding; reuse immutable source
     // backing instead of allocating an unused full-image zero mask.
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         range::RGB_PREFILTER_RANGE,
         &mut [
             (0, Read(input)),
@@ -344,7 +325,6 @@ pub(crate) fn apply_range(
             extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
             extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
         ],
-        profile,
-    )?;
+    );
     Ok(())
 }

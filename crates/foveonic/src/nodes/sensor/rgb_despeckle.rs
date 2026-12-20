@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -82,12 +81,7 @@ impl Prepared {
             .slice(&self.projection)
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let [w, h] = prepared.extent();
     let cells = u64::from(w) * u64::from(h);
     if input.size() != cells * 12 {
@@ -97,7 +91,7 @@ pub(crate) fn apply(
     let params = gpu.uniform(&prepared.params)?;
     let noise = gpu.upload("RGB despeckle noise", &prepared.noise)?;
     let matrix = gpu.upload("RGB despeckle projection", &prepared.projection)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::RGB_DESPECKLE,
         &mut [
             (0, Read(input)),
@@ -107,8 +101,7 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 #[cfg(test)]

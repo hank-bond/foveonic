@@ -3,8 +3,8 @@
 use super::parameters::Parameters;
 use super::*;
 use crate::gpu::shader::finish::sharpen as shader;
+use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
-use crate::{gpu::Context, profile::Profile};
 
 #[test]
 fn mixing_controls_validate_and_keep_pure_layers() {
@@ -148,33 +148,17 @@ fn dedicated_filters_keep_their_fixture_output() {
     let mut prepared = prepared(48, 48);
     prepared.params.filter[3] = (1_f32 / 32.).powi(3);
     let raw = gpu.upload("Mono fixture input", &values("input")).unwrap();
-    let mut profile = Profile::default();
-    let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared, &mut profile).unwrap();
-    let column = apply(
-        &gpu,
-        Stage::Column,
-        &[&raw, &directional],
-        &prepared,
-        &mut profile,
-    )
-    .unwrap();
+    let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared).unwrap();
+    let column = apply(&gpu, Stage::Column, &[&raw, &directional], &prepared).unwrap();
     let histogram = apply(
         &gpu,
         Stage::Histogram(None),
         &[&column, &directional],
         &prepared,
-        &mut profile,
     )
     .unwrap();
-    let despeckle = apply(
-        &gpu,
-        Stage::Despeckle,
-        &[&histogram, &histogram],
-        &prepared,
-        &mut profile,
-    )
-    .unwrap();
-    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared, &mut profile).unwrap();
+    let despeckle = apply(&gpu, Stage::Despeckle, &[&histogram, &histogram], &prepared).unwrap();
+    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared).unwrap();
     let mut outputs = [
         ("directional", &directional),
         ("column", &column),
@@ -187,7 +171,7 @@ fn dedicated_filters_keep_their_fixture_output() {
         (name, actual)
     })
     .to_vec();
-    let expanded = apply(&gpu, Stage::Expand, &[&despeckle], &prepared, &mut profile).unwrap();
+    let expanded = apply(&gpu, Stage::Expand, &[&despeckle], &prepared).unwrap();
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
     struct SharpenParams {
@@ -201,7 +185,6 @@ fn dedicated_filters_keep_their_fixture_output() {
         })
         .unwrap();
     let mut result = gpu.storage("Mono sharpen result", 48 * 48 * 12).unwrap();
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::MONOCHROME,
         &mut [
@@ -211,7 +194,6 @@ fn dedicated_filters_keep_their_fixture_output() {
             (3, crate::gpu::Binding::Write(result.write())),
         ],
         [6, 6],
-        &mut trace,
     );
     let bytes = gpu.readback(&result).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -330,7 +312,6 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 Stage::Histogram(None),
                 &[&input, &neighbors],
                 &prepared,
-                &mut Profile::default(),
             )
             .unwrap();
             let bytes = gpu.readback(&output).unwrap();
@@ -371,7 +352,6 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 Stage::Histogram(Some(bounds)),
                 &[&input, &neighbors],
                 &prepared,
-                &mut Profile::default(),
             )
             .unwrap();
             let bytes = gpu.readback(&patch).unwrap();
@@ -405,14 +385,7 @@ fn pure_layer_mixing_precedes_noise_and_color_conversion() {
     for c in 0..3 {
         prepared.params.mix[..3].fill(0.);
         prepared.params.mix[c] = 1.;
-        let result = apply(
-            &gpu,
-            Stage::Mix,
-            &[&input],
-            &prepared,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let result = apply(&gpu, Stage::Mix, &[&input], &prepared).unwrap();
         let result = gpu.readback(&result).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&result);
         for (p, value) in values.iter().enumerate() {
@@ -440,14 +413,7 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
     let input = gpu
         .upload("Highlight ramp crossing histogram ceiling", &samples)
         .unwrap();
-    let filtered = apply(
-        &gpu,
-        Stage::Histogram(None),
-        &[&input, &input],
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let filtered = apply(&gpu, Stage::Histogram(None), &[&input, &input], &prepared).unwrap();
     let bytes = gpu.readback(&filtered).unwrap();
     let actual: &[f32] = bytemuck::cast_slice(&bytes);
     let (indexes, weights) = prepared.table(false);

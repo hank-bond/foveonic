@@ -19,7 +19,6 @@ use crate::{
         SupportRule::Global,
         Window::Whole,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -69,12 +68,10 @@ impl BlueFilter {
             Self::Scalar(filter) => Self::Scalar(filter.with_extent(extent)?),
         })
     }
-    fn apply(&self, gpu: &Context, input: &ReadGuard, profile: &mut Profile) -> Result<ReadGuard> {
+    fn apply(&self, gpu: &Context, input: &ReadGuard) -> Result<ReadGuard> {
         match self {
-            Self::Histogram(filter) => {
-                super::histogram_bilateral::apply(gpu, input, filter, profile)
-            }
-            Self::Scalar(filter) => super::scalar_bilateral::apply(gpu, input, filter, profile),
+            Self::Histogram(filter) => super::histogram_bilateral::apply(gpu, input, filter),
+            Self::Scalar(filter) => super::scalar_bilateral::apply(gpu, input, filter),
         }
     }
 }
@@ -283,10 +280,6 @@ impl PreparedNode for Arc<Prepared> {
         let mut rgb = ctx.output(ports.rgb)?;
         let mut signed = gpu.output_storage("Signed code guide", rgb.buffer().size())?;
         let mut repaired = gpu.output_storage("Blue outlier correction", blue.size())?;
-        let mut trace = gpu.trace(
-            ctx.profile.mode.gpu(),
-            if self.blue_filter.is_some() { 3 } else { 4 },
-        );
         gpu.dispatch(
             shader::BLUE_GUIDE_VERTICAL,
             &mut [
@@ -295,7 +288,6 @@ impl PreparedNode for Arc<Prepared> {
                 (5, Write(rgb.write())),
             ],
             [w.div_ceil(8), (h * 2).div_ceil(8)],
-            &mut trace,
         );
         gpu.dispatch(
             shader::BLUE_OUTLIERS,
@@ -305,7 +297,6 @@ impl PreparedNode for Arc<Prepared> {
                 (7, Write(repaired.write())),
             ],
             groups,
-            &mut trace,
         );
         gpu.dispatch(
             shader::BLUE_GUIDE_HORIZONTAL,
@@ -316,13 +307,10 @@ impl PreparedNode for Arc<Prepared> {
                 (6, Write(signed.write())),
             ],
             groups,
-            &mut trace,
         );
         // Filtering affects only the residual. The signed guide always reads repaired blue.
         if let Some(filter) = &self.blue_filter {
-            gpu.finish_trace(&trace, ctx.profile)?;
-            repaired = filter.apply(gpu, &repaired, ctx.profile)?;
-            trace = gpu.trace(ctx.profile.mode.gpu(), 1);
+            repaired = filter.apply(gpu, &repaired)?;
         }
         let mut residual = ctx.output(ports.residual)?;
         gpu.dispatch(
@@ -338,9 +326,7 @@ impl PreparedNode for Arc<Prepared> {
                 (9, Write(residual.write())),
             ],
             groups,
-            &mut trace,
         );
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok((rgb, residual))
     }
 }
@@ -364,7 +350,7 @@ impl Prepared {
         } else {
             let mut mean =
                 gpu.output_storage("Averaged calibrated blue", residual.buffer().size())?;
-            gpu.dispatch_profiled(
+            gpu.dispatch(
                 shader::REDUCED_BLUE,
                 &mut [
                     (0, Read(&uniform)),
@@ -372,15 +358,14 @@ impl Prepared {
                     (7, Write(mean.write())),
                 ],
                 groups,
-                ctx.profile,
-            )?;
+            );
             mean
         };
         if let Some(filter) = &self.blue_filter {
-            mean = filter.apply(gpu, &mean, ctx.profile)?;
+            mean = filter.apply(gpu, &mean)?;
         }
         let mut rgb = ctx.output(rgb_port)?;
-        gpu.dispatch_profiled(
+        gpu.dispatch(
             shader::REDUCED_RESTORE,
             &mut [
                 (0, Read(&uniform)),
@@ -391,8 +376,7 @@ impl Prepared {
                 (9, Write(residual.write())),
             ],
             groups,
-            ctx.profile,
-        )?;
+        );
         Ok((rgb, residual))
     }
 }

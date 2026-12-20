@@ -78,7 +78,7 @@ impl Params {
 }
 
 fn copy_input<'a>(
-    ctx: &Run<'a, '_, Ports>,
+    ctx: &Run<'a, Ports>,
     source: In<Ports, CalibratedLayers>,
     destination: Out<Ports, CalibratedLayers>,
 ) -> Result<(Read<'a, CalibratedLayers>, Image<CalibratedLayers>)> {
@@ -92,7 +92,6 @@ fn copy_input<'a>(
 impl PreparedNode for Defects {
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         "submit ordered signed defect repair"
@@ -169,7 +168,6 @@ impl PreparedNode for Despeckle {
         const COLUMNS: u32 = LANES - 2 * ROWS;
         let batches = (height - 2).div_ceil(ROWS);
         let invocations = (width - 2).div_ceil(COLUMNS) * LANES;
-        ctx.start_local_trace(batches);
         for batch in 0..batches {
             let mut params = self.params;
             params.source[2] = 1 + batch * ROWS;

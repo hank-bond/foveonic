@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     image::RenderedImage,
     inspection::Content,
+    profile::Profile,
     render::{Engine, NativePhoto, RepairThreshold, Settings},
     source::Source,
 };

@@ -295,7 +295,6 @@ pub(super) struct Traversal {
     extents: Vec<[u32; 2]>,
     next_node: usize,
     graph_id: Option<u64>,
-    trace: crate::gpu::GpuTrace,
     values: Vec<Option<Value>>,
     cached: Vec<bool>,
     required: Vec<bool>,
@@ -307,7 +306,7 @@ pub(super) struct Traversal {
     pending_stages: usize,
     /// Profile index of the node observation from the latest step, completed at its tick.
     pending_observation: Option<usize>,
-    shared_ranges: Option<Vec<(usize, usize, usize)>>,
+    pending_timings: Vec<(usize, Vec<crate::gpu::PendingTimings>)>,
     /// GPU memory by owner while the graph runs, when a profile or the
     /// memory log asks for it.
     memory: Option<(crate::gpu_memory::MemoryWindow, Vec<&'static str>)>,
@@ -392,7 +391,6 @@ impl Engine {
         let preparation =
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(Instant::now);
         let gpu = &self.gpu;
-        let trace = gpu.trace(profile.mode.gpu(), graph.nodes.len() as u32 * 2);
         let values: Vec<Option<Value>> = graph
             .outputs
             .iter()
@@ -474,7 +472,6 @@ impl Engine {
         if let Some(start) = preparation {
             profile.record("prepare graph execution", start);
         }
-        let shared_ranges = profile.mode.gpu().then(Vec::new);
         let memory = (profile.mode.enabled() || gpu_memory_log().is_some()).then(|| {
             let targets = targets.iter().map(|&id| graph.outputs[id].name).collect();
             (gpu.memory_window(), targets)
@@ -483,7 +480,6 @@ impl Engine {
             extents,
             next_node: 0,
             graph_id,
-            trace,
             values,
             cached,
             required,
@@ -494,7 +490,7 @@ impl Engine {
             stage_completed,
             pending_stages: 0,
             pending_observation: None,
-            shared_ranges,
+            pending_timings: Vec::new(),
             memory,
             log: gpu_memory_log().map(|_| MemoryLogEntry {
                 started_unix_ms: unix_ms(),
@@ -601,8 +597,9 @@ impl Traversal {
         }
         retained
             .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
-        if let Some(ranges) = &self.shared_ranges {
-            retained.add_bytes(ranges.capacity() * size_of::<(usize, usize, usize)>());
+        // Asynchronous readbacks have no audited retained-size contract.
+        if !self.pending_timings.is_empty() {
+            return None;
         }
         if let Some(log) = &self.log {
             retained.add_bytes(log.runs.capacity() * size_of::<LoggedRun>());
@@ -612,7 +609,7 @@ impl Traversal {
                 );
             }
         }
-        self.trace.account(retained)
+        Some(())
     }
 
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
@@ -635,7 +632,6 @@ impl Traversal {
             extents,
             next_node,
             graph_id,
-            trace,
             values,
             cached,
             required,
@@ -646,7 +642,7 @@ impl Traversal {
             stage_completed,
             pending_stages,
             pending_observation,
-            shared_ranges,
+            pending_timings,
             memory: _,
             log,
         } = self;
@@ -712,10 +708,8 @@ impl Traversal {
                     retirement_ms: None,
                     total_ms: None,
                     activity: None,
-                    nested_gpu_start: profile.gpu.len(),
-                    nested_gpu_end: profile.gpu.len(),
-                    shared_gpu_start: None,
-                    shared_gpu_end: None,
+                    gpu_start: profile.gpu.len(),
+                    gpu_end: profile.gpu.len(),
                     memory_before: boundary_memory(values, execution),
                     memory_after_publication: Default::default(),
                     memory_after_retirement: Default::default(),
@@ -724,12 +718,7 @@ impl Traversal {
                 observation.diagnostic_overhead_ms =
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.started_ms = profile.elapsed_ms();
-                Some((
-                    observation,
-                    Instant::now(),
-                    gpu.activity(),
-                    profile.mode.gpu().then(|| trace.len()),
-                ))
+                Some((observation, Instant::now(), gpu.activity()))
             } else {
                 None
             };
@@ -744,7 +733,7 @@ impl Traversal {
                     reachable.as_deref(),
                     execution,
                 );
-                if let Some((mut observation, _, _, _)) = diagnostic {
+                if let Some((mut observation, _, _)) = diagnostic {
                     observation.memory_after_publication = observation.memory_before;
                     observation.memory_after_retirement = observation.memory_before;
                     profile.nodes.push(observation);
@@ -926,13 +915,13 @@ impl Traversal {
                     );
                 }
             }
-            let node_gpu =
-                engine
-                    .gpu
-                    .node_context(node.operation.kind(), &declared, planned_bytes, inherited);
+            let mut node_gpu = engine
+                .gpu
+                .node_context(node.operation.kind(), &declared, planned_bytes, inherited)
+                .timed(profile.mode);
             let gpu = &node_gpu;
-            let mut dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
-                gpu.dispatch(kernel, buffers, groups, trace)
+            let dispatch = |kernel, buffers: &mut [(u32, crate::gpu::Binding<'_>)], groups| {
+                gpu.dispatch(kernel, buffers, groups)
             };
             let mut copy = None;
             let mut take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
@@ -980,12 +969,10 @@ impl Traversal {
                         required: &|slot| required[node.outputs[slot]],
                         rewrite,
                     };
-                    invocation
-                        .run(prepared, bound, profile, trace)?
-                        .visit(|image| {
-                            let (slot, buffer) = image.parts();
-                            publish(slot, buffer, values);
-                        });
+                    invocation.run(prepared, bound)?.visit(|image| {
+                        let (slot, buffer) = image.parts();
+                        publish(slot, buffer, values);
+                    });
                     None
                 }};
             }
@@ -1002,7 +989,7 @@ impl Traversal {
                 |p, _k| run_node!(p),
                 match (&node.operation) {
                     Operation::HighlightEvidence(prepared) => {
-                        Some(prepared.apply(gpu, &input(0).buffer, profile)?)
+                        Some(prepared.apply(gpu, &input(0).buffer)?)
                     }
                     Operation::Source | Operation::SourcePhaseCells { .. } => {
                         let Input::Source(source) = &context else {
@@ -1028,7 +1015,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?;
                         publish(1, output.map, values);
                         required[index].then_some(output.blue)
@@ -1042,7 +1028,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::GeneralBlueRepair(prepared) => {
@@ -1056,7 +1041,7 @@ impl Traversal {
                             .expect("validated input is live")
                             .buffer;
                         Some(crate::nodes::sensor::ordered_blue_repair::general(
-                            gpu, blue, map, prepared, profile,
+                            gpu, blue, map, prepared,
                         )?)
                     }
                     Operation::BluePattern(prepared) => {
@@ -1065,7 +1050,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::CalibratedDefects(prepared) => {
@@ -1106,7 +1090,6 @@ impl Traversal {
                             &input(0).buffer,
                             evidence,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::RowGuard(prepared) => {
@@ -1143,7 +1126,7 @@ impl Traversal {
                             }
                         };
                         Some(crate::nodes::sensor::row_guard::apply(
-                            gpu, inputs, prepared, profile,
+                            gpu, inputs, prepared,
                         )?)
                     }
                     Operation::ShieldNoise(prepared) => {
@@ -1158,7 +1141,6 @@ impl Traversal {
                             &input(1).buffer,
                             &input(2).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::FppdMono(prepared) | Operation::FppdColor(prepared) => {
@@ -1167,7 +1149,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::RgbDespeckle(prepared) => {
@@ -1179,7 +1160,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::ChromaClusters(prepared) => {
@@ -1189,7 +1169,7 @@ impl Traversal {
                         )?;
                         let source = take_for_rewrite(0, values);
                         Some(crate::nodes::sensor::chroma_clusters::apply(
-                            gpu, source, prepared, profile,
+                            gpu, source, prepared,
                         )?)
                     }
                     Operation::ChromaRepair { prepared, stage } => {
@@ -1199,7 +1179,7 @@ impl Traversal {
                         )?;
                         let source = take_for_rewrite(0, values);
                         Some(crate::nodes::sensor::chroma_repair::apply(
-                            gpu, source, prepared, *stage, profile,
+                            gpu, source, prepared, *stage,
                         )?)
                     }
                     Operation::SparseRepair(prepared) => {
@@ -1218,7 +1198,6 @@ impl Traversal {
                             &input(1).buffer,
                             prepared,
                             required[side],
-                            profile,
                         )?;
                         if let Some(blue) = output.blue {
                             publish(1, blue, values);
@@ -1240,7 +1219,6 @@ impl Traversal {
                             &input(0).buffer,
                             &input(1).buffer,
                             prepared,
-                            profile,
                         )?;
                         publish(1, output.blue, values);
                         publish(2, output.scratch, values);
@@ -1271,7 +1249,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::FixedPointColor(prepared) => {
@@ -1279,7 +1256,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?;
                         publish(1, layers, values);
                         required[index].then_some(rgb)
@@ -1289,7 +1265,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::LogReconstruct(prepared) => {
@@ -1298,7 +1273,6 @@ impl Traversal {
                             &input(0).buffer,
                             &input(1).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::RangeReconstruct(prepared) => {
@@ -1306,7 +1280,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             prepared,
-                            profile,
                         )?)
                     }
                     Operation::LinearCodeBase | Operation::LinearCodeRgb { .. } => {
@@ -1370,7 +1343,7 @@ impl Traversal {
                         let inputs: Vec<_> =
                             (0..node.inputs.len()).map(|i| &input(i).buffer).collect();
                         Some(crate::nodes::monochrome::apply(
-                            gpu, *stage, &inputs, prepared, profile,
+                            gpu, *stage, &inputs, prepared,
                         )?)
                     }
                     Operation::DirectionalBanding { stage, prepared } => {
@@ -1382,12 +1355,11 @@ impl Traversal {
                             estimates,
                             prepared,
                             *stage,
-                            profile,
                         )?;
                         if let Some(&projected) = node.outputs.get(1).filter(|id| required[**id]) {
                             values[projected] = Some(output_value(
                                 projected,
-                                reconstruction::project(gpu, &tiles, params, 3, profile)?,
+                                reconstruction::project(gpu, &tiles, params, 3)?,
                             ));
                         }
                         required[index].then_some(tiles)
@@ -1407,7 +1379,6 @@ impl Traversal {
                                 layers: required[node.outputs[texture::LAYERS]],
                                 change: required[node.outputs[texture::CHANGE]],
                             },
-                            profile,
                         )?;
                         if let Some(buffer) = result.change {
                             publish(texture::CHANGE, buffer, values);
@@ -1426,8 +1397,7 @@ impl Traversal {
                         } else {
                             prepared
                         };
-                        highlight::apply(gpu, Some(&input(0).buffer), prepared, false, profile)?
-                            .pixels
+                        highlight::apply(gpu, Some(&input(0).buffer), prepared, false)?.pixels
                     }
                     Operation::ColorField(prepared) => {
                         let clipping = prepared
@@ -1445,7 +1415,6 @@ impl Traversal {
                                 clipping: clipping.as_ref(),
                             },
                             prepared,
-                            profile,
                             execution,
                         )?)
                     }
@@ -1458,14 +1427,13 @@ impl Traversal {
                         } else {
                             prepared
                         };
-                        highlight::apply(gpu, None, prepared, true, profile)?.density
+                        highlight::apply(gpu, None, prepared, true)?.density
                     }
                     Operation::Despeckle(prepared) => Some(despeckle::apply(
                         gpu,
                         &input(0).buffer,
                         prepared.needs_sensor_codes().then(|| &input(1).buffer),
                         prepared,
-                        profile,
                     )?),
                     Operation::Color {
                         params, rectangle, ..
@@ -1502,7 +1470,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             *params,
-                            profile,
                         )?)
                     }
                     Operation::Dehaze { params, .. } => Some(crate::nodes::finish::dehaze::apply(
@@ -1511,7 +1478,6 @@ impl Traversal {
                         &input(1).buffer,
                         *params,
                         inherited,
-                        profile,
                     )?),
                     Operation::MonoTexture { controls, scale } => {
                         Some(crate::nodes::monochrome::texture::apply(
@@ -1520,7 +1486,6 @@ impl Traversal {
                             *controls,
                             *scale,
                             inherited,
-                            profile,
                         )?)
                     }
                     Operation::LinearBasis { rows, .. } => {
@@ -1530,7 +1495,6 @@ impl Traversal {
                             *rows,
                             inherited,
                             input(0).description.unwrap().linear_white,
-                            profile,
                         )?)
                     }
                     Operation::LinearWhiteBalance { rows, .. } => {
@@ -1540,7 +1504,6 @@ impl Traversal {
                             *rows,
                             inherited,
                             1,
-                            profile,
                         )?)
                     }
                     Operation::TransferLinearGain { .. } => {
@@ -1550,7 +1513,6 @@ impl Traversal {
                             &input(1).buffer,
                             &input(2).buffer,
                             inherited,
-                            profile,
                         )?)
                     }
                     Operation::ImageAlias { .. } => Some(input(0).buffer.clone()),
@@ -1560,7 +1522,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             *guide,
-                            profile,
                         )?)
                     }
                     Operation::ExpandBrightnessGuide { guide, .. } => {
@@ -1568,7 +1529,6 @@ impl Traversal {
                             gpu,
                             &input(0).buffer,
                             *guide,
-                            profile,
                         )?)
                     }
                     Operation::AdaptiveToneFit {
@@ -1583,7 +1543,6 @@ impl Traversal {
                             },
                             curve,
                             *analysis,
-                            profile,
                         )?)
                     }
                     Operation::AdaptiveTone {
@@ -1602,7 +1561,6 @@ impl Traversal {
                             &input(2).buffer,
                             curve,
                             *params,
-                            profile,
                         )?;
                         Some(if let Some(prepared) = window.crop(inherited)? {
                             crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
@@ -1630,7 +1588,6 @@ impl Traversal {
                                 space: *space,
                             },
                             *white,
-                            profile,
                         )?;
                         Some(if let Some(prepared) = window.crop(inherited)? {
                             crate::nodes::finish::image_region::apply(gpu, &result, &prepared)?
@@ -1674,12 +1631,8 @@ impl Traversal {
                         space,
                         destination,
                     } => {
-                        let (resized, encoded_params) = crate::nodes::finish::resize::apply(
-                            gpu,
-                            &input(0).buffer,
-                            params,
-                            profile,
-                        )?;
+                        let (resized, encoded_params) =
+                            crate::nodes::finish::resize::apply(gpu, &input(0).buffer, params)?;
                         let transform = gpu.uniform(&destination.transform(*space))?;
                         let mut output = gpu.storage(
                             "Encoded packed RGB16",
@@ -1700,14 +1653,15 @@ impl Traversal {
                     }
                 }
             );
-            let mut diagnostic =
-                diagnostic.map(|(mut observation, started, before, shared_start)| {
-                    observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
-                    observation.activity = Some(engine.gpu.activity().since(before));
-                    observation.nested_gpu_end = profile.gpu.len();
-                    let shared_end = profile.mode.gpu().then(|| trace.len());
-                    (observation, started, shared_start.zip(shared_end))
-                });
+            let timings = node_gpu.finish_timings();
+            if !timings.is_empty() {
+                pending_timings.push((profile.nodes.len(), timings));
+            }
+            let mut diagnostic = diagnostic.map(|(mut observation, started, before)| {
+                observation.host_milliseconds = Some(started.elapsed().as_secs_f64() * 1000.);
+                observation.activity = Some(engine.gpu.activity().since(before));
+                (observation, started)
+            });
             profile.record(node.operation.label(), start);
             let publication = profile.mode.enabled().then(Instant::now);
             if let Some(buffer) = output {
@@ -1747,7 +1701,7 @@ impl Traversal {
                     bytes,
                 });
             }
-            if let Some((observation, _, _)) = &mut diagnostic {
+            if let Some((observation, _)) = &mut diagnostic {
                 observation.publication_ms =
                     publication.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
@@ -1781,7 +1735,7 @@ impl Traversal {
                     values[id] = None;
                 }
             }
-            if let Some((mut observation, started, shared_range)) = diagnostic {
+            if let Some((mut observation, started)) = diagnostic {
                 observation.retirement_ms =
                     retirement.map(|start| start.elapsed().as_secs_f64() * 1000.);
                 let diagnostic_started = Instant::now();
@@ -1789,9 +1743,6 @@ impl Traversal {
                 observation.diagnostic_overhead_ms +=
                     diagnostic_started.elapsed().as_secs_f64() * 1000.;
                 observation.total_ms = Some(started.elapsed().as_secs_f64() * 1000.);
-                if let (Some(ranges), Some((start, end))) = (shared_ranges.as_mut(), shared_range) {
-                    ranges.push((profile.nodes.len(), start, end));
-                }
                 *pending_observation = Some(profile.nodes.len());
                 profile.nodes.push(observation);
             }
@@ -1831,17 +1782,22 @@ impl Traversal {
     pub(super) fn finish(self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
         let Self {
             graph_id,
-            trace,
             mut values,
-            shared_ranges,
+            pending_timings,
             targets,
             memory,
             log,
             ..
         } = self;
         let gpu = &engine.gpu;
-        let shared_gpu_base = profile.mode.gpu().then_some(profile.gpu.len());
-        gpu.finish_trace(&trace, profile)?;
+        for (index, groups) in pending_timings {
+            let start = profile.gpu.len();
+            for group in groups {
+                group.collect(gpu, profile)?;
+            }
+            profile.nodes[index].gpu_start = start;
+            profile.nodes[index].gpu_end = profile.gpu.len();
+        }
         if let Some((window, names)) = memory {
             let report = window.report();
             if let (Some(path), Some(entry)) = (gpu_memory_log(), &log) {
@@ -1854,12 +1810,6 @@ impl Traversal {
                 profile
                     .gpu_memory
                     .push(crate::profile::GraphMemory { graph_id, report });
-            }
-        }
-        if let (Some(base), Some(ranges)) = (shared_gpu_base, shared_ranges) {
-            for (index, start, end) in ranges {
-                profile.nodes[index].shared_gpu_start = Some(base + start);
-                profile.nodes[index].shared_gpu_end = Some(base + end);
             }
         }
         crate::diagnostics::event(
@@ -3868,7 +3818,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn cancelled_graph_never_publishes_unresolved_shared_trace_indices() {
+    fn cancelled_graph_never_publishes_unresolved_timing_indices() {
         let engine = Engine::new().unwrap();
         assert!(
             engine
@@ -3957,7 +3907,7 @@ mod observation_tests {
         assert!(profile
             .nodes
             .iter()
-            .all(|node| node.shared_gpu_start.is_none() && node.shared_gpu_end.is_none()));
+            .all(|node| node.gpu_start == node.gpu_end && node.gpu_end <= profile.gpu.len()));
     }
 
     #[test]

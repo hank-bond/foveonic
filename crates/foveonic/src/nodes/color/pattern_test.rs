@@ -78,14 +78,8 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
     let mut edge = gpu
         .storage("Pattern seed", geometry.atlas_pixels() * 4)
         .unwrap();
-    crate::nodes::color::reconstruction::pattern_seed(
-        &gpu,
-        &edge_raw,
-        geometry,
-        edge.write(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    crate::nodes::color::reconstruction::pattern_seed(&gpu, &edge_raw, geometry, edge.write())
+        .unwrap();
     let seed_before = gpu.readback(&edge).unwrap();
     let [width, height] = geometry.atlas_extent();
     let prepared = Prepared::new(geometry, 4, [0.075, 0.1, 1., 0.]).unwrap();

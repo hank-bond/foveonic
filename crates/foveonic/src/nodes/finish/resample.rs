@@ -3,7 +3,7 @@
 use crate::gpu::shader::finish::resample as shader;
 use crate::gpu::Binding::{Read, Write};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
-use crate::{gpu::Context, profile::Profile, source::Result};
+use crate::{gpu::Context, source::Result};
 use bytemuck::{Pod, Zeroable};
 #[cfg(test)]
 #[path = "resample_test.rs"]
@@ -106,16 +106,14 @@ pub(crate) fn apply(
     gpu: &Context,
     input: crate::gpu::ReadGuard,
     p: &Prepared,
-    profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, &input, p, 3, profile)
+    apply_components(gpu, &input, p, 3)
 }
 fn apply_components(
     gpu: &Context,
     input: &crate::gpu::ReadGuard,
     p: &Prepared,
     components: u32,
-    profile: &mut Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     let [ow, oh, _, _] = p.params.output;
     let tiles = p.params.source[2];
@@ -123,7 +121,7 @@ fn apply_components(
         "Native polyphase image",
         u64::from(ow) * u64::from(oh) * u64::from(tiles) * u64::from(components) * 4,
     )?;
-    apply_into(gpu, input, p, components, output.write(), profile)?;
+    apply_into(gpu, input, p, components, output.write())?;
     Ok(output)
 }
 pub(crate) fn apply_into(
@@ -132,7 +130,6 @@ pub(crate) fn apply_into(
     p: &Prepared,
     components: u32,
     output: crate::gpu::WriteGuard<'_>,
-    profile: &mut Profile,
 ) -> Result<()> {
     let [w, h, tiles, _] = p.params.source;
     let [ow, oh, _, _] = p.params.output;
@@ -144,7 +141,7 @@ pub(crate) fn apply_into(
     let params = gpu.uniform(&geometry)?;
     let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
     let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::MAIN,
         &mut [
             (0, Read(input)),
@@ -154,6 +151,6 @@ pub(crate) fn apply_into(
             (4, Read(&starts)),
         ],
         [ow.div_ceil(8), (oh * tiles).div_ceil(8)],
-        profile,
-    )
+    );
+    Ok(())
 }

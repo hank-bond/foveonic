@@ -51,7 +51,6 @@ pub(super) fn prepare<P>(
     let mut grid = gpu.storage("Highlight color cells", grid_bytes(extent, extend))?;
     let mut coefficients = gpu.storage("Highlight color regressions", COEFFICIENT_BYTES)?;
     let mut recovery = ctx.zeroed(flags, "Highlight recovery channel flags")?;
-    let mut trace = gpu.trace(ctx.profile.mode.gpu(), 4);
     gpu.dispatch(
         shader::DYNAMIC_RANGE_PREPARE,
         &mut [
@@ -63,7 +62,6 @@ pub(super) fn prepare<P>(
             (10, Read(unfiltered)),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
     );
     if extend {
         gpu.dispatch(
@@ -73,7 +71,6 @@ pub(super) fn prepare<P>(
                 width.div_ceil(CELL_SIDE).div_ceil(8),
                 height.div_ceil(CELL_SIDE).div_ceil(8),
             ],
-            &mut trace,
         );
         // These small ordered passes preserve which original cells contribute to the fit.
         gpu.dispatch(
@@ -84,7 +81,6 @@ pub(super) fn prepare<P>(
                 (7, Write(coefficients.write())),
             ],
             [1, 1],
-            &mut trace,
         );
     }
     gpu.dispatch(
@@ -101,8 +97,6 @@ pub(super) fn prepare<P>(
             (10, Read(unfiltered)),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, ctx.profile)?;
     Ok(recovery)
 }

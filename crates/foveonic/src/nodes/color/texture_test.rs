@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::noise::TextureControls;
+use crate::profile::Profile;
 
 #[test]
 fn texture_color_coordinates_validate_neutrality_and_cache_identity() {
@@ -82,7 +83,6 @@ fn weak_color_safeguard_repairs_false_color_and_preserves_supported_texture() {
                 layers: true,
                 change: true,
             },
-            &mut Profile::default(),
         )
         .unwrap();
         let read =
@@ -302,7 +302,6 @@ fn signed_layer_cancellation_cannot_explode_restored_color() {
             layers: true,
             ..Default::default()
         },
-        &mut Profile::default(),
     )
     .unwrap()
     .layers
@@ -359,7 +358,6 @@ fn texture_preserves_shading_and_separates_noise_and_spatial_bands() {
                 layers: true,
                 ..Default::default()
             },
-            &mut Profile::default(),
         )
         .unwrap()
         .layers
@@ -537,18 +535,20 @@ fn texture_change_tracks_sizes_without_changing_layers() {
         .unwrap();
     let ratio = gpu.upload("Band fixture ratio", &vec![1_f32; n]).unwrap();
     let render = |c: Controls, needs: Requested| {
-        apply(
-            &gpu,
-            Inputs {
-                raw: &raw,
-                base: Some(&base),
-                ratio: Some(&ratio),
-            },
-            p,
-            Prepared::new(c, 1., Default::default()).unwrap(),
-            needs,
-            &mut Profile::new(crate::profile::Mode::Gpu),
-        )
+        let mut profile = Profile::new(crate::profile::Mode::Gpu);
+        gpu.profiled(&mut profile, |gpu| {
+            apply(
+                gpu,
+                Inputs {
+                    raw: &raw,
+                    base: Some(&base),
+                    ratio: Some(&ratio),
+                },
+                p,
+                Prepared::new(c, 1., Default::default())?,
+                needs,
+            )
+        })
         .unwrap()
     };
     let read = |value: &ReadGuard| {

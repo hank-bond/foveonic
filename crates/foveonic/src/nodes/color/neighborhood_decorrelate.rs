@@ -11,7 +11,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard, WriteGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -89,7 +88,6 @@ pub(super) fn apply(
     input: &ReadGuard,
     prepared: &Prepared,
     output: WriteGuard,
-    profile: &mut Profile,
 ) -> Result<()> {
     let [width, height] = prepared.extent();
     let pixels = u64::from(width) * u64::from(height);
@@ -102,7 +100,6 @@ pub(super) fn apply(
     let range = gpu.upload("Neighborhood range weights", &prepared.range)?;
     let mut stats = gpu.storage("Neighborhood noise statistics", pixels * 28)?;
     let groups = [width.div_ceil(8), height.div_ceil(8)];
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         stats::NEIGHBORHOOD_NOISE_STATS,
         &mut [
@@ -113,7 +110,6 @@ pub(super) fn apply(
             (4, Write(stats.write())),
         ],
         groups,
-        &mut trace,
     );
     gpu.dispatch(
         decorrelate::NEIGHBORHOOD_DECORRELATE,
@@ -125,9 +121,8 @@ pub(super) fn apply(
             (4, Write(output)),
         ],
         groups,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -479,13 +479,13 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
             session_image(&engine, session, settings, &mut profile);
             profile.gpu
         };
-        let fits = |stages: &[crate::profile::Timing]| {
+        let fits = |stages: &[crate::profile::GpuTiming]| {
             stages
                 .iter()
                 .filter(|t| t.stage == shader::finish::adaptive_tone::HISTOGRAM.label())
                 .count()
         };
-        let fitted = |stages: &[crate::profile::Timing]| fits(stages) > 0;
+        let fitted = |stages: &[crate::profile::GpuTiming]| fits(stages) > 0;
         settings.parameters.preview_region = None;
         let whole = stages(&settings, &mut NativePhoto::new(source.clone()));
         assert_eq!(
@@ -497,7 +497,7 @@ fn gpu_adaptive_runs_one_fit_per_render_reuses_it_on_pan_and_refits_on_exposure(
         settings.parameters.preview_region = Some([400, 300, 721, 539]);
         let first = stages(&settings, &mut session);
         assert_eq!(fits(&first), 1, "{policy:?} patch ran more than one fit");
-        let applied = |stages: &[crate::profile::Timing]| {
+        let applied = |stages: &[crate::profile::GpuTiming]| {
             stages.iter().any(|t| {
                 t.stage == shader::finish::adaptive_gain::MAIN.label()
                     || t.stage == shader::finish::adaptive_gain_same_grid::MAIN.label()

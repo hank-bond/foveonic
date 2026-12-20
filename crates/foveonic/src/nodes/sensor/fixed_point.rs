@@ -95,7 +95,6 @@ pub(crate) fn apply_correction(
     gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Correction,
-    profile: &mut crate::profile::Profile,
 ) -> Result<crate::gpu::ReadGuard> {
     use crate::gpu::Binding::{Read, Write};
     let [width, height, _, _] = prepared.params.source;
@@ -129,10 +128,6 @@ pub(crate) fn apply_correction(
     let mut output = gpu.storage("Fixed-point corrected layers", bytes)?;
     let groups = [width.div_ceil(8), height.div_ceil(8)];
     let row_estimation = prepared.params.controls[1] & ROW_OFFSETS != 0;
-    let mut trace = gpu.trace(
-        profile.mode.gpu(),
-        u32::from(scaling) + u32::from(extra) + u32::from(row_estimation) + 3,
-    );
     if extra {
         let mut measuring = prepared.params;
         measuring.controls[3] = 1;
@@ -145,7 +140,6 @@ pub(crate) fn apply_correction(
                 (5, Write(offsets.write())),
             ],
             [3, 1],
-            &mut trace,
         );
     }
     // Original sensor samples are integral codes. A disabled input multiplier
@@ -161,7 +155,6 @@ pub(crate) fn apply_correction(
                 (4, Write(scaled.write())),
             ],
             groups,
-            &mut trace,
         );
         scaled
     } else {
@@ -175,7 +168,6 @@ pub(crate) fn apply_correction(
             (5, Write(offsets.write())),
         ],
         [3, 1],
-        &mut trace,
     );
     if row_estimation {
         let mut measuring = prepared.params;
@@ -189,7 +181,6 @@ pub(crate) fn apply_correction(
                 (5, Write(offsets.write())),
             ],
             [1, 1],
-            &mut trace,
         );
     }
     let mut segments = gpu.storage("Fixed-point column gain segments", u64::from(width) * 8)?;
@@ -197,7 +188,6 @@ pub(crate) fn apply_correction(
         correction::SEGMENTS,
         &mut [(3, Read(&uniform)), (6, Write(segments.write()))],
         [1, 1],
-        &mut trace,
     );
     gpu.dispatch(
         correction::CORRECT,
@@ -210,9 +200,7 @@ pub(crate) fn apply_correction(
             (6, Read(&segments)),
         ],
         groups,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
@@ -220,7 +208,6 @@ pub(crate) fn apply_transform(
     gpu: &crate::gpu::Context,
     input: &crate::gpu::ReadGuard,
     prepared: &Transform,
-    profile: &mut crate::profile::Profile,
 ) -> Result<(crate::gpu::ReadGuard, crate::gpu::ReadGuard)> {
     use crate::gpu::Binding::{Read, Write};
     let [width, height, extent, shift] = prepared.params.source;
@@ -247,7 +234,7 @@ pub(crate) fn apply_transform(
         "Nonlinear corrected camera layers",
         u64::from(width) * u64::from(height) * 12,
     )?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         color::MAIN,
         &mut [
             (0, Read(input)),
@@ -257,8 +244,7 @@ pub(crate) fn apply_transform(
             (4, Write(layers.write())),
         ],
         [width.div_ceil(8), height.div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok((output, layers))
 }
 

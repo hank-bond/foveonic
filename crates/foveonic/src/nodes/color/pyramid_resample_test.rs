@@ -29,7 +29,7 @@ fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
         .collect();
     let input = gpu.upload("Alternating RGB", &pixels).unwrap();
     let prepared = Prepared::new([8, 8], Ratio::Half).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+    let output = apply(&gpu, &input, &prepared).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     for y in 0..4 {

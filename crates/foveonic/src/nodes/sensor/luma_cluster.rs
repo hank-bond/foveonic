@@ -228,7 +228,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         }
     }
 
-    fn execute(&self, ctx: &mut Run<'_, '_, Ports>, ports: Ports) -> Result<Self::Output> {
+    fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
         if self.is_identity() {
             return ctx.forward(ports.blue);
         }
@@ -239,12 +239,6 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         let candidates = gpu.upload("Luma cluster candidates", &self.candidates)?;
         let jobs = gpu.upload("Luma cluster jobs", &self.jobs)?;
         let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-        let dispatch_count = self
-            .batches
-            .iter()
-            .map(|b| b[1].div_ceil(maximum_groups))
-            .sum();
-        let mut trace = gpu.trace(ctx.profile.mode.gpu(), dispatch_count);
         for &[start, count] in self.batches.iter() {
             for offset in (0..count).step_by(maximum_groups as usize) {
                 let uniform = gpu.uniform(&Batch {
@@ -262,11 +256,9 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                         (4, Read(&jobs)),
                     ],
                     [(count - offset).min(maximum_groups), 1],
-                    &mut trace,
                 );
             }
         }
-        gpu.finish_trace(&trace, ctx.profile)?;
         Ok(output)
     }
 }

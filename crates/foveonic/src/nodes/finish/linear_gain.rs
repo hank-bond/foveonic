@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     source::Result,
 };
 
@@ -20,7 +19,6 @@ pub(crate) fn apply(
     before: &ReadGuard,
     after: &ReadGuard,
     extent: [u32; 2],
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     if extent.contains(&0)
@@ -32,7 +30,7 @@ pub(crate) fn apply(
     }
     let mut output = gpu.output_storage("Baked linear brightness edits", bytes)?;
     let params = gpu.uniform(&[extent[0], extent[1], 0, 0])?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::TRANSFER_LINEAR_GAIN,
         &mut [
             (0, Read(source)),
@@ -42,8 +40,7 @@ pub(crate) fn apply(
             (4, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 
@@ -77,15 +74,7 @@ mod tests {
         let input = gpu.upload("Signed DNG source", &source).unwrap();
         let reference = gpu.upload("Unedited reference", &before).unwrap();
         let edited = gpu.upload("Scalar-edited reference", &after).unwrap();
-        let result = apply(
-            &gpu,
-            &input,
-            &reference,
-            &edited,
-            [5, 1],
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let result = apply(&gpu, &input, &reference, &edited, [5, 1]).unwrap();
         let bytes = gpu.readback(&result).unwrap();
         let values: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
         for i in 0..5 {
@@ -98,14 +87,6 @@ mod tests {
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<[f32; 3], u8>(&source)
         );
-        assert!(apply(
-            &gpu,
-            &input,
-            &reference,
-            &edited,
-            [4, 1],
-            &mut Profile::default()
-        )
-        .is_err());
+        assert!(apply(&gpu, &input, &reference, &edited, [4, 1]).is_err());
     }
 }

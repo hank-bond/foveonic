@@ -225,7 +225,6 @@ pub(crate) struct Ports<T> {
 impl PreparedNode for Tapered {
     type Ports = Ports<CalibratedLayers>;
     type Output = Image<CalibratedLayers>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(2);
 
     fn node_label(&self) -> &'static str {
         "submit signed chroma smoothing"
@@ -277,7 +276,6 @@ impl PreparedNode for Tapered {
 impl PreparedNode for Recursive {
     type Ports = Ports<LinearCodeRgb>;
     type Output = Image<LinearCodeRgb>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn node_label(&self) -> &'static str {
         "submit signed chroma smoothing"

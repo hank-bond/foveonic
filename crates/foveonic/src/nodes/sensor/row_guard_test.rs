@@ -466,7 +466,6 @@ fn row_guard_matches_independent_confidence_and_preserves_sensor_contracts() {
             black: &pedestal,
         },
         &prepared,
-        &mut Profile::default(),
     )
     .unwrap();
     let bytes = gpu.readback(&result).unwrap();
@@ -628,7 +627,6 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
                 clipping: &clipping,
             },
             &p,
-            &mut Profile::default(),
         )
         .unwrap();
         let bytes = gpu.readback(&output).unwrap();
@@ -720,7 +718,6 @@ fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() 
                 clipping: &clipping,
             },
             &p,
-            &mut Profile::default(),
         )
         .unwrap();
         for value in bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&output).unwrap()) {

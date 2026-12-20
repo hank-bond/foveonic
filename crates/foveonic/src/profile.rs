@@ -31,6 +31,7 @@ pub struct GpuActivity {
     pub device_copy_bytes: u64,
     pub readback_bytes: u64,
     pub readbacks: u64,
+    /// Diagnostic transfers are excluded from all work counters above.
     pub timestamp_resolves: u64,
 }
 impl GpuActivity {
@@ -146,6 +147,18 @@ impl RenderSettingsSnapshot {
 pub struct Timing {
     pub stage: &'static str,
     pub milliseconds: f64,
+}
+
+/// A launch remains visible if the device could not time it.
+#[derive(Debug, serde::Serialize)]
+pub struct GpuTiming {
+    pub clock_id: u64,
+    pub submission: u64,
+    pub dispatch: usize,
+    pub groups: [u32; 2],
+    pub kernel: &'static str,
+    pub stage: &'static str,
+    pub milliseconds: Option<f64>,
 }
 
 impl Timing {
@@ -285,9 +298,7 @@ pub struct CheckpointVersion {
     pub parents: Vec<u64>,
 }
 
-/// Diagnostic observations for one graph node. GPU indices cover only nested
-/// traces resolved during this node. Shared trace indices are separately
-/// resolved at graph completion. Both ranges are end-exclusive indices into gpu.
+/// GPU timings for this node occupy the half-open range in the enclosing profile.
 #[derive(Debug, serde::Serialize)]
 pub struct NodeObservation {
     pub graph_id: u64,
@@ -306,10 +317,8 @@ pub struct NodeObservation {
     /// Whole node elapsed time. Includes the phases above and progress callbacks.
     pub total_ms: Option<f64>,
     pub activity: Option<GpuActivity>,
-    pub nested_gpu_start: usize,
-    pub nested_gpu_end: usize,
-    pub shared_gpu_start: Option<usize>,
-    pub shared_gpu_end: Option<usize>,
+    pub gpu_start: usize,
+    pub gpu_end: usize,
     pub memory_before: BoundaryMemory,
     pub memory_after_publication: BoundaryMemory,
     pub memory_after_retirement: BoundaryMemory,
@@ -324,7 +333,7 @@ pub struct Profile {
     #[serde(skip)]
     origin: Option<Instant>,
     pub host: Vec<Timing>,
-    pub gpu: Vec<Timing>,
+    pub gpu: Vec<GpuTiming>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodeObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -350,7 +359,7 @@ impl Profile {
     pub(crate) fn account(&self, retained: &mut crate::recipe::RetainedBytes) {
         retained.add_bytes(
             self.host.capacity() * size_of::<Timing>()
-                + self.gpu.capacity() * size_of::<Timing>()
+                + self.gpu.capacity() * size_of::<GpuTiming>()
                 + self.nodes.capacity() * size_of::<NodeObservation>()
                 + self.graphs.capacity() * size_of::<GraphObservation>()
                 + self.copies.capacity() * size_of::<ForcedCopy>()
@@ -400,7 +409,11 @@ impl Profile {
 
     /// Add what `other` recorded after this profile's records. Its node start
     /// times stay relative to its own start.
-    pub(crate) fn append(&mut self, other: Profile) {
+    pub(crate) fn append(&mut self, mut other: Profile) {
+        for node in &mut other.nodes {
+            node.gpu_start += self.gpu.len();
+            node.gpu_end += self.gpu.len();
+        }
         self.host.extend(other.host);
         self.gpu.extend(other.gpu);
         self.nodes.extend(other.nodes);

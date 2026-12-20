@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, Shared},
     source::Result,
 };
@@ -136,7 +135,6 @@ pub(crate) fn apply(
     blue: &ReadGuard,
     prepared: &Prepared,
     blue_requested: bool,
-    profile: &mut Profile,
 ) -> Result<Output> {
     let [width, height] = prepared.extent();
     let n = u64::from(width) * u64::from(height);
@@ -199,7 +197,6 @@ pub(crate) fn apply(
         Phase::SmoothResidual,
     ];
     let count = last_phase as usize + 1;
-    let mut trace = gpu.trace(profile.mode.gpu(), count as u32);
     for phase in phases.into_iter().take(count) {
         let (extent, sparse) = match phase {
             Phase::HotPixels
@@ -227,10 +224,8 @@ pub(crate) fn apply(
                 (7, Read(&lut)),
             ],
             extent.map(|v| v.div_ceil(WORKGROUP)),
-            &mut trace,
         );
     }
-    gpu.finish_trace(&trace, profile)?;
     Ok(Output {
         rgb: output_rgb,
         blue: if !blue_requested {

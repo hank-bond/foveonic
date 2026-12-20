@@ -1,7 +1,7 @@
 //! Owns the GPU device, compute kernels, buffer uploads, and export readback.
 
-use crate::profile::{Profile, Timing};
 use crate::source::Result;
+pub(crate) use diagnostics::PendingTimings;
 #[cfg(test)]
 use wgpu::util::DeviceExt;
 
@@ -227,63 +227,34 @@ impl Drop for OwnWork {
     }
 }
 
-#[derive(Clone)]
-struct TracePass {
-    label: &'static str,
-    submission: u64,
-    context: Option<crate::diagnostics::Context>,
+#[derive(Default)]
+struct GpuTrace {
+    query: Option<TimestampQueries>,
+    passes: Vec<crate::profile::GpuTiming>,
+    headless: bool,
 }
 
-#[derive(Default)]
-pub(crate) struct GpuTrace {
-    query: Option<wgpu::QuerySet>,
-    _query_charge: Option<attribution::Charge>,
-    passes: Vec<TracePass>,
-    capture: Option<std::sync::Arc<diagnostics::CaptureTrace>>,
-    finished: std::cell::Cell<bool>,
-    legacy: bool,
-    omitted: u32,
-    maximum_passes: u32,
+struct TimestampQueries {
+    set: wgpu::QuerySet,
+    _charge: attribution::Charge,
+    reservation: diagnostics::QueryReservation,
 }
 
 impl GpuTrace {
-    /// Timestamp owners have separate device/readback lifetimes and no audited
-    /// allocation contract. An ordinary trace owns only its pass-vector heap.
-    pub(crate) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
-        if self.query.is_some() || self.capture.is_some() {
-            return None;
-        }
-        retained.add_bytes(self.passes.capacity() * size_of::<TracePass>());
-        Some(())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.passes.len()
-    }
-
-    fn writes(&mut self, kernel: Kernel) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-        let query = self.query.as_ref()?;
-        let index = self.passes.len() as u32 * 2;
-        if !self.legacy && self.passes.len() >= self.maximum_passes as usize {
-            self.omitted += 1;
-            return None;
-        }
-        self.passes.push(TracePass {
-            label: kernel.label(),
-            submission: 0,
-            context: crate::diagnostics::current_context(),
-        });
-        Some(wgpu::ComputePassTimestampWrites {
-            query_set: query,
-            beginning_of_pass_write_index: Some(index),
-            end_of_pass_write_index: Some(index + 1),
+    fn fits(&self, passes: u32) -> bool {
+        self.query.as_ref().is_some_and(|query| {
+            self.passes.len() + passes as usize <= query.set.count() as usize / 2
         })
     }
 
-    fn submitted(&mut self, first: usize, submission: u64) {
-        for pass in &mut self.passes[first..] {
-            pass.submission = submission;
-        }
+    fn writes(&self, dispatch: usize) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let query = self.query.as_ref()?;
+        let index = (self.passes.len() + dispatch) as u32 * 2;
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: &query.set,
+            beginning_of_pass_write_index: Some(index),
+            end_of_pass_write_index: Some(index + 1),
+        })
     }
 }
 
@@ -1072,7 +1043,7 @@ impl Gpu {
         Ok(())
     }
 
-    pub fn trace(&self, enabled: bool, maximum_passes: u32) -> GpuTrace {
+    fn trace(&self, enabled: bool, maximum_passes: u32) -> GpuTrace {
         if !enabled && !crate::diagnostics::active_mode().gpu() {
             return GpuTrace::default();
         }
@@ -1080,105 +1051,39 @@ impl Gpu {
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-        let capture = self.diagnostics.capture(maximum_passes, supported);
-        let timed = (enabled || capture.is_some()) && supported && maximum_passes > 0;
-        // Timing is diagnostic: with GPU memory full the work runs untimed
-        // rather than failing.
-        let query = if timed {
-            self.allocate(
-                Owner::Profiling,
-                "Stage timestamps",
-                u64::from(maximum_passes) * 2 * TIMESTAMP_BYTES,
-                |device| {
-                    device.create_query_set(&wgpu::QuerySetDescriptor {
-                        label: Some("Stage timestamps"),
-                        ty: wgpu::QueryType::Timestamp,
-                        count: maximum_passes * 2,
-                    })
-                },
-            )
-            .ok()
-        } else {
-            None
+        let mut trace = GpuTrace {
+            headless: enabled,
+            ..Default::default()
         };
-        let (query, query_charge) = query.unzip();
-        GpuTrace {
-            query,
-            _query_charge: query_charge,
-            passes: Vec::new(),
-            capture,
-            finished: Default::default(),
-            legacy: enabled,
-            omitted: 0,
-            maximum_passes,
+        let Some(mut reservation) = self.diagnostics.reserve(maximum_passes, supported) else {
+            return trace;
+        };
+        let query = self.allocate(
+            Owner::Profiling,
+            "Stage timestamps",
+            u64::from(maximum_passes) * 2 * TIMESTAMP_BYTES,
+            |device| {
+                device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("Stage timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: maximum_passes * 2,
+                })
+            },
+        );
+        match query {
+            Ok((set, charge)) => {
+                trace.query = Some(TimestampQueries {
+                    set,
+                    _charge: charge,
+                    reservation,
+                });
+            }
+            Err(_) => reservation.failed("timestamp allocation"),
         }
+        trace
     }
 
-    pub fn finish_trace(&self, trace: &GpuTrace, profile: &mut Profile) -> Result<()> {
-        if !profile.mode.gpu() {
-            return self.finish_capture_trace(trace);
-        }
-        if trace.finished.replace(true) {
-            return Ok(());
-        }
-        if trace.passes.is_empty() {
-            if let Some(capture) = &trace.capture {
-                capture.resolved(0);
-            }
-            return Ok(());
-        }
-        // Timing is diagnostic: with GPU memory full the work keeps its
-        // results and goes untimed.
-        let untimed = |error: Box<dyn std::error::Error + Send + Sync>| {
-            if !error.is::<OutOfGpuMemory>() {
-                return Err(error);
-            }
-            if let Some(capture) = &trace.capture {
-                capture.failed(&error.to_string());
-            }
-            Ok(())
-        };
-        let query = trace.query.as_ref().expect("timestamps have a query set");
-        let count = trace.passes.len() as u32 * 2;
-        let size = u64::from(count) * TIMESTAMP_BYTES;
-        let allocated = self.allocate(Owner::Profiling, "Resolved timestamps", size, |device| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Resolved timestamps"),
-                size,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            })
-        });
-        let (resolved, charge) = match allocated {
-            Ok(allocated) => allocated,
-            Err(error) => return untimed(error),
-        };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.resolve_query_set(query, 0..count, &resolved, 0);
-        self.activity
-            .lock()
-            .expect("GPU activity counter")
-            .timestamp_resolves += 1;
-        self.submit(encoder, Work::transfer("timestamp resolve", size));
-        let bytes = match self.readback(&ReadGuard::new(resolved, charge, "Resolved timestamps")) {
-            Ok(bytes) => bytes,
-            Err(error) => return untimed(error),
-        };
-        let timestamps = bytemuck::cast_slice::<u8, u64>(&bytes);
-        let period = f64::from(self.queue.get_timestamp_period());
-        for (pass, pair) in trace.passes.iter().zip(timestamps.as_chunks::<2>().0) {
-            profile.gpu.push(Timing {
-                stage: pass.label,
-                milliseconds: pair[1].wrapping_sub(pair[0]) as f64 * period / 1_000_000.,
-            });
-        }
-        diagnostics::publish_trace(trace, timestamps, period);
-        Ok(())
-    }
-
-    pub fn dispatch(
+    fn dispatch(
         &self,
         kernel: Kernel,
         buffers: &mut [(u32, Binding<'_>)],
@@ -1214,7 +1119,7 @@ impl Gpu {
 
     /// Bind the actual resources used by a color-field entry point. Reflection
     /// keeps the many solver passes' access guards tied to their WGSL accesses.
-    pub(crate) fn field_dispatch(
+    fn field_dispatch(
         &self,
         kernel: Kernel,
         resources: &mut [(u32, ReadGuard)],
@@ -1247,16 +1152,16 @@ impl Gpu {
     /// Encode a dependent color-field pass sequence under one exclusive resource
     /// borrow and submit it once. Dispatch order preserves dependent writes.
     /// No writer or retained reader can escape before the batch is submitted.
-    pub(crate) fn field_batch(
+    fn field_batch(
         &self,
         tasks: &[(Kernel, u32)],
         resources: &mut [(u32, ReadGuard)],
         trace: &mut GpuTrace,
+        stage: impl Fn(Kernel) -> &'static str,
     ) {
         self.gate.before_gpu_step(self.tier());
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
-        let first = trace.len();
         let access =
             |kernel: Kernel| self.field_data().bindings[kernel.index() - kernels::SOURCES.len()];
         let (used, writes) = tasks.iter().fold((0, 0), |(u, w), (kernel, _)| {
@@ -1326,10 +1231,10 @@ impl Gpu {
         } else {
             // Per-stage diagnostic timestamps need pass boundaries. They are
             // deliberately separate samples, not normal completed render times.
-            for &(kernel, count) in tasks {
+            for (index, &(kernel, count)) in tasks.iter().enumerate() {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(kernel.label()),
-                    timestamp_writes: trace.writes(kernel),
+                    timestamp_writes: trace.writes(index),
                 });
                 pass.set_pipeline(self.pipeline(kernel));
                 pass.set_bind_group(0, group_for(kernel), &[]);
@@ -1347,49 +1252,23 @@ impl Gpu {
                 .collect(),
         );
         let submission = self.submit(encoder, work);
-        trace.submitted(first, submission);
+        if submission != 0 || trace.headless {
+            let submission = self.diagnostics.dispatch_submission(submission);
+            for (index, &(kernel, count)) in tasks.iter().enumerate() {
+                self.record_dispatch(
+                    trace,
+                    submission,
+                    index,
+                    kernel,
+                    [count.max(1), 1],
+                    stage(kernel),
+                );
+            }
+        }
         trace_buffers!("BATCH color-field {bindings:?}");
         for (_, binding) in &mut bindings {
             binding.submitted("color-field batch");
         }
-    }
-
-    pub fn view(
-        &self,
-        input: &ReadGuard,
-        params: &crate::nodes::sensor::calibration::EncodeParams,
-        sampling: &crate::image::SamplingUniform,
-        texture: &wgpu::TextureView,
-        kernel: Kernel,
-        trace: &mut GpuTrace,
-    ) -> Result<()> {
-        let display = self.context(Owner::Display);
-        let uniform = display.uniform(params)?;
-        let sampling = display.uniform(sampling)?;
-        self.dispatch_entries(
-            kernel,
-            &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: input.binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: uniform.binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(texture),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: sampling.binding(),
-                },
-            ],
-            [params.output[0].div_ceil(8), params.output[1].div_ceil(8)],
-            trace,
-        );
-        Ok(())
     }
 
     fn dispatch_entries(
@@ -1400,17 +1279,8 @@ impl Gpu {
         trace: &mut GpuTrace,
     ) {
         self.gate.before_gpu_step(self.tier());
-        let _scope = crate::diagnostics::scope_with(
-            crate::diagnostics::Category::Gpu,
-            "gpu.encode.dispatch",
-            |fields| {
-                fields
-                    .str("kernel", kernel.label())
-                    .u64("groups_x", groups[0] as u64)
-                    .u64("groups_y", groups[1] as u64);
-            },
-        );
-        let first = trace.len();
+        let _scope =
+            crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.kernel");
         self.activity
             .lock()
             .expect("GPU activity counter")
@@ -1429,7 +1299,7 @@ impl Gpu {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Image node"),
-                timestamp_writes: trace.writes(kernel),
+                timestamp_writes: trace.writes(0),
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
@@ -1437,7 +1307,46 @@ impl Gpu {
         }
         let work = Work::kernel(kernel, u64::from(groups[0]) * u64::from(groups[1]));
         let submission = self.submit(encoder, work);
-        trace.submitted(first, submission);
+        if submission != 0 || trace.headless {
+            let submission = self.diagnostics.dispatch_submission(submission);
+            self.record_dispatch(trace, submission, 0, kernel, groups, kernel.label());
+        }
+    }
+
+    fn record_dispatch(
+        &self,
+        trace: &mut GpuTrace,
+        submission: u64,
+        index: usize,
+        kernel: Kernel,
+        groups: [u32; 2],
+        stage: &'static str,
+    ) {
+        if trace.headless || trace.query.is_some() {
+            trace.passes.push(crate::profile::GpuTiming {
+                clock_id: self.diagnostics.clock,
+                submission,
+                dispatch: index,
+                groups,
+                kernel: kernel.label(),
+                stage,
+                milliseconds: None,
+            });
+        }
+        crate::diagnostics::event(
+            crate::diagnostics::Category::Gpu,
+            "gpu.encode.dispatch",
+            |fields| {
+                fields
+                    .u64("clock_id", self.diagnostics.clock)
+                    .u64("submission", submission)
+                    .u64("dispatch", index as u64)
+                    .str("kernel", kernel.label())
+                    .str("stage", stage)
+                    .u64("groups_x", groups[0] as u64)
+                    .u64("groups_y", groups[1] as u64);
+            },
+        );
     }
 
     #[cfg(test)]
@@ -2397,31 +2306,6 @@ mod scheduling_tests {
 }
 
 #[cfg(test)]
-mod accounting_tests {
-    use super::*;
-
-    #[test]
-    fn ordinary_trace_counts_reserved_pass_capacity_without_a_device() {
-        let mut trace = GpuTrace::default();
-        trace.passes.reserve_exact(3);
-        trace.passes.push(TracePass {
-            label: "example",
-            submission: 1,
-            context: Some(Default::default()),
-        });
-        let expected = trace.passes.capacity() * size_of::<TracePass>();
-        for clear in [false, true] {
-            if clear {
-                trace.passes.clear();
-            }
-            let mut retained = crate::recipe::RetainedBytes::default();
-            assert_eq!(trace.account(&mut retained), Some(()));
-            assert_eq!(retained.bytes(), expected);
-        }
-    }
-}
-
-#[cfg(test)]
 mod pipeline_tests {
     use super::*;
 
@@ -2436,7 +2320,7 @@ mod pipeline_tests {
             lazy.device.clone(),
             lazy.queue.clone(),
             lazy.adapter_name.clone(),
-            &mut Profile::default(),
+            &mut crate::profile::Profile::default(),
             &mut |done, _| built = done,
         )
         .unwrap();

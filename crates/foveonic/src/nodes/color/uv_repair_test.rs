@@ -67,7 +67,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
             .collect();
         let expected_yuv = cpu_convert(&pixels, RGB_TO_YUV);
         let rgb_buf = gpu.upload("UV synthetic RGB", &pixels).unwrap();
-        let yuv_buf = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
+        let yuv_buf = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV).unwrap();
         let actual_yuv_bytes = gpu.readback(&yuv_buf).unwrap();
         let actual_yuv = bytemuck::cast_slice::<u8, f32>(&actual_yuv_bytes);
         let max_conv = actual_yuv
@@ -81,7 +81,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
         );
 
         let prepared = Prepared::new(extent, model, intensity.clone(), threshold).unwrap();
-        let result = apply(&gpu, &rgb_buf, &yuv_buf, &prepared, &mut Profile::default()).unwrap();
+        let result = apply(&gpu, &rgb_buf, &yuv_buf, &prepared).unwrap();
         let out_yuv_bytes = gpu.readback(&result.yuv).unwrap();
         let out_guide_bytes = gpu.readback(&result.guide).unwrap();
         let out_mask_bytes = gpu.readback(&result.mask).unwrap();
@@ -184,15 +184,8 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     let prepared = Prepared::new(extent, model, intensity, threshold).unwrap();
 
     gpu.executor().drop_spare();
-    let fresh_yuv = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
-    let fresh = apply(
-        &gpu,
-        &rgb_buf,
-        &fresh_yuv,
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let fresh_yuv = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV).unwrap();
+    let fresh = apply(&gpu, &rgb_buf, &fresh_yuv, &prepared).unwrap();
     let fresh_out = (
         gpu.readback(&fresh.yuv).unwrap(),
         gpu.readback(&fresh.guide).unwrap(),
@@ -218,16 +211,8 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     gpu.copy(&poison_scalar, s_sc2.write(), pixels_count * 4);
     drop((s_rgb1, s_rgb2, s_sc1, s_sc2));
 
-    let recycled_yuv =
-        convert(&gpu, &rgb_buf, extent, RGB_TO_YUV, &mut Profile::default()).unwrap();
-    let recycled = apply(
-        &gpu,
-        &rgb_buf,
-        &recycled_yuv,
-        &prepared,
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let recycled_yuv = convert(&gpu, &rgb_buf, extent, RGB_TO_YUV).unwrap();
+    let recycled = apply(&gpu, &rgb_buf, &recycled_yuv, &prepared).unwrap();
     assert_eq!(gpu.readback(&recycled.yuv).unwrap(), fresh_out.0);
     assert_eq!(gpu.readback(&recycled.guide).unwrap(), fresh_out.1);
     assert_eq!(gpu.readback(&recycled.mask).unwrap(), fresh_out.2);

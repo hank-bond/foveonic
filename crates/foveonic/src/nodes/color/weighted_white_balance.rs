@@ -4,10 +4,9 @@ use crate::gpu::shader::color::weighted_white_balance as shader;
 use crate::{
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, ReadGuard,
+        Context, ReadGuard,
     },
     nodes::finish::signed_response,
-    profile::Profile,
     source::Result,
 };
 #[path = "weighted_white_balance_stats.rs"]
@@ -93,12 +92,7 @@ fn read_f32(gpu: &Context, value: &ReadGuard) -> Result<Vec<f32>> {
 // black samples sum exactly within each chunk. Weighted sums use compensation.
 const REDUCTION_CHUNK: u32 = 256;
 
-fn black_statistics(
-    gpu: &Context,
-    input: &ReadGuard,
-    params: &Params,
-    trace: &mut GpuTrace,
-) -> Result<ReadGuard> {
+fn black_statistics(gpu: &Context, input: &ReadGuard, params: &Params) -> Result<ReadGuard> {
     let sampled = (params.shape[0] + 1) / 4 * ((params.shape[1] + 1) / 4);
     let lengths: [u32; 3] = std::array::from_fn(|region| {
         if region == 0 {
@@ -133,7 +127,6 @@ fn black_statistics(
             (3, Write(partials.write())),
         ],
         [chunks.div_ceil(64), 1],
-        trace,
     );
     let values = read_f32(gpu, &partials)?;
     let mut sums = [[0_f64; 3]; 3];
@@ -187,7 +180,6 @@ pub(crate) fn mean(
     shields: [[u32; 4]; 2],
     estimate_drift: bool,
     drift: [f32; 3],
-    profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     let [w, h] = extent;
     if w == 0 || h == 0 {
@@ -199,8 +191,7 @@ pub(crate) fn mean(
     p.drift = [drift[0], drift[1], drift[2], 0.];
     p.options[0] = u32::from(estimate_drift);
     let uniform = gpu.uniform(&p)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    let black = black_statistics(gpu, input, &p, &mut trace)?;
+    let black = black_statistics(gpu, input, &p)?;
     let mut rows = gpu.storage("Camera-layer integer row sums", u64::from(h) * 12)?;
     gpu.dispatch(
         shader::ROW_MEANS,
@@ -211,9 +202,7 @@ pub(crate) fn mean(
             (3, Write(rows.write())),
         ],
         [h.div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     let sums = read_i32(gpu, &rows)?;
     let mut result = [0.; 3];
     for row in sums.as_chunks::<3>().0 {
@@ -224,12 +213,7 @@ pub(crate) fn mean(
     Ok(result.map(|v| v / f64::from(h)))
 }
 
-pub(crate) fn estimate(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<[f64; 3]> {
+pub(crate) fn estimate(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<[f64; 3]> {
     let [w, h] = p.extent;
     let large = w > 500;
     let margins = if large {
@@ -290,8 +274,7 @@ pub(crate) fn estimate(
     let uniform = gpu.uniform(&params)?;
     let root = signed_response::root();
     let root_gpu = gpu.upload("White-balance root table", &root)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 6);
-    let black = black_statistics(gpu, input, &params, &mut trace)?;
+    let black = black_statistics(gpu, input, &params)?;
     let mut work = gpu.storage("White-balance reduced layers", u64::from(rw * rh) * 32)?;
     let mut maxima = gpu.upload("White-balance maxima", &[0_i32; 8])?;
     gpu.dispatch(
@@ -304,7 +287,6 @@ pub(crate) fn estimate(
             (5, Write(maxima.write())),
         ],
         [rw.div_ceil(8), rh.div_ceil(8)],
-        &mut trace,
     );
     let mut samples = gpu.storage(
         "White-balance tone samples",
@@ -319,7 +301,6 @@ pub(crate) fn estimate(
             (5, Write(maxima.write())),
         ],
         [sample_w.div_ceil(8), sample_h.div_ceil(8)],
-        &mut trace,
     );
     // Eight words describe the tone maxima and measured channel saturation.
     let max_words = read_i32(gpu, &maxima)?;
@@ -342,7 +323,6 @@ pub(crate) fn estimate(
             (5, Write(hist.write())),
         ],
         [sample_w.div_ceil(8), sample_h.div_ceil(8)],
-        &mut trace,
     );
     // Read compact 32³ color and 2048-bin luma histograms, rather than image pixels.
     let hist_words = read_i32(gpu, &hist)?;
@@ -363,7 +343,6 @@ pub(crate) fn estimate(
             (4, Read(&tables)),
         ],
         [rw.div_ceil(8), rh.div_ceil(8)],
-        &mut trace,
     );
     let mut cube = Vec::with_capacity(10000);
     let mut coordinate = -1_f64;
@@ -386,9 +365,7 @@ pub(crate) fn estimate(
             (3, Write(score.write())),
         ],
         [score_chunks.div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     // Preserve the original Float32 scores and candidate-policy arithmetic.
     let scores: Vec<_> = combine_partials(&read_f32(gpu, &score)?, 6)
         .into_iter()
@@ -420,20 +397,12 @@ pub(crate) fn estimate(
     }
     let mut previous = stats::constrain(
         p,
-        refine(
-            gpu,
-            &toned,
-            &cube,
-            &mut params,
-            CANDIDATES[selected],
-            45.,
-            profile,
-        )?,
+        refine(gpu, &toned, &cube, &mut params, CANDIDATES[selected], 45.)?,
     );
     for _ in 0..5 {
         let xyz = transform(p.camera, previous);
         let white = xyz.map(|x| x / xyz[1] * 100.);
-        let current = refine(gpu, &toned, &cube, &mut params, white, 30., profile)?;
+        let current = refine(gpu, &toned, &cube, &mut params, white, 30.)?;
         let errors =
             std::array::from_fn::<_, 3, _>(|i| ((previous[i] - current[i]) / current[i]) as f32);
         let error = (errors[0].abs() + errors[1].abs() + errors[2].abs()) / 3.;
@@ -455,7 +424,6 @@ fn refine(
     params: &mut Params,
     white: [f64; 3],
     radius: f32,
-    profile: &mut Profile,
 ) -> Result<[f64; 3]> {
     params.white = [white[0] as f32, white[1] as f32, white[2] as f32, 0.];
     params.control[1] = radius;
@@ -468,7 +436,6 @@ fn refine(
         "White-balance tone bounds",
         &[10000_i32, 10000, 10000, 0, 0, 0, 0, 0],
     )?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 3);
     gpu.dispatch(
         shader::SELECT_NEUTRAL,
         &mut [
@@ -479,7 +446,6 @@ fn refine(
             (5, Write(bounds.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
     );
     let values = read_i32(gpu, &bounds)?;
     if values[6] == 0 {
@@ -498,7 +464,6 @@ fn refine(
             (5, Write(histogram.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
     );
     let chunks = (w * h).div_ceil(REDUCTION_CHUNK);
     let mut result = gpu.storage(
@@ -515,9 +480,7 @@ fn refine(
             (5, Read(&histogram)),
         ],
         [chunks.div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     let values = combine_partials(&read_f32(gpu, &result)?, 3);
     // Keep the original Float32 boundary before downstream fixed-point rounding.
     Ok(stats::normalize(std::array::from_fn(|c| {
@@ -534,16 +497,8 @@ mod tests {
             -32768f32, 100., 32767., 7., -4., 2., 1000., 2000., 3000., -5., 6., -7.,
         ];
         let input = gpu.upload("signed mean fixture", &values).unwrap();
-        let result = super::mean(
-            &gpu,
-            &input,
-            [2, 2],
-            [[0; 4]; 2],
-            false,
-            [1.9, -2.9, 0.],
-            &mut crate::profile::Profile::default(),
-        )
-        .unwrap();
+        let result =
+            super::mean(&gpu, &input, [2, 2], [[0; 4]; 2], false, [1.9, -2.9, 0.]).unwrap();
         assert_eq!(
             result,
             [

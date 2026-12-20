@@ -103,7 +103,7 @@ fn gpu_reconstruction_toggle_preserves_flat_signal_color_and_gain() {
     for enabled in [false, true] {
         c.enabled = enabled;
         let prepared = Prepared::new([32, 32], c.clone()).unwrap();
-        let result = apply(&gpu, &source, &prepared, &mut Profile::default()).unwrap();
+        let result = apply(&gpu, &source, &prepared).unwrap();
         results.push(gpu.readback(&result).unwrap());
     }
     let off = bytemuck::cast_slice::<u8, f32>(&results[0]);
@@ -129,8 +129,8 @@ fn gpu_range_constant_and_deterministic_diffusion() {
         c.diffusion_iterations = 2;
         c.constant_iterations = 1;
         let p = Prepared::new([32, 32], c).unwrap();
-        let a = apply(&gpu, &src, &p, &mut Profile::default()).unwrap();
-        let b = apply(&gpu, &src, &p, &mut Profile::default()).unwrap();
+        let a = apply(&gpu, &src, &p).unwrap();
+        let b = apply(&gpu, &src, &p).unwrap();
         let a = gpu.readback(&a).unwrap();
         assert_eq!(a, gpu.readback(&b).unwrap());
         let values = bytemuck::cast_slice::<u8, f32>(&a);
@@ -202,7 +202,6 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
     let tables = gpu.upload("finalizer lookup", &p.tables).unwrap();
     let black = gpu.upload("finalizer black", &[0_f32; 4]).unwrap();
     let mut output = gpu.storage("finalizer result", 64 * 12).unwrap();
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::FINISH,
         &mut [
@@ -214,7 +213,6 @@ fn gpu_finalizer_applies_matrix_before_nonlinear_correction() {
             (5, Read(&black)),
         ],
         [1, 1],
-        &mut trace,
     );
     let bytes = gpu.readback(&output).unwrap();
     for (i, (actual, expected)) in bytemuck::cast_slice::<u8, f32>(&bytes)
@@ -255,7 +253,7 @@ fn disabled_filter_retains_spatial_samples_and_floating_color() {
         .map(|i| 1000. + (i * 173 % 4000) as f32)
         .collect();
     let input = gpu.upload("unfiltered color fixture", &values).unwrap();
-    let result = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let result = apply(&gpu, &input, &p).unwrap();
     let bytes = gpu.readback(&result).unwrap();
     for (actual, original) in bytemuck::cast_slice::<u8, f32>(&bytes).iter().zip(values) {
         assert!((*actual - original).abs() <= 1., "{actual} vs {original}");
@@ -288,7 +286,6 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
         let mut output = gpu
             .storage("reduction output", u64::from(rw * rh) * 16)
             .unwrap();
-        let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             shader::REDUCE,
             &mut [
@@ -297,7 +294,6 @@ fn gpu_reduction_keeps_factor_two_and_four_filter_output() {
                 (3, Write(output.write())),
             ],
             [rw.div_ceil(8), rh.div_ceil(8)],
-            &mut trace,
         );
         let bytes = gpu.readback(&output).unwrap();
         let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes)
@@ -350,7 +346,7 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
 
     // Fresh run with empty spare pool.
     gpu.executor().drop_spare();
-    let fresh = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let fresh = apply(&gpu, &input, &p).unwrap();
     let fresh_bytes = gpu.readback(&fresh).unwrap();
 
     // Pre-seed the spare pool with non-zero >= 1 MiB buffers matching the full-res
@@ -369,7 +365,7 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
     gpu.copy(&poison_out, s2.write(), out_bytes);
     drop((s1, s2));
 
-    let recycled = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let recycled = apply(&gpu, &input, &p).unwrap();
     let recycled_bytes = gpu.readback(&recycled).unwrap();
     assert_eq!(
         recycled_bytes, fresh_bytes,

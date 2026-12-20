@@ -9,7 +9,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{RetainedBytes, Shared},
     source::Result,
 };
@@ -138,7 +137,6 @@ fn recursive(
     params: Params,
     seed: Option<&ReadGuard>,
     scratch: &mut ReadGuard,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let extent = [params.shape[0], params.shape[1]];
     let channels = params.shape[2];
@@ -151,7 +149,6 @@ fn recursive(
         );
     }
     let uniform = gpu.uniform(&params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         shader::FORWARD,
         &mut [
@@ -161,7 +158,6 @@ fn recursive(
             (6, Write(scratch.write())),
         ],
         [extent[1].div_ceil(64), 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::BACKWARD,
@@ -173,25 +169,16 @@ fn recursive(
             (6, Read(scratch)),
         ],
         [extent[1].div_ceil(64), 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
-fn edge(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    slope: f32,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+fn edge(gpu: &Context, input: &ReadGuard, p: &Prepared, slope: f32) -> Result<ReadGuard> {
     let [w, h] = p.extent;
     let mut gradient = image(gpu, "RGB gradient", p.extent, 1)?;
     let mut stats = gpu.storage("Compensated gradient row statistics", u64::from(h) * 16)?;
     let mut guide = image(gpu, "Sigmoid edge guidance", p.extent, 1)?;
     let mut deviation = gpu.storage("Gradient standard deviation", 16)?;
     let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., slope))?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 4);
     gpu.dispatch(
         shader::GRADIENT,
         &mut [
@@ -200,7 +187,6 @@ fn edge(
             (4, Write(gradient.write())),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
     );
     gpu.dispatch(
         shader::ROW_STATISTICS,
@@ -210,7 +196,6 @@ fn edge(
             (7, Write(stats.write())),
         ],
         [h.div_ceil(64), 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::REDUCE_STATISTICS,
@@ -220,7 +205,6 @@ fn edge(
             (7, Read(&stats)),
         ],
         [1, 1],
-        &mut trace,
     );
     gpu.dispatch(
         shader::EDGE_GUIDE,
@@ -231,9 +215,7 @@ fn edge(
             (7, Read(&deviation)),
         ],
         [w.div_ceil(8), h.div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(guide)
 }
 pub(crate) fn apply(
@@ -241,7 +223,6 @@ pub(crate) fn apply(
     original: &ReadGuard,
     filtered: &ReadGuard,
     p: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [w, h] = p.extent;
     let groups = [w.div_ceil(8), h.div_ceil(8)];
@@ -249,7 +230,7 @@ pub(crate) fn apply(
     let uniform = gpu.uniform(&p.params(p.extent, 3, 0, 0., 0.))?;
     let mut power = image(gpu, "Power-domain reference RGB", p.extent, 3)?;
     let mut residual = image(gpu, "Log RGB residual", p.extent, 3)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::PREPARE,
         &mut [
             (0, Read(original)),
@@ -260,9 +241,8 @@ pub(crate) fn apply(
             (5, Write(residual.write())),
         ],
         groups,
-        profile,
-    )?;
-    let guide0 = edge(gpu, &power, p, p.controls[5], profile)?;
+    );
+    let guide0 = edge(gpu, &power, p, p.controls[5])?;
     // Recursive pairs run sequentially on the ordered queue. Each forward pass
     // overwrites every scratch element consumed by its backward pass.
     let mut recursive_scratch = image(gpu, "Recursive forward sums and weights", p.extent, 4)?;
@@ -273,7 +253,6 @@ pub(crate) fn apply(
         p.params([w, h], 3, 2, p.decay(0), 0.),
         None,
         &mut recursive_scratch,
-        profile,
     )?;
     let smooth = recursive(
         gpu,
@@ -282,11 +261,10 @@ pub(crate) fn apply(
         p.params([h, w], 3, 2, p.decay(0), 0.),
         Some(&power),
         &mut recursive_scratch,
-        profile,
     )?;
-    let guide1 = edge(gpu, &smooth, p, p.controls[6], profile)?;
+    let guide1 = edge(gpu, &smooth, p, p.controls[6])?;
     let mut guide = image(gpu, "Combined edge guidance", p.extent, 1)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::COMBINE,
         &mut [
             (0, Read(&guide0)),
@@ -295,8 +273,7 @@ pub(crate) fn apply(
             (4, Write(guide.write())),
         ],
         groups,
-        profile,
-    )?;
+    );
     let temp = recursive(
         gpu,
         &residual,
@@ -304,7 +281,6 @@ pub(crate) fn apply(
         p.params([w, h], 3, 1, p.decay(2), 0.),
         None,
         &mut recursive_scratch,
-        profile,
     )?;
     let residual = recursive(
         gpu,
@@ -313,7 +289,6 @@ pub(crate) fn apply(
         p.params([h, w], 3, 5, p.decay(2), 0.),
         None,
         &mut recursive_scratch,
-        profile,
     )?;
     let temp = recursive(
         gpu,
@@ -322,7 +297,6 @@ pub(crate) fn apply(
         p.params([w, h], 1, 0, p.decay(1), 0.),
         None,
         &mut recursive_scratch,
-        profile,
     )?;
     let guide = recursive(
         gpu,
@@ -331,10 +305,9 @@ pub(crate) fn apply(
         p.params([h, w], 1, 0, p.decay(1), 0.),
         None,
         &mut recursive_scratch,
-        profile,
     )?;
     let mut output = image(gpu, "Log-residual reconstructed signed RGB", p.extent, 3)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         shader::FINALIZE,
         &mut [
             (0, Read(original)),
@@ -346,8 +319,7 @@ pub(crate) fn apply(
             (6, Read(&residual)),
         ],
         groups,
-        profile,
-    )?;
+    );
     Ok(output)
 }
 #[cfg(test)]

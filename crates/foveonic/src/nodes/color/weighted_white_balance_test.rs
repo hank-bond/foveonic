@@ -38,8 +38,7 @@ fn signed_black_reduction_preserves_samples_and_unequal_shields() {
     });
     let expected: [f32; 3] =
         std::array::from_fn(|c| sampled[c] * params.flare[c] + (means[0][c] + means[1][c]) * 0.5);
-    let mut trace = gpu.trace(false, 1);
-    let black = black_statistics(&gpu, &input, &params, &mut trace).unwrap();
+    let black = black_statistics(&gpu, &input, &params).unwrap();
     assert_eq!(&read_f32(&gpu, &black).unwrap()[..3], &expected);
 
     // A large red shield mean disables drift, independently of measured flare.
@@ -50,7 +49,7 @@ fn signed_black_reduction_preserves_samples_and_unequal_shields() {
             &vec![5001_f32; (w * h * 3) as usize],
         )
         .unwrap();
-    let black = black_statistics(&gpu, &bright, &params, &mut trace).unwrap();
+    let black = black_statistics(&gpu, &bright, &params).unwrap();
     assert_eq!(
         &read_f32(&gpu, &black).unwrap()[..3],
         &[1250.25, -625.125, 2500.5]
@@ -76,7 +75,6 @@ fn candidate_scores_cover_all_candidates_and_only_first_quarter() {
     let mut output = gpu
         .storage("candidate partials", u64::from(chunks) * 48)
         .unwrap();
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::SCORES,
         &mut [
@@ -86,7 +84,6 @@ fn candidate_scores_cover_all_candidates_and_only_first_quarter() {
             (3, Write(output.write())),
         ],
         [chunks.div_ceil(64), 1],
-        &mut trace,
     );
     let scores = combine_partials(&read_f32(&gpu, &output).unwrap(), 6);
     for c in 0..6 {
@@ -138,7 +135,6 @@ fn weighted_reduction_preserves_sparse_tail_and_boundary_weights() {
         let mut output = gpu
             .storage("weighted partials", u64::from(chunks) * 24)
             .unwrap();
-        let mut trace = gpu.trace(false, 1);
         gpu.dispatch(
             shader::ACCUMULATE,
             &mut [
@@ -149,7 +145,6 @@ fn weighted_reduction_preserves_sparse_tail_and_boundary_weights() {
                 (5, Read(&histogram)),
             ],
             [chunks.div_ceil(64), 1],
-            &mut trace,
         );
         let actual = combine_partials(&read_f32(&gpu, &output).unwrap(), 3);
         for (c, value) in actual.iter().enumerate() {

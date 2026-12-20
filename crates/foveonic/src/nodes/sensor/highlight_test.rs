@@ -3,6 +3,7 @@
 use super::*;
 use crate::gpu::shader::sensor::highlight as shader;
 use crate::gpu::Binding::{Read, Write};
+use crate::profile::Profile;
 use crate::source::Matrix;
 use crate::test_fixtures::{self, fixture};
 
@@ -143,16 +144,10 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
     for (limit, step) in [(Some(300), 4), (None, 1)] {
         prepared.donor_limit = limit;
         assert_eq!(prepared.processing_params().donor_step, step);
-        let restored = apply(
-            &gpu,
-            Some(&input),
-            &prepared,
-            false,
-            &mut Profile::default(),
-        )
-        .unwrap()
-        .pixels
-        .unwrap();
+        let restored = apply(&gpu, Some(&input), &prepared, false)
+            .unwrap()
+            .pixels
+            .unwrap();
         let pixels = gpu.readback(&restored).unwrap();
         let rgb = bytemuck::cast_slice::<u8, f32>(&pixels);
         assert_eq!(&rgb[clipped * 3..clipped * 3 + 2], &[3000., 3000.]);
@@ -191,8 +186,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
         for ev in [-2_f32, -1., 0., 0.25, 1., 2.] {
             let threshold = 5500. * ev.exp2();
             prepared.params.value[0] = threshold;
-            let result =
-                apply(&gpu, Some(&input), &prepared, true, &mut Profile::default()).unwrap();
+            let result = apply(&gpu, Some(&input), &prepared, true).unwrap();
             let density = gpu.readback(result.density.as_ref().unwrap()).unwrap();
             assert_eq!(
                 density,
@@ -288,7 +282,6 @@ fn donor_bins_keep_integer_boundaries_and_adjacent_floats_distinct() {
             (11, Write(histogram.write())),
         ],
         [1, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&marks).unwrap();
     assert_eq!(bytemuck::cast_slice::<u8, u32>(&bytes), expected.as_slice());
@@ -345,7 +338,6 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
             (11, Write(histogram.write())),
         ],
         [32, 1],
-        &mut Default::default(),
     );
     gpu.dispatch(
         shader::BIN_PREFIX,
@@ -355,7 +347,6 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
             (12, Write(starts.write())),
         ],
         [1, 1],
-        &mut Default::default(),
     );
     gpu.dispatch(
         shader::BIN_SCATTER,
@@ -368,7 +359,6 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
             (12, Read(&starts)),
         ],
         [32, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&sorted).unwrap();
     assert_eq!(
@@ -396,7 +386,6 @@ fn donor_bin_grouping_is_stable_across_blocks_partial_tail_and_empty_bins() {
             (12, Read(&starts)),
         ],
         [256, 1],
-        &mut Default::default(),
     );
     let mut expected_table = [0_f32; 512];
     for &id in &ids {
@@ -539,7 +528,7 @@ fn gpu_highlight_restoration_keeps_saturation_and_density() {
     {
         let samples: Vec<_> = values(&f["input"]).into_iter().map(|v| v as f32).collect();
         let input = gpu.upload("Immutable highlight fixture", &samples).unwrap();
-        let result = apply(&gpu, Some(&input), &p, true, &mut Profile::default()).unwrap();
+        let result = apply(&gpu, Some(&input), &p, true).unwrap();
         let floats =
             |buffer| bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec();
         let output = floats(result.pixels.as_ref().unwrap());
@@ -558,7 +547,7 @@ fn gpu_highlight_restoration_keeps_saturation_and_density() {
             bytemuck::cast_slice::<f32, u8>(&samples)
         );
     }
-    let result = apply(&gpu, None, &p, true, &mut Profile::default()).unwrap();
+    let result = apply(&gpu, None, &p, true).unwrap();
     assert!(result.pixels.is_none());
     assert!(result.density.is_some());
 }
@@ -641,16 +630,10 @@ fn preview_original_clipping_survives_averaging() {
                 grid: Some(grid),
                 donor_limit: None,
             };
-            let actual = apply(
-                &gpu,
-                Some(&input),
-                &recovery,
-                false,
-                &mut Profile::default(),
-            )
-            .unwrap()
-            .pixels
-            .unwrap();
+            let actual = apply(&gpu, Some(&input), &recovery, false)
+                .unwrap()
+                .pixels
+                .unwrap();
             let bytes = gpu.readback(&actual).unwrap();
             let values: &[f32] = bytemuck::cast_slice(&bytes);
             let p = ((16 / divisor + grid.origin[1]) * grid.extent[0]

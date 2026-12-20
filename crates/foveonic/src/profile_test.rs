@@ -124,10 +124,8 @@ fn retained_observations_survive_off_mode_and_count_nested_capacity() {
         retirement_ms: None,
         total_ms: None,
         activity: None,
-        nested_gpu_start: 0,
-        nested_gpu_end: 0,
-        shared_gpu_start: None,
-        shared_gpu_end: None,
+        gpu_start: 0,
+        gpu_end: 0,
         memory_before: Default::default(),
         memory_after_publication: Default::default(),
         memory_after_retirement: Default::default(),
@@ -175,7 +173,7 @@ fn retained_observations_survive_off_mode_and_count_nested_capacity() {
     assert_eq!(
         bytes(&profile),
         profile.host.capacity() * size_of::<Timing>()
-            + profile.gpu.capacity() * size_of::<Timing>()
+            + profile.gpu.capacity() * size_of::<GpuTiming>()
             + profile.nodes.capacity() * size_of::<NodeObservation>()
             + profile.graphs.capacity() * size_of::<GraphObservation>(),
     );

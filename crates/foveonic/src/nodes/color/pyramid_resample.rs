@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -77,12 +76,7 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
     let [width, height] = prepared.extent();
     let [out_width, out_height] = prepared.output_extent();
     if input.size() != u64::from(width) * u64::from(height) * 12 {
@@ -100,7 +94,6 @@ pub(crate) fn apply(
     vertical_params.controls[1] = 1;
     let horizontal_params = gpu.uniform(prepared)?;
     let vertical_params = gpu.uniform(&vertical_params)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         shader::PYRAMID_RESAMPLE,
         &mut [
@@ -109,7 +102,6 @@ pub(crate) fn apply(
             (2, Write(horizontal.write())),
         ],
         [out_width.div_ceil(8), height.div_ceil(8)],
-        &mut trace,
     );
     gpu.dispatch(
         shader::PYRAMID_RESAMPLE,
@@ -119,9 +111,7 @@ pub(crate) fn apply(
             (2, Write(output.write())),
         ],
         [out_width.div_ceil(8), out_height.div_ceil(8)],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 

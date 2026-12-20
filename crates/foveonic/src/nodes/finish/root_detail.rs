@@ -111,7 +111,6 @@ impl PreparedNode for Prepared {
     }
     type Ports = Ports;
     type Output = (Image<SignedCodeRgb>, Image<Detail>);
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());

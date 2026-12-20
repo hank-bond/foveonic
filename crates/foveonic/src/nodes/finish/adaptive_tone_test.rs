@@ -5,7 +5,7 @@ use super::*;
 use crate::gpu::shader::finish::adaptive_tone as shader;
 use crate::{
     inspection::Content,
-    profile::Mode,
+    profile::{Mode, Profile},
     render::{
         ColorFieldApproach, Engine, HighlightMode, NativePhoto, ProcessingQuality, Rendering,
         Settings,
@@ -26,7 +26,6 @@ fn apply(
     mask: &ReadGuard,
     curve: &[f32],
     params: Params,
-    profile: &mut Profile,
 ) -> Result<Output> {
     apply_with_analysis(
         gpu,
@@ -35,7 +34,6 @@ fn apply(
         curve,
         params,
         params,
-        profile,
     )
 }
 
@@ -46,11 +44,10 @@ fn apply_with_analysis(
     curve: &[f32],
     params: Params,
     analysis_params: Params,
-    profile: &mut Profile,
 ) -> Result<Output> {
     let curve = crate::recipe::Shared::from(curve.to_vec());
-    let fit = fit_scene(gpu, analysis, &curve, analysis_params, profile)?;
-    let rgb = apply_response(gpu, input, &fit, &curve, params, profile)?;
+    let fit = fit_scene(gpu, analysis, &curve, analysis_params)?;
+    let rgb = apply_response(gpu, input, &fit, &curve, params)?;
     Ok(Output { rgb, fit })
 }
 
@@ -91,7 +88,6 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
         let mut samples = gpu
             .storage("Regional structure samples", 256 * 256 * 16)
             .unwrap();
-        let mut trace = gpu.trace(false, 2);
         gpu.dispatch(
             shader::HISTOGRAM,
             &mut [
@@ -101,7 +97,6 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
                 (4, Write(histogram.write())),
             ],
             [32, 32],
-            &mut trace,
         );
         gpu.dispatch(
             shader::SAMPLE_REGIONS,
@@ -112,7 +107,6 @@ fn reduced_analysis_keeps_structure_in_histogram_and_regional_samples() {
                 (8, Write(samples.write())),
             ],
             [32, 32],
-            &mut trace,
         );
         let bytes = gpu.readback(&histogram).unwrap();
         let counts: &[u32] = bytemuck::cast_slice(&bytes);
@@ -365,7 +359,6 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
         &gpu,
         &input,
         tone_equalizer::Guide::new(extent, 48, ColorSpace::Srgb).unwrap(),
-        &mut Profile::default(),
     )
     .unwrap();
     let mut dark = Vec::new();
@@ -380,15 +373,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
             &curve,
         )
         .unwrap();
-        let output = apply(
-            &gpu,
-            &input,
-            &guide,
-            &curve,
-            params,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let output = apply(&gpu, &input, &guide, &curve, params).unwrap();
         let bytes = gpu.readback(&output.rgb).unwrap();
         let result = bytemuck::cast_slice::<u8, f32>(&bytes);
         assert!(result.iter().all(|v| v.is_finite()));
@@ -418,15 +403,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
         .with_exposure(2.)
         .unwrap();
         params.values[2] = response.strength();
-        let output = apply(
-            &gpu,
-            &input,
-            &guide,
-            &curve,
-            params,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let output = apply(&gpu, &input, &guide, &curve, params).unwrap();
         assert_eq!(
             before,
             gpu.readback(&output.rgb).unwrap(),
@@ -454,7 +431,6 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
         &gpu,
         &uniform,
         tone_equalizer::Guide::new(extent, 48, ColorSpace::Srgb).unwrap(),
-        &mut Profile::default(),
     )
     .unwrap();
     for response in [BaseResponse::Natural, BaseResponse::Strong] {
@@ -468,15 +444,7 @@ fn adaptive_response_preserves_signed_input_and_zero_caps_apply_no_exposure() {
             &curve,
         )
         .unwrap();
-        let output = apply(
-            &gpu,
-            &uniform,
-            &guide,
-            &curve,
-            params,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let output = apply(&gpu, &uniform, &guide, &curve, params).unwrap();
         assert_eq!(
             original,
             gpu.readback(&output.rgb).unwrap(),
@@ -516,7 +484,6 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
         &gpu,
         &input,
         tone_equalizer::Guide::new(extent, 48, ColorSpace::Srgb).unwrap(),
-        &mut Profile::default(),
     )
     .unwrap();
     for response in [BaseResponse::Natural, BaseResponse::Strong] {
@@ -533,7 +500,7 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
             &curve,
         )
         .unwrap();
-        let baseline = apply(&gpu, &input, &mask, &curve, params, &mut Profile::default()).unwrap();
+        let baseline = apply(&gpu, &input, &mask, &curve, params).unwrap();
         let baseline = gpu.readback(&baseline.rgb).unwrap();
         let original = bytemuck::cast_slice::<u8, f32>(&baseline);
         let params = Params::new(
@@ -546,7 +513,7 @@ fn blacks_rescue_only_structured_near_black_without_flattening_or_touching_visib
             &curve,
         )
         .unwrap();
-        let after = apply(&gpu, &input, &mask, &curve, params, &mut Profile::default()).unwrap();
+        let after = apply(&gpu, &input, &mask, &curve, params).unwrap();
         let after = gpu.readback(&after.rgb).unwrap();
         let result = bytemuck::cast_slice::<u8, f32>(&after);
         assert!(result.iter().all(|v| v.is_finite()));
@@ -648,7 +615,6 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
             &curve,
             application,
             analysis_params,
-            &mut Profile::default(),
         )
         .unwrap();
         identity_outputs.push(gpu.readback(&result.rgb).unwrap());
@@ -685,7 +651,6 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
             .with_application_guide(params, [[1., 0., 16., 0.], [0., 1., 16., 0.]], true)
             .unwrap(),
         analysis_params,
-        &mut Profile::default(),
     )
     .unwrap();
     let regional = gpu.readback(&regional.rgb).unwrap();
@@ -722,7 +687,6 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
                 .with_application_guide(analysis_params, mapping, false)
                 .unwrap(),
             analysis_params,
-            &mut Profile::default(),
         )
         .unwrap();
         let cropped: Vec<f32> = (16..48)
@@ -750,7 +714,6 @@ fn mapped_application_guide_keeps_fit_and_overlapping_sections_aligned() {
                 .with_application_guide(analysis_params, regional_mapping, false)
                 .unwrap(),
             analysis_params,
-            &mut Profile::default(),
         )
         .unwrap();
         assert_eq!(
@@ -832,7 +795,6 @@ fn mapped_application_guide_clamps_probes_to_photo_cells_inside_padding() {
             &curve,
             params,
             analysis,
-            &mut Profile::default(),
         )
         .unwrap();
         outputs.push((

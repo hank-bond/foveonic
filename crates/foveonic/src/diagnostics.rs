@@ -268,6 +268,10 @@ pub(crate) fn event_in_capture(
     name: &str,
     fields: impl FnOnce(&mut Fields<'_>),
 ) -> bool {
+    #[cfg(test)]
+    let Some(fields) = test_events::capture(name, fields) else {
+        return true;
+    };
     emit(category, Kind::Instant, name, Some(capture), fields)
 }
 pub fn flow(

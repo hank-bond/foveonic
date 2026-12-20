@@ -3,6 +3,8 @@
 from collections import defaultdict
 import math
 
+from summarize import gpu_timings_complete
+
 
 def allocation_key(resource):
     """An allocation generation, not a graph output or a shared-reference count."""
@@ -55,30 +57,32 @@ def cache_inventory(snapshot):
                       'Checkpoint versions and roles may alias the same allocation.']}
 
 
-def _gpu_indices(node, count):
-    result = set()
-    for kind in ('nested', 'shared'):
-        start, end = node.get(f'{kind}_gpu_start'), node.get(f'{kind}_gpu_end')
-        if start is None and end is None:
-            continue
-        if (type(start) is not int or type(end) is not int
-                or start < 0 or end < start or end > count):
-            raise ValueError('invalid node GPU timing index range')
-        result.update(range(start, end))
-    return result
+def _node_gpu(node, samples):
+    start, end = node['gpu_start'], node['gpu_end']
+    if (type(start) is not int or type(end) is not int
+            or start < 0 or end < start or end > len(samples)):
+        raise ValueError('invalid node GPU timing index range')
+    dispatches = (node['activity'] or {}).get('dispatches')
+    return {'dispatches': dispatches, 'gpu_timing_indices': list(range(start, end)),
+            'gpu_timing_complete': gpu_timings_complete(samples[start:end], dispatches)}
 
 
-def _observed_nodes(profile, graph):
-    graph_id = graph['id']
-    result = {}
+def _observed_nodes(profile):
+    graphs = defaultdict(dict)
+    owners = {}
     for node in profile['nodes']:
-        if node['graph_id'] != graph_id:
-            continue
+        nodes = graphs[node['graph_id']]
         ordinal = node['ordinal']
-        if ordinal in result:
+        if ordinal in nodes:
             raise ValueError('duplicate ordinal within graph invocation')
-        result[ordinal] = node
-    return result
+        gpu = _node_gpu(node, profile['gpu'])
+        nodes[ordinal] = {**node, 'gpu': gpu}
+        for index in gpu['gpu_timing_indices']:
+            if index in owners:
+                owners[index]['gpu_timing_complete'] = False
+                gpu['gpu_timing_complete'] = False
+            owners[index] = gpu
+    return graphs
 
 
 def ancestry(graph, output_ids):
@@ -108,15 +112,21 @@ def ancestry(graph, output_ids):
 
 def theoretical_avoidance(profile, graph, output_ids):
     """Describe dependency-union GPU measurements, not an implemented cache policy."""
+    return _avoidance(profile, graph, output_ids, _observed_nodes(profile)[graph['id']])
+
+
+def _avoidance(profile, graph, output_ids, observed):
     path = ancestry(graph, output_ids)
-    observed = _observed_nodes(profile, graph)
     indices, missing = set(), []
     for ordinal in path['node_ordinals']:
         node = observed.get(ordinal)
         if node is None or not node['executed']:
             missing.append(ordinal)
-        elif node:
-            indices.update(_gpu_indices(node, len(profile['gpu'])))
+        else:
+            gpu = node['gpu']
+            indices.update(gpu['gpu_timing_indices'])
+            if not gpu['gpu_timing_complete']:
+                missing.append(ordinal)
     output_observations = {output['id']:output for node in observed.values() for output in node['outputs']}
     missing_outputs = [output_id for output_id in path['output_ids']
                        if (output_id not in output_observations
@@ -124,14 +134,17 @@ def theoretical_avoidance(profile, graph, output_ids):
                            or not output_observations[output_id].get('published', False))]
     elapsed = []
     for index in sorted(indices):
-        value = profile['gpu'][index]['milliseconds']
+        value = profile['gpu'][index].get('milliseconds')
+        if value is None:
+            continue
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError('invalid GPU stage timing')
         elapsed.append(value)
+    complete = not missing and not missing_outputs
     return {**path, 'gpu_timing_indices':sorted(indices),
-            'observed_ancestor_gpu_ms':sum(elapsed) if indices else None,
+            'observed_ancestor_gpu_ms':sum(elapsed) if complete and indices else None,
             'unobserved_node_ordinals':missing, 'unobserved_output_ids':missing_outputs,
-            'complete_ancestor_observation':not missing and not missing_outputs,
+            'complete_ancestor_observation':complete,
             'interpretation':'Theoretical ancestry only; producer timing includes all sibling outputs. Other roots, cache boundaries and CPU preparation can change actual rebuild work.'}
 
 
@@ -144,12 +157,13 @@ def analyze_profile(profile, snapshot):
             aliases[(item['allocation_id'], alias['generation'])].append(alias)
     graphs = []
     graph_ids = set()
+    observed = _observed_nodes(profile)
     for graph in profile['graphs']:
         graph_id = graph['id']
         if graph_id in graph_ids:
             raise ValueError('duplicate graph id in profile')
         graph_ids.add(graph_id)
-        nodes = _observed_nodes(profile, graph)
+        nodes = observed[graph_id]
         observations = {}
         for node in nodes.values():
             for output in node['outputs']:
@@ -167,7 +181,7 @@ def analyze_profile(profile, snapshot):
                          'resource':resource, 'observation':observation, 'checkpoint_aliases':aliases.get(allocation_key(resource), []) if resource else [],
                          'producer_operation':producer.get('operation') if producer else None,
                          'producer_host_ms':producer.get('host_milliseconds') if producer else None,
-                         'ancestor_gpu':theoretical_avoidance(profile, graph, [output['id']])}
+                         'ancestor_gpu':_avoidance(profile, graph, [output['id']], nodes)}
             candidates.append(candidate)
         ranked = [candidate for candidate in candidates
                   if candidate['resource'] and candidate['resource']['byte_len'] > 0
@@ -184,17 +198,19 @@ def analyze_profile(profile, snapshot):
         selected = [candidate for candidate in candidates if any(alias['selected'] for alias in candidate['checkpoint_aliases'])]
         selected_union = {'output_ids':[candidate['output_id'] for candidate in selected],
                           'storage':unique_allocations([candidate['resource'] for candidate in selected]),
-                          'ancestor_gpu':theoretical_avoidance(profile, graph, [candidate['output_id'] for candidate in selected]) if selected else None}
+                          'ancestor_gpu':_avoidance(profile, graph, [candidate['output_id'] for candidate in selected], nodes) if selected else None}
         node_boundaries = []
         for node in nodes.values():
-            indices = sorted(_gpu_indices(node, len(profile['gpu']))) if node['executed'] else []
+            gpu = node['gpu']
+            indices = gpu['gpu_timing_indices']
             node_boundaries.append({
                 'ordinal':node['ordinal'], 'operation':node['operation'], 'executed':node['executed'],
                 'started_ms':node.get('started_ms'), 'host_milliseconds':node.get('host_milliseconds'), 'total_ms':node.get('total_ms'),
                 'publication_ms':node.get('publication_ms'), 'completion_wait_ms':node.get('completion_wait_ms'),
                 'retirement_ms':node.get('retirement_ms'), 'diagnostic_overhead_ms':node.get('diagnostic_overhead_ms'),
-                'gpu_timing_indices':indices,
-                'gpu_ms':sum(profile['gpu'][i]['milliseconds'] for i in indices) if indices else None,
+                **gpu,
+                'gpu_ms':sum(profile['gpu'][i]['milliseconds'] for i in indices)
+                         if indices and gpu['gpu_timing_complete'] else None,
                 'memory_before':node.get('memory_before'), 'memory_after_publication':node.get('memory_after_publication'),
                 'memory_after_retirement':node.get('memory_after_retirement')})
         graphs.append({'graph_id':graph_id, 'requested_roots':graph['requested_roots'],
@@ -266,6 +282,11 @@ def analyze_records(records):
         profile.setdefault('nodes', [])
         profile.setdefault('gpu', [])
         analysis = analyze_profile(profile, row['checkpoints'])
+        diagnostics = mode == 'off' or bool(profile['graphs'] and profile['nodes'])
+        if mode == 'gpu':
+            diagnostics = (diagnostics and gpu_timings_complete(profile['gpu'], row['activity'].get('dispatches'))
+                           and all(node['gpu_timing_complete'] for graph in analysis['graphs']
+                                   for node in graph['node_boundaries'] if node['executed']))
         verify = verifies.get((case, control, trial, phase))
         if verify is not None and verify[0] != mode:
             raise ValueError('checkpoint verification mode does not match its render')
@@ -276,7 +297,7 @@ def analyze_records(records):
             'engine_preparation_bytes':row['engine_preparation_bytes'],
             'rendered_image':row['rendered_image'],
             'verification':verify[1] if verify else None, 'analysis':analysis,
-            'diagnostic_evidence_complete':mode == 'off' or bool(profile['graphs'] and profile['nodes'])})
+            'diagnostic_evidence_complete':diagnostics})
     cases = []
     for (case, control, mode), rows in sorted(groups.items()):
         by_trial = defaultdict(dict)

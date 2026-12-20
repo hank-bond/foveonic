@@ -1,12 +1,11 @@
 //! Describes node-local connections and support rules, and binds them for one invocation.
 use crate::{
     color_space::ColorSpace,
-    gpu::{Binding, Context, GpuTrace, Kernel, ReadGuard, WriteGuard},
+    gpu::{Binding, Context, Kernel, ReadGuard, WriteGuard},
     graph::{
         reach::{Input, RegionRequirements, SupportRule, Window},
         DataType, Graph, Ports,
     },
-    profile::Profile,
     recipe::{Key, NodeParameters, RetainedBytes},
     source::Result,
 };
@@ -47,16 +46,9 @@ pub(crate) trait PreparedNode {
 
     type Ports;
     type Output: Returned;
-    /// Some nodes profile a group of passes separately from the enclosing trace.
-    const LOCAL_TRACE_PASSES: Option<u32> = None;
-
     fn describe_ports(&self, builder: &mut Builder<Self::Ports>) -> Self::Ports;
 
-    fn execute(
-        &self,
-        ctx: &mut Run<'_, '_, Self::Ports>,
-        ports: Self::Ports,
-    ) -> Result<Self::Output>;
+    fn execute(&self, ctx: &mut Run<'_, Self::Ports>, ports: Self::Ports) -> Result<Self::Output>;
 
     fn handles(&self) -> Self::Ports {
         self.describe_ports(&mut Builder::new(Mode::Handles))
@@ -670,8 +662,6 @@ impl<'a> Invocation<'a> {
         self,
         node: &N,
         bound: Bound<N::Ports>,
-        profile: &mut Profile,
-        trace: &mut GpuTrace,
     ) -> Result<N::Output> {
         let mut ctx = Run {
             gpu: self.gpu,
@@ -679,15 +669,9 @@ impl<'a> Invocation<'a> {
             input: self.input,
             rewrite: self.rewrite,
             required: self.required,
-            pending_local_passes: N::LOCAL_TRACE_PASSES,
-            local: None,
-            profile,
-            trace,
             marker: PhantomData,
         };
-        let result = node.execute(&mut ctx, bound.ports)?;
-        ctx.finish_local_trace()?;
-        Ok(result)
+        node.execute(&mut ctx, bound.ports)
     }
 }
 
@@ -699,7 +683,7 @@ pub(crate) fn run_for_test<N: PreparedNode>(
     prepared: &N,
     extent: [u32; 2],
     inputs: &[&ReadGuard],
-    profile: &mut Profile,
+    profile: &mut crate::profile::Profile,
 ) -> Result<N::Output> {
     let inputs = inputs.iter().map(|&i| (i, extent)).collect::<Vec<_>>();
     run_for_test_with_grids(gpu, kind, prepared, extent, &inputs, profile)
@@ -712,7 +696,7 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
     prepared: &N,
     extent: [u32; 2],
     inputs: &[(&ReadGuard, [u32; 2])],
-    profile: &mut Profile,
+    profile: &mut crate::profile::Profile,
 ) -> Result<N::Output> {
     use super::RenderNode;
 
@@ -725,12 +709,14 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
             bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap(),
         })
         .collect();
-    let node = gpu.node_context(
-        kind,
-        &declared,
-        declared.iter().map(|d| d.bytes).sum(),
-        extent,
-    );
+    let mut node = gpu
+        .node_context(
+            kind,
+            &declared,
+            declared.iter().map(|d| d.bytes).sum(),
+            extent,
+        )
+        .timed(profile.mode);
     let bound = prepared.bind(extent, &|slot| {
         let (buffer, grid) = inputs[slot];
         InputGrid {
@@ -739,7 +725,7 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
             bytes: buffer.size(),
         }
     })?;
-    Invocation {
+    let value = Invocation {
         gpu: &node,
         rewrite: bound
             .rewrite
@@ -749,28 +735,23 @@ pub(crate) fn run_for_test_with_grids<N: PreparedNode>(
         required: &|_| true,
         input: &|slot| inputs[slot].0,
     }
-    .run(
-        prepared,
-        bound,
-        profile,
-        &mut crate::gpu::GpuTrace::default(),
-    )
+    .run(prepared, bound)?;
+    for pending in node.finish_timings() {
+        pending.collect(gpu, profile)?;
+    }
+    Ok(value)
 }
 
-pub(crate) struct Run<'a, 'r, P> {
+pub(crate) struct Run<'a, P> {
     pub(crate) gpu: &'a Context<'a>,
     pub(crate) extent: [u32; 2],
     input: &'a dyn Fn(usize) -> &'a ReadGuard,
     rewrite: Option<ReadGuard>,
     required: &'a dyn Fn(usize) -> bool,
-    pub(crate) profile: &'r mut Profile,
-    trace: &'r mut GpuTrace,
-    pending_local_passes: Option<u32>,
-    local: Option<GpuTrace>,
     marker: PhantomData<fn() -> P>,
 }
 
-impl<'a, 'r, P> Run<'a, 'r, P> {
+impl<'a, P> Run<'a, P> {
     pub(crate) fn read<T: Kind>(&self, p: In<P, T>) -> Read<'a, T> {
         Read {
             buffer: (self.input)(p.0),
@@ -890,19 +871,6 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         })
     }
 
-    /// Reserve a local trace when the pass count depends on the input grid.
-    pub(crate) fn start_local_trace(&mut self, passes: u32) {
-        self.pending_local_passes = Some(passes);
-    }
-
-    /// Finish a group of generated calls before a separately profiled pass.
-    pub(crate) fn finish_local_trace(&mut self) -> Result<()> {
-        if let Some(trace) = self.local.take() {
-            self.gpu.finish_trace(&trace, self.profile)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn dispatch(
         &mut self,
         kernel: Kernel,
@@ -910,15 +878,7 @@ impl<'a, 'r, P> Run<'a, 'r, P> {
         [x, y]: [u32; 2],
         [w, h]: [u32; 2],
     ) {
-        // A node that forwards its input needs no timestamp queries.
-        if let Some(passes) = self.pending_local_passes.take() {
-            self.local = Some(self.gpu.trace(self.profile.mode.gpu(), passes));
-        }
-        self.gpu.dispatch(
-            kernel,
-            buffers,
-            [w.div_ceil(x), h.div_ceil(y)],
-            self.local.as_mut().unwrap_or(self.trace),
-        )
+        self.gpu
+            .dispatch(kernel, buffers, [w.div_ceil(x), h.div_ceil(y)])
     }
 }

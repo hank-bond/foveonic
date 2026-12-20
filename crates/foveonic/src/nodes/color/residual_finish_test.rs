@@ -86,12 +86,7 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
             rewrite: Some(input),
             required: &|_| true,
         }
-        .run(
-            &prepared,
-            bound,
-            &mut Profile::default(),
-            &mut Default::default(),
-        )
+        .run(&prepared, bound)
         .unwrap()
     };
     let before = gpu.executor().activity();

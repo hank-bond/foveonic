@@ -8,7 +8,6 @@ use crate::{
         Context, ReadGuard,
     },
     noise::{Controls, Parameters},
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -200,7 +199,6 @@ pub(crate) fn apply(
     params: Parameters,
     prepared: Prepared,
     requested: Requested,
-    profile: &mut Profile,
 ) -> Result<Output> {
     let Inputs { raw, base, ratio } = inputs;
     let bytes = params.atlas_pixels() * 4;
@@ -232,16 +230,9 @@ pub(crate) fn apply(
         layers: (requested.layers && identity).then(|| raw.clone()),
         change: None,
     };
-    let pyramid_passes = if steps.is_empty() {
-        0
-    } else {
-        1 + 2 * steps.len() as u32
-    };
-    let dispatches = u32::from(restore) + u32::from(requested.change) + pyramid_passes;
-    if dispatches == 0 {
+    if !restore && !requested.change {
         return Ok(result);
     }
-    let mut trace = gpu.trace(profile.mode.gpu(), dispatches);
     let mut fine = ratio.clone();
     let mut coarse = ratio.clone();
     if !steps.is_empty() {
@@ -257,7 +248,6 @@ pub(crate) fn apply(
                 (7, Read(&controls)),
             ],
             groups,
-            &mut trace,
         );
         let mut current = log;
         for (index, &step) in steps.iter().enumerate() {
@@ -276,7 +266,6 @@ pub(crate) fn apply(
                         (7, Read(&pass)),
                     ],
                     groups,
-                    &mut trace,
                 );
                 current = output;
             }
@@ -301,11 +290,10 @@ pub(crate) fn apply(
                 (7, Read(&controls)),
             ],
             groups,
-            &mut trace,
         );
         result.layers = Some(layers);
     }
-    let change_tiles = if requested.change {
+    if requested.change {
         let mut change = gpu.storage("Texture luminance change", bytes)?;
         gpu.dispatch(
             shader::INSPECT_TEXTURE,
@@ -320,17 +308,8 @@ pub(crate) fn apply(
                 (7, Read(&controls)),
             ],
             groups,
-            &mut trace,
         );
-        Some(change)
-    } else {
-        None
-    };
-    gpu.finish_trace(&trace, profile)?;
-    if let Some(tiles) = change_tiles {
-        result.change = Some(super::reconstruction::project(
-            gpu, &tiles, params, 1, profile,
-        )?);
+        result.change = Some(super::reconstruction::project(gpu, &change, params, 1)?);
     }
     Ok(result)
 }

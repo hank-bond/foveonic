@@ -6,9 +6,8 @@
 use crate::gpu::shader::sensor::{color_field as field, color_field_solver as solver};
 use crate::render::WorkingGrid;
 use crate::{
-    gpu::{Context, GpuTrace, Kernel, ReadGuard},
+    gpu::{Context, Kernel, ReadGuard},
     interactive::Execution,
-    profile::Profile,
     source::Result,
 };
 
@@ -278,19 +277,13 @@ pub(crate) fn prepare(
     })
 }
 
-fn dispatch(
-    gpu: &Context,
-    k: Kernel,
-    buffers: &mut [(u32, ReadGuard)],
-    count: u32,
-    trace: &mut GpuTrace,
-) {
+fn dispatch(gpu: &Context, k: Kernel, buffers: &mut [(u32, ReadGuard)], count: u32) {
     let group = if matches!(k, field::COLLECT_GRID) {
         64
     } else {
         256
     };
-    gpu.field_dispatch(k, buffers, count.div_ceil(group), trace);
+    gpu.field_dispatch(k, buffers, count.div_ceil(group));
 }
 fn buffer(buffers: &[(u32, ReadGuard)], slot: u32) -> &ReadGuard {
     &buffers
@@ -325,7 +318,6 @@ pub(crate) fn apply(
     gpu: &Context,
     inputs: Inputs<'_>,
     p: &Prepared,
-    profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<ReadGuard> {
     execution.check()?;
@@ -337,9 +329,7 @@ pub(crate) fn apply(
         repaired,
         clipping,
     } = inputs;
-    profile.measure("prepare optional color-field kernels", || {
-        gpu.prepare_color_field()
-    })?;
+    gpu.prepare_color_field()?;
     let n = p.params.size[2];
     if [input, original, unrepaired, repaired]
         .iter()
@@ -355,7 +345,6 @@ pub(crate) fn apply(
     }
 
     let g = p.params.grid[2];
-    let mut trace = gpu.trace(profile.mode.gpu(), 32);
     let mut resources = vec![
         (0, gpu.uniform(&p.params)?),
         (1, input.clone()),
@@ -415,21 +404,13 @@ pub(crate) fn apply(
             (field::COMPACT_SCATTER, n.div_ceil(256)),
         ],
         &mut resources,
-        &mut trace,
     );
     let count = words(gpu, buffer(&resources, 8))?[0];
     if count == 0 {
-        gpu.finish_trace(&trace, profile)?;
         return Ok(input.clone());
     }
     if p.params.size[3] > 0 {
-        dispatch(
-            gpu,
-            field::MARK_REPAIRS,
-            &mut resources,
-            p.params.size[3],
-            &mut trace,
-        );
+        dispatch(gpu, field::MARK_REPAIRS, &mut resources, p.params.size[3]);
     }
     resources.push((
         10,
@@ -439,14 +420,7 @@ pub(crate) fn apply(
         11,
         gpu.storage("Color-field native solution", u64::from(count) * 4)?,
     ));
-    dispatch(
-        gpu,
-        field::NATIVE_EQUATIONS,
-        &mut resources,
-        count,
-        &mut trace,
-    );
-    gpu.finish_trace(&trace, profile)?;
+    dispatch(gpu, field::NATIVE_EQUATIONS, &mut resources, count);
     let equations = buffer(&resources, 10).clone();
     let solution = resources
         .iter_mut()
@@ -454,7 +428,7 @@ pub(crate) fn apply(
         .map(|(_, b)| b)
         .unwrap();
     if p.params.options[0] == 2 {
-        relax(gpu, &equations, solution, count, profile, execution)?;
+        relax(gpu, &equations, solution, count, execution)?;
     } else {
         solve(
             gpu,
@@ -466,13 +440,11 @@ pub(crate) fn apply(
                 domain: Domain::Brightness,
                 fixed_rhs_max: 0.,
             },
-            profile,
             execution,
         )?;
     }
     drop(equations);
-    trace = gpu.trace(profile.mode.gpu(), 32);
-    dispatch(gpu, field::COMMIT_TONE, &mut resources, count, &mut trace);
+    dispatch(gpu, field::COMMIT_TONE, &mut resources, count);
     resources.retain(|(s, _)| *s != 10 && *s != 11);
     resources.extend([
         (
@@ -506,15 +478,12 @@ pub(crate) fn apply(
             (field::CONNECT_GRID, g.div_ceil(256)),
         ],
         &mut resources,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     let color_counts = words(gpu, buffer(&resources, 8))?;
     let color_count = color_counts[2];
     // Fixed rows no longer occupy solver storage, but still set the original
     // RHS-relative stopping bound. Preserve that norm through graph checks.
     let graph_counts = [count, 0, color_count, color_counts[3]];
-    let start = web_time::Instant::now();
     for batch in 0..128 {
         execution.check()?;
         replace(
@@ -522,13 +491,7 @@ pub(crate) fn apply(
             8,
             gpu.upload("Color-field graph convergence", &graph_counts)?,
         );
-        let mut t = gpu.trace(profile.mode.gpu(), 8);
-        gpu.field_batch(
-            &[(field::UNION_GRID, g.div_ceil(256)); 8],
-            &mut resources,
-            &mut t,
-        );
-        gpu.finish_trace(&t, profile)?;
+        gpu.field_batch(&[(field::UNION_GRID, g.div_ceil(256)); 8], &mut resources);
         if words(gpu, buffer(&resources, 8))?[1] == 0 {
             break;
         }
@@ -536,8 +499,6 @@ pub(crate) fn apply(
             return Err("color-field region union did not converge".into());
         }
     }
-    profile.record("color-field region construction", start);
-    trace = gpu.trace(profile.mode.gpu(), 8);
     gpu.field_batch(
         &[
             field::REGION_PEAKS,
@@ -546,10 +507,7 @@ pub(crate) fn apply(
         ]
         .map(|k| (k, g.div_ceil(256))),
         &mut resources,
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
-    let start = web_time::Instant::now();
     for batch in 0..128 {
         execution.check()?;
         replace(
@@ -557,13 +515,10 @@ pub(crate) fn apply(
             8,
             gpu.upload("Color-field distance convergence", &graph_counts)?,
         );
-        let mut t = gpu.trace(profile.mode.gpu(), 32);
         gpu.field_batch(
             &[(field::PROPAGATE_DISTANCE, g.div_ceil(256)); 32],
             &mut resources,
-            &mut t,
         );
-        gpu.finish_trace(&t, profile)?;
         if words(gpu, buffer(&resources, 8))?[1] == 0 {
             break;
         }
@@ -571,7 +526,6 @@ pub(crate) fn apply(
             return Err("color-field donor distance did not converge".into());
         }
     }
-    profile.record("color-field donor distance solve", start);
     resources.push((
         10,
         gpu.storage(
@@ -587,15 +541,7 @@ pub(crate) fn apply(
         )?,
     ));
     if color_count > 0 {
-        trace = gpu.trace(profile.mode.gpu(), 4);
-        dispatch(
-            gpu,
-            field::COLOR_EQUATIONS,
-            &mut resources,
-            color_count,
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
+        dispatch(gpu, field::COLOR_EQUATIONS, &mut resources, color_count);
         let equations = buffer(&resources, 10).clone();
         solve(
             gpu,
@@ -616,19 +562,16 @@ pub(crate) fn apply(
                 domain: Domain::Color,
                 fixed_rhs_max: f32::from_bits(color_counts[3]),
             },
-            profile,
             execution,
         )?;
     }
-    trace = gpu.trace(profile.mode.gpu(), 4);
-    dispatch(gpu, field::COMMIT_COLOR, &mut resources, g, &mut trace);
+    dispatch(gpu, field::COMMIT_COLOR, &mut resources, g);
     resources.retain(|(s, _)| *s != 10 && *s != 11);
     resources.push((
         17,
         gpu.storage("Color-field restored layers", u64::from(n) * 12)?,
     ));
-    dispatch(gpu, field::APPLY_FIELD, &mut resources, n, &mut trace);
-    gpu.finish_trace(&trace, profile)?;
+    dispatch(gpu, field::APPLY_FIELD, &mut resources, n);
     Ok(resources
         .swap_remove(resources.iter().position(|(s, _)| *s == 17).unwrap())
         .1)
@@ -639,11 +582,9 @@ fn relax(
     equations: &ReadGuard,
     x: &mut ReadGuard,
     count: u32,
-    profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<()> {
     execution.check()?;
-    let start = web_time::Instant::now();
     let owned = std::mem::replace(x, gpu.storage("Local gradient placeholder", 16)?);
     let mut resources = vec![
         (
@@ -669,13 +610,10 @@ fn relax(
             ]
         })
         .collect();
-    let mut trace = gpu.trace(profile.mode.gpu(), 64);
-    gpu.field_batch(&tasks, &mut resources, &mut trace);
-    gpu.finish_trace(&trace, profile)?;
+    gpu.field_batch(&tasks, &mut resources);
     *x = resources
         .swap_remove(resources.iter().position(|(s, _)| *s == 2).unwrap())
         .1;
-    profile.record("color-field local gradient solve", start);
     Ok(())
 }
 
@@ -692,69 +630,41 @@ enum Domain {
     Brightness,
     Color,
 }
+
+impl Domain {
+    fn stage(self, kernel: Kernel) -> &'static str {
+        let (gradient, color) = match kernel {
+            solver::INITIALIZE => ("gradient CG true residual", "color CG true residual"),
+            solver::INITIALIZE_STATE => (
+                "gradient CG initial reduction",
+                "color CG initial reduction",
+            ),
+            solver::MAP_DIRECTION => ("gradient CG matrix product", "color CG matrix product"),
+            solver::ALPHA => ("gradient CG alpha reduction", "color CG alpha reduction"),
+            solver::STEP => ("gradient CG update", "color CG update"),
+            solver::BETA => ("gradient CG beta reduction", "color CG beta reduction"),
+            solver::UPDATE_DIRECTION => ("gradient CG direction", "color CG direction"),
+            _ => return kernel.label(),
+        };
+        match self {
+            Self::Brightness => gradient,
+            Self::Color => color,
+        }
+    }
+}
+
 struct Solve {
     count: u32,
     metric: [f32; 4],
     domain: Domain,
     fixed_rhs_max: f32,
 }
-fn finish_solver_trace(
-    gpu: &Context,
-    trace: &GpuTrace,
-    profile: &mut Profile,
-    domain: Domain,
-) -> Result<()> {
-    let first = profile.gpu.len();
-    gpu.finish_trace(trace, profile)?;
-    let stages = [
-        (
-            solver::INITIALIZE,
-            "gradient CG true residual",
-            "color CG true residual",
-        ),
-        (
-            solver::INITIALIZE_STATE,
-            "gradient CG initial reduction",
-            "color CG initial reduction",
-        ),
-        (
-            solver::MAP_DIRECTION,
-            "gradient CG matrix product",
-            "color CG matrix product",
-        ),
-        (
-            solver::ALPHA,
-            "gradient CG alpha reduction",
-            "color CG alpha reduction",
-        ),
-        (solver::STEP, "gradient CG update", "color CG update"),
-        (
-            solver::BETA,
-            "gradient CG beta reduction",
-            "color CG beta reduction",
-        ),
-        (
-            solver::UPDATE_DIRECTION,
-            "gradient CG direction",
-            "color CG direction",
-        ),
-    ];
-    for t in &mut profile.gpu[first..] {
-        if let Some(&(_, gradient, color)) = stages.iter().find(|(k, ..)| k.label() == t.stage) {
-            t.stage = match domain {
-                Domain::Brightness => gradient,
-                Domain::Color => color,
-            };
-        }
-    }
-    Ok(())
-}
+
 fn solve(
     gpu: &Context,
     equations: &ReadGuard,
     x: &mut ReadGuard,
     spec: Solve,
-    profile: &mut Profile,
     execution: &mut Execution<'_>,
 ) -> Result<()> {
     let Solve {
@@ -770,7 +680,6 @@ fn solve(
         // reference tests independently check the combined output error.
         Domain::Color => (4000, "color-field color solve", 2e-6),
     };
-    let start = web_time::Instant::now();
     let vector_bytes = if matches!(domain, Domain::Color) {
         8
     } else {
@@ -828,9 +737,8 @@ fn solve(
         (solver::INITIALIZE_STATE, 1),
     ];
     execution.check()?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
-    gpu.field_batch(&checkpoint, &mut b, &mut trace);
-    finish_solver_trace(gpu, &trace, profile, domain)?;
+    let stage = |kernel| domain.stage(kernel);
+    gpu.field_batch_as(&checkpoint, &mut b, stage);
     let mut iterations = 0;
     loop {
         execution.check()?;
@@ -846,7 +754,6 @@ fn solve(
             return Err(format!("{label}: failed to converge after {iterations} iterations, residual {} tolerance {}",state[4],state[5]).into());
         }
         let steps = 16.min(maximum - iterations);
-        let mut trace = gpu.trace(profile.mode.gpu(), steps * 5 + 2);
         let tasks: Vec<_> = (0..steps)
             .flat_map(|_| {
                 [
@@ -859,13 +766,11 @@ fn solve(
             })
             .chain(checkpoint)
             .collect();
-        gpu.field_batch(&tasks, &mut b, &mut trace);
-        finish_solver_trace(gpu, &trace, profile, domain)?;
+        gpu.field_batch_as(&tasks, &mut b, stage);
         iterations += steps;
     }
     *x = b
         .swap_remove(b.iter().position(|(s, _)| *s == 2).unwrap())
         .1;
-    profile.record(label, start);
     Ok(())
 }

@@ -128,7 +128,6 @@ impl<T: Codes> NodeIdentity for Response<T> {
 impl<T: Codes> PreparedNode for Response<T> {
     type Ports = Ports<T>;
     type Output = Image<Mapped>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn node_label(&self) -> &'static str {
         T::LABEL

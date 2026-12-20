@@ -112,7 +112,6 @@ fn gpu_camera_repair_keeps_masks_order_borders_and_sentinels() {
                     (3, Write(output.write())),
                 ],
                 [1, 1],
-                &mut Default::default(),
             );
             let result = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
             if !crate::test_fixtures::updating() {

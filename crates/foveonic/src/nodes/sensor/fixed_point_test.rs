@@ -69,7 +69,6 @@ fn flare_tiles_preserve_sequential_float_rounding() {
                 (5, Write(output.write())),
             ],
             [3, 1],
-            &mut gpu.trace(false, 1),
         );
         let bytes = gpu.readback(&output).unwrap();
         assert_eq!(bytemuck::cast_slice::<u8, i32>(&bytes), expected);
@@ -96,9 +95,9 @@ fn disabled_scaling_matches_unit_multiplier_without_modifying_input() {
         },
         knots: vec![1.; 5 * 2 * 3].into(),
     };
-    let unchanged = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let unchanged = apply_correction(&gpu, &input, &prepared).unwrap();
     prepared.params.source[3] = 16384;
-    let unit = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+    let unit = apply_correction(&gpu, &input, &prepared).unwrap();
     assert_eq!(
         gpu.readback(&unchanged).unwrap(),
         gpu.readback(&unit).unwrap()
@@ -161,7 +160,7 @@ fn drift_polynomial_and_fractional_knots_match_signed_scalar() {
             params: p,
             knots: knots.into(),
         };
-        let output = apply_correction(&gpu, &input, &prepared, &mut Default::default()).unwrap();
+        let output = apply_correction(&gpu, &input, &prepared).unwrap();
         let actual = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&actual);
         let mut expected = Vec::new();

@@ -43,7 +43,6 @@ impl Prepared {
 impl PreparedNode for Prepared {
     type Ports = Ports<Linear>;
     type Output = Image<Linear>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(2 * LEVELS as u32 + 2);
 
     fn node_label(&self) -> &'static str {
         "linear.local-contrast"

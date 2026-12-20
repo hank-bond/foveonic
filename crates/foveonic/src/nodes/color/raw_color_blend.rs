@@ -211,7 +211,6 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for Arc<Prepared> {
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(4);
     type Ports = Ports;
     type Output = Image<Sensor>;
 

@@ -183,23 +183,11 @@ fn measured_bands_declare_the_offset_grid_even_when_inactive() {
     }
 }
 
-fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    prepared: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
-    let mut tiles = apply_stage(gpu, input, None, prepared, Stage::Tiles, profile)?;
+fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+    let mut tiles = apply_stage(gpu, input, None, prepared, Stage::Tiles)?;
     for band in [Band::Fine, Band::Coarse] {
         for axis in [Axis::Columns, Axis::Rows] {
-            let estimates = apply_stage(
-                gpu,
-                &tiles,
-                None,
-                prepared,
-                Stage::Measure(band, axis),
-                profile,
-            )?;
+            let estimates = apply_stage(gpu, &tiles, None, prepared, Stage::Measure(band, axis))?;
             let grid = prepared.estimate_extent(band, axis);
             assert_eq!(
                 crate::graph::DataType::BandEstimates.byte_len(grid),
@@ -211,7 +199,6 @@ fn apply(
                 Some(&estimates),
                 prepared,
                 Stage::Correct(band, axis),
-                profile,
             )?;
         }
     }
@@ -319,8 +306,7 @@ fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise()
         })
         .collect();
     let input = gpu.upload("Directional synthetic sensor", &source).unwrap();
-    let raw =
-        super::super::reconstruction::raw_tiles(&gpu, &input, p, &mut Profile::default()).unwrap();
+    let raw = super::super::reconstruction::raw_tiles(&gpu, &input, p).unwrap();
     let raw = read(&gpu, &raw);
     let mut off = controls();
     for axis in [&mut off.rows, &mut off.columns] {
@@ -328,16 +314,10 @@ fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise()
             band.strength = 0.;
         }
     }
-    let output = apply(
-        &gpu,
-        &input,
-        &Prepared::new(p, area, off).unwrap(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let output = apply(&gpu, &input, &Prepared::new(p, area, off).unwrap()).unwrap();
     assert_eq!(raw, read(&gpu, &output));
     let prepared = Prepared::new(p, area, controls()).unwrap();
-    let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+    let output = apply(&gpu, &input, &prepared).unwrap();
     let actual = read(&gpu, &output);
     let expected = reference_fine_axis(&reference_fine_axis(&raw, p, 0), p, 1);
     let maximum = actual
@@ -395,7 +375,7 @@ fn reduced_bands_preserve_flat_fields_at_small_and_padded_extents() {
         assert_eq!(uniform.pool_radius, 640_u32.div_ceil(divisor));
         let source = vec![100_f32; grid.extent[0] as usize * grid.extent[1] as usize * 3];
         let input = gpu.upload("Reduced flat layers", &source).unwrap();
-        let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+        let output = apply(&gpu, &input, &prepared).unwrap();
         assert!(
             read(&gpu, &output)
                 .iter()
@@ -437,13 +417,7 @@ fn added_bands_exclude_shields_and_strength_scales_the_same_estimate() {
         controls.columns.bands[1].strength = strength;
         read(
             &gpu,
-            &apply(
-                &gpu,
-                &input,
-                &Prepared::new(p, area, controls).unwrap(),
-                &mut Profile::default(),
-            )
-            .unwrap(),
+            &apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap(),
         )
     };
     let ordinary = source(0.);
@@ -500,13 +474,7 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
     let input = gpu.upload("Real edge and column bands", &source).unwrap();
     let actual = read(
         &gpu,
-        &apply(
-            &gpu,
-            &input,
-            &Prepared::new(p, area, columns).unwrap(),
-            &mut Profile::default(),
-        )
-        .unwrap(),
+        &apply(&gpu, &input, &Prepared::new(p, area, columns).unwrap()).unwrap(),
     );
     let mut transposed = p;
     transposed.source = [96, 128, 1, 1];
@@ -538,7 +506,6 @@ fn row_and_column_estimators_transpose_without_blending_a_real_edge() {
             &gpu,
             &input,
             &Prepared::new(transposed, [4, 4, 92, 124], rows).unwrap(),
-            &mut Profile::default(),
         )
         .unwrap(),
     );
@@ -589,13 +556,7 @@ fn compact_regions_retain_native_tile_phase_and_reflection() {
         })
         .collect();
     let input = gpu.upload("Regional native tile fixture", &source).unwrap();
-    let full_tiles = apply(
-        &gpu,
-        &input,
-        &Prepared::new(p, area, controls).unwrap(),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let full_tiles = apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap();
     let full = read(&gpu, &full_tiles);
     let compact = p.for_region([144, 112, 240, 176]).unwrap();
     assert_eq!(compact.window, [1, 1, 1, 1]);
@@ -607,7 +568,6 @@ fn compact_regions_retain_native_tile_phase_and_reflection() {
             None,
             &Prepared::new(compact, area, controls).unwrap(),
             Stage::Window,
-            &mut Profile::default(),
         )
         .unwrap(),
     );
@@ -640,13 +600,7 @@ fn negative_layers_vary_continuously_near_zero_with_added_bands() {
         }
         read(
             &gpu,
-            &apply(
-                &gpu,
-                &input,
-                &Prepared::new(p, area, controls).unwrap(),
-                &mut Profile::default(),
-            )
-            .unwrap(),
+            &apply(&gpu, &input, &Prepared::new(p, area, controls).unwrap()).unwrap(),
         )
     };
     let raw = render(0., 0.);
@@ -699,7 +653,6 @@ fn fine_extra_strength_scales_bands_without_amplifying_clipping() {
                 &gpu,
                 &input,
                 &Prepared::new(p, [4, 4, 124, 92], controls).unwrap(),
-                &mut Profile::default(),
             )
             .unwrap(),
         )

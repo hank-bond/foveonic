@@ -41,11 +41,29 @@ struct NodeRun<'a> {
     copied_input: std::cell::Cell<bool>,
 }
 
+/// One query set covers short nodes. Longer runs reserve the next whole batch.
+const GROUP_PASSES: u32 = 64;
+
+#[derive(Default)]
+struct DispatchTimings {
+    headless: bool,
+    current: GpuTrace,
+    pending: Vec<super::PendingTimings>,
+}
+impl DispatchTimings {
+    fn flush(&mut self, gpu: &Gpu) {
+        if let Some(result) = gpu.resolve_trace(std::mem::take(&mut self.current)) {
+            self.pending.push(result);
+        }
+    }
+}
+
 pub(crate) struct Context<'a> {
     gpu: Held<'a>,
     owner: Owner,
     /// `None` outside nodes.
     node: Option<NodeRun<'a>>,
+    timings: Option<Box<std::cell::RefCell<DispatchTimings>>>,
 }
 
 impl Gpu {
@@ -54,6 +72,7 @@ impl Gpu {
         Context {
             gpu: Held::Borrowed(self),
             owner,
+            timings: None,
             node: None,
         }
     }
@@ -72,6 +91,7 @@ impl Gpu {
         Context {
             gpu: Held::Borrowed(self),
             owner: run.owner(),
+            timings: None,
             node: Some(NodeRun {
                 run,
                 outputs,
@@ -96,6 +116,7 @@ impl Gpu {
         Context {
             gpu: Held::Owned(Box::new(self)),
             owner: Owner::Test,
+            timings: None,
             node: None,
         }
     }
@@ -346,9 +367,7 @@ impl Context<'_> {
             u32::from(planes.len() > 1),
             row,
         ])?;
-        // Uploads have no render profile; diagnostic captures still time the pass.
-        let mut trace = gpu.trace(false, 1);
-        gpu.dispatch(
+        self.dispatch(
             shader::SENSOR_WIDEN,
             &mut [
                 (0, Binding::Read(&codes)),
@@ -356,9 +375,7 @@ impl Context<'_> {
                 (2, Binding::Write(output.write())),
             ],
             [groups_x, count.div_ceil(row)],
-            &mut trace,
         );
-        gpu.finish_capture_trace(&trace)?;
         Ok(output)
     }
 
@@ -524,17 +541,56 @@ impl Context<'_> {
         self.gpu().copy_ranges(source, target, ranges);
     }
 
-    /// A single dispatch owns its trace. Passes timed together share a trace via `dispatch`.
-    pub(crate) fn dispatch_profiled(
+    pub(crate) fn timed(mut self, mode: crate::profile::Mode) -> Self {
+        if mode.gpu() || crate::diagnostics::active_mode().gpu() {
+            self.timings = Some(Box::new(std::cell::RefCell::new(DispatchTimings {
+                headless: mode.gpu(),
+                ..Default::default()
+            })));
+        }
+        self
+    }
+
+    pub(crate) fn finish_timings(&mut self) -> Vec<super::PendingTimings> {
+        let Some(timings) = self.timings.take() else {
+            return Vec::new();
+        };
+        let mut timings = timings.into_inner();
+        timings.flush(self.gpu());
+        timings.pending
+    }
+
+    /// Standalone work has no graph to collect its measurements.
+    pub(crate) fn profiled<T>(
         &self,
-        kernel: Kernel,
-        bindings: &mut [(u32, Binding<'_>)],
-        groups: [u32; 2],
         profile: &mut Profile,
-    ) -> Result<()> {
-        let mut trace = self.trace(profile.mode.gpu(), 1);
-        self.dispatch(kernel, bindings, groups, &mut trace);
-        self.finish_trace(&trace, profile)
+        run: impl FnOnce(&Context) -> Result<T>,
+    ) -> Result<T> {
+        let mut scope = self.gpu().context(self.owner).timed(profile.mode);
+        let result = run(&scope)?;
+        for pending in scope.finish_timings() {
+            pending.collect(self.gpu(), profile)?;
+        }
+        Ok(result)
+    }
+
+    fn with_trace(&self, passes: u32, encode: impl FnOnce(&mut GpuTrace)) {
+        let gpu = self.gpu();
+        let Some(timings) = &self.timings else {
+            // A pick or other standalone operation may have only the native recorder.
+            let mut trace = gpu.trace(false, passes);
+            encode(&mut trace);
+            if trace.query.is_some() {
+                gpu.resolve_trace(trace);
+            }
+            return;
+        };
+        let mut timings = timings.borrow_mut();
+        if !timings.current.fits(passes) {
+            timings.flush(gpu);
+            timings.current = gpu.trace(timings.headless, GROUP_PASSES.max(passes));
+        }
+        encode(&mut timings.current);
     }
 
     /// For kernels with one input, one uniform and one output in slots 0–2.
@@ -546,8 +602,7 @@ impl Context<'_> {
         uniform: &ReadGuard,
         output: WriteGuard<'_>,
         extent: [u32; 2],
-        profile: &mut Profile,
-    ) -> Result<()> {
+    ) {
         const WORKGROUP_SIDE: u32 = 8;
         #[cfg(test)]
         {
@@ -564,7 +619,7 @@ impl Context<'_> {
                 kernel.label()
             );
         }
-        self.dispatch_profiled(
+        self.dispatch(
             kernel,
             &mut [
                 (0, Binding::Read(input)),
@@ -572,7 +627,6 @@ impl Context<'_> {
                 (2, Binding::Write(output)),
             ],
             extent.map(|length| length.div_ceil(WORKGROUP_SIDE)),
-            profile,
         )
     }
 
@@ -581,9 +635,10 @@ impl Context<'_> {
         kernel: Kernel,
         buffers: &mut [(u32, Binding<'_>)],
         groups: [u32; 2],
-        trace: &mut GpuTrace,
     ) {
-        self.gpu().dispatch(kernel, buffers, groups, trace);
+        self.with_trace(1, |trace| {
+            self.gpu().dispatch(kernel, buffers, groups, trace)
+        });
     }
 
     pub(crate) fn field_dispatch(
@@ -591,33 +646,66 @@ impl Context<'_> {
         kernel: Kernel,
         resources: &mut [(u32, ReadGuard)],
         groups: u32,
-        trace: &mut GpuTrace,
     ) {
-        self.gpu().field_dispatch(kernel, resources, groups, trace);
+        self.with_trace(1, |trace| {
+            self.gpu().field_dispatch(kernel, resources, groups, trace)
+        });
     }
 
-    pub(crate) fn field_batch(
+    pub(crate) fn field_batch(&self, tasks: &[(Kernel, u32)], resources: &mut [(u32, ReadGuard)]) {
+        self.field_batch_as(tasks, resources, Kernel::label);
+    }
+
+    pub(crate) fn field_batch_as(
         &self,
         tasks: &[(Kernel, u32)],
         resources: &mut [(u32, ReadGuard)],
-        trace: &mut GpuTrace,
+        stage: impl Fn(Kernel) -> &'static str,
     ) {
-        self.gpu().field_batch(tasks, resources, trace);
+        self.with_trace(tasks.len() as u32, |trace| {
+            self.gpu().field_batch(tasks, resources, trace, stage)
+        });
+    }
+
+    pub(crate) fn view(
+        &self,
+        input: &ReadGuard,
+        params: &crate::nodes::sensor::calibration::EncodeParams,
+        sampling: &crate::image::SamplingUniform,
+        texture: &wgpu::TextureView,
+        kernel: Kernel,
+    ) -> Result<()> {
+        let uniform = self.uniform(params)?;
+        let sampling = self.uniform(sampling)?;
+        self.with_trace(1, |trace| {
+            self.gpu().dispatch_entries(
+                kernel,
+                &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: input.binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: uniform.binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(texture),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: sampling.binding(),
+                    },
+                ],
+                [params.output[0].div_ceil(8), params.output[1].div_ceil(8)],
+                trace,
+            )
+        });
+        Ok(())
     }
 
     pub(crate) fn readback(&self, source: &ReadGuard) -> Result<Vec<u8>> {
         self.gpu().readback(source)
-    }
-
-    pub(crate) fn trace(&self, enabled: bool, maximum_passes: u32) -> GpuTrace {
-        self.gpu().trace(enabled, maximum_passes)
-    }
-
-    pub(crate) fn finish_trace(&self, trace: &GpuTrace, profile: &mut Profile) -> Result<()> {
-        self.gpu().finish_trace(trace, profile)
-    }
-
-    pub(crate) fn finish_capture_trace(&self, trace: &GpuTrace) -> Result<()> {
-        self.gpu().finish_capture_trace(trace)
     }
 }

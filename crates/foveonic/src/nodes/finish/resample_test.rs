@@ -80,7 +80,7 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             // Two tiles must each restart the filter.
             let two: Vec<f32> = values.iter().chain(&values).copied().collect();
             let input = gpu.upload("Resample fixture", &two).unwrap();
-            let out = apply(&gpu, input.clone(), &p, &mut Profile::default()).unwrap();
+            let out = apply(&gpu, input.clone(), &p).unwrap();
             let samples = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
             assert!(
                 gpu.readback(&input).unwrap() == bytemuck::cast_slice::<f32, u8>(&two),
@@ -90,7 +90,7 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             assert_eq!(first, second, "{key} tiles differ");
             let scalar: Vec<f32> = two.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
             let input = gpu.upload("Scalar resample fixture", &scalar).unwrap();
-            let out = apply_components(&gpu, &input, &p, 1, &mut Profile::default()).unwrap();
+            let out = apply_components(&gpu, &input, &p, 1).unwrap();
             let bytes = gpu.readback(&out).unwrap();
             let expected: Vec<f32> = samples.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
             let max = bytemuck::cast_slice::<u8, f32>(&bytes)

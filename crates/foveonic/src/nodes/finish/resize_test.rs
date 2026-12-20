@@ -100,7 +100,7 @@ fn photographic_gpu_resize_keeps_recorded_float_samples() {
             case["rotation"].as_u64().unwrap() as u32,
             target,
         );
-        let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let (output, _) = apply(&gpu, &input, &p).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec();
         if !test_fixtures::updating() {
             let label = format!("rotation {} target {target:?}", p.source[2]);
@@ -121,13 +121,7 @@ fn photographic_gpu_resize_keeps_recorded_float_samples() {
     }
     let constant = [-10_f32, 0.5, 40000.].repeat(25);
     let input = gpu.upload("Signed resize headroom", &constant).unwrap();
-    let (output, _) = apply(
-        &gpu,
-        &input,
-        &params([5, 5], [0, 0, 5, 5], 0, [3, 7]),
-        &mut Profile::default(),
-    )
-    .unwrap();
+    let (output, _) = apply(&gpu, &input, &params([5, 5], [0, 0, 5, 5], 0, [3, 7])).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     for rgb in bytemuck::cast_slice::<u8, f32>(&bytes).as_chunks::<3>().0 {
         for (sample, expected) in rgb.iter().zip([-10_f32, 0.5, 40000.]) {
@@ -264,7 +258,7 @@ fn photographic_gpu_resize_matches_scalar_crops_rotations_edges_and_singletons()
             ] {
                 let p = params(size, crop, rotation, target);
                 let before = gpu.executor().activity();
-                let (output, remapped) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+                let (output, remapped) = apply(&gpu, &input, &p).unwrap();
                 let activity = gpu.executor().activity().since(before);
                 assert_eq!(activity.readbacks, 0);
                 assert_eq!(remapped.output, p.output);
@@ -330,7 +324,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
         ([1, 2, 52, 37], 270, [36, 49]),
     ] {
         let p = params(size, crop, rotation, target);
-        let (output, _) = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let (output, _) = apply(&gpu, &input, &p).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = expected(&pixels, &p);
@@ -349,7 +343,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
     // and fallback skewed paths and verify finite, non-trivial output.
     let mut affine_tiled = params(size, [0, 0, 53, 39], 0, [50, 36]);
     affine_tiled.mapping = [[51.5, 0., 0.25, 1.], [0., 37.5, 0.25, 0.]];
-    let (tiled_out, _) = apply(&gpu, &input, &affine_tiled, &mut Profile::default()).unwrap();
+    let (tiled_out, _) = apply(&gpu, &input, &affine_tiled).unwrap();
     let tiled_samples = gpu.readback(&tiled_out).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&tiled_samples)
         .iter()
@@ -357,7 +351,7 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
 
     let mut affine_skewed = params(size, [0, 0, 53, 39], 0, [32, 24]);
     affine_skewed.mapping = [[48., 2., 1., 1.], [-1., 34., 1., 0.]];
-    let (skewed_out, _) = apply(&gpu, &input, &affine_skewed, &mut Profile::default()).unwrap();
+    let (skewed_out, _) = apply(&gpu, &input, &affine_skewed).unwrap();
     let skewed_samples = gpu.readback(&skewed_out).unwrap();
     assert!(bytemuck::cast_slice::<u8, f32>(&skewed_samples)
         .iter()
@@ -365,8 +359,8 @@ fn tiled_and_fallback_multi_workgroup_resize_match_scalar_oracle() {
 
     // On a dedicated Context, a second call with identical scales reuses the cached phase table (0 upload bytes).
     let p = params(size, [1, 2, 52, 37], 0, [48, 33]);
-    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let _ = apply(&gpu, &input, &p).unwrap();
     let before = gpu.executor().activity();
-    let _ = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let _ = apply(&gpu, &input, &p).unwrap();
     assert_eq!(gpu.executor().activity().since(before).upload_bytes, 0);
 }

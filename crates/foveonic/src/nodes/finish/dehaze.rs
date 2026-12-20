@@ -5,9 +5,8 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::{
         Binding::{Read, Write},
-        Context, GpuTrace, ReadGuard,
+        Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     render::ProcessingQuality,
     source::Result,
@@ -300,32 +299,21 @@ impl Params {
     }
 }
 
-pub(crate) fn estimate(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: Estimate,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn estimate(gpu: &Context, input: &ReadGuard, p: Estimate) -> Result<ReadGuard> {
     if input.size() != u64::from(p.shape[0]) * u64::from(p.shape[1]) * 12 {
         return Err("Dehaze analysis geometry mismatch".into());
     }
     if p.estimates_color() {
-        estimate_color(gpu, input, p, p.offsets().as_deref(), profile)
+        estimate_color(gpu, input, p, p.offsets().as_deref())
     } else {
-        estimate_brightness(gpu, input, p, profile)
+        estimate_brightness(gpu, input, p)
     }
 }
 
-fn estimate_brightness(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: Estimate,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+fn estimate_brightness(gpu: &Context, input: &ReadGuard, p: Estimate) -> Result<ReadGuard> {
     let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", ANALYSIS_BYTES)?;
     let mut histogram = gpu.storage("Dehaze brightness histogram", BRIGHTNESS_BYTES)?;
-    let mut trace = gpu.trace(profile.mode.gpu(), 2);
     gpu.dispatch(
         estimate::DEHAZE_BRIGHTNESS_HISTOGRAM,
         &mut [
@@ -337,7 +325,6 @@ fn estimate_brightness(
             p.shape[2].div_ceil(HISTOGRAM_BINS),
             p.shape[3].div_ceil(HISTOGRAM_ROWS),
         ],
-        &mut trace,
     );
     gpu.dispatch(
         estimate::DEHAZE_BRIGHTNESS_ESTIMATE,
@@ -347,9 +334,7 @@ fn estimate_brightness(
             (9, Read(&histogram)),
         ],
         [1, 1],
-        &mut trace,
     );
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
@@ -358,7 +343,6 @@ fn prepare_analysis_pixels(
     input: &ReadGuard,
     p: Estimate,
     uniform: &ReadGuard,
-    trace: &mut GpuTrace,
 ) -> Result<ReadGuard> {
     let count = u64::from(p.shape[2]) * u64::from(p.shape[3]);
     let mut pixels = gpu.storage("Dehaze analysis pixels", count * 16)?;
@@ -370,7 +354,6 @@ fn prepare_analysis_pixels(
             (2, Write(pixels.write())),
         ],
         [p.shape[2].div_ceil(8), p.shape[3].div_ceil(8)],
-        trace,
     );
     Ok(pixels)
 }
@@ -380,14 +363,11 @@ fn estimate_color(
     input: &ReadGuard,
     p: Estimate,
     offsets: Option<&[u32]>,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let uniform = gpu.uniform(&p)?;
     let mut output = gpu.storage("Dehaze estimate", ANALYSIS_BYTES)?;
-    let minimum_passes = offsets.map_or(2, |steps| steps.len() as u32);
-    let mut trace = gpu.trace(profile.mode.gpu(), 3 + minimum_passes);
-    let pixels = prepare_analysis_pixels(gpu, input, p, &uniform, &mut trace)?;
-    let dark = neighborhood_minimum(gpu, &pixels, p, &uniform, offsets, &mut trace)?;
+    let pixels = prepare_analysis_pixels(gpu, input, p, &uniform)?;
+    let dark = neighborhood_minimum(gpu, &pixels, p, &uniform, offsets)?;
     {
         let partitions = p.partitions[0];
         let tail_average = p.partitions[1] != 0;
@@ -412,7 +392,6 @@ fn estimate_color(
             },
             &mut partition_bindings[..if tail_average { 5 } else { 6 }],
             [partitions, 1],
-            &mut trace,
         );
         let mut merge_bindings = [
             (1, Read(&uniform)),
@@ -437,10 +416,8 @@ fn estimate_color(
             },
             &mut merge_bindings[..if tail_average { 4 } else { 6 }],
             [1, 1],
-            &mut trace,
         );
     }
-    gpu.finish_trace(&trace, profile)?;
     Ok(output)
 }
 
@@ -466,7 +443,6 @@ fn neighborhood_minimum(
     p: Estimate,
     uniform: &ReadGuard,
     offsets: Option<&[u32]>,
-    trace: &mut GpuTrace,
 ) -> Result<ReadGuard> {
     let count = u64::from(p.shape[2]) * u64::from(p.shape[3]);
     let groups = [p.shape[2].div_ceil(8), p.shape[3].div_ceil(8)];
@@ -482,7 +458,6 @@ fn neighborhood_minimum(
                 (3, Write(dark.write())),
             ],
             groups,
-            trace,
         );
         for &offset in &offsets[1..] {
             let step = gpu.uniform(&[p.shape[2], p.shape[3], offset, 0])?;
@@ -494,7 +469,6 @@ fn neighborhood_minimum(
                     (3, Write(horizontal.write())),
                 ],
                 groups,
-                trace,
             );
             std::mem::swap(&mut dark, &mut horizontal);
         }
@@ -507,7 +481,6 @@ fn neighborhood_minimum(
                 (3, Write(horizontal.write())),
             ],
             groups,
-            trace,
         );
         gpu.dispatch(
             estimate::DEHAZE_VERTICAL,
@@ -517,7 +490,6 @@ fn neighborhood_minimum(
                 (4, Write(dark.write())),
             ],
             groups,
-            trace,
         );
     }
     Ok(dark)
@@ -529,7 +501,6 @@ pub(crate) fn apply(
     analysis: &ReadGuard,
     p: Params,
     extent: [u32; 2],
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     if p.shape[..2] != extent || input.size() != bytes || analysis.size() != ANALYSIS_BYTES {
@@ -537,7 +508,7 @@ pub(crate) fn apply(
     }
     let uniform = gpu.uniform(&p)?;
     let mut output = gpu.output_storage("Dehaze corrected RGB", bytes)?;
-    gpu.dispatch_profiled(
+    gpu.dispatch(
         dehaze::DEHAZE_APPLY,
         &mut [
             (0, Read(input)),
@@ -546,8 +517,7 @@ pub(crate) fn apply(
             (3, Write(output.write())),
         ],
         [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        profile,
-    )?;
+    );
     Ok(output)
 }
 

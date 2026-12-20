@@ -1502,7 +1502,6 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         },
                         &curve,
                         analysis_params,
-                        &mut Profile::default(),
                     )
                     .unwrap();
                     let replay = apply_response(
@@ -1514,7 +1513,6 @@ fn original_adaptive_tone_reuses_profile_analysis_and_replays_every_working_grid
                         &fitted,
                         &curve,
                         params,
-                        &mut Profile::default(),
                     )
                     .unwrap();
                     assert!(

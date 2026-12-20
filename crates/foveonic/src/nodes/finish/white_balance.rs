@@ -126,7 +126,6 @@ pub(crate) fn pick(
     use crate::gpu::Binding::{Read, Write};
     let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("White balance patch", 16)?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         shader::WHITE_BALANCE_PICK,
         &mut [
@@ -135,9 +134,7 @@ pub(crate) fn pick(
             (2, Write(output.write())),
         ],
         [1, 1],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let bytes = gpu.readback(&output)?;
     let values: &[f32] = bytemuck::cast_slice(&bytes);
     if values[3] < 9. {

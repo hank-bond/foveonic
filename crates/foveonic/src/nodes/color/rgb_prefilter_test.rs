@@ -131,14 +131,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
         let mut out = gpu
             .output_storage("Standalone RGB range filter", input.size())
             .unwrap();
-        apply_range(
-            &gpu,
-            &input,
-            &prepared,
-            out.write(),
-            &mut Profile::default(),
-        )
-        .unwrap();
+        apply_range(&gpu, &input, &prepared, out.write()).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = oracle_range(
@@ -187,7 +180,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     .unwrap()
     .with_checkerboard_taps();
     gpu.executor().drop_spare();
-    let fresh = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+    let fresh = apply(&gpu, &input, &prepared).unwrap();
     let fresh_rgb = gpu.readback(&fresh.rgb).unwrap();
 
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
@@ -201,7 +194,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     gpu.copy(&poison, seed.write(), bytes);
     drop(seed);
 
-    let recycled = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
+    let recycled = apply(&gpu, &input, &prepared).unwrap();
     let recycled_rgb = gpu.readback(&recycled.rgb).unwrap();
     assert_eq!(
         recycled_rgb, fresh_rgb,

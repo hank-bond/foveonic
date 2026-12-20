@@ -86,14 +86,7 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         }
         let extent = [width, height];
         let input = gpu.upload("Chroma limit test input", &samples).unwrap();
-        let yuv = uv_repair::convert(
-            &gpu,
-            &input,
-            extent,
-            uv_repair::RGB_TO_YUV,
-            &mut Profile::default(),
-        )
-        .unwrap();
+        let yuv = uv_repair::convert(&gpu, &input, extent, uv_repair::RGB_TO_YUV).unwrap();
         let samples = bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&yuv).unwrap()).to_vec();
         let mut limited = samples.clone();
         for y in 0..height as i32 {
@@ -126,7 +119,6 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
             &gpu.upload("Clamped YUV", &limited).unwrap(),
             extent,
             uv_repair::YUV_TO_RGB,
-            &mut Profile::default(),
         )
         .unwrap();
         assert_eq!(

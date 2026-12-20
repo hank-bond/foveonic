@@ -97,17 +97,9 @@ fn batched_jobs_sharing_map_words_match_serial_repair() {
     }
     let general = Prepared::new(extent, records(0x0701, 3), 0, 1., Stage::General).unwrap();
     let run = |directional_stage: &Prepared, general_stage: &Prepared| {
-        let first =
-            super::directional(&gpu, &input, directional_stage, &mut Default::default()).unwrap();
+        let first = super::directional(&gpu, &input, directional_stage).unwrap();
         let map = gpu.readback(&first.map).unwrap();
-        let blue = super::general(
-            &gpu,
-            &first.blue,
-            first.map,
-            general_stage,
-            &mut Default::default(),
-        )
-        .unwrap();
+        let blue = super::general(&gpu, &first.blue, first.map, general_stage).unwrap();
         (
             gpu.readback(&first.blue).unwrap(),
             map,

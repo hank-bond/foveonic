@@ -81,14 +81,7 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
     .unwrap();
     let gpu = Context::test();
     let input = gpu.upload("Directional tie patch", &values).unwrap();
-    let output = apply(
-        &gpu,
-        input.clone(),
-        &prepared,
-        Stage::Single,
-        &mut Default::default(),
-    )
-    .unwrap();
+    let output = apply(&gpu, input.clone(), &prepared, Stage::Single).unwrap();
     let bytes = gpu.readback(&output).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     assert!((actual[(6 * 12 + 6) * 3 + 2] - 251.39392).abs() < 0.0001);
@@ -158,14 +151,7 @@ fn parallel_batches_match_serial_record_order_exactly() {
             .collect::<Vec<_>>()
             .into();
         let run = |prepared: &Prepared| {
-            let output = apply(
-                &gpu,
-                input.clone(),
-                prepared,
-                stage,
-                &mut Default::default(),
-            )
-            .unwrap();
+            let output = apply(&gpu, input.clone(), prepared, stage).unwrap();
             gpu.readback(&output).unwrap()
         };
         assert_eq!(run(&parallel), run(&serial), "{stage:?}");

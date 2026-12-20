@@ -6,7 +6,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::Key,
     source::Result,
 };
@@ -72,13 +71,12 @@ enum Stage {
 struct Run<'a> {
     gpu: &'a Context<'a>,
     prepared: &'a Prepared,
-    profile: &'a mut Profile,
     dummy: ReadGuard,
 }
 impl Run<'_> {
     #[allow(clippy::too_many_arguments)]
     fn step(
-        &mut self,
+        &self,
         stage: Stage,
         vertical: bool,
         source: &ReadGuard,
@@ -97,7 +95,6 @@ impl Run<'_> {
             .gpu
             .storage("Blue-pattern samples", floats.max(1) * 4)?;
         let mut output_mask = self.gpu.storage("Blue-pattern mask", masks.max(1) * 4)?;
-        let mut trace = self.gpu.trace(self.profile.mode.gpu(), 1);
         self.gpu.dispatch(
             shader::BLUE_PATTERN,
             &mut [
@@ -110,13 +107,11 @@ impl Run<'_> {
                 (6, Write(output_mask.write())),
             ],
             [shape[0].div_ceil(8), shape[1].div_ceil(8)],
-            &mut trace,
         );
-        self.gpu.finish_trace(&trace, self.profile)?;
         Ok(if masks != 0 { output_mask } else { output })
     }
     fn phase(
-        &mut self,
+        &self,
         vertical: bool,
         source: &ReadGuard,
         smooth: &ReadGuard,
@@ -245,22 +240,16 @@ impl Run<'_> {
         )
     }
 }
-pub(crate) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
-    p: &Prepared,
-    profile: &mut Profile,
-) -> Result<ReadGuard> {
+pub(crate) fn apply(gpu: &Context, input: &ReadGuard, p: &Prepared) -> Result<ReadGuard> {
     let [w, h] = p.extent();
     let n = u64::from(w) * u64::from(h);
     if input.size() != n * 4 {
         return Err("blue-pattern input does not match its extent".into());
     }
     let dummy = gpu.upload("Blue-pattern unused input", &[0u32])?;
-    let mut run = Run {
+    let run = Run {
         gpu,
         prepared: p,
-        profile,
         dummy,
     };
     let normalized = run.step(

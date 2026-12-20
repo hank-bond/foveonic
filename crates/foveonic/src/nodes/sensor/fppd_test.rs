@@ -30,7 +30,7 @@ fn sparse_chroma_and_all_paired_luma_branches() {
         }
     }
     let input = gpu.upload("Sparse chroma fixture", &values).unwrap();
-    let out = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+    let out = apply(&gpu, &input, &p).unwrap();
     assert_eq!(
         gpu.readback(&out).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&expected)
@@ -94,7 +94,7 @@ fn sparse_chroma_and_all_paired_luma_branches() {
             .with_defects(defects.clone())
             .unwrap();
         let input = gpu.upload("Paired luma fixture", &values).unwrap();
-        let out = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+        let out = apply(&gpu, &input, &p).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = scalar_pair(&values, 40, 16, 16, &defects, [1.1, 0.9]);

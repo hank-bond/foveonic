@@ -114,7 +114,7 @@ fn shader_black_calibration_and_orientation() {
         .unwrap();
     let mut black = gpu.test_context().storage("Test black", 12).unwrap();
     let uniform = gpu.test_context().uniform(&params).unwrap();
-    gpu.dispatch(
+    gpu.test_context().dispatch(
         crate::gpu::shader::sensor::black::HISTOGRAM_PASS,
         &mut [
             (0, Read(&input)),
@@ -122,9 +122,8 @@ fn shader_black_calibration_and_orientation() {
             (2, Read(&uniform)),
         ],
         [2, 1],
-        &mut Default::default(),
     );
-    gpu.dispatch(
+    gpu.test_context().dispatch(
         crate::gpu::shader::sensor::black::MEAN_PASS,
         &mut [
             (1, Read(&histogram)),
@@ -132,7 +131,6 @@ fn shader_black_calibration_and_orientation() {
             (3, Write(black.write())),
         ],
         [3, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&black).unwrap();
     assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), &[100., 200., 300.]);
@@ -153,7 +151,7 @@ fn shader_black_calibration_and_orientation() {
         .unwrap();
     let uniform = gpu.test_context().uniform(&params).unwrap();
     let mut calibrated = gpu.test_context().storage("Test calibrated", 48).unwrap();
-    gpu.dispatch(
+    gpu.test_context().dispatch(
         crate::gpu::shader::sensor::calibrate::MAIN,
         &mut [
             (0, Read(&raw)),
@@ -163,7 +161,6 @@ fn shader_black_calibration_and_orientation() {
             (4, Write(calibrated.write())),
         ],
         [1, 1],
-        &mut Default::default(),
     );
     let bytes = gpu.readback(&calibrated).unwrap();
     assert_eq!(
@@ -209,7 +206,7 @@ fn shader_black_calibration_and_orientation() {
         };
         let uniform = gpu.test_context().uniform(&params).unwrap();
         let mut output = gpu.test_context().storage("Test RGB16", 32).unwrap();
-        gpu.dispatch(
+        gpu.test_context().dispatch(
             crate::gpu::shader::finish::encode::MAIN,
             &mut [
                 (0, Read(&input)),
@@ -218,7 +215,6 @@ fn shader_black_calibration_and_orientation() {
                 (3, Read(&transform)),
             ],
             [1, 1],
-            &mut Default::default(),
         );
         let bytes = gpu.readback(&output).unwrap();
         for (pixel, index) in bytes.as_chunks::<8>().0.iter().zip(order) {

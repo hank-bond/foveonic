@@ -69,38 +69,38 @@ impl Engine {
             return Err("unrepresentable DNG basis".into());
         }
         let uniform = gpu.uniform(&basis)?;
-        let mut trace = gpu.trace(profile.mode.gpu(), 2);
-        gpu.dispatch(
-            shader::CONVERT,
-            &mut [
-                (0, Binding::Read(image.buffer())),
-                (1, Binding::Read(&geometry)),
-                (3, Binding::Write(stats.write())),
-                (4, Binding::Read(&uniform)),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
-        );
-        let statistics = gpu.readback(&stats)?;
-        let words = bytemuck::cast_slice::<u8, u32>(&statistics);
-        let scale = f32::from_bits(words[0]).max(1.) * 1.001;
-        if words[1] != 0 || !scale.is_finite() {
-            return Err("non-finite DNG camera samples or range".into());
-        }
-        basis.neutral[3] = scale;
-        let uniform = gpu.uniform(&basis)?;
-        gpu.dispatch(
-            shader::QUANTIZE,
-            &mut [
-                (0, Binding::Read(image.buffer())),
-                (1, Binding::Read(&geometry)),
-                (4, Binding::Read(&uniform)),
-                (5, Binding::Write(packed.write())),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-            &mut trace,
-        );
-        gpu.finish_trace(&trace, profile)?;
+        let scale = gpu.profiled(profile, |gpu| {
+            gpu.dispatch(
+                shader::CONVERT,
+                &mut [
+                    (0, Binding::Read(image.buffer())),
+                    (1, Binding::Read(&geometry)),
+                    (3, Binding::Write(stats.write())),
+                    (4, Binding::Read(&uniform)),
+                ],
+                [w.div_ceil(8), h.div_ceil(8)],
+            );
+            let statistics = gpu.readback(&stats)?;
+            let words = bytemuck::cast_slice::<u8, u32>(&statistics);
+            let scale = f32::from_bits(words[0]).max(1.) * 1.001;
+            if words[1] != 0 || !scale.is_finite() {
+                return Err("non-finite DNG camera samples or range".into());
+            }
+            basis.neutral[3] = scale;
+            let uniform = gpu.uniform(&basis)?;
+            gpu.dispatch(
+                shader::QUANTIZE,
+                &mut [
+                    (0, Binding::Read(image.buffer())),
+                    (1, Binding::Read(&geometry)),
+                    (4, Binding::Read(&uniform)),
+                    (5, Binding::Write(packed.write())),
+                ],
+                [w.div_ceil(8), h.div_ceil(8)],
+            );
+
+            Ok(scale)
+        })?;
         Ok((gpu.readback(&packed)?, scale))
     }
 }

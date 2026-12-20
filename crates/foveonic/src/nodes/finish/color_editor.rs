@@ -239,7 +239,6 @@ impl Ports {
 impl PreparedNode for Prepared {
     type Ports = Ports;
     type Output = Image<Linear>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn node_label(&self) -> &'static str {
         "submit linear Color Editor"
@@ -370,7 +369,6 @@ impl From<[f32; 8]> for Sample {
 pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
     let uniform = gpu.uniform(&params)?;
     let mut output = gpu.storage("Color Range pick", size_of::<Sample>() as u64)?;
-    let mut trace = gpu.trace(false, 1);
     gpu.dispatch(
         color_editor_pick::COLOR_EDITOR_PICK,
         &mut [
@@ -379,9 +377,7 @@ pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Resu
             (2, Write(output.write())),
         ],
         [1, 1],
-        &mut trace,
     );
-    gpu.finish_capture_trace(&trace)?;
     let bytes = gpu.readback(&output)?;
     Ok(*bytemuck::from_bytes::<Sample>(&bytes))
 }

@@ -7,7 +7,6 @@ use crate::{
         Binding::{Read, Write},
         Context, ReadGuard,
     },
-    profile::Profile,
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -199,12 +198,9 @@ pub(crate) fn directional(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<Directional> {
-    let mut trace = gpu.trace(profile.mode.gpu(), 1);
-    let mut map = prepared.marks.expand(gpu, &mut trace)?;
-    gpu.finish_trace(&trace, profile)?;
-    let blue = repair(gpu, input, &mut map, prepared, profile)?;
+    let mut map = prepared.marks.expand(gpu)?;
+    let blue = repair(gpu, input, &mut map, prepared)?;
     Ok(Directional { blue, map })
 }
 
@@ -214,10 +210,9 @@ pub(crate) fn dark_offsets(
     gpu: &Context,
     input: &ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let mut unused = gpu.storage("Unused blue defect map", 4)?;
-    repair(gpu, input, &mut unused, prepared, profile)
+    repair(gpu, input, &mut unused, prepared)
 }
 
 /// Repairs the general records, continuing the directional map in place
@@ -227,13 +222,12 @@ pub(crate) fn general(
     input: &ReadGuard,
     directional_map: ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     if directional_map.size() != defect_set::map_bytes(prepared.extent()) {
         return Err("general blue repair map does not match its extent".into());
     }
     let mut map = gpu.own_or_copy(directional_map, "Packed defect map")?;
-    repair(gpu, input, &mut map, prepared, profile)
+    repair(gpu, input, &mut map, prepared)
 }
 
 fn repair(
@@ -241,7 +235,6 @@ fn repair(
     input: &ReadGuard,
     map: &mut ReadGuard,
     prepared: &Prepared,
-    profile: &mut Profile,
 ) -> Result<ReadGuard> {
     let [width, height] = prepared.extent();
     let cells = u64::from(width) * u64::from(height);
@@ -258,7 +251,6 @@ fn repair(
     };
     let mut blue = gpu.output_storage("Repaired blue codes", input.size())?;
     gpu.copy(input, blue.write(), input.size());
-    let mut trace = gpu.trace(profile.mode.gpu(), prepared.batches.len() as u32);
     for &[start, count] in prepared.batches.iter() {
         if count == 0 {
             continue;
@@ -285,10 +277,8 @@ fn repair(
                 (4, Write(map.write())),
             ],
             [groups_x, groups.div_ceil(groups_x)],
-            &mut trace,
         );
     }
-    gpu.finish_trace(&trace, profile)?;
     Ok(blue)
 }
 

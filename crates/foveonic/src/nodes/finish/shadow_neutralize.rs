@@ -121,7 +121,6 @@ impl PreparedNode for Guide {
     }
     type Ports = GuidePorts;
     type Output = Image<ShadowColorGuide>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(3);
 
     fn describe_ports(&self, b: &mut Builder<GuidePorts>) -> GuidePorts {
         GuidePorts {
@@ -217,7 +216,6 @@ impl PreparedNode for Prepared {
     }
     type Ports = Ports;
     type Output = Image<Linear>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let rgb = Linear(self.guide.space);

@@ -44,7 +44,6 @@ type Ports = Unary<CalibratedLayers>;
 impl PreparedNode for Params {
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(2);
 
     fn node_label(&self) -> &'static str {
         "submit red-layer detail"

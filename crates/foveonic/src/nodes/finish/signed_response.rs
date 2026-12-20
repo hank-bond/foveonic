@@ -459,7 +459,6 @@ impl PreparedNode for Photographic {
     }
     type Ports = Ports<Mapped>;
     type Output = Image<Mapped>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports::new(b, "tone.rgb", Mapped(ProPhotoRgb))
@@ -500,7 +499,6 @@ impl PreparedNode for LinearDetail {
     }
     type Ports = Ports<LinearCodeRgb>;
     type Output = Image<LinearCodeRgb>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports::new(b, "detail.linear-codes", LinearCodeRgb)
@@ -545,7 +543,6 @@ impl PreparedNode for Arc<Prepared> {
     }
     type Ports = LinearPorts;
     type Output = Image<Mapped>;
-    const LOCAL_TRACE_PASSES: Option<u32> = Some(1);
 
     fn describe_ports(&self, b: &mut Builder<LinearPorts>) -> LinearPorts {
         LinearPorts {

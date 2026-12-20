@@ -1,5 +1,6 @@
 //! Checks color-field shaders, settings, and identical-input numerical behavior.
 use super::*;
+use crate::profile::Profile;
 #[path = "color_field/reference/mod.rs"]
 mod reference;
 
@@ -158,9 +159,9 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
             matrix,
         )
         .unwrap();
-        let run = |profile: &mut Profile| {
+        let run = |gpu: &Context| {
             apply(
-                &gpu,
+                gpu,
                 Inputs {
                     clipping: None,
                     input: &input,
@@ -170,14 +171,13 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                     repaired: &input,
                 },
                 &prepared,
-                profile,
                 &mut Execution::default(),
             )
-            .unwrap()
         };
         let mut off_profile = Profile::new(crate::profile::Mode::Off);
-        let output = run(&mut off_profile);
+        let output = gpu.profiled(&mut off_profile, run).unwrap();
         assert!(off_profile.host.is_empty() && off_profile.gpu.is_empty());
+        let bytes = gpu.readback(&output).unwrap();
         // Profiling separates dispatches into passes. Exercise it in addition to the batched solve.
         if scene == 8
             && gpu
@@ -187,7 +187,15 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
         {
             let mut profile = Profile::new(crate::profile::Mode::Gpu);
-            let _ = run(&mut profile);
+            let before = gpu.executor().activity();
+            let timed = gpu.profiled(&mut profile, run).unwrap();
+            let dispatches = gpu.executor().activity().since(before).dispatches;
+            assert_eq!(profile.gpu.len() as u64, dispatches);
+            assert!(
+                gpu.readback(&timed).unwrap() == bytes,
+                "profiling changed the recovered pixels"
+            );
+            assert!(profile.gpu.iter().all(|pass| pass.milliseconds.is_some()));
             let stages = profile
                 .gpu
                 .iter()
@@ -208,7 +216,6 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                 }
             }
         }
-        let bytes = gpu.readback(&output).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let maximum = actual
             .iter()
@@ -255,7 +262,6 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                         repaired: &input,
                     },
                     &experiment,
-                    &mut Profile::default(),
                     &mut Execution::default(),
                 )
                 .unwrap();
@@ -487,7 +493,6 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
                 repaired: &input,
             },
             &prepared,
-            &mut Profile::new(crate::profile::Mode::Off),
             &mut Execution::default(),
         )
         .unwrap();
@@ -564,7 +569,6 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
             repaired: &input,
         },
         &prepared,
-        &mut Profile::default(),
         &mut execution
     )
     .is_err());
@@ -598,7 +602,6 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
             domain: Domain::Brightness,
             fixed_rhs_max: 0.,
         },
-        &mut Profile::default(),
         &mut Execution::default(),
     )
     .unwrap_err();
@@ -671,9 +674,8 @@ fn gpu_color_field_checkpoints_preserve_conjugacy_and_validate_true_residual() {
                 .unwrap(),
             ),
         ];
-        let mut trace = gpu.trace(false, 2);
-        dispatch(&gpu, solver::INITIALIZE, &mut b, 1, &mut trace);
-        gpu.field_dispatch(solver::INITIALIZE_STATE, &mut b, 1, &mut trace);
+        dispatch(&gpu, solver::INITIALIZE, &mut b, 1);
+        gpu.field_dispatch(solver::INITIALIZE_STATE, &mut b, 1);
         let read = |slot| {
             let bytes = gpu.readback(buffer(&b, slot)).unwrap();
             bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
@@ -788,7 +790,7 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
                 .unwrap(),
             ),
         ];
-        dispatch(&gpu, solver::STEP, &mut b, 1, &mut gpu.trace(false, 1));
+        dispatch(&gpu, solver::STEP, &mut b, 1);
         let bytes = gpu.readback(buffer(&b, 2)).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&bytes);
         eprintln!("compensated single-step probe: {values:?}");
@@ -821,7 +823,6 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
             domain: Domain::Color,
             fixed_rhs_max: 0.,
         },
-        &mut Profile::default(),
         &mut Execution::default(),
     )
     .unwrap();
@@ -911,7 +912,6 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
         &equations,
         &mut x,
         count as u32,
-        &mut Profile::default(),
         &mut Execution::default(),
     )
     .unwrap();
@@ -992,7 +992,6 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                     20,
                     gpu.uniform(&[count, slot, 0, 0]).unwrap(),
                 );
-                let mut trace = gpu.trace(false, 3);
                 gpu.field_batch(
                     &[
                         (field::COMPACT_RANK, count.div_ceil(256)),
@@ -1000,7 +999,6 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                         (field::COMPACT_SCATTER, count.div_ceil(256)),
                     ],
                     &mut resources,
-                    &mut trace,
                 );
                 let current = words(&gpu, buffer(&resources, 8)).unwrap();
                 assert_eq!(current[slot as usize], expected.len() as u32);
@@ -1081,13 +1079,12 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
             (19, gpu.storage("selection row blocks", 4).unwrap()),
             (20, gpu.uniform(&[2_u32, 2, 0, 0]).unwrap()),
         ];
-        let mut trace = gpu.trace(false, 8);
         resources.push((
             21,
             gpu.upload("Original clipping disabled", &[0u32]).unwrap(),
         ));
-        dispatch(&gpu, field::PREPARE_SOURCE, &mut resources, 128, &mut trace);
-        dispatch(&gpu, field::COLLECT_GRID, &mut resources, 2, &mut trace);
+        dispatch(&gpu, field::PREPARE_SOURCE, &mut resources, 128);
+        dispatch(&gpu, field::COLLECT_GRID, &mut resources, 2);
         gpu.field_batch(
             &[
                 (field::COMPACT_RANK, 1),
@@ -1095,10 +1092,9 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
                 (field::COMPACT_SCATTER, 1),
             ],
             &mut resources,
-            &mut trace,
         );
         assert_eq!(words(&gpu, buffer(&resources, 8)).unwrap()[2], 2);
-        dispatch(&gpu, field::COLOR_EQUATIONS, &mut resources, 2, &mut trace);
+        dispatch(&gpu, field::COLOR_EQUATIONS, &mut resources, 2);
         let indices = words(&gpu, buffer(&resources, 6)).unwrap();
         let bytes = gpu.readback(buffer(&resources, 10)).unwrap();
         let rows = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -1195,7 +1191,6 @@ fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_re
                     repaired: &input,
                 },
                 &prepared,
-                &mut Profile::default(),
                 &mut Execution::default(),
             )
             .unwrap();
