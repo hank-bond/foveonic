@@ -1,9 +1,9 @@
 //! Composes blue-speckle repair, channel-ratio correction and neighborhood filtering without changing its source.
 
+use super::extract_blue::{ExtractBlue, Params};
 use super::{chromatic_ratio, neighborhood_decorrelate, rgb_prefilter};
-use crate::gpu::shader::color::channel_noise_replace as shader;
 use crate::{
-    gpu::Binding::{Read, Write},
+    graph::contract::InitialContents::Zeroed,
     graph::{
         contract::{Builder, Image, NodeIdentity, Out, PreparedNode, Rewrite, Run, Sensor},
         SupportRule::{Global, Pointwise},
@@ -16,17 +16,7 @@ use crate::{
 use foveonic_engine::Geometry::Fixed;
 use std::sync::Arc;
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params {
-    shape: [u32; 4],
-}
-
-mod layout {
-    use super::Params;
-    crate::gpu::bindings!(color::channel_noise_replace);
-}
-
+crate::gpu::bindings!(color::channel_noise_replace);
 pub(crate) struct Prepared {
     extent: [u32; 2],
     despeckle: blue_despeckle::NeighborRange,
@@ -116,34 +106,35 @@ impl PreparedNode for Arc<Prepared> {
         if !ctx.needed(&ports.rgb) {
             return Ok((None, source));
         }
-        let input = source.buffer();
-        let gpu = ctx.gpu;
-        let [w, h] = self.extent;
+        let [w, h] = ctx.extent;
         let mut channels = {
-            let uniform = gpu.uniform(&Params {
+            let p = &ctx.uniform(&Params {
                 shape: [w, h, 0, 0],
             })?;
-            let mut blue = gpu.storage("Extracted blue channel", input.size() / 3)?;
-            super::extract_blue::dispatch(gpu, input, &uniform, blue.write(), [w, h]);
-            let blue = self.despeckle.apply(gpu, blue)?;
-            let mut replaced = gpu.storage("Nonnegative repaired channels", input.size())?;
-            gpu.dispatch(
-                shader::CHANNEL_NOISE_REPLACE,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&blue)),
-                    (2, Read(&uniform)),
-                    (3, Write(replaced.write())),
-                ],
-                [w.div_ceil(8), h.div_ceil(8)],
-            );
+            let mut blue = ctx.scratch_plane("Extracted blue channel", Zeroed)?;
+            ExtractBlue {
+                source: source.read(),
+                extract_params: p,
+                blue: blue.write(),
+            }
+            .dispatch(ctx);
+            let blue = self.despeckle.apply(ctx, blue)?;
+            let mut replaced = ctx
+                .scratch_plane::<[f32; 3]>("Nonnegative repaired channels", Zeroed)?
+                .flatten();
+            ChannelNoiseReplace {
+                source: source.read(),
+                blue: blue.read(),
+                p,
+                output: replaced.write(),
+            }
+            .dispatch(ctx);
             replaced
         };
-        // Each filter reads its neighbors. Alternate the two planes so those reads stay stable.
         let mut rgb = ctx.output(ports.rgb)?;
-        chromatic_ratio::apply(gpu, &channels, &self.ratio, rgb.write())?;
-        neighborhood_decorrelate::apply(gpu, rgb.buffer(), &self.decorrelate, channels.write())?;
-        rgb_prefilter::apply_range(gpu, &channels, &self.filter, rgb.write())?;
+        chromatic_ratio::apply(ctx, channels.read(), &self.ratio, rgb.binding())?;
+        neighborhood_decorrelate::apply(ctx, rgb.read(), &self.decorrelate, channels.write())?;
+        rgb_prefilter::apply_range(ctx, channels.read(), &self.filter, rgb.binding())?;
         Ok((Some(rgb), source))
     }
 }

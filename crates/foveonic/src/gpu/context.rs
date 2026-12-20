@@ -582,43 +582,6 @@ impl Context<'_> {
         encode(&mut timings.current);
     }
 
-    /// For kernels with one input, one uniform and one output in slots 0–2.
-    /// The logical dispatch grid can be smaller than the padded output.
-    pub(crate) fn dispatch_unary_image(
-        &self,
-        kernel: Kernel,
-        input: &ReadGuard,
-        uniform: &ReadGuard,
-        output: WriteGuard<'_>,
-        extent: [u32; 2],
-    ) {
-        const WORKGROUP_SIDE: u32 = 8;
-        #[cfg(test)]
-        {
-            let checks = &self.gpu().shader_checks[kernel.index()];
-            assert!(
-                checks.unary_image,
-                "unexpected bindings for {}",
-                kernel.label()
-            );
-            assert_eq!(
-                checks.workgroup,
-                [WORKGROUP_SIDE, WORKGROUP_SIDE, 1],
-                "{}",
-                kernel.label()
-            );
-        }
-        self.dispatch(
-            kernel,
-            &mut [
-                (0, Binding::Read(input)),
-                (1, Binding::Read(uniform)),
-                (2, Binding::Write(output)),
-            ],
-            extent.map(|length| length.div_ceil(WORKGROUP_SIDE)),
-        )
-    }
-
     pub(crate) fn dispatch(
         &self,
         kernel: Kernel,

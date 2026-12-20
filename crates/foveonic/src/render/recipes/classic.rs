@@ -158,7 +158,8 @@ fn compose(
 
     engine.check_extent([params.output[0], params.output[1]])?;
     let mut graph = Graph::default();
-    let mut final_id = graph.add(crate::graph::boundary::Source.into(), &[])?;
+    let source_node = graph.connect(crate::graph::boundary::Source, "", |_| Ok([]))?;
+    let mut final_id = source_node.id(&source_node.ports.image)?.index();
     graph.set_view(final_id, native_view);
     macro_rules! finish {
         () => {
@@ -407,13 +408,13 @@ fn compose(
         final_id = connect_detail(&mut graph)?;
         let space = crate::color_space::ColorSpace::ProPhotoRgb;
         let white = signed_response::SIGNAL_CODE_UNIT;
-        final_id = graph.add(
+        final_id = super::connect_view(
+            &mut graph,
+            final_id,
             crate::graph::boundary::LinearCodeRgb {
                 space,
                 white: white as u32,
-            }
-            .into(),
-            &[final_id],
+            },
         )?;
         let mut recipe = BuiltRecipe {
             sampling: None,

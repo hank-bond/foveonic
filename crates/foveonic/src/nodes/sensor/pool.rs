@@ -320,14 +320,14 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
                 p: &uniform,
                 destination,
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
         } else {
             shader::PoolSignal {
                 source,
                 p: &uniform,
                 destination,
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
         }
         Ok(output)
     }

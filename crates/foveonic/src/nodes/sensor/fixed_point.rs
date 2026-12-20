@@ -132,7 +132,7 @@ impl PreparedNode for Arc<Correction> {
         )?;
 
         // Drift and flare each use one cooperative workgroup per channel.
-        const CHANNELS: [u32; 2] = [3 * correction::Statistics::WORKGROUP[0], 1];
+        const CHANNELS: [u32; 2] = [3, 1];
         if extra {
             let mut drift = self.params;
             drift.controls[3] = 1;
@@ -141,7 +141,7 @@ impl PreparedNode for Arc<Correction> {
                 params: &ctx.uniform(&drift)?,
                 measured_offsets: offsets.write(),
             }
-            .dispatch_over(ctx, CHANNELS);
+            .dispatch_groups(ctx.gpu, CHANNELS);
         }
 
         let mut scaled;
@@ -165,7 +165,7 @@ impl PreparedNode for Arc<Correction> {
             params,
             measured_offsets: offsets.write(),
         }
-        .dispatch_over(ctx, CHANNELS);
+        .dispatch_groups(ctx.gpu, CHANNELS);
         if self.params.controls[1] & ROW_OFFSETS != 0 {
             let mut rows = self.params;
             rows.controls[3] = 2;
@@ -174,7 +174,7 @@ impl PreparedNode for Arc<Correction> {
                 params: &ctx.uniform(&rows)?,
                 measured_offsets: offsets.write(),
             }
-            .dispatch_over(ctx, correction::Statistics::WORKGROUP);
+            .dispatch_groups(ctx.gpu, [1, 1]);
         }
         let mut segments =
             ctx.scratch_plane_over("Fixed-point column gain segments", Unspecified, [width, 1])?;
@@ -182,7 +182,7 @@ impl PreparedNode for Arc<Correction> {
             params,
             column_segments: segments.write(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         let mut output = ctx.output(ports.output)?;
         correction::Correct {
             input_pixels: samples,

@@ -1,8 +1,10 @@
 //! Repairs ordered mono clusters with parallel candidate scoring and stable source-order ties.
 
-use crate::gpu::shader::sensor::luma_cluster as shader;
+mod shader {
+    use super::{Batch as Params, Job};
+    crate::gpu::bindings!(sensor::luma_cluster);
+}
 use crate::{
-    gpu::Binding::Read,
     graph::{
         contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run},
         SupportRule, Window,
@@ -235,28 +237,25 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         let mut output = ctx.rewrite(ports.blue)?;
         let [width, _] = self.extent();
         let gpu = ctx.gpu;
-        let points = gpu.upload("Luma cluster points", &self.points)?;
-        let candidates = gpu.upload("Luma cluster candidates", &self.candidates)?;
-        let jobs = gpu.upload("Luma cluster jobs", &self.jobs)?;
+        let points = ctx.upload_table("Luma cluster points", &self.points)?;
+        let candidates = ctx.upload_table("Luma cluster candidates", &self.candidates)?;
+        let jobs = ctx.upload_table("Luma cluster jobs", &self.jobs)?;
         let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
         for &[start, count] in self.batches.iter() {
             for offset in (0..count).step_by(maximum_groups as usize) {
-                let uniform = gpu.uniform(&Batch {
+                let uniform = ctx.uniform(&Batch {
                     width,
                     first_job: start + offset,
                     _padding: [0; 2],
                 })?;
-                gpu.dispatch(
-                    shader::LUMA_CLUSTER,
-                    &mut [
-                        (0, Read(&uniform)),
-                        (1, Read(&points)),
-                        (2, Read(&candidates)),
-                        (3, output.binding().into()),
-                        (4, Read(&jobs)),
-                    ],
-                    [(count - offset).min(maximum_groups), 1],
-                );
+                shader::LumaCluster {
+                    params: &uniform,
+                    points: points.binding(),
+                    candidates: candidates.binding(),
+                    blue: output.binding(),
+                    jobs: jobs.binding(),
+                }
+                .dispatch_groups(gpu, [(count - offset).min(maximum_groups), 1]);
             }
         }
         Ok(output)

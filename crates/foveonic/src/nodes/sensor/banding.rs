@@ -3,11 +3,16 @@
 //!
 //! Adapted with owner permission from Foveonic banding/mod.rs and patches.rs at
 //! e47af35. Host fitting matrices depend only on fixed geometric polynomial bases.
-use crate::gpu::shader::sensor::banding as shader;
-use crate::gpu::{
-    Binding::{Read, Write},
-    ReadGuard,
-};
+mod shader {
+    use super::{Batch, Params, Patch};
+    crate::gpu::bindings!(sensor::banding);
+}
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Batch {
+    value: [u32; 4],
+}
+use crate::graph::contract::{InitialContents::Zeroed, ReadBinding};
 use crate::graph::{
     contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
     StoredRegion, SupportRule, Window,
@@ -26,7 +31,7 @@ struct Params {
     area: [u32; 4],
     values: [f32; 4],
     gains: [f32; 4],
-    output: [u32; 4],
+    output_bounds: [u32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -70,7 +75,7 @@ impl Description {
         if (0..2).any(|a| bounds[a] >= bounds[a + 2] || bounds[a + 2] > self.params.source[a]) {
             return Err("invalid row-correction output bounds".into());
         }
-        self.params.output = bounds;
+        self.params.output_bounds = bounds;
         Ok(self)
     }
     /// Patch evidence spans the active width. Rows within the largest
@@ -79,16 +84,16 @@ impl Description {
         (151_u32.div_ceil(self.scale.divisor()) | 1).max(3)
     }
     pub(crate) fn compact_bounds(&self) -> Option<[u32; 4]> {
-        (self.params.output != [0, 0, self.params.source[0], self.params.source[1]])
-            .then_some(self.params.output)
+        (self.params.output_bounds != [0, 0, self.params.source[0], self.params.source[1]])
+            .then_some(self.params.output_bounds)
     }
     fn output_extent(&self) -> [u32; 2] {
-        let [l, t, r, b] = self.params.output;
+        let [l, t, r, b] = self.params.output_bounds;
         [r - l, b - t]
     }
 
     pub(crate) fn prepare_region(&self, bounds: [u32; 4]) -> Result<Option<(Self, StoredRegion)>> {
-        if bounds == self.params.output {
+        if bounds == self.params.output_bounds {
             return Ok(None);
         }
         let node = self.clone().for_region(bounds)?;
@@ -104,7 +109,7 @@ impl Description {
         if let Some(grid) = grid {
             self.params.source[..2].copy_from_slice(&grid.extent);
             self.params.area = grid.bounds(self.params.area);
-            self.params.output = [0, 0, grid.extent[0], grid.extent[1]];
+            self.params.output_bounds = [0, 0, grid.extent[0], grid.extent[1]];
             self.scale = grid.scale;
             self.origin = grid.origin;
         }
@@ -214,7 +219,7 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
             0.,
             0.,
         ],
-        output: [0, 0, metadata.width() as u32, metadata.height() as u32],
+        output_bounds: [0, 0, metadata.width() as u32, metadata.height() as u32],
         gains: [
             calibration_gains[0],
             calibration_gains[1],
@@ -293,7 +298,9 @@ fn materialize(description: &Description) -> Result<Prepared> {
                     // Output y consumes row y+1. Each patch contributes rows
                     // origin_y+1 through origin_y+side, across the full active width.
                     // Keep complete patches so fitting, rejection and ordered sums stay exact.
-                    if origin_y >= params.output[3] || origin_y + side <= params.output[1] {
+                    if origin_y >= params.output_bounds[3]
+                        || origin_y + side <= params.output_bounds[1]
+                    {
                         continue;
                     }
                     patches.push(Patch {
@@ -386,27 +393,23 @@ impl PreparedNode for Description {
     fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
         let p = self.materialize()?;
         let gpu = ctx.gpu;
-        let input = ctx.read(ports.input).buffer();
+        let input = ctx.read(ports.input);
         let mut offsets = ctx.zeroed(ports.rows, "Applied row biases and sample counts")?;
         if !p.patches.is_empty() {
-            fit_rows(gpu, input, &p, &mut offsets)?;
+            fit_rows(ctx, input.binding(), &p, &mut offsets)?;
         }
         let image = if ctx.needed(&ports.image) {
             let mut output = ctx.zeroed(ports.image, "Row conditioned layers")?;
             if p.patches.is_empty() && self.compact_bounds().is_none() {
-                gpu.copy(input, output.write(), input.size());
+                gpu.copy(input.buffer(), output.write(), input.buffer().size());
             } else {
-                let uniform = gpu.uniform(&p.params)?;
-                gpu.dispatch(
-                    shader::APPLY,
-                    &mut [
-                        (0, Read(input)),
-                        (2, Read(&uniform)),
-                        (11, Read(offsets.buffer())),
-                        (12, Write(output.write())),
-                    ],
-                    self.output_extent().map(|v| v.div_ceil(8)),
-                );
+                shader::Apply {
+                    pixels: input.binding(),
+                    params: &ctx.uniform(&p.params)?,
+                    offsets: offsets.read(),
+                    output: output.binding(),
+                }
+                .dispatch_over(ctx.gpu, self.output_extent());
             }
             Some(output)
         } else {
@@ -417,97 +420,90 @@ impl PreparedNode for Description {
 }
 
 fn fit_rows(
-    gpu: &crate::gpu::Context,
-    input: &ReadGuard,
+    ctx: &mut Run<Ports>,
+    pixels: ReadBinding<'_, f32>,
     p: &Prepared,
     offsets: &mut Image<RowOffsets>,
 ) -> Result<()> {
-    let uniform = gpu.uniform(&p.params)?;
-    let patches = gpu.upload("Row patch traversal", &p.patches)?;
-    let tables = gpu.upload("Geometric fitting basis and inverse", &p.tables)?;
-    let mut coefficients = gpu.storage(
-        "Row patch fitted coefficients",
-        p.patches.len() as u64 * u64::from(MAX_FIT_COEFFICIENTS) * 3 * 4,
-    )?;
-    let samples = p
+    let params = &ctx.uniform(&p.params)?;
+    let patches = ctx.upload_table("Row patch traversal", &p.patches)?;
+    let tables = ctx.upload_table("Geometric fitting basis and inverse", &p.tables)?;
+    let count = p.params.source[2];
+    let mut coefficients = ctx
+        .scratch_plane_over::<[f32; 3]>(
+            "Row patch fitted coefficients",
+            Zeroed,
+            [count, MAX_FIT_COEFFICIENTS],
+        )?
+        .flatten();
+    let largest = p
         .batches
         .iter()
-        .map(|b| u64::from(b[1]) * u64::from(b[2]) * u64::from(b[2]))
-        .max()
+        .max_by_key(|b| u64::from(b[1]) * u64::from(b[2]) * u64::from(b[2]))
         .unwrap();
-    let mut residuals = gpu.storage("Reused row patch residual workspace", samples * 12)?;
-    let mut accepted = gpu.storage(
-        "Row patch correlation acceptance",
-        p.patches.len() as u64 * 4,
-    )?;
-    let mut means = gpu.storage(
+    let mut residuals = ctx
+        .scratch_plane_over::<[f32; 3]>(
+            "Reused row patch residual workspace",
+            Zeroed,
+            [largest[2] * largest[2], largest[1]],
+        )?
+        .flatten();
+    let mut accepted =
+        ctx.scratch_plane_over("Row patch correlation acceptance", Zeroed, [count, 1])?;
+    let mut means = ctx.scratch_plane_over(
         "Ordered row patch contributions",
-        u64::from(p.contributions) * 16,
+        Zeroed,
+        [p.contributions, 1],
     )?;
-    let ranges = gpu.upload("Row contribution ranges", &p.rows)?;
-    let links = gpu.upload("Stable row contribution links", &p.links)?;
-    gpu.dispatch(
-        shader::FIT,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&patches)),
-            (2, Read(&uniform)),
-            (3, Read(&tables)),
-            (4, Write(coefficients.write())),
-        ],
-        [(p.params.source[2] * MAX_FIT_COEFFICIENTS).div_ceil(32), 1],
-    );
-    for batch in p.batches.iter() {
-        let batch_uniform = gpu.uniform(batch)?;
-        gpu.dispatch(
-            shader::RESIDUAL_FIELD,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&patches)),
-                (2, Read(&uniform)),
-                (3, Read(&tables)),
-                (4, Read(&coefficients)),
-                (5, Write(residuals.write())),
-                (8, Read(&batch_uniform)),
-            ],
-            [(batch[2] * batch[2]).div_ceil(64), batch[1]],
-        );
-        gpu.dispatch(
-            shader::QUALITY,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&patches)),
-                (2, Read(&uniform)),
-                (5, Read(&residuals)),
-                (6, Write(accepted.write())),
-                (8, Read(&batch_uniform)),
-            ],
-            [batch[1], 1],
-        );
-        gpu.dispatch(
-            shader::ROW_MEANS,
-            &mut [
-                (1, Read(&patches)),
-                (5, Read(&residuals)),
-                (6, Read(&accepted)),
-                (7, Write(means.write())),
-                (8, Read(&batch_uniform)),
-            ],
-            [batch[2].div_ceil(32), batch[1]],
-        );
+    let ranges = ctx.upload_table("Row contribution ranges", &p.rows)?;
+    let links = ctx.upload_table("Stable row contribution links", &p.links)?;
+    shader::Fit {
+        pixels,
+        patches: patches.binding(),
+        params,
+        tables: tables.binding(),
+        coefficients: coefficients.write(),
+    }
+    .dispatch_over(ctx.gpu, [count * MAX_FIT_COEFFICIENTS, 1]);
+    for &value in p.batches.iter() {
+        let batch = &ctx.uniform(&Batch { value })?;
+        shader::ResidualField {
+            pixels,
+            patches: patches.binding(),
+            params,
+            tables: tables.binding(),
+            coefficients: coefficients.read(),
+            residuals: residuals.write(),
+            batch,
+        }
+        .dispatch_over(ctx.gpu, [value[2] * value[2], value[1]]);
+        shader::Quality {
+            pixels,
+            patches: patches.binding(),
+            params,
+            residuals: residuals.read(),
+            accepted: accepted.write(),
+            batch,
+        }
+        .dispatch_groups(ctx.gpu, [value[1], 1]);
+        shader::RowMeans {
+            patches: patches.binding(),
+            residuals: residuals.read(),
+            accepted: accepted.read(),
+            means: means.write(),
+            batch,
+        }
+        .dispatch_over(ctx.gpu, [value[2], value[1]]);
     }
     drop(residuals);
-    gpu.dispatch(
-        shader::REDUCE_ROWS,
-        &mut [
-            (2, Read(&uniform)),
-            (7, Read(&means)),
-            (9, Read(&ranges)),
-            (10, Read(&links)),
-            (11, Write(offsets.write())),
-        ],
-        [p.params.source[1].div_ceil(64), 1],
-    );
+    shader::ReduceRows {
+        params,
+        means: means.read(),
+        row_ranges: ranges.binding(),
+        links: links.binding(),
+        offsets: offsets.binding(),
+    }
+    .dispatch_over(ctx.gpu, [p.params.source[1], 1]);
     Ok(())
 }
 

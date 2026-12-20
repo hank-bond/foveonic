@@ -146,7 +146,7 @@ impl PreparedNode for Pass {
                     params,
                     output_pixels,
                 }
-                .dispatch_over(ctx, [width, blocks]);
+                .dispatch_over(ctx.gpu, [width, blocks]);
             }
             Stage::Directional | Stage::Histogram(_) => {
                 let directional = matches!(self.stage, Stage::Directional);
@@ -182,7 +182,7 @@ impl PreparedNode for Pass {
                         weights,
                         histogram_bins: bins.write(),
                     }
-                    .dispatch_over(ctx, [columns, 1]);
+                    .dispatch_over(ctx.gpu, [columns, 1]);
                 }
             }
         }

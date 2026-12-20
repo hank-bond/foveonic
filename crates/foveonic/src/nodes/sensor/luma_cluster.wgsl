@@ -1,5 +1,5 @@
 struct Params {
-    width: u32, first_job: u32
+    width: u32, first_job: u32, _padding: vec2<u32>
 }
 struct Job {
     first_point: u32, point_count: u32, first_candidate: u32, candidate_count: u32

@@ -259,7 +259,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                     candidates: candidates.binding(),
                     weights: weights.write(),
                 }
-                .dispatch_over(ctx, [groups * LANES, 1]);
+                .dispatch_over(ctx.gpu, [groups * LANES, 1]);
             }
         }
         Ok(output)

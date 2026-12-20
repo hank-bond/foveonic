@@ -3,8 +3,20 @@
 //!
 //! Adapted with owner permission from Foveonic repair_setup.rs, bad_reds.rs,
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
-use crate::gpu::shader::sensor::{camera_repair as camera, cluster_repair as cluster};
-use crate::gpu::Binding::{Read, Write};
+use crate::graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, Uniform};
+mod camera {
+    use super::Params;
+    crate::gpu::bindings!(sensor::camera_repair);
+}
+mod cluster {
+    use super::Cluster;
+    #[repr(C)]
+    #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+    pub(super) struct Params {
+        pub source: [u32; 4],
+    }
+    crate::gpu::bindings!(sensor::cluster_repair);
+}
 use crate::{
     gpu::Context,
     graph::{
@@ -281,99 +293,79 @@ impl PackedClusters {
 
 fn select_bad_reds(
     gpu: &Context,
-    original: &crate::gpu::ReadGuard,
-    records: &mut crate::gpu::ReadGuard,
-    uniform: &crate::gpu::ReadGuard,
+    original: ReadBinding<'_, f32>,
+    records: &mut Scratch<[u32; 2]>,
+    params: &Uniform<Params>,
     p: Params,
 ) -> Result<()> {
     if p.selection[2] == 0 {
         return Ok(());
     }
-    let bytes = u64::from(p.selection[2]) * 4;
-    let mut detections = gpu.storage("Original-signal bad-red record masks", bytes)?;
-    let mut prefixes = gpu.storage("Stable local bad-red record prefixes", bytes)?;
-    let mut blocks = gpu.storage(
-        "Stable capped bad-red block prefixes",
-        u64::from(p.selection[2].div_ceil(256)) * 4,
-    )?;
-    let groups = [p.selection[2].div_ceil(64), 1];
-    gpu.dispatch(
-        camera::DETECT_RECORDS,
-        &mut [
-            (0, Read(original)),
-            (1, Read(records)),
-            (2, Read(uniform)),
-            (4, Write(detections.write())),
-        ],
-        groups,
-    );
-    gpu.dispatch(
-        camera::DETECTION_PREFIX,
-        &mut [
-            (2, Read(uniform)),
-            (4, Read(&detections)),
-            (5, Write(prefixes.write())),
-            (8, Write(blocks.write())),
-        ],
-        [p.selection[2].div_ceil(256), 1],
-    );
-    gpu.dispatch(
-        camera::DETECTION_BLOCK_PREFIX,
-        &mut [
-            (1, Write(records.write())),
-            (2, Read(uniform)),
-            (8, Write(blocks.write())),
-        ],
-        [1, 1],
-    );
-    gpu.dispatch(
-        camera::SCATTER_DETECTIONS,
-        &mut [
-            (1, Write(records.write())),
-            (2, Read(uniform)),
-            (4, Read(&detections)),
-            (5, Read(&prefixes)),
-            (8, Read(&blocks)),
-        ],
-        groups,
-    );
+    let extent = [p.selection[2], 1];
+    let mut detections =
+        Scratch::plane(gpu, "Original-signal bad-red record masks", Zeroed, extent)?;
+    let mut prefixes = Scratch::plane(gpu, "Stable local bad-red record prefixes", Zeroed, extent)?;
+    let groups = camera::DetectionPrefix::groups(extent);
+    let mut blocks = Scratch::plane(gpu, "Stable capped bad-red block prefixes", Zeroed, groups)?;
+    camera::DetectRecords {
+        original,
+        records: records.read(),
+        params,
+        detections: detections.write(),
+    }
+    .dispatch_over(gpu, extent);
+    camera::DetectionPrefix {
+        params,
+        detections: detections.read(),
+        prefixes: prefixes.write(),
+        block_counts: blocks.write(),
+    }
+    .dispatch_groups(gpu, groups);
+    camera::DetectionBlockPrefix {
+        records: records.write(),
+        params,
+        block_counts: blocks.write(),
+    }
+    .dispatch_groups(gpu, [1, 1]);
+    camera::ScatterDetections {
+        records: records.write(),
+        params,
+        detections: detections.read(),
+        prefixes: prefixes.read(),
+        block_counts: blocks.read(),
+    }
+    .dispatch_over(gpu, extent);
     Ok(())
 }
 
 fn correct_lists(
-    gpu: &Context,
-    records: &crate::gpu::ReadGuard,
+    ctx: &mut Run<Ports>,
+    records: ReadBinding<'_, [u32; 2]>,
     output: &mut Image<CalibratedLayers>,
-    uniform: &crate::gpu::ReadGuard,
+    params: &Uniform<Params>,
     p: &Prepared,
 ) -> Result<()> {
     if !p.repair_order.is_empty() {
-        let order = gpu.upload("Dependency-safe camera repair phases", &p.repair_order)?;
+        let order = ctx.upload_table("Dependency-safe camera repair phases", &p.repair_order)?;
         for phase in p.phases.iter() {
-            let batch = gpu.uniform(&[phase[0], phase[1], 0, 0])?;
-            gpu.dispatch(
-                camera::MAIN,
-                &mut [
-                    (1, Read(records)),
-                    (2, Read(uniform)),
-                    (3, output.binding().into()),
-                    (6, Read(&order)),
-                    (7, Read(&batch)),
-                ],
-                [phase[1].div_ceil(64), 1],
-            );
+            let batch = ctx.uniform(&[phase[0], phase[1], 0, 0])?;
+            camera::Main {
+                records,
+                params,
+                pixels: output.binding(),
+                repair_order: order.binding(),
+                phase: &batch,
+            }
+            .dispatch_over(ctx.gpu, [phase[1], 1]);
         }
     }
     // Runtime-detected records follow every main/JPEG repair in native order.
-    gpu.dispatch(
-        camera::DETECTED_CORRECT,
-        &mut [
-            (1, Read(records)),
-            (2, Read(uniform)),
-            (3, output.binding().into()),
-        ],
-        [1, 1],
-    );
+    camera::DetectedCorrect {
+        records,
+        params,
+        pixels: output.binding(),
+    }
+    .dispatch_groups(ctx.gpu, [1, 1]);
     Ok(())
 }
 
@@ -407,28 +399,28 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         let original = ctx.read(ports.original);
         let mut output = ctx.rewrite(ports.layers)?;
         let gpu = ctx.gpu;
-        let mut records = gpu.upload("Main JPEG and detected repair records", &self.records)?;
-        let uniform = gpu.uniform(&self.params)?;
-        select_bad_reds(gpu, original.buffer(), &mut records, &uniform, self.params)?;
-        correct_lists(gpu, &records, &mut output, &uniform, self)?;
+        let mut records =
+            ctx.upload_scratch("Main JPEG and detected repair records", &self.records)?;
+        let uniform = ctx.uniform(&self.params)?;
+        select_bad_reds(gpu, original.binding(), &mut records, &uniform, self.params)?;
+        correct_lists(ctx, records.read(), &mut output, &uniform, self)?;
         if !self.clusters.is_empty() {
-            let clusters = gpu.upload("Camera cluster descriptors", &self.clusters)?;
-            let members = gpu.upload("Stable quality ordered cluster members", &self.members)?;
-            let mut masks = gpu.upload("Cluster known and channel masks", &self.masks)?;
+            let clusters = ctx.upload_table("Camera cluster descriptors", &self.clusters)?;
+            let members =
+                ctx.upload_table("Stable quality ordered cluster members", &self.members)?;
+            let mut masks = ctx.upload_scratch("Cluster known and channel masks", &self.masks)?;
             for &[first, count] in self.cluster_batches.iter() {
-                let uniform =
-                    gpu.uniform(&[self.params.source[0], self.params.source[1], first, 0])?;
-                gpu.dispatch(
-                    cluster::MAIN,
-                    &mut [
-                        (0, output.binding().into()),
-                        (1, Read(&clusters)),
-                        (2, Read(&members)),
-                        (3, Write(masks.write())),
-                        (4, Read(&uniform)),
-                    ],
-                    [count, 1],
-                );
+                let params = ctx.uniform(&cluster::Params {
+                    source: [self.params.source[0], self.params.source[1], first, 0],
+                })?;
+                cluster::Main {
+                    pixels: output.binding(),
+                    clusters: clusters.binding(),
+                    members: members.binding(),
+                    masks: masks.write(),
+                    params: &params,
+                }
+                .dispatch_groups(gpu, [count, 1]);
             }
         }
         Ok(output)

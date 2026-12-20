@@ -1,9 +1,7 @@
 //! Applies a spatial gain per pixel or two-by-two cell with Float32 horizontal recurrence.
 
 use super::spatial_color_gain::Grid;
-use crate::gpu::shader::color::cell_gain as shader;
 use crate::{
-    gpu::Binding::{Read, Write},
     graph::{
         contract::{
             Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, Transform, Unary,
@@ -24,7 +22,7 @@ struct Params {
     spacing: [u32; 4],
 }
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(color::cell_gain);
 }
@@ -164,29 +162,24 @@ impl PreparedNode for Arc<Prepared> {
             Transform::Compute { input, output } => (ctx.read(input), output),
         };
 
-        let input = input.buffer();
-        let gpu = ctx.gpu;
-        let uniform = gpu.uniform(&Params {
+        let uniform = ctx.uniform(&Params {
             shape: self.shape,
             spacing: [self.spacing.to_bits(), self.scale, 0, 0],
         })?;
-        let grid = gpu.upload("Cell gain knots", &self.grid)?;
-        let rows = gpu.upload("Cell gain vertical interpolation", &self.rows)?;
-        let segments = gpu.upload("Cell gain horizontal segments", &self.segments)?;
+        let grid = ctx.upload_table("Cell gain knots", &self.grid)?;
+        let rows = ctx.upload_table("Cell gain vertical interpolation", &self.rows)?;
+        let segments = ctx.upload_table("Cell gain horizontal segments", &self.segments)?;
         let mut output = ctx.output(output)?;
         // Each invocation walks a horizontal knot interval on one row of cells.
-        gpu.dispatch(
-            shader::CELL_GAIN,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&uniform)),
-                (2, Read(&grid)),
-                (3, Read(&rows)),
-                (4, Read(&segments)),
-                (5, Write(output.write())),
-            ],
-            [(self.shape[2] - 1).div_ceil(8), self.shape[1].div_ceil(8)],
-        );
+        shader::CellGain {
+            source: input.binding(),
+            params: &uniform,
+            grid: grid.binding(),
+            rows: rows.binding(),
+            segments: segments.binding(),
+            destination: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, [self.shape[2] - 1, self.shape[1]]);
         Ok(output)
     }
 }

@@ -273,7 +273,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 response,
                 eligible: eligible.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             if matches!(phase, Phase::DirectionalClamp) && !complete_blue {
                 break;
             }

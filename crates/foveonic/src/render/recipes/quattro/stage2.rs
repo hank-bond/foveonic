@@ -1,7 +1,7 @@
 //! Prepares Quattro and Tiger color shading, masked raw response and chroma sectors.
 
 use crate::{
-    graph::contract::{OutputId, Sensor},
+    graph::contract::{CorrectedSensorBlue, Mask, OutputId, Sensor},
     nodes::color::raw_color_blend::{Controls, Prepared},
     source::{Metadata, Result},
 };
@@ -148,14 +148,14 @@ pub(super) struct Signals {
     pub processed: OutputId<Sensor>,
     pub filtered: OutputId<Sensor>,
     pub calibrated: OutputId<Sensor>,
-    pub blue: usize,
+    pub blue: OutputId<CorrectedSensorBlue>,
 }
 
 pub(super) struct Rendering<'a> {
     pub white_balance: &'a str,
     pub color_mode: &'a str,
     pub response: Prepared,
-    pub recovery_mask: Option<usize>,
+    pub recovery_mask: Option<OutputId<Mask>>,
 }
 
 /// Preserves the shaded source history separately from the processed color image.
@@ -164,7 +164,7 @@ pub(super) fn build_signals(
     metadata: &Metadata,
     filtered: OutputId<Sensor>,
     calibrated: OutputId<Sensor>,
-    blue: usize,
+    blue: OutputId<CorrectedSensorBlue>,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
     let selected = rendering.white_balance;
@@ -192,9 +192,9 @@ pub(super) fn shade_rgb(
 fn shade_blue(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    blue: usize,
+    blue: OutputId<CorrectedSensorBlue>,
     selected: &str,
-) -> Result<usize> {
+) -> Result<OutputId<CorrectedSensorBlue>> {
     use crate::nodes::color::cell_gain;
     let prepare = if metadata.is_quattro_low() {
         cell_gain::Prepared::pixels
@@ -206,9 +206,9 @@ fn shade_blue(
         compensation_grid(metadata, selected, "B")?,
     )?;
     let node = graph.connect(std::sync::Arc::new(gain), "", |ports| {
-        Ok([ports.input().from(blue)])
+        Ok([ports.input().bind(blue)])
     })?;
-    Ok(node.id(node.ports.output())?.index())
+    node.id(node.ports.output())
 }
 
 /// Native coordinate compensation precedes sensor pooling in small previews.
@@ -216,15 +216,15 @@ pub(super) fn shade_preprocessing(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
     rgb: OutputId<Sensor>,
-    blue: usize,
+    blue: OutputId<CorrectedSensorBlue>,
     selected: &str,
-) -> Result<(usize, usize)> {
+) -> Result<(OutputId<Sensor>, OutputId<CorrectedSensorBlue>)> {
     if let Some(prepared) = prepare_shading(metadata, selected)? {
         let rgb = shade_rgb(graph, prepared.named("preview.shaded-rgb"), rgb, "")?;
         let blue = shade_blue(graph, metadata, blue, selected)?;
-        Ok((rgb.index(), blue))
+        Ok((rgb, blue))
     } else {
-        Ok((rgb.index(), blue))
+        Ok((rgb, blue))
     }
 }
 
@@ -233,7 +233,7 @@ pub(super) fn build_shaded_signals(
     metadata: &Metadata,
     filtered: OutputId<Sensor>,
     calibrated: OutputId<Sensor>,
-    blue: usize,
+    blue: OutputId<CorrectedSensorBlue>,
     rendering: Rendering<'_>,
 ) -> Result<Signals> {
     let prepared = std::sync::Arc::new(rendering.response);
@@ -244,7 +244,7 @@ pub(super) fn build_shaded_signals(
         graph.connect(prepared, "", |p| {
             Ok([
                 p.rgb.bind(filtered),
-                p.mask.as_ref().ok_or("missing recovery port")?.from(mask),
+                p.mask.as_ref().ok_or("missing recovery port")?.bind(mask),
             ])
         })?
     } else {

@@ -104,6 +104,34 @@ fn predicted_profile(original: &[[f32; 3]], p: &Prepared, axis: usize, high: boo
 }
 
 #[test]
+fn shield_model_is_shared_with_the_cache_key() {
+    let calibration = noise_model::embedded().unwrap();
+    let prepared = Arc::new(
+        Prepared::new(
+            [32, 32],
+            [2, 2, 18, 18],
+            [2, 20, 18, 22],
+            [20, 2, 24, 18],
+            [-1., 1., 0.],
+            false,
+            calibration,
+        )
+        .unwrap(),
+    );
+    let key = prepared.node_key("shield-noise.layers");
+    assert_eq!(
+        key,
+        Key::pod(&prepared.params).slice(&calibration.shield_tables)
+    );
+
+    let mut bytes = crate::recipe::RetainedBytes::default();
+    key.account(&mut bytes);
+    let used = bytes.bytes();
+    assert_eq!(prepared.account_node(&mut bytes), Some(()));
+    assert_eq!(bytes.bytes(), used + size_of::<Prepared>());
+}
+
+#[test]
 fn shield_shader_and_metadata_validate() {
     let module = wgpu::naga::front::wgsl::parse_str(include_str!("shield_noise.wgsl")).unwrap();
     wgpu::naga::valid::Validator::new(
@@ -112,16 +140,6 @@ fn shield_shader_and_metadata_validate() {
     )
     .validate(&module)
     .unwrap();
-    assert!(Prepared::new(
-        [32, 32],
-        [2, 2, 18, 18],
-        [2, 20, 18, 22],
-        [20, 2, 24, 18],
-        [-1., 1., 0.],
-        false,
-        noise_model::embedded().unwrap()
-    )
-    .is_ok());
     assert!(Prepared::new(
         [32, 32],
         [2, 2, 18, 18],

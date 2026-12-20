@@ -1,7 +1,7 @@
 //! Neutralizes sampled white points and applies camera-relative warmth and tint in a shared cone-response basis.
 
 use crate::color_space::{inverse, ColorSpace, TiffColorSpace};
-use crate::gpu::shader::finish::white_balance_pick as shader;
+
 use crate::source::Result;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -113,24 +113,25 @@ impl PickParams {
     }
 }
 
+mod picker {
+    use super::PickParams as Params;
+    crate::gpu::bindings!(finish::white_balance_pick);
+}
 pub(crate) fn pick(
     gpu: &crate::gpu::Context,
-    input: &crate::gpu::ReadGuard,
+    input: crate::graph::contract::ReadBinding<'_, f32>,
     params: PickParams,
 ) -> Result<Controls> {
-    use crate::gpu::Binding::{Read, Write};
-    let uniform = gpu.uniform(&params)?;
-    let mut output = gpu.storage("White balance patch", 16)?;
-    gpu.dispatch(
-        shader::WHITE_BALANCE_PICK,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [1, 1],
-    );
-    let bytes = gpu.readback(&output)?;
+    use crate::graph::contract::{InitialContents::Zeroed, Scratch, Uniform};
+    let uniform = Uniform::new(gpu, &params)?;
+    let mut output = Scratch::plane(gpu, "White balance patch", Zeroed, [4, 1])?;
+    picker::WhiteBalancePick {
+        src: input,
+        p: &uniform,
+        dst: output.write(),
+    }
+    .dispatch_groups(gpu, [1, 1]);
+    let bytes = gpu.readback(output.buffer())?;
     let values: &[f32] = bytemuck::cast_slice(&bytes);
     if values[3] < 9. {
         return Err("Choose a brighter neutral area with measurable color in each channel.".into());

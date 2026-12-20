@@ -1,14 +1,8 @@
 //! Composes white balance, UV classification and fixed-radius range filtering in camera RGB codes.
 
 use super::uv_repair;
-use crate::gpu::shader::color::{
-    rgb_prefilter_blend as blend, rgb_prefilter_gain as gain, rgb_prefilter_range as range,
-};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard, WriteGuard,
-    },
+    graph::contract::{InitialContents::Unspecified, ReadBinding, Run, Scratch, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -18,7 +12,9 @@ use crate::{
 const GUIDE_BLEND_START: f32 = 200.;
 const GUIDE_BLEND_WIDTH: f32 = 25.;
 /// The workgroup declared in rgb_prefilter_range.wgsl, which a kernel test checks.
+#[cfg(test)]
 pub(crate) const RANGE_WORKGROUP_WIDTH: u32 = 16;
+#[cfg(test)]
 pub(crate) const RANGE_WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
@@ -39,8 +35,8 @@ pub(crate) struct Prepared {
 }
 
 pub(super) struct Filtered {
-    pub rgb: ReadGuard,
-    pub balanced: ReadGuard,
+    pub rgb: Scratch<f32>,
+    pub balanced: Scratch<f32>,
 }
 
 impl Prepared {
@@ -130,94 +126,97 @@ impl Prepared {
     }
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::rgb_prefilter_gain);
+    crate::gpu::bindings!(color::rgb_prefilter_range);
+    crate::gpu::bindings!(color::rgb_prefilter_blend);
+}
 fn gain(
-    gpu: &Context,
-    input: &ReadGuard,
-    output: WriteGuard,
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
+    destination: WriteBinding<f32>,
     prepared: &Prepared,
     inverse: bool,
 ) -> Result<()> {
     let mut params = prepared.params;
     params.shape[3] = u32::from(inverse);
-    let uniform = gpu.uniform(&params)?;
-    gpu.dispatch_unary_image(
-        gain::RGB_PREFILTER_GAIN,
-        input,
-        &uniform,
-        output,
-        [params.shape[0], params.shape[1]],
-    );
+    shader::RgbPrefilterGain {
+        source,
+        params: &ctx.uniform(&params)?,
+        destination,
+    }
+    .dispatch_over(ctx.gpu, prepared.extent());
     Ok(())
 }
-
 pub(super) fn undo_gain(
-    gpu: &Context,
-    balanced: ReadGuard,
-    output: WriteGuard,
+    ctx: &mut Run<impl Sized>,
+    balanced: Scratch<f32>,
+    output: WriteBinding<f32>,
     prepared: &Prepared,
 ) -> Result<()> {
-    gain(gpu, &balanced, output, prepared, true)
+    gain(ctx, balanced.read(), output, prepared, true)
 }
-
-pub(super) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<Filtered> {
+pub(super) fn apply(
+    ctx: &mut Run<impl Sized>,
+    input: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Filtered> {
+    let [width, height] = prepared.extent();
+    input.check_size([width, height, 3])?;
     let extent = prepared.extent();
-    if input.size() != u64::from(extent[0]) * u64::from(extent[1]) * 12 {
-        return Err("RGB prefilter input does not match its extent".into());
-    }
-    let mut balanced = gpu.output_storage("Camera RGB gain", input.size())?;
-    gain(gpu, input, balanced.write(), prepared, false)?;
-
-    // Alternate the two conversion buffers once each pass has read its input.
-    let yuv = uv_repair::convert(gpu, &balanced, extent, uv_repair::RGB_TO_YUV)?;
-    let classified = uv_repair::apply(gpu, &balanced, &yuv, &prepared.uv)?;
-    let restored =
-        uv_repair::convert_into(gpu, &classified.yuv, yuv, extent, uv_repair::YUV_TO_RGB)?;
-    let uniform = gpu.uniform(&prepared.params)?;
-    let mut repaired = classified.yuv;
-    gpu.dispatch(
-        blend::RGB_PREFILTER_BLEND,
-        &mut [
-            (0, Read(&restored)),
-            (1, Read(&balanced)),
-            (2, Read(&classified.guide)),
-            (3, Read(&classified.mask)),
-            (4, Read(&uniform)),
-            (5, Write(repaired.write())),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-    );
-    drop(classified.guide);
-    let coefficients = gpu.upload(
-        "Range filter model and variance mixing",
-        &prepared.coefficients,
+    let mut balanced = ctx
+        .scratch_plane_over::<[f32; 3]>("Camera RGB gain", Unspecified, extent)?
+        .flatten();
+    gain(ctx, input, balanced.write(), prepared, false)?;
+    let yuv = uv_repair::convert(ctx, balanced.read(), extent, uv_repair::RGB_TO_YUV)?;
+    let classified = uv_repair::apply(ctx, balanced.read(), yuv.read(), &prepared.uv)?;
+    let restored = uv_repair::convert_into(
+        ctx,
+        classified.yuv.read(),
+        yuv,
+        extent,
+        uv_repair::YUV_TO_RGB,
     )?;
-    let intensity = gpu.upload("Range intensity conditioning", &prepared.intensity)?;
-    let range = gpu.upload("Range weights", &prepared.range)?;
+    let params = &ctx.uniform(&prepared.params)?;
+    let mut repaired = classified.yuv;
+    shader::RgbPrefilterBlend {
+        original: restored.read(),
+        filtered: balanced.read(),
+        guide: classified.guide.read(),
+        mask: classified.mask.read(),
+        params,
+        destination: repaired.write(),
+    }
+    .dispatch_over(ctx.gpu, extent);
+    drop(classified.guide);
     let mut filtered = restored;
-    gpu.dispatch(
-        range::RGB_PREFILTER_RANGE,
-        &mut [
-            (0, Read(&repaired)),
-            (1, Read(&classified.mask)),
-            (2, Read(&uniform)),
-            (3, Read(&coefficients)),
-            (4, Read(&intensity)),
-            (5, Read(&range)),
-            (6, Write(filtered.write())),
-        ],
-        [
-            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
-            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
-        ],
-    );
+    shader::RgbPrefilterRange {
+        source: repaired.read(),
+        mask: classified.mask.read(),
+        params,
+        coefficients: ctx
+            .upload_table(
+                "Range filter model and variance mixing",
+                &prepared.coefficients,
+            )?
+            .binding(),
+        intensity: ctx
+            .upload_table("Range intensity conditioning", &prepared.intensity)?
+            .binding(),
+        range_weights: ctx
+            .upload_table("Range weights", &prepared.range)?
+            .binding(),
+        destination: filtered.write(),
+    }
+    .dispatch_over(ctx.gpu, extent);
     drop(classified.mask);
-    undo_gain(gpu, filtered, repaired.write(), prepared)?;
+    undo_gain(ctx, filtered, repaired.write(), prepared)?;
     Ok(Filtered {
         rgb: repaired,
         balanced,
     })
 }
-
 #[cfg(test)]
 #[path = "rgb_prefilter_test.rs"]
 mod tests;
@@ -293,38 +292,29 @@ impl RangePrepared {
 }
 
 pub(crate) fn apply_range(
-    gpu: &Context,
-    input: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
     prepared: &RangePrepared,
-    output: WriteGuard,
+    destination: WriteBinding<f32>,
 ) -> Result<()> {
-    let extent = prepared.extent();
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes {
-        return Err("standalone RGB range input size does not match extent".into());
+    let [width, height] = prepared.extent();
+    source.check_size([width, height, 3])?;
+    shader::RgbPrefilterRange {
+        source,
+        // Standalone filtering never reads this binding.
+        mask: source,
+        params: &ctx.uniform(&prepared.params)?,
+        coefficients: ctx
+            .upload_table("Standalone RGB range noise model", &prepared.model)?
+            .binding(),
+        intensity: ctx
+            .upload_table("Standalone RGB range conditioning", &prepared.intensity)?
+            .binding(),
+        range_weights: ctx
+            .upload_table("Standalone RGB range weights", &prepared.range)?
+            .binding(),
+        destination,
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let model = gpu.upload("Standalone RGB range noise model", &prepared.model)?;
-    let intensity = gpu.upload("Standalone RGB range conditioning", &prepared.intensity)?;
-    let range = gpu.upload("Standalone RGB range weights", &prepared.range)?;
-
-    // The standalone mode never reads the mask binding; reuse immutable source
-    // backing instead of allocating an unused full-image zero mask.
-    gpu.dispatch(
-        range::RGB_PREFILTER_RANGE,
-        &mut [
-            (0, Read(input)),
-            (1, Read(input)),
-            (2, Read(&uniform)),
-            (3, Read(&model)),
-            (4, Read(&intensity)),
-            (5, Read(&range)),
-            (6, Write(output)),
-        ],
-        [
-            extent[0].div_ceil(RANGE_WORKGROUP_WIDTH),
-            extent[1].div_ceil(RANGE_WORKGROUP_HEIGHT),
-        ],
-    );
+    .dispatch_over(ctx.gpu, prepared.extent());
     Ok(())
 }

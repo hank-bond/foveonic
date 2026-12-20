@@ -103,7 +103,7 @@ impl PreparedNode for Prepared {
                 .binding(),
             repaired: layers.binding(),
         }
-        .dispatch_over(ctx, [count, 1]);
+        .dispatch_over(ctx.gpu, [count, 1]);
         Ok(layers)
     }
 }

@@ -5,14 +5,15 @@
 use super::areas::rectangle;
 use crate::graph::{
     contract::{
-        BlackLevels, Builder, CalibratedLayers, Histogram, Image, In, Kind, Out, PreparedNode, Run,
-        SensorLayers,
+        BlackLevels, Builder, CalibratedLayers, Histogram, Image, In, Kind, Out, PreparedNode,
+        ReadBinding, Run, SensorLayers, Uniform, WriteBinding,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
 };
 use crate::{
     color_space::ColorSpace,
+    gpu::Context,
     source::{Metadata, Result},
 };
 use foveonic_engine::Geometry::{Fixed, Inherited};
@@ -234,6 +235,37 @@ impl crate::recipe::NodeParameters for CalibrationParams {
     }
 }
 
+impl CalibrationParams {
+    pub(crate) fn histogram(
+        &self,
+        gpu: &Context,
+        params: &Uniform<Self>,
+        pixels: ReadBinding<f32>,
+        histogram: WriteBinding<u32>,
+    ) {
+        histogram::HistogramPass {
+            pixels,
+            histogram,
+            params,
+        }
+        .dispatch_over(gpu, [self.source[2], 1]);
+    }
+}
+
+pub(crate) fn black_mean(
+    gpu: &Context,
+    params: &Uniform<CalibrationParams>,
+    histogram: ReadBinding<u32>,
+    black: WriteBinding<f32>,
+) {
+    histogram::MeanPass {
+        histogram,
+        params,
+        black,
+    }
+    .dispatch_over(gpu, [BLACK_CHANNELS, 1]);
+}
+
 impl PreparedNode for CalibrationParams {
     type Ports = BlackPorts;
     type Output = (Option<Image<BlackLevels>>, Image<Histogram>);
@@ -257,20 +289,15 @@ impl PreparedNode for CalibrationParams {
     fn execute(&self, ctx: &mut Run<BlackPorts>, p: BlackPorts) -> Result<Self::Output> {
         let mut histogram = ctx.zeroed(p.histogram, "Dark-shield histogram")?;
         let params = ctx.uniform(self)?;
-        histogram::HistogramPass {
-            pixels: ctx.read(p.input).binding(),
-            histogram: histogram.binding(),
-            params: &params,
-        }
-        .dispatch_over(ctx, [self.source[2], 1]);
+        self.histogram(
+            ctx.gpu,
+            &params,
+            ctx.read(p.input).binding(),
+            histogram.binding(),
+        );
         let levels = if ctx.needed(&p.levels) {
             let mut black = ctx.output(p.levels)?;
-            histogram::MeanPass {
-                histogram: histogram.read(),
-                params: &params,
-                black: black.binding(),
-            }
-            .dispatch_over(ctx, [BLACK_CHANNELS, 1]);
+            black_mean(ctx.gpu, &params, histogram.read(), black.binding());
             Some(black)
         } else {
             None

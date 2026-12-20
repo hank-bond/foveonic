@@ -1,7 +1,10 @@
 //! Prepares pooled calibrated sensor grids and frames the photograph on its whole cells.
 
 use crate::{
-    graph::{Graph, Operation},
+    graph::{
+        contract::{Kind, OutputId, PreparedNode},
+        Graph, Operation,
+    },
     nodes::sensor::{calibration::EncodeParams, pool},
     render::{Scale, WorkingGrid},
     source::Result,
@@ -21,14 +24,22 @@ pub(super) struct Grid {
 }
 impl Grid {
     /// Filter triplet layers onto the same covered sensor grid.
-    pub fn append(&self, graph: &mut Graph, mut input: usize) -> Result<usize> {
+    pub fn append<T: Kind>(
+        &self,
+        graph: &mut Graph,
+        input: OutputId<T>,
+        kind: T,
+    ) -> Result<OutputId<T>> {
+        let input = input.index();
         // Recovery and Compact despeckle share the same pooled sensor codes.
-        if let Some(node) = graph.nodes.iter().find(|node| {
-            matches!(&node.operation, Operation::ReduceLayers(pool)
-                if pool.grid().key() == self.reduction.key())
-                && node.inputs == [input]
-        }) {
-            return Ok(node.outputs[0]);
+        for node in &graph.nodes {
+            let Operation::ReduceLayers(pool) = &node.operation else {
+                continue;
+            };
+            if pool.grid().key() == self.reduction.key() && node.inputs == [input] {
+                let slot = pool.handles().output().slot();
+                return graph.output_id(node.outputs[slot], kind);
+            }
         }
         let scope = graph.outputs[input].cache_name();
         let data = graph.outputs[input].data;
@@ -37,9 +48,9 @@ impl Grid {
             &format!("sensor-grid/{scope}/{}", self.grid.scale.divisor()),
             |p| Ok([p.input().from(input)]),
         )?;
-        input = pooled.id(pooled.ports.output())?.index();
-        graph.retain_as_sensor_data(input);
-        Ok(input)
+        let output = pooled.id(pooled.ports.output())?.index();
+        graph.retain_as_sensor_data(output);
+        graph.output_id(output, kind)
     }
 
     /// Retain noise controls on a smaller grid, using complete aligned processing tiles.

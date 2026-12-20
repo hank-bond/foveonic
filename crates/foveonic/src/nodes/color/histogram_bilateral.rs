@@ -2,12 +2,8 @@
 //!
 //! Independent neighborhoods replace the reference implementation's serial sliding
 //! histogram. Quantization and range weights agree; Float32 accumulation differs.
-use crate::gpu::shader::color::histogram_bilateral as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -23,7 +19,7 @@ struct Params {
     controls: [f32; 4],
 }
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(color::histogram_bilateral);
 }
@@ -153,32 +149,29 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes {
-        return Err("histogram bilateral input geometry mismatch".into());
+pub(crate) fn apply(
+    ctx: &mut Run<impl Sized>,
+    input: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Scratch<f32>> {
+    input.check_size(prepared.extent())?;
+    let uniform = ctx.uniform(&prepared.params)?;
+    let ranges = ctx.upload_table("Quantized bilateral ranges", &prepared.ranges)?;
+    let weights = ctx.upload_table("Quantized bilateral weights", &prepared.weights)?;
+    let adaptive = ctx.upload_table("Scalar adaptive blend", &prepared.adaptive)?;
+
+    let mut output = ctx.scratch_plane_over("Filtered scalar codes", Zeroed, prepared.extent())?;
+    shader::HistogramBilateral {
+        source: input,
+        params: &uniform,
+        ranges: ranges.binding(),
+        weights: weights.binding(),
+        adaptive: adaptive.binding(),
+        destination: output.write(),
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let ranges = gpu.upload("Quantized bilateral ranges", &prepared.ranges)?;
-    let weights = gpu.upload("Quantized bilateral weights", &prepared.weights)?;
-    let adaptive = gpu.upload("Scalar adaptive blend", &prepared.adaptive)?;
-    let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    gpu.dispatch(
-        shader::HISTOGRAM_BILATERAL,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&ranges)),
-            (3, Read(&weights)),
-            (4, Read(&adaptive)),
-            (5, Write(output.write())),
-        ],
-        [w.div_ceil(16), h.div_ceil(16)],
-    );
+    .dispatch_over(ctx.gpu, prepared.extent());
     Ok(output)
 }
-
 #[cfg(test)]
 #[path = "histogram_bilateral_test.rs"]
 mod tests;

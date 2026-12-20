@@ -1,5 +1,6 @@
 //! Checks source highlight controls, directional reconstruction and green masks.
 use super::*;
+use crate::gpu::Binding::{Read, Write};
 use crate::gpu::{Context, ReadGuard};
 
 fn pooled(

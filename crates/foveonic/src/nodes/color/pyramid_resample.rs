@@ -1,11 +1,7 @@
 //! Resamples RGB by one half or two using the reference triangular pyramid kernels.
 
-use crate::gpu::shader::color::pyramid_resample as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
     recipe::Key,
     source::Result,
 };
@@ -76,45 +72,43 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
+mod shader {
+    use super::Prepared as Params;
+    crate::gpu::bindings!(color::pyramid_resample);
+}
+pub(crate) fn apply(
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Scratch<f32>> {
     let [width, height] = prepared.extent();
-    let [out_width, out_height] = prepared.output_extent();
-    if input.size() != u64::from(width) * u64::from(height) * 12 {
-        return Err("RGB pyramid input does not match its extent".into());
+    source.check_size([width, height, 3])?;
+    let extent = prepared.output_extent();
+    let intermediate = [extent[0], prepared.extent()[1]];
+    let mut horizontal = ctx
+        .scratch_plane_over::<[f32; 3]>("Horizontal RGB pyramid", Zeroed, intermediate)?
+        .flatten();
+    let mut output = ctx
+        .scratch_plane_over::<[f32; 3]>("Resampled RGB pyramid", Zeroed, extent)?
+        .flatten();
+    let mut vertical = *prepared;
+    vertical.controls[1] = 1;
+    let horizontal_params = ctx.uniform(prepared)?;
+    let vertical_params = ctx.uniform(&vertical)?;
+    shader::PyramidResample {
+        source,
+        params: &horizontal_params,
+        destination: horizontal.write(),
     }
-    let mut horizontal = gpu.storage(
-        "Horizontal RGB pyramid",
-        u64::from(out_width) * u64::from(height) * 12,
-    )?;
-    let mut output = gpu.storage(
-        "Resampled RGB pyramid",
-        u64::from(out_width) * u64::from(out_height) * 12,
-    )?;
-    let mut vertical_params = *prepared;
-    vertical_params.controls[1] = 1;
-    let horizontal_params = gpu.uniform(prepared)?;
-    let vertical_params = gpu.uniform(&vertical_params)?;
-    gpu.dispatch(
-        shader::PYRAMID_RESAMPLE,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&horizontal_params)),
-            (2, Write(horizontal.write())),
-        ],
-        [out_width.div_ceil(8), height.div_ceil(8)],
-    );
-    gpu.dispatch(
-        shader::PYRAMID_RESAMPLE,
-        &mut [
-            (0, Read(&horizontal)),
-            (1, Read(&vertical_params)),
-            (2, Write(output.write())),
-        ],
-        [out_width.div_ceil(8), out_height.div_ceil(8)],
-    );
+    .dispatch_over(ctx.gpu, intermediate);
+    shader::PyramidResample {
+        source: horizontal.read(),
+        params: &vertical_params,
+        destination: output.write(),
+    }
+    .dispatch_over(ctx.gpu, extent);
     Ok(output)
 }
-
 #[cfg(test)]
 #[path = "pyramid_resample_test.rs"]
 mod tests;

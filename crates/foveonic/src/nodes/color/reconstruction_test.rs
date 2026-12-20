@@ -189,21 +189,41 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.filtering = [0.08, 0.8, 0.6, 0.95];
     p.geometry = [4, 0, 21, 1];
     p.tile[3] = 21;
-    let mut bilateral = gpu
-        .storage("Global bilateral verification", 80 * 72 * 12)
-        .unwrap();
+    let mut copies = vec![];
+    let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
+    let mut bilateral = ctx
+        .scratch_plane::<[f32; 3]>("Global bilateral verification", Zeroed)
+        .unwrap()
+        .flatten();
     let radii = gpu.upload("Unused global radii", &[0_u32]).unwrap();
     let lookup = gpu.upload("Global lookup", &tables(p)).unwrap();
-    filter_bilateral(&gpu, p, &input, &mut bilateral, &lookup, &radii).unwrap();
+    filter_bilateral(
+        ctx,
+        p,
+        ReadBinding::new(&input),
+        &mut bilateral,
+        ReadBinding::new(&lookup),
+        ReadBinding::new(&radii),
+    )
+    .unwrap();
     // Each output's tolerance, in codes, allows for float32 filter weights
     // that differ between graphics adapters.
-    outputs.push((["global", "bilateral"], floats(&gpu, &bilateral), 0.08));
-    let filter_input = gpu.upload("Global filter fixture", &source).unwrap();
-    let mut layers = gpu.storage("Global filter result", 80 * 72 * 12).unwrap();
-    let mut edges = gpu.storage("Global edges", p.atlas_pixels() * 4).unwrap();
-    filter(&gpu, filter_input, p, &mut layers, &mut edges, true).unwrap();
-    outputs.push((["global", "filtered"], floats(&gpu, &layers), 0.1));
-    outputs.push((["global", "edges"], floats(&gpu, &edges), 0.005));
+    outputs.push((
+        ["global", "bilateral"],
+        floats(&gpu, bilateral.buffer()),
+        0.08,
+    ));
+    let filter_input = ctx
+        .upload_scratch("Global filter fixture", &source)
+        .unwrap();
+    let mut layers = ctx
+        .scratch_plane::<[f32; 3]>("Global filter result", Zeroed)
+        .unwrap()
+        .flatten();
+    let mut edges = ctx.scratch_plane("Global edges", Zeroed).unwrap();
+    filter(ctx, filter_input, p, &mut layers, &mut edges, true).unwrap();
+    outputs.push((["global", "filtered"], floats(&gpu, layers.buffer()), 0.1));
+    outputs.push((["global", "edges"], floats(&gpu, edges.buffer()), 0.005));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
@@ -249,8 +269,10 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.input_bounds = [0, 0, p.source[0], p.source[1]];
     p = p.full_frame();
     p.tile = [56, 52, 8, 11];
-    let copied = global_tiles::<FilteredTiles>(&gpu, &input, p).unwrap();
-    let actual = floats(&gpu, &copied);
+    let mut copies = vec![];
+    let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
+    let copied = global_tiles::<FilteredTiles>(ctx, ReadBinding::new(&input), p).unwrap();
+    let actual = floats(&gpu, copied.buffer());
     for tile in 0..4 {
         for y in 0..52 {
             for x in 0..56 {
@@ -490,8 +512,20 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
                 ],
                 [1, 1],
             );
-            let mut filtered = gpu.storage("Bilateral fixture", 80 * 72 * 12)?;
-            filter_bilateral(gpu, p, &input, &mut filtered, &lookup, &radii)?;
+            let mut copies = vec![];
+            let ctx =
+                &mut crate::graph::contract::Run::kernel_test(gpu, p.atlas_extent(), &mut copies);
+            let mut filtered = ctx
+                .scratch_plane::<[f32; 3]>("Bilateral fixture", Zeroed)?
+                .flatten();
+            filter_bilateral(
+                ctx,
+                p,
+                ReadBinding::new(&input),
+                &mut filtered,
+                ReadBinding::new(&lookup),
+                ReadBinding::new(&radii),
+            )?;
             Ok(filtered)
         })
         .unwrap();
@@ -508,7 +542,13 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
         .map(|v| v.as_u64().unwrap() as u32)
         .collect();
     assert_eq!(radii, expected);
-    check(&floats(&gpu, &filtered), &mut fixture, "bilateral", 3, 0.08);
+    check(
+        &floats(&gpu, filtered.buffer()),
+        &mut fixture,
+        "bilateral",
+        3,
+        0.08,
+    );
     let base = base(&gpu, &input, p, &mut profile).unwrap();
     check(
         &floats(&gpu, base.edges.as_ref().unwrap().buffer()),

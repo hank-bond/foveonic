@@ -1,10 +1,10 @@
 //! Adjusts packed-Lab lightness through scale-aware lifting levels and bounded detail gains.
-use crate::gpu::shader::finish::wavelet_contrast as shader;
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::wavelet_contrast);
+}
+use crate::graph::contract::{InitialContents::Zeroed, Scratch};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        ReadGuard,
-    },
     graph::{
         contract::{Builder, Image, In, Out, PreparedNode, Run},
         SupportRule, Window,
@@ -207,78 +207,79 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let [w, h] = self.extent();
-        let input = input.buffer();
-        let gpu = ctx.gpu;
         let [pw, ph, _, _] = self.params.shape;
-        let bytes = u64::from(pw) * u64::from(ph) * 4;
-        let mut a = gpu.storage("Wavelet first plane", bytes)?;
-        let mut b = gpu.storage("Wavelet second plane", bytes)?;
-        let params = gpu.uniform(&self.params)?;
-        let gains = gpu.upload("Wavelet detail gains", &self.gains)?;
-        let kernel = gpu.upload("Lowest-band sharpening kernel", &self.kernel)?;
+        let mut a = ctx.scratch_plane_over("Wavelet first plane", Zeroed, [pw, ph])?;
+        let mut b = ctx.scratch_plane_over("Wavelet second plane", Zeroed, [pw, ph])?;
+        let p = &ctx.uniform(&self.params)?;
+        let gains = ctx.upload_table("Wavelet detail gains", &self.gains)?;
+        let kernel = ctx.upload_table("Lowest-band sharpening kernel", &self.kernel)?;
         let levels = self.params.levels[0];
-        gpu.dispatch(
-            shader::DWT_EXTRACT,
-            &mut [(0, Read(input)), (1, Read(&params)), (3, Write(a.write()))],
-            [pw.div_ceil(8), ph.div_ceil(8)],
-        );
+        shader::DwtExtract {
+            packed: input.binding(),
+            p,
+            destination: a.write(),
+        }
+        .dispatch_over(ctx.gpu, [pw, ph]);
         const COLUMN: u32 = 1;
         const ROW: u32 = 0;
-        let lift = |kernel,
+        let lift = |ctx: &mut Run<Ports>,
+                    inverse: bool,
                     level: u32,
                     axis: u32,
-                    source: &ReadGuard,
-                    target: &mut ReadGuard|
+                    source: &Scratch<f32>,
+                    target: &mut Scratch<f32>|
          -> Result<()> {
             let width = pw >> level;
             let height = ph >> level;
-            let step = gpu.uniform(&[width, height, axis, 0])?;
-            gpu.dispatch(
-                kernel,
-                &mut [
-                    (1, Read(&params)),
-                    (2, Read(source)),
-                    (3, Write(target.write())),
-                    (4, Read(&step)),
-                ],
-                [width.div_ceil(8), height.div_ceil(8)],
-            );
+            let step = &ctx.uniform(&[width, height, axis, 0])?;
+            let source = source.read();
+            let destination = target.write();
+            if inverse {
+                shader::DwtInverse {
+                    p,
+                    source,
+                    destination,
+                    step,
+                }
+                .dispatch_over(ctx.gpu, [width, height]);
+            } else {
+                shader::DwtForward {
+                    p,
+                    source,
+                    destination,
+                    step,
+                }
+                .dispatch_over(ctx.gpu, [width, height]);
+            }
             Ok(())
         };
         // Only the low/low area shrinks. The first plane keeps completed bands.
         for level in 0..levels {
-            lift(shader::DWT_FORWARD, level, COLUMN, &a, &mut b)?;
-            lift(shader::DWT_FORWARD, level, ROW, &b, &mut a)?;
+            lift(ctx, false, level, COLUMN, &a, &mut b)?;
+            lift(ctx, false, level, ROW, &b, &mut a)?;
         }
-        gpu.dispatch(
-            shader::DWT_GAIN,
-            &mut [
-                (1, Read(&params)),
-                (2, Read(&a)),
-                (3, Write(b.write())),
-                (5, Read(&gains)),
-                (6, Read(&kernel)),
-            ],
-            [pw.div_ceil(8), ph.div_ceil(8)],
-        );
+        shader::DwtGain {
+            p,
+            source: a.read(),
+            destination: b.write(),
+            bands: gains.binding(),
+            kernel: kernel.binding(),
+        }
+        .dispatch_over(ctx.gpu, [pw, ph]);
         // Reconstruct in reverse order with completed bands in the second plane.
         for level in (0..levels).rev() {
-            lift(shader::DWT_INVERSE, level, ROW, &b, &mut a)?;
-            lift(shader::DWT_INVERSE, level, COLUMN, &a, &mut b)?;
+            lift(ctx, true, level, ROW, &b, &mut a)?;
+            lift(ctx, true, level, COLUMN, &a, &mut b)?;
         }
         drop(a);
         let mut output = ctx.output(ports.output)?;
-        gpu.dispatch(
-            shader::DWT_COPYBACK,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&params)),
-                (2, Read(&b)),
-                (3, Write(output.write())),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-        );
+        shader::DwtCopyback {
+            packed: input.binding(),
+            p,
+            source: b.read(),
+            destination: output.binding(),
+        }
+        .dispatch(ctx);
         Ok(output)
     }
 }

@@ -1,9 +1,13 @@
 //! Restores independently cleaned brightness and chroma in sensor tiles before color conversion.
 
-use crate::gpu::shader::color::texture as shader;
+mod shader {
+    use super::{Parameters as NoiseParams, Uniforms as TextureControls};
+    crate::gpu::bindings!(color::texture);
+}
+
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::Binding::{Read, Write},
+    graph::contract::{InitialContents::Zeroed, Scratch},
     noise::{Controls, Parameters},
     recipe::Key,
     source::Result,
@@ -21,7 +25,9 @@ struct Uniforms {
     // Fine, coarse, luminance cleanup, chromatic cleanup.
     strength: [f32; 4],
     steps: [f32; 4],
-    color: Color,
+    area: [u32; 4],
+    rgb_y: [f32; 4],
+    neutral_y: [f32; 4],
 }
 /// Sensor coordinates for neutral restored grain and true linear RGB luminance.
 #[repr(C)]
@@ -152,7 +158,9 @@ impl Prepared {
             identity: !effects.changes_layers(),
             uniforms: Uniforms {
                 strength: effects.strength,
-                color,
+                area: color.active,
+                rgb_y: color.rgb_y,
+                neutral_y: color.neutral_y,
                 steps: std::array::from_fn(|i| {
                     let size = if i <= FINE_BOUNDARY_STEP {
                         detail.fine_size
@@ -239,115 +247,101 @@ impl PreparedNode for Restore {
         }
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let gpu = ctx.gpu;
-        let params = self.params;
-        let prepared = self.prepared;
-        let bytes = params.atlas_pixels() * 4;
-        let raw = ctx.read(ports.raw).buffer();
-        let base = ports.base.map(|p| ctx.read(p).buffer());
-        let ratio = ports.ratio.map(|p| ctx.read(p).buffer());
+        let raw = ctx.read(ports.raw);
+        let input_values = raw.binding();
         let need_layers = ctx.needed(&ports.layers);
         let need_change = ctx.needed(&ports.change);
-        // Inactive shader branches never read these bindings. Reuse an existing
-        // allocation for their required binding slots rather than allocating dummies.
-        let base = base.unwrap_or(raw);
-        let ratio = ratio.unwrap_or(raw);
         if !need_layers && !need_change {
             return Err("no texture output requested".into());
         }
-        let groups = [
-            params.tile[0].div_ceil(8),
-            (params.tile[1] * params.tile_count()).div_ceil(8),
-        ];
-        let uniform = gpu.uniform(&params)?;
-        let controls = gpu.uniform(&prepared.uniforms)?;
-        let steps = &prepared.uniforms.steps[..prepared.blur_step_count];
-        let identity = prepared.returns_raw_layers();
+        let params = &ctx.uniform(&self.params)?;
+        let controls = &ctx.uniform(&self.prepared.uniforms)?;
+        let identity = self.prepared.returns_raw_layers();
         if identity && !need_change {
-            return Ok((Some(ctx.publish(ports.layers, raw.clone())?), None));
+            return Ok((Some(ctx.publish(ports.layers, raw.buffer().clone())?), None));
         }
-        let mut fine = ratio.clone();
-        let mut coarse = ratio.clone();
-        if !steps.is_empty() {
-            let mut log = gpu.storage("Texture luminance residual", bytes)?;
-            gpu.dispatch(
-                shader::EXTRACT,
-                &mut [
-                    (0, Read(raw)),
-                    (1, Read(&uniform)),
-                    (2, Write(log.write())),
-                    (3, Read(base)),
-                    (4, Read(ratio)),
-                    (7, Read(&controls)),
-                ],
-                groups,
-            );
-            let mut current = log;
+        // Inactive branches still need valid shader bindings.
+        let base = ports.base.map_or(input_values, |p| ctx.read(p).binding());
+        let ratios = ports.ratio.map_or(input_values, |p| ctx.read(p).binding());
+        let steps = &self.prepared.uniforms.steps[..self.prepared.blur_step_count];
+        let (fine, coarse) = if steps.is_empty() {
+            (None, None)
+        } else {
+            let mut fine = ctx.scratch_plane("Texture luminance residual", Zeroed)?;
+            shader::Extract {
+                input_values,
+                params,
+                output_values: fine.write(),
+                base,
+                ratios,
+                controls,
+            }
+            .dispatch(ctx);
+            let mut coarse = None;
             for (index, &step) in steps.iter().enumerate() {
                 for axis in 0..2 {
-                    let pass = gpu.uniform(&Uniforms {
-                        steps: [step, axis as f32, 0., 0.],
-                        ..prepared.uniforms
-                    })?;
-                    let mut output = gpu.storage("Texture binomial scale", bytes)?;
-                    gpu.dispatch(
-                        shader::BLUR,
-                        &mut [
-                            (0, Read(&current)),
-                            (1, Read(&uniform)),
-                            (2, Write(output.write())),
-                            (7, Read(&pass)),
-                        ],
-                        groups,
-                    );
-                    current = output;
-                }
-                if index == FINE_BOUNDARY_STEP {
-                    fine = current.clone();
+                    let mut output = ctx.scratch_plane("Texture binomial scale", Zeroed)?;
+                    shader::Blur {
+                        input_values: coarse.as_ref().unwrap_or(&fine).read(),
+                        params,
+                        output_values: output.write(),
+                        controls: &ctx.uniform(&Uniforms {
+                            steps: [step, axis as f32, 0., 0.],
+                            ..self.prepared.uniforms
+                        })?,
+                    }
+                    .dispatch(ctx);
+                    if index <= FINE_BOUNDARY_STEP {
+                        fine = output;
+                    } else {
+                        coarse = Some(output);
+                    }
                 }
             }
-            coarse = current;
-        }
+            (Some(fine), coarse)
+        };
+        let fine_low = fine.as_ref().map_or(ratios, Scratch::read);
+        let coarse_low = coarse.as_ref().map_or(fine_low, Scratch::read);
         let layers_result = if !need_layers {
             None
         } else if identity {
-            Some(ctx.publish(ports.layers, raw.clone())?)
+            Some(ctx.publish(ports.layers, raw.buffer().clone())?)
         } else {
             let mut layers = ctx.zeroed(ports.layers, "Restored sensor texture")?;
-            gpu.dispatch(
-                shader::MIX_TEXTURE,
-                &mut [
-                    (0, Read(raw)),
-                    (1, Read(&uniform)),
-                    (2, Write(layers.write())),
-                    (3, Read(base)),
-                    (4, Read(ratio)),
-                    (5, Read(&fine)),
-                    (6, Read(&coarse)),
-                    (7, Read(&controls)),
-                ],
-                groups,
-            );
+            shader::MixTexture {
+                input_values,
+                params,
+                output_values: layers.binding(),
+                base,
+                ratios,
+                fine_low,
+                coarse_low,
+                controls,
+            }
+            .dispatch(ctx);
             Some(layers)
         };
         let change_result = if need_change {
-            let mut change = gpu.storage("Texture luminance change", bytes)?;
-            gpu.dispatch(
-                shader::INSPECT_TEXTURE,
-                &mut [
-                    (0, Read(raw)),
-                    (1, Read(&uniform)),
-                    (2, Write(change.write())),
-                    (3, Read(base)),
-                    (4, Read(ratio)),
-                    (5, Read(&fine)),
-                    (6, Read(&coarse)),
-                    (7, Read(&controls)),
-                ],
-                groups,
-            );
+            let mut change = ctx.scratch_plane("Texture luminance change", Zeroed)?;
+            shader::InspectTexture {
+                input_values,
+                params,
+                output_values: change.write(),
+                base,
+                ratios,
+                fine_low,
+                coarse_low,
+                controls,
+            }
+            .dispatch(ctx);
             let mut output = ctx.output(ports.change)?;
-            super::reconstruction::project_into(gpu, &change, params, 1, output.write())?;
+            super::reconstruction::project_into(
+                ctx,
+                change.read(),
+                self.params,
+                1,
+                output.binding(),
+            )?;
             Some(output)
         } else {
             None

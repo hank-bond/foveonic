@@ -406,10 +406,17 @@ fn gpu_complete_camera_keeps_raw_detection_lists_and_clusters() {
         );
     }
     // Independently inspect runtime main overrides and the ordered dynamic list.
-    let mut records = gpu.upload("Detector records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(&gpu, &original, &mut records, &uniform, p.params).unwrap();
-    let bytes = gpu.readback(&records).unwrap();
+    let mut records = Scratch::upload(&gpu, "Detector records", &p.records).unwrap();
+    let uniform = Uniform::new(&gpu, &p.params).unwrap();
+    select_bad_reds(
+        &gpu,
+        ReadBinding::new(&original),
+        &mut records,
+        &uniform,
+        p.params,
+    )
+    .unwrap();
+    let bytes = gpu.readback(records.buffer()).unwrap();
     let r = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     let overrides: Vec<u32> = r[..p.params.selection[2] as usize]
         .iter()
@@ -461,10 +468,17 @@ fn gpu_bad_red_detection_reserves_final_slot_and_preserves_exhausted_masks() {
         &mut Profile::default(),
     )
     .unwrap();
-    let mut records = gpu.upload("Capacity records", &p.records).unwrap();
-    let uniform = gpu.uniform(&p.params).unwrap();
-    select_bad_reds(&gpu, &original, &mut records, &uniform, p.params).unwrap();
-    let bytes = gpu.readback(&records).unwrap();
+    let mut records = Scratch::upload(&gpu, "Capacity records", &p.records).unwrap();
+    let uniform = Uniform::new(&gpu, &p.params).unwrap();
+    select_bad_reds(
+        &gpu,
+        ReadBinding::new(&original),
+        &mut records,
+        &uniform,
+        p.params,
+    )
+    .unwrap();
+    let bytes = gpu.readback(records.buffer()).unwrap();
     let records = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes);
     assert_eq!(records[150 + 999], [999, 0]);
     assert!(records[..124].iter().all(|r| r[1] == 255));

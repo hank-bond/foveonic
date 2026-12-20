@@ -4,8 +4,7 @@
 //! Adapted with owner permission from Foveonic noise.rs and filtering/pattern.rs
 //! at e47af35. Photographic detection, ordering, and swaps execute on GPU.
 use super::reconstruction;
-use crate::gpu::shader::color::pattern as shader;
-use crate::gpu::Binding::{Read, Write};
+use crate::graph::contract::InitialContents::Zeroed;
 #[cfg(test)]
 #[path = "pattern_test.rs"]
 mod tests;
@@ -25,7 +24,7 @@ use crate::{
 };
 use foveonic_engine::Geometry::Fixed;
 
-mod layout {
+mod shader {
     use super::Params as PatternParams;
     crate::gpu::bindings!(color::pattern);
 }
@@ -162,89 +161,79 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Output> {
         let gpu = ctx.gpu;
-        let input = ctx.read(ports.original).buffer();
+        let original = ctx.read(ports.original).binding();
         let seed = ctx.read(ports.seed);
         let keep = ctx.needed(&ports.tiles);
         let want_ratio = keep || ctx.needed(&ports.ratio);
         let want_mask = ctx.needed(&ports.mask);
         let params = self.params();
         let [w, h, tiles, _] = params.shape;
-        let bytes = self.geometry.atlas_pixels() * 4;
         let (tiles, mask_tiles) = {
-            let mut masks = gpu.storage("Native pattern selection", bytes)?;
-            let uniform = gpu.uniform(&params)?;
-            let groups = ctx.extent.map(|n| n.div_ceil(8));
-            gpu.dispatch(
-                shader::MASK,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(seed.buffer())),
-                    (2, Read(&uniform)),
-                    (3, Write(masks.write())),
-                ],
-                groups,
-            );
+            let mut masks = ctx.scratch_plane("Native pattern selection", Zeroed)?;
+            let params = &ctx.uniform(&params)?;
+            shader::Mask {
+                original,
+                edges: seed.binding(),
+                params,
+                masks: masks.write(),
+            }
+            .dispatch(ctx);
             let ratio = if want_ratio {
-                let mut counts = gpu.storage(
+                let mut counts = ctx.scratch_plane_over(
                     "Ordered pattern line prefixes",
-                    u64::from(w + h) * u64::from(tiles) * 4,
+                    Zeroed,
+                    [w + h, tiles],
                 )?;
-                let offsets = gpu.upload("Deterministic pattern offsets", &self.offsets)?;
-                let mut permuted = gpu.storage("Owned pattern permutation", bytes)?;
-                gpu.dispatch(
-                    shader::LINE_COUNTS,
-                    &mut [
-                        (2, Read(&uniform)),
-                        (3, Read(&masks)),
-                        (4, Write(counts.write())),
-                    ],
-                    [w.max(h).div_ceil(64), tiles],
-                );
-                gpu.dispatch(
-                    shader::LINE_PREFIX,
-                    &mut [(2, Read(&uniform)), (4, Write(counts.write()))],
-                    [tiles, 1],
-                );
-                gpu.copy(input, permuted.write(), bytes);
-                for (kernel, lines) in [(shader::HORIZONTAL, h), (shader::VERTICAL, w)] {
-                    gpu.dispatch(
-                        kernel,
-                        &mut [
-                            (2, Read(&uniform)),
-                            (3, Read(&masks)),
-                            (4, Read(&counts)),
-                            (6, Read(&offsets)),
-                            (7, Write(permuted.write())),
-                        ],
-                        [(lines * tiles).div_ceil(64), 1],
-                    );
+                let offsets = ctx.upload_table("Deterministic pattern offsets", &self.offsets)?;
+                let mut permuted = ctx.scratch_plane("Owned pattern permutation", Zeroed)?;
+                shader::LineCounts {
+                    params,
+                    masks: masks.read(),
+                    counts: counts.write(),
                 }
+                .dispatch_over(ctx.gpu, [w.max(h), tiles]);
+                shader::LinePrefix {
+                    params,
+                    counts: counts.write(),
+                }
+                .dispatch_over(ctx.gpu, [tiles, 1]);
+                permuted.copy_from(gpu, original);
+                shader::Horizontal {
+                    params,
+                    masks: masks.read(),
+                    counts: counts.read(),
+                    offsets: offsets.binding(),
+                    permuted: permuted.write(),
+                }
+                .dispatch_over(ctx.gpu, [h * tiles, 1]);
+                shader::Vertical {
+                    params,
+                    masks: masks.read(),
+                    counts: counts.read(),
+                    offsets: offsets.binding(),
+                    permuted: permuted.write(),
+                }
+                .dispatch_over(ctx.gpu, [w * tiles, 1]);
                 let mut output = ctx.output(ports.tiles)?;
-                gpu.dispatch(
-                    shader::BLEND,
-                    &mut [
-                        (0, Read(input)),
-                        (2, Read(&uniform)),
-                        (7, Read(&permuted)),
-                        (8, Write(output.write())),
-                    ],
-                    groups,
-                );
+                shader::Blend {
+                    original,
+                    params,
+                    permuted: permuted.read(),
+                    output_values: output.binding(),
+                }
+                .dispatch(ctx);
                 Some(output)
             } else {
                 None
             };
             let mask = if want_mask {
-                let mut output = gpu.storage("Projected binary pattern mask", bytes)?;
-                gpu.dispatch(
-                    shader::MASK_IMAGE,
-                    &mut [
-                        (2, Read(&uniform)),
-                        (3, Read(&masks)),
-                        (8, Write(output.write())),
-                    ],
-                    groups,
-                );
+                let mut output = ctx.scratch_plane("Projected binary pattern mask", Zeroed)?;
+                shader::MaskImage {
+                    params,
+                    masks: masks.read(),
+                    output_values: output.write(),
+                }
+                .dispatch(ctx);
                 Some(output)
             } else {
                 None
@@ -258,7 +247,7 @@ impl PreparedNode for Prepared {
         };
         let mask = if let Some(mask) = mask_tiles {
             let mut image = ctx.output(ports.mask)?;
-            reconstruction::project_into(gpu, &mask, self.geometry, 1, image.write())?;
+            reconstruction::project_into(ctx, mask.read(), self.geometry, 1, image.binding())?;
             Some(image)
         } else {
             None

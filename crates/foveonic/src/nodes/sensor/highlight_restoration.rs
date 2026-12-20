@@ -1,6 +1,9 @@
 //! Preserves native highlight evidence and reconstructs saturated RGB through directional interpolation.
 
-use crate::gpu::shader::sensor::highlight_restoration as restoration;
+mod restoration {
+    use super::Params;
+    crate::gpu::bindings!(sensor::highlight_restoration);
+}
 mod evidence {
     use super::Params;
     use crate::nodes::sensor::pool::Prepared as BlockGrid;
@@ -12,7 +15,6 @@ use crate::graph::{
     Window::Whole,
 };
 use crate::{
-    gpu::Binding::{Read, Write},
     recipe::{Key, Shared},
     source::Result,
 };
@@ -32,13 +34,13 @@ const CHANNEL_LIMITS_ONLY: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Params {
-    shape: [u32; 4],
-    rectangle: [u32; 4],
-    gains: [f32; 4],
-    thresholds: [f32; 4],
-    neutralization: [f32; 4],
-    ceilings: [f32; 4],
-    controls: [u32; 4],
+    pub(super) shape: [u32; 4],
+    pub(super) rectangle: [u32; 4],
+    pub(super) gains: [f32; 4],
+    pub(super) thresholds: [f32; 4],
+    pub(super) neutralization: [f32; 4],
+    pub(super) ceilings: [f32; 4],
+    pub(super) controls: [u32; 4],
 }
 #[derive(Clone, Debug)]
 pub struct Prepared {
@@ -282,14 +284,14 @@ impl PreparedNode for Evidence {
                 output: rows.write(),
                 blocks: &grid,
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             evidence::HighlightEvidenceColumns {
                 p: &params,
                 output: output.binding(),
                 blocks: &grid,
                 row_evidence: rows.read(),
             }
-            .dispatch_over(ctx, logical);
+            .dispatch_over(ctx.gpu, logical);
         } else {
             evidence::HighlightEvidence {
                 pixels,
@@ -298,7 +300,7 @@ impl PreparedNode for Evidence {
                 output: output.binding(),
                 blocks: &grid,
             }
-            .dispatch_over(ctx, logical);
+            .dispatch_over(ctx.gpu, logical);
         }
         Ok(output)
     }
@@ -401,81 +403,73 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Output> {
-        let [w, h] = self.extent();
-        let cells = u64::from(w) * u64::from(h);
-        let source = ctx.read(ports.input);
-        let input = source.buffer();
+        let pixels = ctx.read(ports.input).binding();
         let (evidence, unfiltered) = if let Some(c) = ports.clipping {
-            let evidence = ctx.read(c.controls);
-            let original = ctx.read(c.unfiltered);
-            (evidence.buffer(), original.buffer())
+            (
+                ctx.read(c.controls).binding().flatten(),
+                ctx.read(c.unfiltered).binding(),
+            )
         } else {
-            (input, input)
+            // The shader skips evidence reads when clipping inputs are absent.
+            (pixels, pixels)
         };
-        let gpu = ctx.gpu;
-        let params = gpu.uniform(&self.params)?;
-        let matrix = gpu.upload("Highlight camera matrices", &self.matrix)?;
+        let p = &ctx.uniform(&self.params)?;
+        let table = ctx.upload_table("Highlight camera matrices", &self.matrix)?;
+        let matrix = table.binding();
         // One RGB work plane and four scalar classifications share one allocation.
-        let mut work = gpu.storage(
-            "Directional highlight work",
-            cells * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
-        )?;
+        let mut work = ctx
+            .scratch_plane::<[f32; WORK_FLOATS_PER_PIXEL as usize]>(
+                "Directional highlight work",
+                crate::graph::contract::InitialContents::Zeroed,
+            )?
+            .flatten();
         let mut rgb = ctx.zeroed(ports.rgb, "Restored RGB")?;
         // Coverage and flags use atomic OR on packed bytes.
         let mut mask = ctx.zeroed(ports.mask, "Highlight green mask")?;
         let recovery_mask = if let Some(flags) = ports.flags {
             Some(super::dynamic_range::prepare(
                 ctx,
-                input,
+                pixels,
                 evidence,
                 unfiltered,
-                &params,
-                &matrix,
+                p,
+                matrix,
                 &mut work,
                 &mut mask,
                 flags,
                 self.extends_channels(),
             )?)
         } else {
-            gpu.dispatch(
-                restoration::HIGHLIGHT_PREPARE,
-                &mut [
-                    (0, Read(input)),
-                    (1, Read(&params)),
-                    (2, Read(&matrix)),
-                    (3, Write(work.write())),
-                    (5, Write(mask.write())),
-                    (8, Read(evidence)),
-                    (10, Read(unfiltered)),
-                ],
-                [w.div_ceil(8), h.div_ceil(8)],
-            );
+            restoration::HighlightPrepare {
+                pixels,
+                p,
+                matrix,
+                work: work.write(),
+                green_mask: mask.binding(),
+                evidence,
+                unfiltered,
+            }
+            .dispatch(ctx);
             None
         };
-        gpu.dispatch(
-            restoration::HIGHLIGHT_CLASSIFY,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&params)),
-                (3, Write(work.write())),
-                (8, Read(evidence)),
-                (10, Read(unfiltered)),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-        );
-        gpu.dispatch(
-            restoration::HIGHLIGHT_FINISH,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&params)),
-                (2, Read(&matrix)),
-                (3, Read(&work)),
-                (4, Write(rgb.write())),
-                (8, Read(evidence)),
-                (10, Read(unfiltered)),
-            ],
-            [w.div_ceil(8), h.div_ceil(8)],
-        );
+        restoration::HighlightClassify {
+            pixels,
+            p,
+            work: work.write(),
+            evidence,
+            unfiltered,
+        }
+        .dispatch(ctx);
+        restoration::HighlightFinish {
+            pixels,
+            p,
+            matrix,
+            work: work.read(),
+            output: rgb.binding(),
+            evidence,
+            unfiltered,
+        }
+        .dispatch(ctx);
         Ok(Output {
             rgb,
             mask,

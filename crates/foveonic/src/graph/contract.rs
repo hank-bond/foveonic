@@ -526,7 +526,7 @@ pub(crate) fn ordered_inputs<P, V, const K: usize>(mut links: [Link<P, V>; K]) -
 }
 
 impl Graph {
-    /// Recover a typed connection where a recipe also accepts a legacy producer.
+    /// Recover the expected type after a recipe boundary erased it.
     pub(crate) fn output_id<T: Kind>(&self, index: usize, kind: T) -> Result<OutputId<T>> {
         if self.outputs.get(index).map(|o| o.data) != Some(kind.data()) {
             return Err("output does not match the requested type".into());
@@ -542,11 +542,8 @@ impl Graph {
     ) -> Result<Connected<'_, N::Ports>> {
         let ports = node.handles();
         let inputs = ordered_inputs(wire(&ports)?)?;
-        let first = self.add_scoped(node.into(), &inputs, scope)?;
-        Ok(Connected {
-            ports,
-            outputs: &self.nodes[self.outputs[first].producer].outputs,
-        })
+        let outputs = self.insert_node(node.into(), &inputs, scope)?;
+        Ok(Connected { ports, outputs })
     }
 }
 
@@ -576,6 +573,7 @@ impl<T> Image<T> {
     pub(crate) fn write(&mut self) -> WriteGuard<'_> {
         self.buffer.write()
     }
+    #[cfg(test)]
     pub(crate) fn buffer(&self) -> &ReadGuard {
         &self.buffer
     }
@@ -621,6 +619,16 @@ pub(crate) enum InitialContents {
 /// A temporary plane can supply shader arguments but has no output slot.
 pub(crate) struct Scratch<T>(ReadGuard, PhantomData<T>);
 
+impl Scratch<f32> {
+    pub(crate) fn upload_sensor(
+        gpu: &Context,
+        label: &str,
+        samples: &crate::source::SensorSamples,
+    ) -> Result<Self> {
+        Ok(Self(gpu.upload_sensor(label, samples)?, PhantomData))
+    }
+}
+
 impl<T, const N: usize> Scratch<[T; N]> {
     pub(crate) fn flatten(self) -> Scratch<T> {
         Scratch(self.0, PhantomData)
@@ -628,6 +636,9 @@ impl<T, const N: usize> Scratch<[T; N]> {
 }
 
 impl<T: bytemuck::Pod> Scratch<T> {
+    pub(crate) fn upload(gpu: &Context, label: &str, values: &[T]) -> Result<Self> {
+        Ok(Scratch(gpu.upload(label, values)?, PhantomData))
+    }
     pub(crate) fn plane(
         gpu: &Context,
         label: &str,
@@ -646,12 +657,16 @@ impl<T: bytemuck::Pod> Scratch<T> {
 }
 
 impl<T> Scratch<T> {
+    pub(crate) fn into_buffer(self) -> ReadGuard {
+        self.0
+    }
+
     pub(crate) fn buffer(&self) -> &ReadGuard {
         &self.0
     }
 
-    pub(crate) fn copy_from(&mut self, gpu: &Context, source: &Self) {
-        gpu.copy(&source.0, self.0.write(), source.0.size());
+    pub(crate) fn copy_from(&mut self, gpu: &Context, source: ReadBinding<'_, T>) {
+        gpu.copy(source.0, self.0.write(), source.0.size());
     }
 
     pub(crate) fn write(&mut self) -> WriteBinding<'_, T> {
@@ -729,12 +744,38 @@ impl<T: bytemuck::Pod> Uniform<T> {
 // Only the generated shader call needs to erase the element types.
 #[derive(Clone, Copy)]
 pub(crate) struct ReadBinding<'a, T>(&'a ReadGuard, PhantomData<T>);
+impl<T> ReadBinding<'_, T> {
+    // Flattening private planes for a scalar shader loses the channel and tile counts.
+    pub(crate) fn check_size<const N: usize>(&self, dimensions: [u32; N]) -> Result<()> {
+        let bytes = dimensions
+            .into_iter()
+            .try_fold(size_of::<T>() as u64, |bytes, length| {
+                bytes.checked_mul(u64::from(length))
+            });
+        if bytes != Some(self.0.size()) {
+            return Err(format!(
+                "buffer has {} bytes, expected dimensions {dimensions:?} of {}-byte elements",
+                self.0.size(),
+                size_of::<T>()
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+impl<'a, T, const N: usize> ReadBinding<'a, [T; N]> {
+    pub(crate) fn flatten(self) -> ReadBinding<'a, T> {
+        ReadBinding(self.0, PhantomData)
+    }
+}
 impl<'a> ReadBinding<'a, f32> {
-    pub(crate) fn linear_rgb(image: &'a crate::image::RenderedImage) -> Option<Self> {
+    pub(crate) fn linear_rgb(image: &'a crate::image::RenderedImage) -> Option<(Self, ColorSpace)> {
         let description = image.description();
-        (matches!(description.space, crate::image::Space::LinearRgb(_))
-            && description.checked_byte_len() == Some(image.buffer().size()))
-        .then_some(Self(image.buffer(), PhantomData))
+        let crate::image::Space::LinearRgb(space) = description.space else {
+            return None;
+        };
+        (description.checked_byte_len() == Some(image.buffer().size()))
+            .then_some((Self(image.buffer(), PhantomData), space))
     }
 }
 #[cfg(test)]
@@ -984,6 +1025,29 @@ pub(crate) struct Run<'a, P> {
     marker: PhantomData<fn() -> P>,
 }
 
+#[cfg(test)]
+impl<'a> Run<'a, ()> {
+    pub(crate) fn kernel_test(
+        gpu: &'a Context<'a>,
+        extent: [u32; 2],
+        copies: &'a mut Vec<ForcedCopy>,
+    ) -> Self {
+        Self {
+            import: &|_| unreachable!(),
+            gpu,
+            clipping: &|_| unreachable!(),
+            check: &|| Ok(()),
+            extent,
+            input: &|_| unreachable!(),
+            rewrite: None,
+            scratch_input: None,
+            copies,
+            required: &|_| unreachable!(),
+            marker: PhantomData,
+        }
+    }
+}
+
 impl Run<'_, super::boundary::InputPorts> {
     pub(super) fn import(
         &self,
@@ -1117,7 +1181,7 @@ impl<'a, P> Run<'a, P> {
         label: &str,
         values: &[T],
     ) -> Result<Scratch<T>> {
-        Ok(Scratch(self.gpu.upload(label, values)?, PhantomData))
+        Scratch::upload(self.gpu, label, values)
     }
 
     pub(crate) fn upload_table<T: bytemuck::Pod>(

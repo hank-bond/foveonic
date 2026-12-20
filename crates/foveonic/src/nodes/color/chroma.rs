@@ -320,13 +320,13 @@ impl PreparedNode for Recursive {
             params: &params,
             blurred: coarse.write(),
         }
-        .dispatch_over(ctx, [coarse_width, 1]);
+        .dispatch_over(ctx.gpu, [coarse_width, 1]);
         shader::RecursiveHorizontalPass {
             params: &params,
             blurred: coarse.read(),
             recursive_horizontal: horizontal.write(),
         }
-        .dispatch_over(ctx, [coarse_height, 1]);
+        .dispatch_over(ctx.gpu, [coarse_height, 1]);
         shader::RecursiveApply {
             source: source.binding(),
             params: &params,
@@ -334,7 +334,7 @@ impl PreparedNode for Recursive {
             destination: output.binding(),
             recursive_horizontal: horizontal.read(),
         }
-        .dispatch_over(ctx, [width, 1]);
+        .dispatch_over(ctx.gpu, [width, 1]);
         Ok(output)
     }
 }

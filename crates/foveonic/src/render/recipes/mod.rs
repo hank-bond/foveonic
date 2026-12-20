@@ -2,7 +2,7 @@
 
 use super::{artifacts::ArtifactPlan, Engine, Settings};
 use crate::{
-    graph::Graph,
+    graph::{boundary::ViewPorts, contract::PreparedNode, Graph, Operation},
     interactive::Execution,
     nodes::sensor::calibration,
     profile::Profile,
@@ -172,6 +172,15 @@ pub(super) fn family_recipe_of(
     metadata: &crate::source::Metadata,
 ) -> Result<&'static dyn FamilyRecipe> {
     Ok(family_recipe(metadata.record.family))
+}
+
+fn connect_view(
+    graph: &mut Graph,
+    input: usize,
+    view: impl PreparedNode<Ports = ViewPorts> + Into<Operation>,
+) -> Result<usize> {
+    let node = graph.connect(view, "", |p| Ok([p.image.input().from(input)]))?;
+    Ok(node.id(node.ports.image.output())?.index())
 }
 
 fn extract_region(

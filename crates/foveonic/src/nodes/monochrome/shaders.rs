@@ -1,10 +1,7 @@
 //! Assembles the monochrome shaders and their shared WGSL for kernel discovery.
 
-use super::{Bindings, Module};
+use super::Module;
 
 pub(super) fn modules() -> Vec<Module> {
-    vec![
-        shader!(mono).bindings(Bindings::Calls),
-        shader!(texture).bindings(Bindings::Calls),
-    ]
+    vec![shader!(mono), shader!(texture)]
 }

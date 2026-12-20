@@ -319,14 +319,14 @@ impl PreparedNode for Repair {
                     noise: noise.binding(),
                     matrix: matrix.binding(),
                 }
-                .dispatch_over(ctx, grid),
+                .dispatch_over(ctx.gpu, grid),
                 None => shader::ChromaGeneral {
                     pixels: output.binding(),
                     p,
                     records: records.binding(),
                     noise: noise.binding(),
                 }
-                .dispatch_over(ctx, grid),
+                .dispatch_over(ctx.gpu, grid),
             }
         }
         Ok(output)

@@ -154,7 +154,7 @@ fn recursive(
         params: &params,
         scratch: scratch.write(),
     }
-    .dispatch_over(ctx, rows);
+    .dispatch_over(ctx.gpu, rows);
     shader::Backward {
         source: input.read(),
         reference: guide.read(),
@@ -162,7 +162,7 @@ fn recursive(
         destination: output.write(),
         scratch: scratch.read(),
     }
-    .dispatch_over(ctx, rows);
+    .dispatch_over(ctx.gpu, rows);
     Ok(())
 }
 
@@ -189,13 +189,13 @@ impl Prepared {
             params,
             statistics: stats.write(),
         }
-        .dispatch_over(ctx, rows);
+        .dispatch_over(ctx.gpu, rows);
         shader::ReduceStatistics {
             params,
             destination: deviation.write(),
             statistics: stats.read(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         shader::EdgeGuide {
             source: gradient.read(),
             params,

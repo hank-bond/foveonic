@@ -128,11 +128,14 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
             use_adaptive.then(|| adaptive.clone()),
         )
         .unwrap();
-        let mut out = gpu
-            .output_storage("Standalone RGB range filter", input.size())
-            .unwrap();
-        apply_range(&gpu, &input, &prepared, out.write()).unwrap();
-        let bytes = gpu.readback(&out).unwrap();
+        let mut copies = Vec::new();
+        let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+        let mut out = ctx
+            .scratch_plane::<[f32; 3]>("Standalone RGB range filter", Unspecified)
+            .unwrap()
+            .flatten();
+        apply_range(ctx, ReadBinding::new(&input), &prepared, out.write()).unwrap();
+        let bytes = gpu.readback(out.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = oracle_range(
             &pixels,
@@ -180,8 +183,10 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     .unwrap()
     .with_checkerboard_taps();
     gpu.executor().drop_spare();
-    let fresh = apply(&gpu, &input, &prepared).unwrap();
-    let fresh_rgb = gpu.readback(&fresh.rgb).unwrap();
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+    let fresh = apply(ctx, ReadBinding::new(&input), &prepared).unwrap();
+    let fresh_rgb = gpu.readback(fresh.rgb.buffer()).unwrap();
 
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     let poison = gpu
@@ -194,8 +199,8 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     gpu.copy(&poison, seed.write(), bytes);
     drop(seed);
 
-    let recycled = apply(&gpu, &input, &prepared).unwrap();
-    let recycled_rgb = gpu.readback(&recycled.rgb).unwrap();
+    let recycled = apply(ctx, ReadBinding::new(&input), &prepared).unwrap();
+    let recycled_rgb = gpu.readback(recycled.rgb.buffer()).unwrap();
     assert_eq!(
         recycled_rgb, fresh_rgb,
         "output_storage reuse must be bit-identical to a fresh run"

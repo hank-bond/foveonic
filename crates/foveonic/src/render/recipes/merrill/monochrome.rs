@@ -34,60 +34,9 @@ pub(super) fn build(
     profile: &mut Profile,
     execution: &mut Execution<'_>,
     grid: Option<&super::preview::Grid>,
-    rows: Option<crate::nodes::sensor::banding::Description>,
-    speckles: Option<super::native_layers::Speckles>,
+    space: ColorSpace,
     region: Option<&super::region::Prepared>,
 ) -> Result<Prepared> {
-    let space = ColorSpace::from_metadata(metadata)?;
-    if let Some(speckles) = speckles {
-        recipe.final_id = speckles.append(&mut recipe.graph, recipe.final_id, grid)?;
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
-    if settings.directional_banding_selected() {
-        let params = profile.measure("prepare monochrome bands", || {
-            let params = crate::noise::prepare(
-                metadata,
-                &settings.white_balance,
-                settings.sensor_noise_controls(),
-            )?;
-            let params = match grid {
-                Some(grid) => grid.noise(params)?,
-                None => params,
-            };
-            crate::noise::banding_parameters(
-                metadata,
-                params,
-                settings.merrill_banding,
-                grid.map(|grid| grid.grid),
-            )
-        })?;
-        let bands = super::reconstruction::append_banding(
-            &mut recipe.graph,
-            recipe.final_id,
-            Arc::new(params),
-        )?;
-        // Project the shared band estimates back onto the monochrome working layers.
-        recipe.final_id = recipe.graph.named_output(bands, "column.layers")?;
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
-    if let Some(rows) = rows {
-        let node = recipe
-            .graph
-            .connect(rows.on_grid(grid.map(|grid| grid.grid)), "", |ports| {
-                Ok([ports.input.from(recipe.final_id)])
-            })?;
-        recipe.final_id = node.id(&node.ports.image)?.index();
-        execution.check()?;
-        if requested(&recipe.graph, names) {
-            return Ok(Prepared::Requested(recipe));
-        }
-    }
     let mut prepared = Arc::new(profile.measure("prepare monochrome", || {
         MonoPrepared::new(metadata, &settings.white_balance, guide_controls(settings))?
             .on_grid(grid.map(|g| g.grid))

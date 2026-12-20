@@ -290,7 +290,8 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [3, 2, 187, 168],
         [1.; 9],
         100,
-        noise_model::embedded().unwrap()
+        noise_model::embedded().unwrap(),
+        None,
     )
     .is_ok());
     assert!(Prepared::new(
@@ -298,7 +299,8 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [3, 2, 187, 168],
         [f32::NAN; 9],
         100,
-        noise_model::embedded().unwrap()
+        noise_model::embedded().unwrap(),
+        None,
     )
     .is_err());
     assert!(Prepared::new(
@@ -306,7 +308,8 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [3, 2, 191, 168],
         [1.; 9],
         100,
-        noise_model::embedded().unwrap()
+        noise_model::embedded().unwrap(),
+        None,
     )
     .is_err());
     assert!(Prepared::new(
@@ -314,7 +317,8 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [3, 2, 20, 168],
         [1.; 9],
         100,
-        noise_model::embedded().unwrap()
+        noise_model::embedded().unwrap(),
+        None,
     )
     .is_err());
     assert!(Prepared::new(
@@ -322,7 +326,8 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [3, 2, 187, 168],
         [1.; 9],
         0,
-        noise_model::embedded().unwrap()
+        noise_model::embedded().unwrap(),
+        None,
     )
     .is_err());
     assert_eq!(
@@ -335,6 +340,7 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [1.; 9],
         50,
         noise_model::embedded().unwrap(),
+        None,
     )
     .unwrap();
     let high = Prepared::new(
@@ -343,6 +349,7 @@ fn row_guard_metadata_and_reflection_are_bounded() {
         [1.; 9],
         6400,
         noise_model::embedded().unwrap(),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -374,6 +381,7 @@ fn fixture() -> GuardFixture {
         [4., 9., 0.2, 0.01, 0.02, 0.005, 0., 0., 0.],
         100,
         noise_model::embedded().unwrap(),
+        None,
     )
     .unwrap();
     let mut original = Vec::new();
@@ -516,21 +524,25 @@ fn calibration(extent: [u32; 2]) -> Arc<Calibration> {
 #[test]
 fn resized_supports_preserve_distinct_pixel_and_row_noise_units() {
     let native = [1027, 769];
-    let base = Prepared::new(
-        native,
-        [4, 3, 1021, 763],
-        [4.; 9],
-        100,
-        noise_model::embedded().unwrap(),
-    )
-    .unwrap();
+    let prepare = |working| {
+        Prepared::new(
+            native,
+            [4, 3, 1021, 763],
+            [4.; 9],
+            100,
+            noise_model::embedded().unwrap(),
+            working,
+        )
+        .unwrap()
+    };
+    let base = prepare(None);
     let native_energy = highpass_energy(&base.weights[..11]);
     for d in [2, 4, 8, 64, 1024, 1 << 31] {
         let grid = WorkingGrid::new(native, crate::render::Scale::new(d).unwrap(), 8)
             .unwrap()
             .with_halo(8)
             .unwrap();
-        let p = base.clone().on_grid(grid, calibration(native));
+        let p = prepare(Some((grid, calibration(native))));
         assert_eq!(p.extent(), grid.extent);
         assert_eq!(p.params.sampling[1], p.params.source[2].min(12));
         assert_eq!(
@@ -569,9 +581,9 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
             [4., 9., 0.2, 0.01, 0.02, 0.005, 0., 0., 0.],
             100,
             noise_model::embedded().unwrap(),
+            Some((grid, calibration(native))),
         )
-        .unwrap()
-        .on_grid(grid, calibration(native));
+        .unwrap();
         let [width, height] = p.extent();
         let mut original = Vec::new();
         let mut shield = Vec::new();
@@ -686,9 +698,9 @@ fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() 
             [1.; 9],
             100,
             noise_model::embedded().unwrap(),
+            Some((grid, calibration(native))),
         )
-        .unwrap()
-        .on_grid(grid, calibration(native));
+        .unwrap();
         let count = (grid.extent[0] * grid.extent[1]) as usize;
         let original = gpu
             .upload("Flat row original", &vec![[21_f32, 19., 22.]; count])
@@ -744,10 +756,15 @@ fn retained_rows_and_shared_calibration_count_each_owner_once() {
             [4.; 9],
             100,
             noise_model::embedded().unwrap(),
+            Some((grid, calibration.clone())),
         )
-        .unwrap()
-        .on_grid(grid, calibration.clone()),
+        .unwrap(),
     );
+    let key = rows.node_key("row-guard.layers");
+    let mut expected = Key::pod(&rows.params).slice(&rows.weights);
+    calibration.visit(&mut expected);
+    assert_eq!(key, expected);
+
     let mut bytes = crate::recipe::RetainedBytes::default();
     for _ in 0..2 {
         assert_eq!(rows.account_node(&mut bytes), Some(()));
@@ -757,6 +774,14 @@ fn retained_rows_and_shared_calibration_count_each_owner_once() {
         bytes.bytes(),
         size_of::<Prepared>()
             + size_of::<Calibration>()
-            + (rows.weights.capacity() + calibration.grid_values.len()) * size_of::<f32>()
+            + (rows.weights.len() + calibration.grid_values.len()) * size_of::<f32>()
+    );
+    let mut keyed = crate::recipe::RetainedBytes::default();
+    key.account(&mut keyed);
+    let used = keyed.bytes();
+    assert_eq!(rows.account_node(&mut keyed), Some(()));
+    assert_eq!(
+        keyed.bytes(),
+        used + size_of::<Prepared>() + size_of::<Calibration>()
     );
 }

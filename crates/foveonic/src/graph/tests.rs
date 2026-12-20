@@ -107,7 +107,7 @@ fn cached_blue_pattern_has_complete_graph_accounting() {
 }
 
 #[test]
-fn merrill_owned_parameter_tables_count_capacity_and_shared_uniforms() {
+fn merrill_parameters_count_shared_table_lengths_and_uniforms() {
     use crate::nodes::{
         color::{color_dq, pattern},
         finish::advanced_color,
@@ -126,8 +126,8 @@ fn merrill_owned_parameter_tables_count_capacity_and_shared_uniforms() {
     geometry.window = [0, 0, 1, 1];
     let prepared = pattern::Prepared::new(geometry, 0, [0.; 4]).unwrap();
     let lookup = color_dq::prepare(ColorSpace::Srgb, [8.; 3], 1.).unwrap();
-    let expected = (grid_values.len() + tables.capacity()) * std::mem::size_of::<f32>()
-        + (repairs.capacity() + 512) * std::mem::size_of::<u32>()
+    let expected = (grid_values.len() + tables.len()) * std::mem::size_of::<f32>()
+        + (repairs.len() + 512) * std::mem::size_of::<u32>()
         + 512 * 3 * std::mem::size_of::<i32>()
         + std::mem::size_of::<advanced_color::Prepared>();
     let operations = [
@@ -137,11 +137,11 @@ fn merrill_owned_parameter_tables_count_capacity_and_shared_uniforms() {
         }),
         Operation::Despeckle(despeckle::Prepared {
             params: Zeroable::zeroed(),
-            tables,
+            tables: tables.into(),
         }),
         Operation::ColorField(color_field::Prepared {
             params: Zeroable::zeroed(),
-            repairs,
+            repairs: repairs.into(),
             grid: None,
         }),
         Operation::Pattern(prepared),
@@ -1479,13 +1479,14 @@ fn merrill_input_grids_distinguish_images_from_black_levels_and_transposed_stora
     )
     .unwrap();
     check(&Arc::new(shield), extent, Some(2));
-    let rows = row_guard::Prepared::new(extent, area, [4.; 9], 100, model).unwrap();
+    let rows =
+        |working| row_guard::Prepared::new(extent, area, [4.; 9], 100, model, working).unwrap();
     let filter = multiscale::Prepared::new(extent, area, [4.; 9], [1.; 3]).unwrap();
-    check(&Arc::new(rows.clone()), extent, Some(2));
+    check(&Arc::new(rows(None)), extent, Some(2));
     check(&Arc::new(filter.clone()), extent, Some(2));
     let grid = WorkingGrid::new(extent, Scale::new(2).unwrap(), 1).unwrap();
     check(
-        &Arc::new(rows.on_grid(grid, calibration.clone())),
+        &Arc::new(rows(Some((grid, calibration.clone())))),
         grid.extent,
         Some(3),
     );
@@ -1500,7 +1501,7 @@ fn merrill_input_grids_distinguish_images_from_black_levels_and_transposed_stora
             area,
             detector: [1, 1, 0, 0],
         },
-        tables: Vec::new(),
+        tables: Default::default(),
     };
     check(&compact, extent, None);
     let field = color_field::Prepared {
@@ -1508,7 +1509,7 @@ fn merrill_input_grids_distinguish_images_from_black_levels_and_transposed_stora
             size: [128, 96, 128 * 96, 0],
             ..Zeroable::zeroed()
         },
-        repairs: Vec::new(),
+        repairs: Default::default(),
         grid: None,
     };
     check(&field, extent, Some(2));
@@ -1525,4 +1526,29 @@ fn mismatched_empty_calibrated_repair_remains_live() {
     let mut id = graph.add(repair.into(), &[source]).unwrap();
     graph.resolve_identities([8, 16], std::iter::once(&mut id));
     assert_eq!(graph.nodes.len(), 2);
+}
+
+#[test]
+fn color_field_shares_repairs_with_the_cache_key() {
+    use crate::{
+        nodes::sensor::color_field,
+        recipe::{Key, RetainedBytes},
+    };
+    use bytemuck::Zeroable;
+    for repairs in [vec![], vec![1, 11, 101]] {
+        let params = color_field::Params::zeroed();
+        let expected = Key::pod(&params).slice(&repairs).join(Key::default());
+        let operation = Operation::ColorField(color_field::Prepared {
+            params,
+            repairs: repairs.into(),
+            grid: None,
+        });
+        let key = operation.key("highlight.layers");
+        assert_eq!(key, expected);
+        let mut bytes = RetainedBytes::default();
+        key.account(&mut bytes);
+        let used = bytes.bytes();
+        assert_eq!(operation.account(&mut bytes), Some(()));
+        assert_eq!(bytes.bytes(), used);
+    }
 }

@@ -391,10 +391,7 @@ fn estimate_into(
         p,
         brightness_counts: histogram.write(),
     }
-    .dispatch_groups(
-        gpu,
-        analysis::DehazeBrightnessHistogram::groups([w, h.div_ceil(HISTOGRAM_ROWS)]),
-    );
+    .dispatch_over(gpu, [w, h.div_ceil(HISTOGRAM_ROWS)]);
     analysis::DehazeBrightnessEstimate {
         p,
         result,
@@ -417,7 +414,7 @@ fn prepare_analysis_pixels(
         p,
         pixels: pixels.write(),
     }
-    .dispatch_groups(gpu, analysis::DehazePrepare::groups(extent));
+    .dispatch_over(gpu, extent);
     Ok(pixels)
 }
 
@@ -518,14 +515,14 @@ fn neighborhood_minimum(
             pixels,
             output: dark.write(),
         }
-        .dispatch_groups(gpu, analysis::DehazeMinimumPrepare::groups(extent));
+        .dispatch_over(gpu, extent);
         for &offset in &offsets[1..] {
             analysis::DehazeMinimumExpand {
                 p: &step(offset)?,
                 previous: dark.read(),
                 output: horizontal.write(),
             }
-            .dispatch_groups(gpu, analysis::DehazeMinimumExpand::groups(extent));
+            .dispatch_over(gpu, extent);
             std::mem::swap(&mut dark, &mut horizontal);
         }
     } else {
@@ -534,13 +531,13 @@ fn neighborhood_minimum(
             pixels,
             horizontal: horizontal.write(),
         }
-        .dispatch_groups(gpu, analysis::DehazeHorizontal::groups(extent));
+        .dispatch_over(gpu, extent);
         analysis::DehazeVertical {
             p,
             horizontal: horizontal.read(),
             dark: dark.write(),
         }
-        .dispatch_groups(gpu, analysis::DehazeVertical::groups(extent));
+        .dispatch_over(gpu, extent);
     }
     Ok(dark)
 }

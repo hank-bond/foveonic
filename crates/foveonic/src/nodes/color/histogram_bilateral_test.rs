@@ -1,5 +1,6 @@
 //! Checks the quantized histogram filter domain, weight cutoffs and recorded parallel output.
 use super::*;
+use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
 
 /// Largest difference from the recorded output, since parallel histogram
@@ -109,13 +110,15 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
                 13000.,
             )
             .unwrap();
+            let mut copies = Vec::new();
+            let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
             let output = apply(
-                &gpu,
-                &gpu.upload("Fixture scalar codes", &pixels).unwrap(),
+                ctx,
+                ReadBinding::new(&gpu.upload("Fixture scalar codes", &pixels).unwrap()),
                 &prepared,
             )
             .unwrap();
-            let bytes = gpu.readback(&output).unwrap();
+            let bytes = gpu.readback(output.buffer()).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             if !test_fixtures::updating() {
                 let expected = &fixture["cases"][case];

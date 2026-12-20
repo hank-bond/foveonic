@@ -234,13 +234,7 @@ impl<const STAGE: u32> Prepared<STAGE> {
                 blue: blue.binding(),
                 defects: write(map),
             }
-            .dispatch_over(
-                ctx,
-                [
-                    width * shader::OrderedBlueRepair::WORKGROUP[0],
-                    count.div_ceil(width),
-                ],
-            );
+            .dispatch_groups(ctx.gpu, [width, count.div_ceil(width)]);
         }
         Ok(())
     }
@@ -315,7 +309,7 @@ impl PreparedNode for Arc<DarkOffsets> {
                 blue: blue.binding(),
                 defect_entries: marks.binding(),
             }
-            .dispatch_over(ctx, [width, count.div_ceil(width)]);
+            .dispatch_over(ctx.gpu, [width, count.div_ceil(width)]);
         }
         Ok(blue)
     }

@@ -1,7 +1,6 @@
 //! Repairs odd-phase blue runs, counting each column's run from zero.
-use crate::gpu::shader::sensor::blue_mismatch as shader;
+
 use crate::{
-    gpu::Binding::{Read, Write},
     graph::{
         contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
         SupportRule, Window,
@@ -11,7 +10,7 @@ use crate::{
 };
 use foveonic_engine::Geometry::Inherited;
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(sensor::blue_mismatch);
 }
@@ -93,21 +92,17 @@ impl PreparedNode for Params {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
-        let input = input.buffer();
-        let gpu = ctx.gpu;
-        gpu.copy(input, output.write(), input.size());
-        let params = gpu.uniform(self)?;
+        ctx.gpu
+            .copy(input.buffer(), output.write(), input.buffer().size());
+        let params = ctx.uniform(self)?;
         // Each invocation scans an entire odd-phase column of the rectangle.
         let columns = (self.rectangle[2] - self.rectangle[0]).div_ceil(PHASE);
-        gpu.dispatch(
-            shader::BLUE_MISMATCH,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&params)),
-                (2, Write(output.write())),
-            ],
-            [columns.div_ceil(64), 1],
-        );
+        shader::BlueMismatch {
+            pixels: input.binding(),
+            p: &params,
+            output: output.binding(),
+        }
+        .dispatch_over(ctx.gpu, [columns, 1]);
         Ok(output)
     }
 }

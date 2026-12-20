@@ -1,6 +1,7 @@
 //! Checks control validation, preserved margins, flat and edge behavior and the adaptive blend.
 
 use super::*;
+use crate::gpu::Context;
 
 const EXTENT: [u32; 2] = [24, 20];
 const KERNEL: u32 = 5;
@@ -22,8 +23,10 @@ fn prepared(adaptive: f32) -> Prepared {
 fn filter(input: &[f32], prepared: &Prepared) -> Vec<f32> {
     let gpu = Context::test();
     let source = gpu.upload("Scalar bilateral input", input).unwrap();
-    let output = apply(&gpu, &source, prepared).unwrap();
-    bytemuck::cast_slice::<u8, f32>(&gpu.readback(&output).unwrap()).to_vec()
+    let mut copies = Vec::new();
+    let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
+    let output = apply(ctx, ReadBinding::new(&source), prepared).unwrap();
+    bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 
 /// A vertical step of 3000 codes with small deterministic noise on each side.

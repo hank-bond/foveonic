@@ -13,7 +13,7 @@ pub(super) fn modules() -> Vec<Module> {
     assert_ne!(view, half, "view shader declares its storage format");
     vec![
         shader!(scopes, sample),
-        Module::new("view", &[sample], view),
-        Module::new("view_half", &[sample], &half),
+        Module::new("view", &[sample], view).handles_only(),
+        Module::new("view_half", &[sample], &half).handles_only(),
     ]
 }

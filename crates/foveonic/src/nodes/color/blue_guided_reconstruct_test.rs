@@ -1,5 +1,6 @@
 //! Checks mixed signed-guide reconstruction geometry, control validation and same-size cell averaging.
 use super::*;
+use crate::gpu::{Context, ReadGuard};
 use crate::graph::contract::run_for_test_with_grids;
 use crate::profile::Profile;
 

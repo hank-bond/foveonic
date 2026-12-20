@@ -198,12 +198,10 @@ pub(super) fn shader_module(device: &wgpu::Device, label: &str, code: &str) -> w
 pub(super) struct ShaderChecks {
     pub writes: u32,
     pub workgroup: [u32; 3],
-    pub unary_image: bool,
 }
 
 #[cfg(test)]
 fn shader_checks(code: &str, entry: &str, label: &str) -> ShaderChecks {
-    use wgpu::naga::AddressSpace::{Storage, Uniform};
     let shader = super::reflection::reflect(code, entry, label);
     let mut writes = 0;
     for binding in &shader.bindings {
@@ -211,20 +209,8 @@ fn shader_checks(code: &str, entry: &str, label: &str) -> ShaderChecks {
             writes |= 1 << binding.slot;
         }
     }
-    let unary_image = shader.bindings.len() == 3
-        && shader.bindings.iter().all(|b| {
-            matches!(
-                (
-                    b.slot,
-                    shader.module.global_variables[b.variable].space,
-                    b.writes
-                ),
-                (0, Storage { .. }, false) | (1, Uniform, false) | (2, Storage { .. }, true)
-            )
-        });
     ShaderChecks {
         writes,
         workgroup: shader.workgroup,
-        unary_image,
     }
 }

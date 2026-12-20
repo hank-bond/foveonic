@@ -1,5 +1,6 @@
 //! Verifies polyphase coefficient metadata, retained untrimmed starts, row spill, and immutable GPU resampling.
 use super::*;
+use crate::gpu::Context;
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
 
@@ -79,19 +80,24 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             let p = prepared(v);
             // Two tiles must each restart the filter.
             let two: Vec<f32> = values.iter().chain(&values).copied().collect();
-            let input = gpu.upload("Resample fixture", &two).unwrap();
-            let out = apply(&gpu, input.clone(), &p).unwrap();
-            let samples = bytemuck::cast_slice::<u8, f32>(&gpu.readback(&out).unwrap()).to_vec();
+            let input = Scratch::upload(&gpu, "Resample fixture", &two).unwrap();
+            let retained = input.buffer().clone();
+            let mut copies = vec![];
+            let ctx =
+                &mut Run::kernel_test(&gpu, [p.params.source[0], p.params.source[1]], &mut copies);
+            let out = apply(ctx, input, &p, 3).unwrap();
+            let samples =
+                bytemuck::cast_slice::<u8, f32>(&gpu.readback(out.buffer()).unwrap()).to_vec();
             assert!(
-                gpu.readback(&input).unwrap() == bytemuck::cast_slice::<f32, u8>(&two),
+                gpu.readback(&retained).unwrap() == bytemuck::cast_slice::<f32, u8>(&two),
                 "resampling changed input"
             );
             let (first, second) = samples.split_at(samples.len() / 2);
             assert_eq!(first, second, "{key} tiles differ");
             let scalar: Vec<f32> = two.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
-            let input = gpu.upload("Scalar resample fixture", &scalar).unwrap();
-            let out = apply_components(&gpu, &input, &p, 1).unwrap();
-            let bytes = gpu.readback(&out).unwrap();
+            let input = Scratch::upload(&gpu, "Scalar resample fixture", &scalar).unwrap();
+            let out = apply(ctx, input, &p, 1).unwrap();
+            let bytes = gpu.readback(out.buffer()).unwrap();
             let expected: Vec<f32> = samples.as_chunks::<3>().0.iter().map(|v| v[0]).collect();
             let max = bytemuck::cast_slice::<u8, f32>(&bytes)
                 .iter()
@@ -117,4 +123,25 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             }
         });
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn refuse_scalar_storage_as_rgb_tiles() {
+    let gpu = Context::test();
+    let f = fixture!("resample.json");
+    let p = prepared(&f["results"][0]["down"]);
+    let [w, h, tiles, _] = p.params.source;
+    let plane = Scratch::upload(
+        &gpu,
+        "scalar samples",
+        &vec![1.0f32; (w * h * tiles) as usize],
+    )
+    .unwrap();
+    let mut copies = vec![];
+    let ctx = &mut Run::kernel_test(&gpu, [w, h], &mut copies);
+    assert!(
+        apply(ctx, plane, &p, 3).is_err(),
+        "accepted scalar storage as RGB tiles"
+    );
 }

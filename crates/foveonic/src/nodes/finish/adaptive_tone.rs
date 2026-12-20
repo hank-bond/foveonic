@@ -326,14 +326,14 @@ impl PreparedNode for Fit {
             context,
             counts: buffers.histogram.write(),
         }
-        .dispatch_over(ctx, lattice);
+        .dispatch_over(ctx.gpu, lattice);
         fit::SampleRegions {
             source_rgb,
             base_mask,
             context,
             samples: samples.write(),
         }
-        .dispatch_over(ctx, lattice);
+        .dispatch_over(ctx.gpu, lattice);
         fit::SummarizeRegions {
             tone_curve: buffers.curve.binding(),
             context,
@@ -347,7 +347,9 @@ impl PreparedNode for Fit {
             ..params
         };
         buffers.search(ctx, natural, false)?;
-        buffers.global_reference.copy_from(ctx.gpu, &buffers.chosen);
+        buffers
+            .global_reference
+            .copy_from(ctx.gpu, buffers.chosen.read());
         buffers.checkpoint(ctx);
         buffers.search(ctx, natural, true)?;
         if params.values[2] > 0. {
@@ -384,7 +386,7 @@ struct FitBuffers {
 }
 impl FitBuffers {
     fn checkpoint(&mut self, ctx: &Run<FitPorts>) {
-        self.reference.copy_from(ctx.gpu, &self.chosen);
+        self.reference.copy_from(ctx.gpu, self.chosen.read());
     }
 
     /// One coarse lattice pass and two refinements, each followed by selection.
@@ -441,7 +443,7 @@ impl FitBuffers {
                 candidates: self.candidates.read(),
                 chosen: self.chosen.write(),
             }
-            .dispatch_over(ctx, [1, 1]);
+            .dispatch_over(ctx.gpu, [1, 1]);
         }
         Ok(())
     }
@@ -541,7 +543,7 @@ impl PreparedNode for Apply {
                 fitted,
                 gains_out,
             }
-            .dispatch_over(ctx, half);
+            .dispatch_over(ctx.gpu, half);
         } else {
             gain::Main {
                 source_rgb,
@@ -551,7 +553,7 @@ impl PreparedNode for Apply {
                 fitted,
                 gains_out,
             }
-            .dispatch_over(ctx, half);
+            .dispatch_over(ctx.gpu, half);
         }
         let adjustment = ctx.uniform(&tone_equalizer::Adjustment {
             shape: [w, h, half[0], half[1]],

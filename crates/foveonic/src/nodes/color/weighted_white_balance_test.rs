@@ -1,6 +1,7 @@
 //! Checks parallel white-balance statistics against independent numerical fixtures.
 use super::*;
 use crate::gpu::shader::color::weighted_white_balance as shader;
+use crate::gpu::Binding::{Read, Write};
 
 #[test]
 fn signed_black_reduction_preserves_samples_and_unequal_shields() {
@@ -38,8 +39,8 @@ fn signed_black_reduction_preserves_samples_and_unequal_shields() {
     });
     let expected: [f32; 3] =
         std::array::from_fn(|c| sampled[c] * params.flare[c] + (means[0][c] + means[1][c]) * 0.5);
-    let black = black_statistics(&gpu, &input, &params).unwrap();
-    assert_eq!(&read_f32(&gpu, &black).unwrap()[..3], &expected);
+    let black = black_statistics(&gpu, ReadBinding::new(&input), &params).unwrap();
+    assert_eq!(&read_f32(&gpu, black.buffer()).unwrap()[..3], &expected);
 
     // A large red shield mean disables drift, independently of measured flare.
     params.shields = [[0, 0, 1, 1], [0, 0, 2, 2]];
@@ -49,9 +50,9 @@ fn signed_black_reduction_preserves_samples_and_unequal_shields() {
             &vec![5001_f32; (w * h * 3) as usize],
         )
         .unwrap();
-    let black = black_statistics(&gpu, &bright, &params).unwrap();
+    let black = black_statistics(&gpu, ReadBinding::new(&bright), &params).unwrap();
     assert_eq!(
-        &read_f32(&gpu, &black).unwrap()[..3],
+        &read_f32(&gpu, black.buffer()).unwrap()[..3],
         &[1250.25, -625.125, 2500.5]
     );
 }

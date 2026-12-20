@@ -1126,7 +1126,7 @@ impl Gpu {
         groups: u32,
         trace: &mut GpuTrace,
     ) {
-        let (used, writes) = self.field_data().bindings[kernel.index() - kernels::SOURCES.len()];
+        let kernels::FieldAccess { used, writes, .. } = *kernel.field_access();
         let mut bindings: Vec<_> = resources
             .iter_mut()
             .filter(|(slot, _)| used & (1 << *slot) != 0)
@@ -1162,11 +1162,9 @@ impl Gpu {
         self.gate.before_gpu_step(self.tier());
         let _scope =
             crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.encode.field_batch");
-        let access =
-            |kernel: Kernel| self.field_data().bindings[kernel.index() - kernels::SOURCES.len()];
         let (used, writes) = tasks.iter().fold((0, 0), |(u, w), (kernel, _)| {
-            let (ku, kw) = access(*kernel);
-            (u | ku, w | kw)
+            let access = kernel.field_access();
+            (u | access.used, w | access.writes)
         });
         // Borrow once for the whole submission. Repeated kernels use the same
         // bind group, and no write guard is released before queue submission.
@@ -1190,7 +1188,7 @@ impl Gpu {
             if groups.iter().any(|(key, _)| *key == kernel.index()) {
                 continue;
             }
-            let (used, _) = access(kernel);
+            let used = kernel.field_access().used;
             let entries: Vec<_> = bindings
                 .iter()
                 .filter(|(slot, _)| used & (1 << *slot) != 0)

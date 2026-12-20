@@ -8,6 +8,8 @@ The [graph builder](../graph.rs) supplies operation declarations to the [engine]
 
 Add one single-field variant to [Operation](./operation.rs) for each prepared node. The [derive](../../../foveonic-derive/src/lib.rs) supplies the conversion and forwards the common matches. Implement `PreparedNode` on the stored type. Use `NodeParameters` for ordinary keys and retained storage. Use `NodeIdentity` for exceptions such as a shared response with a separately applied detail strength. Check whether a node also changes the view, scale or storage lifetime. Those decisions still have explicit callers.
 
+Use `Graph::connect` in recipes and bind each input to its producer’s typed output handle. For runtime-selected sample kinds, use the named input with the numeric output ID and leave kind validation to the graph. Recover a typed ID once when a branch needs a concrete kind again. Positional insertion and lookup by name are available only to tests.
+
 Use a stable recipe scope when repeating an operation with the same public output name. This keeps cache versions independent without adding camera identities to numerical operations.
 
 Preserve named output identities and exact parameter keys during organizational changes. When a key includes values that execution overwrites, first write a failing test for the [cache identity requirement](../../../../docs/specs/render-nodes.md#cache-identity). Move dispatch dimensions to execution and verify the effective edits, full images and regional cache behaviour. See the [curve tests](../render/recipes/finishing_test.rs).

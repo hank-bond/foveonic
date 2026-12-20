@@ -141,7 +141,7 @@ impl PreparedNode for Prepared {
                 history: history.write(),
                 scratch: scratch.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
         }
         Ok(output)
     }

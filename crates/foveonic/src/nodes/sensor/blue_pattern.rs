@@ -143,7 +143,7 @@ impl Passes<'_, '_> {
             destination,
             output_mask,
         }
-        .dispatch_over(self.ctx, grid);
+        .dispatch_over(self.ctx.gpu, grid);
         Ok(())
     }
 

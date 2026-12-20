@@ -95,7 +95,6 @@ pub(super) fn build(
             sensor_codes,
         } => (graph, calibrated, calibration_gains, sensor_codes),
     };
-    let directional_banding_selected = policy.directional_banding;
     macro_rules! finish {
         () => {
             execution.check()?;
@@ -103,7 +102,7 @@ pub(super) fn build(
                 return Ok(Prepared::Requested(BuiltRecipe {
                     sampling: None,
                     graph,
-                    final_id: calibrated,
+                    final_id: calibrated.index(),
                     params,
                     rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
@@ -121,10 +120,48 @@ pub(super) fn build(
         profile,
     )?;
     if preview.is_none() {
-        graph.retain_as_sensor_data(calibrated);
+        graph.retain_as_sensor_data(calibrated.index());
     }
     if policy.retain_calibrated {
-        graph.retain_for_session(calibrated);
+        graph.retain_for_session(calibrated.index());
+    }
+    if let Some(speckles) = speckles {
+        calibrated = speckles.append(&mut graph, calibrated, preview.as_ref())?;
+        finish!();
+    }
+    if settings.is_monochrome() && policy.directional_banding {
+        let metadata = source.metadata();
+        let grid = preview.as_ref();
+        let bands = profile.measure("prepare monochrome bands", || {
+            let params = crate::noise::prepare(
+                metadata,
+                &settings.white_balance,
+                settings.sensor_noise_controls(),
+            )?;
+            let params = match grid {
+                Some(grid) => grid.noise(params)?,
+                None => params,
+            };
+            crate::noise::banding_parameters(
+                metadata,
+                params,
+                settings.merrill_banding,
+                grid.map(|grid| grid.grid),
+            )
+        })?;
+        // Monochrome uses the projection onto working layers instead of tiles.
+        (_, calibrated) =
+            reconstruction::append_banding(&mut graph, calibrated, std::sync::Arc::new(bands))?;
+        finish!();
+    }
+    if let Some(rows) = rows {
+        let band = graph.connect(
+            rows.on_grid(preview.as_ref().map(|grid| grid.grid)),
+            "",
+            |ports| Ok([ports.input.bind(calibrated)]),
+        )?;
+        calibrated = band.id(&band.ports.image)?;
+        finish!();
     }
     if settings.is_monochrome() {
         return match super::monochrome::build(
@@ -133,9 +170,9 @@ pub(super) fn build(
             BuiltRecipe {
                 sampling: None,
                 graph,
-                final_id: calibrated,
+                final_id: calibrated.index(),
                 params,
-                rgb_to_native: [[1., 0., 0.], [0., 1., 0.]],
+                rgb_to_native,
                 rgb_extent: [params.source[0], params.source[1]],
                 rgb_bounds: params.crop,
             },
@@ -143,8 +180,7 @@ pub(super) fn build(
             profile,
             execution,
             preview.as_ref(),
-            rows,
-            speckles,
+            space,
             region.as_ref(),
         )? {
             Prepared::Linear(mut recipe, mode) => {
@@ -156,23 +192,10 @@ pub(super) fn build(
             requested => Ok(requested),
         };
     }
-    if let Some(speckles) = speckles {
-        calibrated = speckles.append(&mut graph, calibrated, preview.as_ref())?;
-        finish!();
-    }
-    if let Some(rows) = rows {
-        let band = graph.connect(
-            rows.on_grid(preview.as_ref().map(|grid| grid.grid)),
-            "",
-            |ports| Ok([ports.input.from(calibrated)]),
-        )?;
-        calibrated = band.id(&band.ports.image)?.index();
-        finish!();
-    }
     let noise_controls = settings.merrill_reconstruction();
     if let Some(region) = &region {
         if patch {
-            graph.retain_for_session(calibrated);
+            graph.retain_for_session(calibrated.index());
         }
         params = region.encode;
         rgb_to_native = region.to_native();
@@ -201,7 +224,7 @@ pub(super) fn build(
                 preview: preview.as_ref(),
                 region: region.as_ref(),
                 patch,
-                directional_banding: directional_banding_selected,
+                directional_banding: policy.directional_banding,
                 view: super::super::camera_view(params),
             },
             &mut graph,
@@ -216,7 +239,7 @@ pub(super) fn build(
                 return Ok(Prepared::Requested(BuiltRecipe {
                     sampling: None,
                     graph,
-                    final_id: calibrated,
+                    final_id: calibrated.index(),
                     params,
                     rgb_to_native,
                     rgb_extent: [params.source[0], params.source[1]],
@@ -245,13 +268,13 @@ pub(super) fn build(
             crate::graph::contract::FilteredTiles,
             "reconstruction.layers",
         );
-        let node = graph.connect(stitch, "", |ports| Ok([ports.input.from(restored)]))?;
-        let layers = node.id(&node.ports.output)?.index();
+        let node = graph.connect(stitch, "", |ports| Ok([ports.input.bind(restored)]))?;
+        let layers = node.id(&node.ports.output)?;
         if let Some(view) = framed {
-            reconstruction::show(&mut graph, layers, view);
+            reconstruction::show(&mut graph, layers.index(), view);
         }
         if patch {
-            graph.mark_patch_input(layers);
+            graph.mark_patch_input(layers.index());
         }
         finish!();
         layers
@@ -271,7 +294,7 @@ pub(super) fn build(
             space,
         },
         "",
-        |p| Ok([p.input.from(layers)]),
+        |p| Ok([p.input.bind(layers)]),
     )?;
     let mut linear = conversion.id(&conversion.ports.output)?;
     let rgb = linear.index();
@@ -311,14 +334,14 @@ pub(super) fn build(
         finish!();
     }
     let alias = |graph: &mut Graph, input: OutputId<Linear>, output| {
-        let id = graph.add(
+        let id = super::super::connect_view(
+            graph,
+            input.index(),
             crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: crate::graph::DataType::LinearRgb(space),
                 output,
-            }
-            .into(),
-            &[input.index()],
+            },
         )?;
         graph.output_id(id, Linear(space))
     };

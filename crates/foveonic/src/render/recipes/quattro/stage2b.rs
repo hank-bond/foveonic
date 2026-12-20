@@ -1,7 +1,10 @@
 //! Prepares Quattro reconstruction, luminance filtering and residual detail on native or preview grids.
 
 use crate::{
-    graph::Graph,
+    graph::{
+        contract::{Detail, Mask, OutputId, UnsignedCodeRgb},
+        Graph,
+    },
     nodes::color::{blue_guided_reconstruct, histogram_bilateral, residual_finish},
     render::ProcessingQuality,
     source::{Metadata, Result},
@@ -318,18 +321,18 @@ fn detail_controls(
 pub(super) fn build(
     graph: &mut Graph,
     signals: &super::stage2::Signals,
-    highlight_mask: usize,
+    highlight_mask: OutputId<Mask>,
     prepared: Prepared,
     view: crate::image::View,
     wait_for_reconstruction: bool,
-) -> Result<(usize, usize)> {
+) -> Result<(OutputId<UnsignedCodeRgb>, OutputId<Detail>)> {
     let double_mask = prepared.reconstruct.doubles_output();
     let node = graph.connect(std::sync::Arc::new(prepared.reconstruct), "", |p| {
         Ok([
             p.guide.bind(signals.filtered),
             p.preprocessed.bind(signals.calibrated),
             p.color.bind(signals.processed),
-            p.blue.from(signals.blue),
+            p.blue.bind(signals.blue),
         ])
     })?;
     let reconstructed = node.id(&node.ports.rgb)?;
@@ -345,10 +348,10 @@ pub(super) fn build(
         Ok([
             p.rgb.bind(reconstructed),
             p.gain.bind(residual),
-            p.mask.from(highlight_mask),
+            p.mask.bind(highlight_mask),
         ])
     })?;
-    let detail = node.id(&node.ports.output)?.index();
+    let detail = node.id(&node.ports.output)?;
     let node = graph.connect(
         residual_finish::Rgb {
             params: prepared.finish,
@@ -357,9 +360,9 @@ pub(super) fn build(
         "",
         |p| Ok([p.rgb.input().bind(reconstructed), p.gain.bind(residual)]),
     )?;
-    let rgb = node.id(node.ports.rgb.output())?.index();
-    graph.set_view(detail, view);
-    graph.set_view(rgb, view);
+    let rgb = node.id(node.ports.rgb.output())?;
+    graph.set_view(detail.index(), view);
+    graph.set_view(rgb.index(), view);
     Ok((rgb, detail))
 }
 

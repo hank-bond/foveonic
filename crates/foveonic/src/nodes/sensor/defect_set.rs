@@ -130,7 +130,7 @@ impl DefectSet {
             entries: ctx.upload_table("Defect set", &self.entries)?.binding(),
             defects: map,
         }
-        .dispatch_over(ctx, [width, count.div_ceil(width)]);
+        .dispatch_over(ctx.gpu, [width, count.div_ceil(width)]);
         Ok(())
     }
 }

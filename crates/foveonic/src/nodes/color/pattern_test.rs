@@ -75,12 +75,24 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
     let original = gpu.upload("Pattern ratio fixture", &input).unwrap();
     let edge_raw = gpu.upload("Original edge fixture", &seed).unwrap();
     let geometry = geometry();
-    let mut edge = gpu
-        .storage("Pattern seed", geometry.atlas_pixels() * 4)
+    let mut copies = vec![];
+    let ctx =
+        &mut crate::graph::contract::Run::kernel_test(&gpu, geometry.atlas_extent(), &mut copies);
+    let mut edge = ctx
+        .scratch_plane(
+            "Pattern seed",
+            crate::graph::contract::InitialContents::Zeroed,
+        )
         .unwrap();
-    crate::nodes::color::reconstruction::pattern_seed(&gpu, &edge_raw, geometry, edge.write())
-        .unwrap();
-    let seed_before = gpu.readback(&edge).unwrap();
+    crate::nodes::color::reconstruction::pattern_seed(
+        ctx,
+        crate::graph::contract::ReadBinding::new(&edge_raw),
+        geometry,
+        edge.write(),
+    )
+    .unwrap();
+    let edge = edge.buffer();
+    let seed_before = gpu.readback(edge).unwrap();
     let [width, height] = geometry.atlas_extent();
     let prepared = Prepared::new(geometry, 4, [0.075, 0.1, 1., 0.]).unwrap();
     assert!(crate::graph::contract::run_for_test_with_grids(
@@ -88,7 +100,7 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
         "Pattern",
         &prepared,
         [width, height],
-        &[(&original, [width, height]), (&edge, [height, width])],
+        &[(&original, [width, height]), (edge, [height, width])],
         &mut Profile::default(),
     )
     .is_err());
@@ -112,7 +124,7 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
             "Pattern",
             p,
             geometry.atlas_extent(),
-            &[input, &edge],
+            &[input, edge],
             &mut Profile::default(),
         )
         .unwrap()
@@ -158,7 +170,7 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
             .zip(&input)
             .all(|(a, b)| a.to_bits() == b.to_bits()));
         assert!(
-            gpu.readback(&edge).unwrap() == seed_before,
+            gpu.readback(edge).unwrap() == seed_before,
             "conditioned ratio changed seed"
         );
         let unchanged = gpu.readback(&edge_raw).unwrap();

@@ -423,7 +423,7 @@ impl PreparedNode for Encode {
             output_pixels: output.binding(),
             transform,
         }
-        .dispatch_over(ctx, [w, h]);
+        .dispatch_over(ctx.gpu, [w, h]);
         Ok(output)
     }
 }

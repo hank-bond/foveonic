@@ -11,7 +11,7 @@ use crate::graph::{
     Window::Whole,
 };
 use crate::{
-    recipe::{Key, NodeParameters},
+    recipe::{Key, NodeParameters, Shared},
     render::WorkingGrid,
     source::Result,
 };
@@ -57,7 +57,7 @@ struct Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    weights: Vec<f32>,
+    weights: Shared<f32>,
     working: Option<(WorkingGrid, Arc<Calibration>)>,
 }
 
@@ -89,6 +89,7 @@ impl Prepared {
         noise: [f32; 9],
         iso: u32,
         model: &noise_model::Model,
+        working: Option<(WorkingGrid, Arc<Calibration>)>,
     ) -> Result<Self> {
         if area[0] >= area[2]
             || area[1] >= area[3]
@@ -102,16 +103,39 @@ impl Prepared {
         {
             return Err("invalid native row guard parameters".into());
         }
-        let covariance = model.row_inverse_covariance(iso);
+        let (extent, area, d, origin) = match &working {
+            Some((grid, _)) => (
+                grid.extent,
+                grid.bounds(area),
+                grid.scale.divisor(),
+                grid.origin,
+            ),
+            None => (extent, area, 1, [0; 2]),
+        };
+        let radii = GAUSSIANS.map(|(_, radius)| (radius as u32).div_ceil(d));
         let mut weights = Vec::new();
         let mut offsets = [0; 4];
-        for (i, (sigma, radius)) in GAUSSIANS.into_iter().enumerate() {
+        for (i, (sigma, _)) in GAUSSIANS.into_iter().enumerate() {
             offsets[i] = weights.len() as u32;
-            weights.extend(gaussian(sigma, radius));
+            weights.extend(gaussian((sigma / f64::from(d)).max(0.5), radii[i] as usize));
         }
+
+        let pixels = (u64::from(d) * u64::from(d)) as f32;
+        let noise = noise.map(|value| value / pixels);
+        let mut covariance = model.row_inverse_covariance(iso);
+        if d > 1 {
+            // Only vertical averaging reduces coherent row variance. Convert
+            // the high-pass response used in training to the sampled grid.
+            let (sigma, radius) = GAUSSIANS[0];
+            let native_energy = highpass_energy(&gaussian(sigma, radius));
+            let energy = highpass_energy(&weights[..offsets[1] as usize]);
+            let inverse_factor = f64::from(d) * native_energy / energy;
+            covariance = covariance.map(|value| (f64::from(value) * inverse_factor) as f32);
+        }
+        let width = area[2] - area[0];
         Ok(Self {
             params: Params {
-                source: [extent[0], extent[1], area[2] - area[0], area[3] - area[1]],
+                source: [extent[0], extent[1], width, area[3] - area[1]],
                 area,
                 noise: std::array::from_fn(|i| {
                     [noise[i * 3], noise[i * 3 + 1], noise[i * 3 + 2], 0.]
@@ -128,56 +152,14 @@ impl Prepared {
                 reserved0: 0,
                 reserved1: 0,
                 reserved2: 0,
-                radii: GAUSSIANS.map(|(_, radius)| radius as u32),
+                radii,
                 offsets,
-                sampling: [1, SPANS, 0, 0],
-                limits: [1e-5, 1e-6, 0.05, 1.],
+                sampling: [d, SPANS.min(width), origin[0], origin[1]],
+                limits: [1e-5 / pixels, 1e-6 / pixels, 0.05 / d as f32, pixels],
             },
-            weights,
-            working: None,
+            weights: weights.into(),
+            working,
         })
-    }
-
-    pub(crate) fn on_grid(mut self, grid: WorkingGrid, calibration: Arc<Calibration>) -> Self {
-        let d = grid.scale.divisor();
-        let native_energy = highpass_energy(&self.weights[..2 * GAUSSIANS[0].1 + 1]);
-        self.params.source[..2].copy_from_slice(&grid.extent);
-        self.params.area = grid.bounds(self.params.area);
-        self.params.source[2] = self.params.area[2] - self.params.area[0];
-        self.params.source[3] = self.params.area[3] - self.params.area[1];
-        self.params.sampling = [
-            d,
-            SPANS.min(self.params.source[2]),
-            grid.origin[0],
-            grid.origin[1],
-        ];
-        let pixels = (u64::from(d) * u64::from(d)) as f32;
-        for row in &mut self.params.noise {
-            for coefficient in &mut row[..3] {
-                *coefficient /= pixels;
-            }
-        }
-        self.params.limits = [1e-5 / pixels, 1e-6 / pixels, 0.05 / d as f32, pixels];
-        self.weights.clear();
-        for (i, (sigma, radius)) in GAUSSIANS.into_iter().enumerate() {
-            let radius = (radius as u32).div_ceil(d).max(1);
-            self.params.radii[i] = radius;
-            self.params.offsets[i] = self.weights.len() as u32;
-            self.weights
-                .extend(gaussian((sigma / f64::from(d)).max(0.5), radius as usize));
-        }
-        // Training measures high-pass row offsets. Horizontal averaging does
-        // not reduce a coherent row. Vertical averaging reduces its variance
-        // by d, with the discrete high-pass response converted as well.
-        let energy = highpass_energy(&self.weights[..2 * self.params.radii[0] as usize + 1]);
-        let inverse_factor = f64::from(d) * native_energy / energy;
-        for row in &mut self.params.inverse_covariance {
-            for value in &mut row[..3] {
-                *value = (f64::from(*value) * inverse_factor) as f32;
-            }
-        }
-        self.working = Some((grid, calibration));
-        self
     }
 
     pub(crate) fn grid(&self) -> Option<WorkingGrid> {
@@ -189,7 +171,7 @@ impl Prepared {
     }
 
     pub(crate) fn key(&self) -> Key {
-        let mut key = Key::pod(&self.params).slice(&self.weights);
+        let mut key = Key::pod(&self.params).with_shared(&self.weights);
         if let Some((_, calibration)) = &self.working {
             calibration.visit(&mut key);
         }
@@ -204,7 +186,7 @@ impl NodeIdentity for Arc<Prepared> {
 
     fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
         bytes.account_owner(self, |prepared, bytes| {
-            bytes.add_bytes(prepared.weights.capacity() * size_of::<f32>());
+            prepared.weights.account(bytes);
             if let Some((_, calibration)) = &prepared.working {
                 bytes.account_owner(calibration, NodeParameters::visit);
             }
@@ -297,7 +279,7 @@ impl PreparedNode for Arc<Prepared> {
                 evidence_variance,
                 clipping,
             }
-            .dispatch_over(ctx, [columns, rows]);
+            .dispatch_over(ctx.gpu, [columns, rows]);
         } else {
             shader::RowGuardEvidence {
                 p,
@@ -307,7 +289,7 @@ impl PreparedNode for Arc<Prepared> {
                 evidence_residual,
                 evidence_variance,
             }
-            .dispatch_over(ctx, [columns, rows]);
+            .dispatch_over(ctx.gpu, [columns, rows]);
         }
         shader::RowGuardProfiles {
             p,
@@ -318,7 +300,7 @@ impl PreparedNode for Arc<Prepared> {
             evidence_residual: residual.read(),
             evidence_variance: variance.read(),
         }
-        .dispatch_over(ctx, [rows, span_count]);
+        .dispatch_over(ctx.gpu, [rows, span_count]);
         drop(variance);
         // The span reduction consumed the final residuals. The signal pass overwrites them.
         let mut guide = residual;
@@ -327,27 +309,27 @@ impl PreparedNode for Arc<Prepared> {
             spans: spans.read(),
             stats: stats.write(),
         }
-        .dispatch_over(ctx, [rows, 1]);
+        .dispatch_over(ctx.gpu, [rows, 1]);
         shader::RowGuardReliability {
             p,
             weights,
             stats: stats.read(),
             field: field.write(),
         }
-        .dispatch_over(ctx, [rows, 1]);
+        .dispatch_over(ctx.gpu, [rows, 1]);
         shader::RowGuardHighpass {
             p,
             weights,
             field: field.read(),
             guarded: highpass.write(),
         }
-        .dispatch_over(ctx, [rows, 1]);
+        .dispatch_over(ctx.gpu, [rows, 1]);
         shader::RowGuardMean {
             p,
             field: highpass.read(),
             means: means.write(),
         }
-        .dispatch_over(ctx, [LAYERS, 1]);
+        .dispatch_over(ctx.gpu, [LAYERS, 1]);
         shader::RowGuardConfidence {
             p,
             weights,
@@ -357,7 +339,7 @@ impl PreparedNode for Arc<Prepared> {
             guarded: guarded.write(),
             means: means.read(),
         }
-        .dispatch_over(ctx, [rows, 1]);
+        .dispatch_over(ctx.gpu, [rows, 1]);
         let final_params = Params {
             mean_pass: 1,
             ..self.params
@@ -367,7 +349,7 @@ impl PreparedNode for Arc<Prepared> {
             field: guarded.read(),
             means: means.write(),
         }
-        .dispatch_over(ctx, [LAYERS, 1]);
+        .dispatch_over(ctx.gpu, [LAYERS, 1]);
         shader::RowGuardHorizontal {
             p,
             original,
@@ -375,7 +357,7 @@ impl PreparedNode for Arc<Prepared> {
             weights,
             guide: guide.write(),
         }
-        .dispatch_over(ctx, [columns, rows]);
+        .dispatch_over(ctx.gpu, [columns, rows]);
         let guarded = guarded.read();
         let means = means.read();
         let guide = guide.read();

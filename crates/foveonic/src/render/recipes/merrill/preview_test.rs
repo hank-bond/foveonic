@@ -3,6 +3,7 @@
 use super::super::super::BuiltRecipe;
 use super::*;
 use crate::color_space::ColorSpace;
+use crate::graph::contract::SensorLayers;
 
 /// An image frame around the photograph that `encoding` describes.
 const FRAME: [u32; 4] = [48, 32, 4880, 3232];
@@ -158,10 +159,13 @@ fn recovery_and_speckle_share_one_sensor_reduction_per_grid() {
         .unwrap();
     let draft = Grid::new(encoding(0), Scale::new(4).unwrap()).unwrap();
     let thumb = Grid::new(encoding(0), Scale::new(8).unwrap()).unwrap();
-    let pooled = draft.append(&mut graph, source).unwrap();
-    assert_eq!(draft.append(&mut graph, source).unwrap(), pooled);
+    let source = graph.output_id(source, SensorLayers).unwrap();
+    let reduce =
+        |graph: &mut Graph, grid: &Grid| grid.append(graph, source, SensorLayers).unwrap().index();
+    let pooled = reduce(&mut graph, &draft);
+    assert_eq!(reduce(&mut graph, &draft), pooled);
     assert_eq!(graph.nodes.len(), 2);
-    let smaller = thumb.append(&mut graph, source).unwrap();
+    let smaller = reduce(&mut graph, &thumb);
     assert_ne!(smaller, pooled);
     assert_eq!(graph.sensor_data_outputs, [pooled, smaller]);
 }
@@ -965,7 +969,11 @@ fn draft_and_thumb_preserve_sensor_geometry_and_layer_types() {
                 &[source],
             )
             .unwrap();
-        let reduced = grid.append(&mut graph, layers).unwrap();
+        let layers = graph.output_id(layers, SensorLayers).unwrap();
+        let reduced = grid
+            .append(&mut graph, layers, SensorLayers)
+            .unwrap()
+            .index();
         assert_eq!(
             graph.outputs[reduced].data,
             crate::graph::DataType::SensorLayers

@@ -330,7 +330,7 @@ impl Guide {
                 filtered: target.write(),
                 output_mask: output.binding(),
             }
-            .dispatch_over(ctx, [parameters.sampling[0], parameters.sampling[1]]);
+            .dispatch_over(ctx.gpu, [parameters.sampling[0], parameters.sampling[1]]);
         }
         let mut a =
             ctx.scratch_plane_over("HDR statistics and coefficients", Unspecified, storage.fine)?;
@@ -352,50 +352,50 @@ impl Guide {
                 moments: signal.read(),
                 filtered: b.write(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::Statistics {
                 guide: &ctx.uniform(&parameters(0))?,
                 moments: b.read(),
                 filtered: a.write(),
                 original: signal.read(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanHorizontal {
                 guide: &ctx.uniform(&parameters(1))?,
                 moments: a.read(),
                 filtered: b.write(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::Coefficients {
                 guide: &ctx.uniform(&parameters(0))?,
                 moments: b.read(),
                 filtered: a.write(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanHorizontal {
                 guide: &ctx.uniform(&parameters(2))?,
                 moments: a.read(),
                 filtered: b.write(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanVertical {
                 guide: &ctx.uniform(&parameters(0))?,
                 moments: b.read(),
                 filtered: a.write(),
             }
-            .dispatch_over(ctx, [w, h]);
+            .dispatch_over(ctx.gpu, [w, h]);
             shader::UpdateBase {
                 guide: &ctx.uniform(&parameters(0))?,
                 moments: a.read(),
                 output_mask: output.binding(),
             }
-            .dispatch_over(ctx, storage.fine);
+            .dispatch_over(ctx.gpu, storage.fine);
         }
         shader::FinishMask {
             guide: &ctx.uniform(&self)?,
             output_mask: output.binding(),
         }
-        .dispatch_over(ctx, storage.fine);
+        .dispatch_over(ctx.gpu, storage.fine);
         Ok(output)
     }
 }
@@ -705,7 +705,7 @@ impl PreparedNode for Ranges {
             output_gain: gain.write(),
             guide_sampling: &ctx.uniform(&self.sampling.unwrap_or_default())?,
         }
-        .dispatch_over(ctx, half);
+        .dispatch_over(ctx.gpu, half);
         apply_gain(ctx, input, output, adjustment, &gain, crop)
     }
 }

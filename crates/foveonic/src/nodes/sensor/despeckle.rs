@@ -13,6 +13,7 @@ use crate::{
         SupportRule::{Global, Halo},
         Window::Whole,
     },
+    recipe::{Key, Shared},
     source::{MatrixEncoding, Metadata, Result},
 };
 use foveonic_engine::Geometry::Inherited;
@@ -38,7 +39,7 @@ pub(crate) struct Params {
 
 pub(crate) struct Prepared {
     pub params: Params,
-    pub tables: Vec<f32>,
+    pub tables: Shared<f32>,
 }
 
 impl Prepared {
@@ -50,9 +51,16 @@ impl Prepared {
     pub(crate) fn max_radius(&self) -> u32 {
         self.params.detector[1]
     }
+}
 
+pub(crate) struct Thresholds {
+    params: Params,
+    tables: Vec<f32>,
+}
+
+impl Thresholds {
     /// Keep detector support and noise thresholds in the supplied image's units.
-    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Self {
+    pub(crate) fn on_grid(mut self, grid: Option<crate::render::WorkingGrid>) -> Prepared {
         if let Some(grid) = grid {
             let divisor = grid.scale.divisor();
             let [width, height] = grid.extent;
@@ -82,7 +90,10 @@ impl Prepared {
                 *threshold *= noise;
             }
         }
-        self
+        Prepared {
+            params: self.params,
+            tables: self.tables.into(),
+        }
     }
 
     pub(crate) fn with_controls(
@@ -101,14 +112,11 @@ impl Prepared {
             0,
         ];
         if controls.threshold != 1. {
-            for value in &mut self.tables {
-                *value *= controls.threshold;
+            for threshold in &mut self.tables {
+                *threshold *= controls.threshold;
             }
         }
         Ok(self)
-    }
-    pub(crate) fn key(&self) -> crate::recipe::Key {
-        crate::recipe::Key::pod(&self.params).slice(&self.tables)
     }
 }
 
@@ -181,7 +189,7 @@ pub(crate) fn prepare(
     metadata: &Metadata,
     calibration_gains: [f32; 3],
     noise_scale: f32,
-) -> Result<Prepared> {
+) -> Result<Thresholds> {
     if !noise_scale.is_finite() || noise_scale <= 0. {
         return Err("invalid despeckle noise scale".into());
     }
@@ -203,19 +211,19 @@ pub(crate) fn prepare(
     if keep != [0, 0, stored[0], stored[1]] {
         return Err("despeckle requires full-sensor keep geometry".into());
     }
-    Ok(Prepared {
+    Ok(Thresholds {
         params: parameters(stored[0], stored[1], active)?,
         tables: tables(gains, adjustment)?,
     })
 }
 
 impl NodeIdentity for Prepared {
-    fn node_key(&self, _: &str) -> crate::recipe::Key {
-        self.key()
+    fn node_key(&self, _: &str) -> Key {
+        Key::pod(&self.params).with_shared(&self.tables)
     }
 
     fn account_node(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
-        retained.add_bytes(self.tables.capacity() * size_of::<f32>());
+        self.tables.account(retained);
         Some(())
     }
 }
@@ -290,19 +298,19 @@ impl PreparedNode for Prepared {
             marks: marks.write(),
             counts: counts.write(),
         }
-        .dispatch_over(ctx, cells);
+        .dispatch_over(ctx.gpu, cells);
         shader::Prefix {
             params,
             counts: counts.write(),
         }
-        .dispatch_over(ctx, [BANKS, 1]);
+        .dispatch_over(ctx.gpu, [BANKS, 1]);
         shader::Scatter {
             params,
             marks: marks.write(),
             counts: counts.read(),
             records: records.write(),
         }
-        .dispatch_over(ctx, cells);
+        .dispatch_over(ctx.gpu, cells);
         // Scatter replaces block ranks with pending layer flags. Readiness uses a
         // spare record bit, and each dependency round gets a dispatch boundary.
         for _ in 0..PARALLEL_ROUNDS {
@@ -312,7 +320,7 @@ impl PreparedNode for Prepared {
                 counts: counts.read(),
                 records: records.write(),
             }
-            .dispatch_over(ctx, [capacity, BANKS]);
+            .dispatch_over(ctx.gpu, [capacity, BANKS]);
             shader::RepairReady {
                 params,
                 pixels: output.binding(),
@@ -320,33 +328,33 @@ impl PreparedNode for Prepared {
                 counts: counts.read(),
                 records: records.read(),
             }
-            .dispatch_over(ctx, [capacity, BANKS]);
+            .dispatch_over(ctx.gpu, [capacity, BANKS]);
         }
         // Compact unfinished records so the ordered pass visits only the remainder.
         shader::Remaining {
             marks: marks.write(),
             counts: counts.write(),
         }
-        .dispatch_over(ctx, cells);
+        .dispatch_over(ctx.gpu, cells);
         shader::Prefix {
             params,
             counts: counts.write(),
         }
-        .dispatch_over(ctx, [BANKS, 1]);
+        .dispatch_over(ctx.gpu, [BANKS, 1]);
         shader::Scatter {
             params,
             marks: marks.write(),
             counts: counts.read(),
             records: records.write(),
         }
-        .dispatch_over(ctx, cells);
+        .dispatch_over(ctx.gpu, cells);
         shader::Repair {
             params,
             pixels: output.binding(),
             counts: counts.read(),
             records: records.read(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         Ok(output)
     }
 }

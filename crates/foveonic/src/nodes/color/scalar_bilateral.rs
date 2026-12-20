@@ -1,11 +1,7 @@
 //! Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 
-use crate::gpu::shader::color::scalar_bilateral as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -23,7 +19,7 @@ struct Params {
     noise: [[f32; 4]; 3],
 }
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(color::scalar_bilateral);
 }
@@ -124,32 +120,29 @@ impl Prepared {
     }
 }
 
-pub(crate) fn apply(gpu: &Context, input: &ReadGuard, prepared: &Prepared) -> Result<ReadGuard> {
-    let [w, h] = prepared.extent();
-    let bytes = u64::from(w) * u64::from(h) * 4;
-    if input.size() != bytes {
-        return Err("scalar bilateral input extent mismatch".into());
+pub(crate) fn apply(
+    ctx: &mut Run<impl Sized>,
+    input: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Scratch<f32>> {
+    input.check_size(prepared.extent())?;
+    let uniform = ctx.uniform(&prepared.params)?;
+    let intensity = ctx.upload_table("Scalar variance weights", &prepared.intensity)?;
+    let range = ctx.upload_table("Scalar range weights", &prepared.range)?;
+    let adaptive = ctx.upload_table("Scalar blend weights", &prepared.adaptive)?;
+
+    let mut output = ctx.scratch_plane_over("Filtered scalar codes", Zeroed, prepared.extent())?;
+    shader::ScalarBilateral {
+        source: input,
+        params: &uniform,
+        intensity: intensity.binding(),
+        range: range.binding(),
+        adaptive: adaptive.binding(),
+        output: output.write(),
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let intensity = gpu.upload("Scalar variance weights", &prepared.intensity)?;
-    let range = gpu.upload("Scalar range weights", &prepared.range)?;
-    let adaptive = gpu.upload("Scalar blend weights", &prepared.adaptive)?;
-    let mut output = gpu.storage("Filtered scalar codes", bytes)?;
-    gpu.dispatch(
-        shader::SCALAR_BILATERAL,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&intensity)),
-            (3, Read(&range)),
-            (4, Read(&adaptive)),
-            (5, Write(output.write())),
-        ],
-        [w.div_ceil(8), h.div_ceil(8)],
-    );
+    .dispatch_over(ctx.gpu, prepared.extent());
     Ok(output)
 }
-
 #[cfg(test)]
 #[path = "scalar_bilateral_test.rs"]
 mod tests;

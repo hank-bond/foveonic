@@ -4,15 +4,8 @@ use super::{
     pyramid_resample::{self, Ratio},
     rgb_prefilter, uv_repair,
 };
-use crate::gpu::shader::color::{
-    two_scale_noise_blend as blend, two_scale_noise_guide as guide, two_scale_noise_map as map,
-    two_scale_noise_recursive as recursive, two_scale_noise_residual as residual,
-};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard, WriteGuard,
-    },
+    graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, WriteBinding},
     graph::{
         contract::{Builder, Image, In, NodeIdentity, Out, PreparedNode, Run, Sensor},
         SupportRule::{Global, Pointwise},
@@ -190,191 +183,190 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let gpu = ctx.gpu;
-        let first = rgb_prefilter::apply(gpu, input.buffer(), &self.first)?;
+        let first = rgb_prefilter::apply(ctx, input.binding(), &self.first)?;
         let mut source = ctx.output(ports.source_after)?;
-        rgb_prefilter::undo_gain(gpu, first.balanced, source.write(), &self.first)?;
+        rgb_prefilter::undo_gain(ctx, first.balanced, source.binding(), &self.first)?;
         let current = if let Some(adaptive) = &self.adaptive {
             guided_mean(
-                gpu,
+                ctx,
                 first.rgb,
-                source.buffer(),
+                source.read(),
                 self.extent(),
                 &adaptive.models[0],
             )?
         } else {
             first.rgb
         };
-        let half = pyramid_resample::apply(gpu, source.buffer(), &self.half)?;
-        let second = self.coarse(gpu, half)?;
-        let candidate = pyramid_resample::apply(gpu, &second, &self.double)?;
+        let half = pyramid_resample::apply(ctx, source.read(), &self.half)?;
+        let second = self.coarse(ctx, half)?;
+        let candidate = pyramid_resample::apply(ctx, second.read(), &self.double)?;
         drop(second);
         let mut rgb = ctx.output(ports.rgb)?;
         if let Some(adaptive) = &self.adaptive {
             residual_blend(
-                gpu,
-                &current,
-                &candidate,
+                ctx,
+                current.read(),
+                candidate.read(),
                 self.extent(),
                 adaptive,
-                rgb.write(),
+                rgb.binding(),
             )?;
         } else {
-            self.protect(gpu, &current, &candidate, source.buffer(), rgb.write())?;
+            self.protect(
+                ctx,
+                current.read(),
+                candidate.read(),
+                source.read(),
+                rgb.binding(),
+            )?;
         }
         Ok((rgb, source))
     }
 }
-
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::two_scale_noise_blend);
+    crate::gpu::bindings!(color::two_scale_noise_map);
+}
+mod adaptive {
+    use super::AdaptiveParams as Params;
+    crate::gpu::bindings!(color::two_scale_noise_guide);
+    crate::gpu::bindings!(color::two_scale_noise_recursive);
+    crate::gpu::bindings!(color::two_scale_noise_residual);
+}
 impl Prepared {
-    fn coarse(&self, gpu: &Context, mut half: ReadGuard) -> Result<ReadGuard> {
-        let second = rgb_prefilter::apply(gpu, &half, &self.second)?;
+    fn coarse(&self, ctx: &mut Run<Ports>, mut half: Scratch<f32>) -> Result<Scratch<f32>> {
+        let second = rgb_prefilter::apply(ctx, half.read(), &self.second)?;
         let Some(adaptive) = &self.adaptive else {
             return Ok(second.rgb);
         };
-        rgb_prefilter::undo_gain(gpu, second.balanced, half.write(), &self.second)?;
+        rgb_prefilter::undo_gain(ctx, second.balanced, half.write(), &self.second)?;
         guided_mean(
-            gpu,
+            ctx,
             second.rgb,
-            &half,
+            half.read(),
             self.second.extent(),
             &adaptive.models[1],
         )
     }
-
     fn protect(
         &self,
-        gpu: &Context,
-        current: &ReadGuard,
-        candidate: &ReadGuard,
-        original: &ReadGuard,
-        output: WriteGuard,
+        ctx: &mut Run<Ports>,
+        current: ReadBinding<f32>,
+        candidate: ReadBinding<f32>,
+        original: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
     ) -> Result<()> {
-        let extent = self.extent();
-        let bytes = original.size();
-        if [current, candidate].iter().any(|v| v.size() != bytes) {
-            return Err("RGB protection inputs have different extents".into());
+        let [width, height] = self.extent();
+        current.check_size([width, height, 3])?;
+        candidate.check_size([width, height, 3])?;
+        original.check_size([width, height, 3])?;
+        let params = &ctx.uniform(&self.params)?;
+        let mut weights = ctx.scratch_plane("RGB filter protection weights", Zeroed)?;
+        let brightness = ctx.upload_table("Filter brightness protection", &self.brightness)?;
+        shader::NoiseProtectionMap {
+            source: current,
+            params,
+            destination: weights.write(),
         }
-        let uniform = gpu.uniform(&self.params)?;
-        let mut weights = gpu.storage("RGB filter protection weights", bytes / 3)?;
-        let brightness = gpu.upload("Filter brightness protection", &self.brightness)?;
-        gpu.dispatch(
-            map::NOISE_PROTECTION_MAP,
-            &mut [
-                (0, Read(current)),
-                (1, Read(&uniform)),
-                (2, Write(weights.write())),
-            ],
-            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        );
-        gpu.dispatch(
-            blend::NOISE_PROTECTION_BLEND,
-            &mut [
-                (0, Read(current)),
-                (1, Read(candidate)),
-                (2, Read(original)),
-                (3, Read(&weights)),
-                (4, Read(&uniform)),
-                (5, Read(&brightness)),
-                (6, Write(output)),
-            ],
-            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        );
+        .dispatch(ctx);
+        shader::NoiseProtectionBlend {
+            current,
+            candidate,
+            original,
+            weights: weights.read(),
+            params,
+            brightness: brightness.binding(),
+            destination,
+        }
+        .dispatch(ctx);
         Ok(())
     }
 }
-
 fn guided_mean(
-    gpu: &Context,
-    input: ReadGuard,
-    original: &ReadGuard,
+    ctx: &mut Run<Ports>,
+    input: Scratch<f32>,
+    original: ReadBinding<f32>,
     extent: [u32; 2],
     model: &[[f32; 2]],
-) -> Result<ReadGuard> {
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 4;
+) -> Result<Scratch<f32>> {
     let params = AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
         controls: [0.9, 0., 0., 0.],
     };
     let guide = {
-        let uniform = gpu.uniform(&params)?;
-        let model = gpu.upload("Edge-guide variance model", model)?;
-        let mut guide = gpu.storage("Edge-guide weights", bytes)?;
-        gpu.dispatch(
-            guide::NOISE_EDGE_GUIDE,
-            &mut [
-                (0, Read(original)),
-                (1, Read(&uniform)),
-                (2, Read(&model)),
-                (3, Write(guide.write())),
-            ],
-            [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-        );
+        let params = &ctx.uniform(&params)?;
+        let model = ctx.upload_table("Edge-guide variance model", model)?;
+        let mut guide = ctx.scratch_plane_over("Edge-guide weights", Zeroed, extent)?;
+        adaptive::NoiseEdgeGuide {
+            original,
+            params,
+            model: model.binding(),
+            guide: guide.write(),
+        }
+        .dispatch_over(ctx.gpu, extent);
         guide
     };
-    let (horizontal, transposed_guide) = recursive_mean(gpu, &input, &guide, extent)?;
+    let (horizontal, transposed_guide) = recursive_mean(ctx, input.read(), guide.read(), extent)?;
     drop(input);
     drop(guide);
-    let (result, _) = recursive_mean(gpu, &horizontal, &transposed_guide, [extent[1], extent[0]])?;
+    let (result, _) = recursive_mean(
+        ctx,
+        horizontal.read(),
+        transposed_guide.read(),
+        [extent[1], extent[0]],
+    )?;
     Ok(result)
 }
-
 fn recursive_mean(
-    gpu: &Context,
-    input: &ReadGuard,
-    guide: &ReadGuard,
+    ctx: &mut Run<Ports>,
+    source: ReadBinding<f32>,
+    guide: ReadBinding<f32>,
     extent: [u32; 2],
-) -> Result<(ReadGuard, ReadGuard)> {
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 4;
-    let uniform = gpu.uniform(&AdaptiveParams {
+) -> Result<(Scratch<f32>, Scratch<f32>)> {
+    let params = &ctx.uniform(&AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
         controls: [0.9, 0., 0., 0.],
     })?;
-    let mut output = gpu.storage("Transposed recursive RGB mean", bytes * 3)?;
-    let mut transposed = gpu.storage("Transposed edge guide", bytes)?;
-    let mut scratch = gpu.storage("Recursive forward RGB and weight", bytes * 4)?;
-    gpu.dispatch(
-        recursive::NOISE_RECURSIVE_MEAN,
-        &mut [
-            (0, Read(input)),
-            (1, Read(guide)),
-            (2, Read(&uniform)),
-            (3, Write(output.write())),
-            (4, Write(transposed.write())),
-            (5, Write(scratch.write())),
-        ],
-        [extent[1].div_ceil(64), 1],
-    );
+    let mut output = ctx
+        .scratch_plane_over::<[f32; 3]>("Transposed recursive RGB mean", Zeroed, extent)?
+        .flatten();
+    let mut transposed = ctx.scratch_plane_over("Transposed edge guide", Zeroed, extent)?;
+    let mut scratch = ctx.scratch_plane_over("Recursive forward RGB and weight", Zeroed, extent)?;
+    adaptive::NoiseRecursiveMean {
+        source,
+        guide,
+        params,
+        destination: output.write(),
+        transposed_guide: transposed.write(),
+        scratch: scratch.write(),
+    }
+    .dispatch_over(ctx.gpu, [extent[1], 1]);
     Ok((output, transposed))
 }
-
 fn residual_blend(
-    gpu: &Context,
-    current: &ReadGuard,
-    candidate: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    current: ReadBinding<f32>,
+    candidate: ReadBinding<f32>,
     extent: [u32; 2],
     adaptive: &Adaptive,
-    output: WriteGuard,
+    destination: WriteBinding<f32>,
 ) -> Result<()> {
-    let uniform = gpu.uniform(&AdaptiveParams {
+    let params = &ctx.uniform(&AdaptiveParams {
         shape: [extent[0], extent[1], 0, 0],
         controls: [0., adaptive.minimum, 0., 0.],
     })?;
-    let lookup = gpu.upload("Residual brightness and damping", &adaptive.lookup)?;
-    gpu.dispatch(
-        residual::NOISE_RESIDUAL_BLEND,
-        &mut [
-            (0, Read(current)),
-            (1, Read(candidate)),
-            (2, Read(&uniform)),
-            (3, Read(&lookup)),
-            (4, Write(output)),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-    );
+    let lookup = ctx.upload_table("Residual brightness and damping", &adaptive.lookup)?;
+    adaptive::NoiseResidualBlend {
+        current,
+        candidate,
+        params,
+        lookup: lookup.binding(),
+        destination,
+    }
+    .dispatch_over(ctx.gpu, extent);
     Ok(())
 }
-
 #[cfg(test)]
 #[path = "two_scale_noise_test.rs"]
 mod tests;

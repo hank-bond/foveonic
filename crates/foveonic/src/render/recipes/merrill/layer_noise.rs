@@ -12,6 +12,10 @@ const GREEN_MAGENTA: [f64; 3] = [-0.5, 1., -0.5];
 pub(super) fn prepare_row_guard(
     metadata: &Metadata,
     model: &noise_model::Model,
+    working: Option<(
+        crate::render::WorkingGrid,
+        std::sync::Arc<calibration::Calibration>,
+    )>,
 ) -> Result<row_guard::Prepared> {
     let iso = metadata
         .record
@@ -25,6 +29,7 @@ pub(super) fn prepare_row_guard(
         metadata.fixed::<9>("ColorNoiseModel")?.map(|v| v as f32),
         iso,
         model,
+        working,
     )
 }
 

@@ -3,6 +3,7 @@ use super::reference::*;
 
 use super::prepare;
 use crate::{
+    graph::contract::Scratch,
     nodes::color::weighted_white_balance::{self, Prepared},
     profile::Profile,
     recipe::Key,
@@ -60,9 +61,12 @@ pub(crate) fn estimate(
                 |original| {
                     let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
                     gpu.profiled(profile, |gpu| {
-                        let pixels = gpu
-                            .upload_sensor("Original layers for white balance", &original.pixels)?;
-                        weighted_white_balance::estimate(gpu, &pixels, p)
+                        let pixels = Scratch::upload_sensor(
+                            gpu,
+                            "Original layers for white balance",
+                            &original.pixels,
+                        )?;
+                        weighted_white_balance::estimate(gpu, pixels.read(), p)
                     })
                 },
             )?);
@@ -124,11 +128,14 @@ fn gray_mean(
 ) -> Result<[f64; 3]> {
     let gpu = engine.gpu.context(crate::gpu::Owner::Preparation);
     gpu.profiled(profile, |gpu| {
-        let pixels =
-            gpu.upload_sensor("Original layers for gray-world statistics", &source.pixels)?;
+        let pixels = Scratch::upload_sensor(
+            gpu,
+            "Original layers for gray-world statistics",
+            &source.pixels,
+        )?;
         weighted_white_balance::mean(
             gpu,
-            &pixels,
+            pixels.read(),
             prepared.extent,
             prepared.shields,
             prepared.estimate_drift,

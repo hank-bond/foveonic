@@ -86,8 +86,13 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         }
         let extent = [width, height];
         let input = gpu.upload("Chroma limit test input", &samples).unwrap();
-        let yuv = uv_repair::convert(&gpu, &input, extent, uv_repair::RGB_TO_YUV).unwrap();
-        let samples = bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(&yuv).unwrap()).to_vec();
+        use crate::graph::contract::{ReadBinding, Run};
+        let mut copies = Vec::new();
+        let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+        let yuv = uv_repair::convert(ctx, ReadBinding::new(&input), extent, uv_repair::RGB_TO_YUV)
+            .unwrap();
+        let samples =
+            bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(yuv.buffer()).unwrap()).to_vec();
         let mut limited = samples.clone();
         for y in 0..height as i32 {
             for x in 0..width as i32 {
@@ -115,15 +120,15 @@ fn chroma_limit_matches_a_separate_clamp_and_conversion() {
         }
         let fused = run_unmasked(&gpu, &input, extent);
         let separate = uv_repair::convert(
-            &gpu,
-            &gpu.upload("Clamped YUV", &limited).unwrap(),
+            ctx,
+            ReadBinding::new(&gpu.upload("Clamped YUV", &limited).unwrap()),
             extent,
             uv_repair::YUV_TO_RGB,
         )
         .unwrap();
         assert_eq!(
             gpu.readback(fused.buffer()).unwrap(),
-            gpu.readback(&separate).unwrap(),
+            gpu.readback(separate.buffer()).unwrap(),
             "extent {extent:?} mismatch"
         );
     }

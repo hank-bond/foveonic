@@ -18,7 +18,11 @@ struct Params {
 @group(0) @binding(2) var<storage,read> matrix:array<vec2<f32>>;
 @group(0) @binding(3) var<storage,read_write> work:array<f32>;
 @group(0) @binding(5) var<storage,read_write> green_mask:array<atomic<u32>>;
-@group(0) @binding(8) var<storage,read> evidence:array<vec4<f32>>;
+@group(0) @binding(8) var<storage,read> evidence:array<f32>;
+fn evidence_vector(index:u32)->vec4<f32>{
+ let i=4u*index;
+ return vec4(evidence[i],evidence[i+1u],evidence[i+2u],evidence[i+3u]);
+}
 @group(0) @binding(10) var<storage,read> unfiltered:array<f32>;
 // A repaired speckle must not regain its original clipping or local correction.
 fn evidence_valid(index:u32)->bool {
@@ -29,12 +33,12 @@ fn evidence_valid(index:u32)->bool {
 // Store green clipping coverage, or a valid repaired speckle's recorded value,
 // in the byte mask (byte_mask.wgsl).
 fn store_green_mask(x:u32,y:u32,n:u32,total:f32){
- var green=u32(ceil(min(total*255.,255.)));if p.controls.x!=0u{green=select(0u,u32(evidence[n*2u+1u].w),evidence_valid(n));}
+ var green=u32(ceil(min(total*255.,255.)));if p.controls.x!=0u{green=select(0u,u32(evidence_vector(n*2u+1u).w),evidence_valid(n));}
  if green!=0u{atomicOr(&green_mask[byte_word(x,y,p.shape.x)],green<<byte_shift(x));}
 }
 fn original_rgb(index:u32)->vec3<f32>{
  let i=index*3u;
- if evidence_valid(index){return evidence[index*2u].xyz;}
+ if evidence_valid(index){return evidence_vector(index*2u).xyz;}
  return vec3(pixels[i],pixels[i+1u],pixels[i+2u]);
 }
 fn neutralization_weight(value:vec3<f32>)->f32 {

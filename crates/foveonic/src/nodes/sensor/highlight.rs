@@ -529,18 +529,18 @@ impl PreparedNode for Arc<Prepared> {
             marks: marks.write(),
             counts: counts.write(),
         }
-        .dispatch_over(ctx, [candidates, 1]);
+        .dispatch_over(ctx.gpu, [candidates, 1]);
         shader::DonorPrefix {
             counts: counts.write(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         shader::DonorScatter {
             params,
             marks: marks.read(),
             counts: counts.read(),
             donors: donors.write(),
         }
-        .dispatch_over(ctx, [candidates, 1]);
+        .dispatch_over(ctx.gpu, [candidates, 1]);
         shader::BinHistogram {
             pixels,
             marks: marks.write(),
@@ -548,13 +548,13 @@ impl PreparedNode for Arc<Prepared> {
             donors: donors.read(),
             bin_counts: histogram.write(),
         }
-        .dispatch_over(ctx, [candidates, 1]);
+        .dispatch_over(ctx.gpu, [candidates, 1]);
         shader::BinPrefix {
             counts: counts.read(),
             bin_counts: histogram.write(),
             bin_starts: starts.write(),
         }
-        .dispatch_over(ctx, [BINS, 1]);
+        .dispatch_over(ctx.gpu, [BINS, 1]);
         shader::BinScatter {
             marks: marks.read(),
             counts: counts.read(),
@@ -563,7 +563,7 @@ impl PreparedNode for Arc<Prepared> {
             bin_counts: histogram.read(),
             bin_starts: starts.read(),
         }
-        .dispatch_over(ctx, [candidates, 1]);
+        .dispatch_over(ctx.gpu, [candidates, 1]);
         // One workgroup reduces each bin.
         shader::CorrectionTable {
             pixels,
@@ -575,7 +575,7 @@ impl PreparedNode for Arc<Prepared> {
         shader::TableInterpolation {
             lookup: lookup.write(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         drop((marks, counts, donors, sorted, histogram, starts));
         let mut output = ctx.zeroed(p.output, "Highlight restored layers")?;
         // Keep donor reads independent of the order in which pixels are restored.

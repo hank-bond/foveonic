@@ -15,17 +15,11 @@ enum Compilation {
     ColorField,
 }
 
-enum Bindings {
-    Manual,
-    Calls,
-    Layout,
-}
-
 struct Module {
+    generate_calls: bool,
     name: &'static str,
     code: String,
     compilation: Compilation,
-    bindings: Bindings,
 }
 
 impl Module {
@@ -38,11 +32,15 @@ impl Module {
         Self {
             name,
             code,
+            generate_calls: true,
             compilation: Compilation::Startup,
-            bindings: Bindings::Manual,
         }
     }
 
+    fn handles_only(mut self) -> Self {
+        self.generate_calls = false;
+        self
+    }
     fn part(mut self, source: &str) -> Self {
         self.code.push('\n');
         self.code.push_str(source);
@@ -51,11 +49,6 @@ impl Module {
 
     fn compile(mut self, when: Compilation) -> Self {
         self.compilation = when;
-        self
-    }
-
-    fn bindings(mut self, bindings: Bindings) -> Self {
-        self.bindings = bindings;
         self
     }
 }
@@ -92,6 +85,7 @@ pub fn generate() {
     let mut sources = String::new();
     let mut labels = String::new();
     let mut field = String::new();
+    let mut access = String::new();
     let mut arms = String::new();
 
     // Test pipelines follow the ordinary ones. Lazy indices start after whichever
@@ -131,6 +125,24 @@ pub fn generate() {
             let label = format!("{path}::{function}");
             writeln!(labels, "{cfg} {label:?},").unwrap();
             let index = if m.compilation == Compilation::ColorField {
+                let reflected = reflection::reflect(&m.code, &function, &label);
+                let (mut used, mut writes) = (0u32, 0u32);
+                for arg in reflected.bindings {
+                    let bit = 1u32
+                        .checked_shl(arg.slot)
+                        .expect("field shader binding exceeds mask");
+                    used |= bit;
+                    if arg.writes {
+                        writes |= bit;
+                    }
+                }
+                let [x, y, z] = reflected.workgroup;
+                assert_eq!([y, z], [1, 1]);
+                writeln!(
+                    access,
+                    "FieldAccess {{ used: {used}, writes: {writes}, width: {x} }},"
+                )
+                .unwrap();
                 writeln!(field, "{function:?},").unwrap();
                 let index = format!("crate::gpu::kernels::Kernel::field({lazy})");
                 lazy += 1;
@@ -151,12 +163,12 @@ pub fn generate() {
                 "{cfg} pub(crate) const {key}: crate::gpu::Kernel = {index};"
             )
             .unwrap();
-            if !matches!(m.bindings, Bindings::Manual) {
-                let call = matches!(m.bindings, Bindings::Calls).then(|| call_name(&function));
+            if m.generate_calls && m.compilation != Compilation::ColorField {
+                let call = call_name(&function);
                 generate_bindings(
                     reflection::reflect(&m.code, &function, &label),
                     &label,
-                    call.as_deref(),
+                    &call,
                     &format!("{path}::{key}"),
                     &mut bindings,
                 );
@@ -178,6 +190,7 @@ pub fn generate() {
         "
         pub(super) static LABELS: &[&str] = &[{labels}];
         pub(super) static SOURCES: &[KernelSource] = &[{sources}];
+        pub(super) static FIELD_ACCESS: &[FieldAccess] = &[{access}];
         pub(super) static FIELD_MODULES: &[(&str, &[&str])] = &[{field}];
         macro_rules! bindings {{ {arms} }}
         pub(crate) use bindings;
@@ -202,7 +215,7 @@ fn call_name(function: &str) -> String {
 fn generate_bindings(
     shader: reflection::Shader,
     label: &str,
-    call: Option<&str>,
+    name: &str,
     key: &str,
     out: &mut String,
 ) {
@@ -213,9 +226,6 @@ fn generate_bindings(
     for binding in shader.bindings {
         let var = &module.global_variables[binding.variable];
         let ty = &module.types[var.ty];
-        if call.is_none() && var.space != AddressSpace::Uniform {
-            continue;
-        }
         let slot = binding.slot;
         let name = var.name.as_deref().expect("named binding");
         let write = binding.writes;
@@ -263,7 +273,7 @@ fn generate_bindings(
         writeln!(fields, "pub(super) {name}: {argument},").unwrap();
         writeln!(bindings, "({slot}, self.{name}.into()),").unwrap();
     }
-    let Some(name) = call else { return };
+
     let [x, y, z] = shader.workgroup;
     assert_eq!(z, 1, "{label}: expected an image dispatch");
     writeln!(
@@ -274,10 +284,10 @@ fn generate_bindings(
             pub(super) const WORKGROUP: [u32; 2] = [{x}, {y}];
             #[allow(dead_code, reason = "a kernel may always run over an explicit grid")]
             pub(super) fn dispatch<P>(self, ctx: &mut $crate::graph::contract::Run<P>) {{
-                self.dispatch_over(ctx, ctx.extent);
+                self.dispatch_over(ctx.gpu, ctx.extent);
             }}
-            pub(super) fn dispatch_over<P>(self, ctx: &mut $crate::graph::contract::Run<P>, extent: [u32; 2]) {{
-                self.dispatch_groups(ctx.gpu, Self::groups(extent));
+            pub(super) fn dispatch_over(self, gpu: &$crate::gpu::Context, extent: [u32; 2]) {{
+                self.dispatch_groups(gpu, Self::groups(extent));
             }}
             pub(super) fn groups([w, h]: [u32; 2]) -> [u32; 2] {{
                 let [x, y] = Self::WORKGROUP;

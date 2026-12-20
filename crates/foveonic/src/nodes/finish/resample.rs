@@ -1,9 +1,12 @@
 //! Prepares camera resampling weights and leaves image calculations on the GPU.
 
-use crate::gpu::shader::finish::resample as shader;
-use crate::gpu::Binding::{Read, Write};
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(finish::resample);
+}
+use crate::graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch, WriteBinding};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
-use crate::{gpu::Context, source::Result};
+use crate::source::Result;
 use bytemuck::{Pod, Zeroable};
 #[cfg(test)]
 #[path = "resample_test.rs"]
@@ -103,54 +106,43 @@ impl Prepared {
     }
 }
 pub(crate) fn apply(
-    gpu: &Context,
-    input: crate::gpu::ReadGuard,
-    p: &Prepared,
-) -> Result<crate::gpu::ReadGuard> {
-    apply_components(gpu, &input, p, 3)
-}
-fn apply_components(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    input: Scratch<f32>,
     p: &Prepared,
     components: u32,
-) -> Result<crate::gpu::ReadGuard> {
+) -> Result<Scratch<f32>> {
     let [ow, oh, _, _] = p.params.output;
-    let tiles = p.params.source[2];
-    let mut output = gpu.storage(
+    let mut output = ctx.scratch_plane_over(
         "Native polyphase image",
-        u64::from(ow) * u64::from(oh) * u64::from(tiles) * u64::from(components) * 4,
+        Zeroed,
+        [ow * components, oh * p.params.source[2]],
     )?;
-    apply_into(gpu, input, p, components, output.write())?;
+    apply_into(ctx, input.read(), p, components, output.write())?;
     Ok(output)
 }
 pub(crate) fn apply_into(
-    gpu: &Context,
-    input: &crate::gpu::ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    input_pixels: ReadBinding<f32>,
     p: &Prepared,
     components: u32,
-    output: crate::gpu::WriteGuard<'_>,
+    output_pixels: WriteBinding<f32>,
 ) -> Result<()> {
     let [w, h, tiles, _] = p.params.source;
-    let [ow, oh, _, _] = p.params.output;
-    if input.size() != u64::from(w) * u64::from(h) * u64::from(tiles) * u64::from(components) * 4 {
-        return Err("polyphase input extent mismatch".into());
-    }
+    input_pixels.check_size([w, h, tiles, components])?;
     let mut geometry = p.params;
     geometry.source[3] = components;
-    let params = gpu.uniform(&geometry)?;
-    let weights = gpu.upload("Native polyphase coefficients", &p.weights)?;
-    let starts = gpu.upload("Native polyphase source starts", &p.starts)?;
-    gpu.dispatch(
-        shader::MAIN,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&weights)),
-            (2, Read(&params)),
-            (3, Write(output)),
-            (4, Read(&starts)),
-        ],
-        [ow.div_ceil(8), (oh * tiles).div_ceil(8)],
-    );
+    let [ow, oh, _, _] = geometry.output;
+    shader::Main {
+        input_pixels,
+        params: &ctx.uniform(&geometry)?,
+        coefficients: ctx
+            .upload_table("Native polyphase coefficients", &p.weights)?
+            .binding(),
+        starts: ctx
+            .upload_table("Native polyphase source starts", &p.starts)?
+            .binding(),
+        output_pixels,
+    }
+    .dispatch_over(ctx.gpu, [ow, oh * geometry.source[2]]);
     Ok(())
 }

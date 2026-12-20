@@ -1,6 +1,6 @@
 //! Combines explicit shader modules owned by each processing domain for the build.
 
-use super::{Bindings, Compilation, Module};
+use super::{Compilation, Module};
 
 macro_rules! shader {
     ($name:ident $(, $helper:expr)* $(,)?) => {
@@ -53,7 +53,8 @@ pub(super) fn modules() -> Vec<(String, Module)> {
             "training",
             &[],
             include_str!("../noise_calibration/training.wgsl"),
-        )],
+        )
+        .handles_only()],
     );
     result
 }

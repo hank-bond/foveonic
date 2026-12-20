@@ -5,12 +5,8 @@
 //! whole-frame comparisons measure the resulting integer-code error explicitly.
 //! The doubled route's physical margins use the nonnegative resized guide and
 //! unit residual, independently of native allocation aliases.
-use crate::gpu::shader::color::blue_guided_reconstruct as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents::Unspecified, ReadBinding, Scratch},
     graph::{
         contract::{
             Builder, CorrectedSensorBlue, Image, In, LuminanceRatio, NodeIdentity, Out,
@@ -44,7 +40,7 @@ struct Params {
     noise_low: [f32; 4],
 }
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(color::blue_guided_reconstruct);
 }
@@ -68,10 +64,10 @@ impl BlueFilter {
             Self::Scalar(filter) => Self::Scalar(filter.with_extent(extent)?),
         })
     }
-    fn apply(&self, gpu: &Context, input: &ReadGuard) -> Result<ReadGuard> {
+    fn apply(&self, ctx: &mut Run<Ports>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
         match self {
-            Self::Histogram(filter) => super::histogram_bilateral::apply(gpu, input, filter),
-            Self::Scalar(filter) => super::scalar_bilateral::apply(gpu, input, filter),
+            Self::Histogram(filter) => super::histogram_bilateral::apply(ctx, input, filter),
+            Self::Scalar(filter) => super::scalar_bilateral::apply(ctx, input, filter),
         }
     }
 }
@@ -261,126 +257,89 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let guide = ctx.read(ports.guide);
-        let preprocessed = ctx.read(ports.preprocessed);
-        let color = ctx.read(ports.color);
-        let blue = ctx.read(ports.blue);
-        let guide = guide.buffer();
-        let color = color.buffer();
-        let blue = blue.buffer();
+        let source = ctx.read(ports.guide).binding();
+        let color = ctx.read(ports.color).binding();
+        let blue = ctx.read(ports.blue).binding();
+        let params = &ctx.uniform(&self.params)?;
         if !self.doubles_output() {
-            return self.same_grid(ctx, guide, color, blue, ports.rgb, ports.residual);
+            let mut residual = ctx.output(ports.residual)?;
+            let mut mean;
+            let mut blue = blue;
+            if self.params.controls[3] != NATIVE_SIZE_OUTPUT {
+                let mut averaged = ctx.scratch_plane("Averaged calibrated blue", Unspecified)?;
+                shader::ReducedBlue {
+                    params,
+                    blue,
+                    repaired: averaged.write(),
+                }
+                .dispatch(ctx);
+                mean = averaged;
+                blue = mean.read();
+            }
+
+            if let Some(filter) = &self.blue_filter {
+                mean = filter.apply(ctx, blue)?;
+                blue = mean.read();
+            }
+            let mut rgb = ctx.output(ports.rgb)?;
+            shader::ReducedRestore {
+                params,
+                source,
+                color,
+                blue,
+                rgb: rgb.binding(),
+                residual: residual.binding(),
+            }
+            .dispatch(ctx);
+            return Ok((rgb, residual));
         }
-        let [w, h] = self.extent();
-        let groups = self.output_extent().map(|n| n.div_ceil(8));
-        let gpu = ctx.gpu;
-        let uniform = gpu.uniform(&self.params)?;
-        let spatial = gpu.upload("Quarter-cell spatial weights", &self.spatial)?;
+        let extent = self.output_extent();
+        let spatial = ctx.upload_table("Quarter-cell spatial weights", &self.spatial)?;
         // Two words per sample at half width occupy exactly one full RGB plane.
         let mut rgb = ctx.output(ports.rgb)?;
-        let mut signed = gpu.output_storage("Signed code guide", rgb.buffer().size())?;
-        let mut repaired = gpu.output_storage("Blue outlier correction", blue.size())?;
-        gpu.dispatch(
-            shader::BLUE_GUIDE_VERTICAL,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(preprocessed.buffer())),
-                (5, Write(rgb.write())),
-            ],
-            [w.div_ceil(8), (h * 2).div_ceil(8)],
-        );
-        gpu.dispatch(
-            shader::BLUE_OUTLIERS,
-            &mut [
-                (0, Read(&uniform)),
-                (4, Read(blue)),
-                (7, Write(repaired.write())),
-            ],
-            groups,
-        );
-        gpu.dispatch(
-            shader::BLUE_GUIDE_HORIZONTAL,
-            &mut [
-                (0, Read(&uniform)),
-                (4, Read(&repaired)),
-                (5, Read(rgb.buffer())),
-                (6, Write(signed.write())),
-            ],
-            groups,
-        );
+        let mut signed = ctx
+            .scratch_plane_over::<[f32; 3]>("Signed code guide", Unspecified, extent)?
+            .flatten();
+        let mut repaired =
+            ctx.scratch_plane_over("Blue outlier correction", Unspecified, extent)?;
+        shader::BlueGuideVertical {
+            params,
+            source: ctx.read(ports.preprocessed).binding(),
+            vertical: rgb.binding(),
+        }
+        .dispatch_over(ctx.gpu, [ctx.extent[0], extent[1]]);
+        shader::BlueOutliers {
+            params,
+            blue,
+            repaired: repaired.write(),
+        }
+        .dispatch_over(ctx.gpu, extent);
+        shader::BlueGuideHorizontal {
+            params,
+            blue: repaired.read(),
+            vertical: rgb.read(),
+            signed_guide: signed.write(),
+        }
+        .dispatch_over(ctx.gpu, extent);
         // Filtering affects only the residual. The signed guide always reads repaired blue.
         if let Some(filter) = &self.blue_filter {
-            repaired = filter.apply(gpu, &repaired)?;
+            repaired = filter.apply(ctx, repaired.read())?;
         }
         let mut residual = ctx.output(ports.residual)?;
-        gpu.dispatch(
-            shader::BLUE_GUIDED_RESTORE,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(guide)),
-                (2, Read(color)),
-                (3, Read(&spatial)),
-                (4, Read(&repaired)),
-                (6, Read(&signed)),
-                (8, Write(rgb.write())),
-                (9, Write(residual.write())),
-            ],
-            groups,
-        );
-        Ok((rgb, residual))
-    }
-}
-
-impl Prepared {
-    fn same_grid(
-        &self,
-        ctx: &mut Run<Ports>,
-        guide: &ReadGuard,
-        color: &ReadGuard,
-        blue: &ReadGuard,
-        rgb_port: Out<Ports, UnsignedCodeRgb>,
-        residual_port: Out<Ports, LuminanceRatio>,
-    ) -> Result<(Image<UnsignedCodeRgb>, Image<LuminanceRatio>)> {
-        let gpu = ctx.gpu;
-        let groups = self.extent().map(|n| n.div_ceil(8));
-        let uniform = gpu.uniform(&self.params)?;
-        let mut residual = ctx.output(residual_port)?;
-        let mut mean = if self.params.controls[3] == NATIVE_SIZE_OUTPUT {
-            blue.clone()
-        } else {
-            let mut mean =
-                gpu.output_storage("Averaged calibrated blue", residual.buffer().size())?;
-            gpu.dispatch(
-                shader::REDUCED_BLUE,
-                &mut [
-                    (0, Read(&uniform)),
-                    (4, Read(blue)),
-                    (7, Write(mean.write())),
-                ],
-                groups,
-            );
-            mean
-        };
-        if let Some(filter) = &self.blue_filter {
-            mean = filter.apply(gpu, &mean)?;
+        shader::BlueGuidedRestore {
+            params,
+            source,
+            color,
+            spatial: spatial.binding(),
+            blue: repaired.read(),
+            signed_guide: signed.read(),
+            rgb: rgb.binding(),
+            residual: residual.binding(),
         }
-        let mut rgb = ctx.output(rgb_port)?;
-        gpu.dispatch(
-            shader::REDUCED_RESTORE,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(guide)),
-                (2, Read(color)),
-                (4, Read(&mean)),
-                (8, Write(rgb.write())),
-                (9, Write(residual.write())),
-            ],
-            groups,
-        );
+        .dispatch_over(ctx.gpu, extent);
         Ok((rgb, residual))
     }
 }
-
 #[cfg(test)]
 #[path = "blue_guided_reconstruct_test.rs"]
 mod tests;

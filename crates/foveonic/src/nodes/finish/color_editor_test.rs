@@ -352,7 +352,12 @@ fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
     ] {
         let source = gpu.upload("pick colors", &rgb.repeat(25)).unwrap();
         let before = gpu.executor().activity();
-        let picked = color_editor::pick(&gpu, &source, params).unwrap();
+        let picked = color_editor::pick(
+            &gpu,
+            crate::graph::contract::ReadBinding::new(&source),
+            params,
+        )
+        .unwrap();
         assert!(
             picked
                 .weights
@@ -364,7 +369,15 @@ fn gpu_color_range_picker_shares_overlap_and_neutral_protection() {
         assert_eq!(gpu.executor().activity().since(before).readback_bytes, 48);
         let mut corner = params;
         corner.shape[2..].copy_from_slice(&[0, 0]);
-        assert_eq!(color_editor::pick(&gpu, &source, corner).unwrap(), picked);
+        assert_eq!(
+            color_editor::pick(
+                &gpu,
+                crate::graph::contract::ReadBinding::new(&source),
+                corner
+            )
+            .unwrap(),
+            picked
+        );
     }
 }
 
@@ -387,6 +400,11 @@ fn gpu_color_picker_neighborhood_stays_inside_the_active_crop() {
         })
         .collect();
     let guide = gpu.upload("cropped color", &pixels).unwrap();
-    let picked = color_editor::pick(&gpu, &guide, params).unwrap();
+    let picked = color_editor::pick(
+        &gpu,
+        crate::graph::contract::ReadBinding::new(&guide),
+        params,
+    )
+    .unwrap();
     assert_eq!(picked.weights, [1., 0., 0., 0., 0., 0., 0., 0.]);
 }

@@ -37,14 +37,14 @@ pub(super) fn build(
         || !settings.tonal_ranges.is_neutral()
         || names.iter().any(|n| n.starts_with("finish."))
     {
-        recipe.final_id = recipe.graph.add(
+        recipe.final_id = super::connect_view(
+            &mut recipe.graph,
+            recipe.final_id,
             crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::ToneMappedRgb(space),
                 output: "finish.base",
-            }
-            .into(),
-            &[recipe.final_id],
+            },
         )?;
     }
     if settings.photographic.tone_method == Method::Universal && settings.tone.contrast != 0. {

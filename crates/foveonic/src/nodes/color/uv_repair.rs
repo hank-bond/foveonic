@@ -3,18 +3,16 @@
 //! Arithmetic and border contracts follow the reference implementation's
 //! XDoRGB2YUV, XDoYUV2RGB and XDoUV_Filter callbacks.
 
-use crate::gpu::shader::color::{uv_repair_classify as classify, uv_repair_convert as convert};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    graph::contract::{InitialContents::Unspecified, ReadBinding, Run, Scratch},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
 
 /// The conversion and classification shaders use this workgroup.
+#[cfg(test)]
 pub(crate) const WORKGROUP_WIDTH: u32 = 16;
+#[cfg(test)]
 pub(crate) const WORKGROUP_HEIGHT: u32 = 8;
 
 #[repr(C)]
@@ -36,11 +34,11 @@ pub(crate) struct Prepared {
 }
 
 pub(crate) struct Classification {
-    pub(crate) yuv: ReadGuard,
+    pub(crate) yuv: Scratch<f32>,
     /// Signed sixteen-bit guide values widened to i32 storage.
-    pub(crate) guide: ReadGuard,
-    /// Classification zero, one or two, widened to u32 storage.
-    pub(crate) mask: ReadGuard,
+    pub(crate) guide: Scratch<i32>,
+    /// Classification zero, one or two, widened to f32 storage.
+    pub(crate) mask: Scratch<f32>,
 }
 
 fn shape(extent: [u32; 2]) -> Result<[u32; 4]> {
@@ -119,87 +117,69 @@ pub(super) fn conversion_params(extent: [u32; 2]) -> Result<Params> {
 }
 
 pub(crate) fn convert(
-    gpu: &Context,
-    input: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    input: ReadBinding<f32>,
     extent: [u32; 2],
     matrix: [f64; 9],
-) -> Result<ReadGuard> {
-    let output = gpu.output_storage("RGB/YUV conversion", input.size())?;
-    convert_into(gpu, input, output, extent, matrix)
+) -> Result<Scratch<f32>> {
+    let output = ctx
+        .scratch_plane_over::<[f32; 3]>("RGB/YUV conversion", Unspecified, extent)?
+        .flatten();
+    convert_into(ctx, input, output, extent, matrix)
 }
-
 pub(super) fn convert_into(
-    gpu: &Context,
-    input: &ReadGuard,
-    mut output: ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
+    mut output: Scratch<f32>,
     extent: [u32; 2],
     matrix: [f64; 9],
-) -> Result<ReadGuard> {
-    let params = conversion_params(extent)?;
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes || output.size() != bytes {
-        return Err("UV conversion buffers must match the working extent".into());
+) -> Result<Scratch<f32>> {
+    let [width, height] = extent;
+    source.check_size([width, height, 3])?;
+    output.read().check_size([width, height, 3])?;
+    let matrix = ctx.upload_table("RGB/YUV double coefficients", &matrix.map(pair))?;
+    UvConvert {
+        source,
+        params: &ctx.uniform(&conversion_params(extent)?)?,
+        matrix: matrix.binding(),
+        destination: output.write(),
     }
-    let matrix = gpu.upload("RGB/YUV double coefficients", &matrix.map(pair))?;
-    let uniform = gpu.uniform(&params)?;
-
-    gpu.dispatch(
-        convert::UV_CONVERT,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&matrix)),
-            (3, Write(output.write())),
-        ],
-        [
-            extent[0].div_ceil(WORKGROUP_WIDTH),
-            extent[1].div_ceil(WORKGROUP_HEIGHT),
-        ],
-    );
+    .dispatch_over(ctx.gpu, extent);
     Ok(output)
 }
-
-/// Preserves Y and all borders; accepted interior pixels replace U/V by box means.
-/// Classification and guide storage are initialized to zero on the borders.
 pub(crate) fn apply(
-    gpu: &Context,
-    rgb: &ReadGuard,
-    yuv: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    rgb: ReadBinding<f32>,
+    yuv: ReadBinding<f32>,
     prepared: &Prepared,
 ) -> Result<Classification> {
+    let [width, height] = prepared.extent();
+    rgb.check_size([width, height, 3])?;
+    yuv.check_size([width, height, 3])?;
     let extent = prepared.extent();
-    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-    if rgb.size() != pixels * 12 || yuv.size() != pixels * 12 {
-        return Err("UV classifier input size does not match its extent".into());
-    }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let model = gpu.upload("UV quadratic model", &prepared.model)?;
-    let intensity = gpu.upload("UV intensity conditioning", &prepared.intensity)?;
+    let params = &ctx.uniform(&prepared.params)?;
+    let model = ctx.upload_table("UV quadratic model", &prepared.model)?;
+    let intensity = ctx.upload_table("UV intensity conditioning", &prepared.intensity)?;
     let mut result = Classification {
-        yuv: gpu.output_storage("Classified YUV", pixels * 12)?,
-        guide: gpu.output_storage("UV signed guide", pixels * 4)?,
-        mask: gpu.output_storage("UV classes", pixels * 4)?,
+        yuv: ctx
+            .scratch_plane_over::<[f32; 3]>("Classified YUV", Unspecified, extent)?
+            .flatten(),
+        guide: ctx.scratch_plane_over("UV signed guide", Unspecified, extent)?,
+        mask: ctx.scratch_plane_over("UV classes", Unspecified, extent)?,
     };
-    gpu.dispatch(
-        classify::UV_CLASSIFY,
-        &mut [
-            (0, Read(rgb)),
-            (1, Read(yuv)),
-            (2, Read(&uniform)),
-            (3, Read(&model)),
-            (4, Read(&intensity)),
-            (5, Write(result.yuv.write())),
-            (6, Write(result.guide.write())),
-            (7, Write(result.mask.write())),
-        ],
-        [
-            extent[0].div_ceil(WORKGROUP_WIDTH),
-            extent[1].div_ceil(WORKGROUP_HEIGHT),
-        ],
-    );
+    UvClassify {
+        rgb,
+        yuv,
+        params,
+        model: model.binding(),
+        intensity: intensity.binding(),
+        destination: result.yuv.write(),
+        guide: result.guide.write(),
+        mask: result.mask.write(),
+    }
+    .dispatch_over(ctx.gpu, extent);
     Ok(result)
 }
-
 #[cfg(test)]
 #[path = "uv_repair_test.rs"]
 mod tests;

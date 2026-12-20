@@ -1,8 +1,7 @@
 //! Repairs immutable blue planes with paired dark-speckle, general-neighborhood, or neighbor-range equations.
 
-use crate::gpu::shader::sensor::blue_despeckle as shader;
 use crate::{
-    gpu::{Context, ReadGuard, WriteGuard},
+    graph::contract::{InitialContents::Unspecified, ReadBinding, Scratch, WriteBinding},
     graph::{
         contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
         SupportRule, Window,
@@ -11,7 +10,7 @@ use crate::{
     source::Result,
 };
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(sensor::blue_despeckle);
 }
@@ -56,18 +55,21 @@ impl Params {
         [self.shape[0], self.shape[1]]
     }
 
-    fn dispatch(&self, gpu: &Context, input: &ReadGuard, output: WriteGuard<'_>) -> Result<()> {
-        gpu.dispatch_unary_image(
-            shader::BLUE_DESPECKLE,
-            input,
-            &gpu.uniform(self)?,
+    fn dispatch(
+        &self,
+        ctx: &mut Run<impl Sized>,
+        source: ReadBinding<f32>,
+        output: WriteBinding<f32>,
+    ) -> Result<()> {
+        shader::BlueDespeckle {
+            source,
+            params: &ctx.uniform(self)?,
             output,
-            self.extent(),
-        );
+        }
+        .dispatch(ctx);
         Ok(())
     }
 }
-
 pub(crate) struct NeighborRange(Params);
 
 impl NeighborRange {
@@ -88,14 +90,17 @@ impl NeighborRange {
         Key::pod(&self.0)
     }
 
-    pub(crate) fn apply(&self, gpu: &Context, input: ReadGuard) -> Result<ReadGuard> {
-        let mut output = gpu.output_storage("Despeckled blue", input.size())?;
-        gpu.copy(&input, output.write(), input.size());
-        self.0.dispatch(gpu, &input, output.write())?;
+    pub(crate) fn apply(
+        &self,
+        ctx: &mut Run<impl Sized>,
+        input: Scratch<f32>,
+    ) -> Result<Scratch<f32>> {
+        let mut output = ctx.scratch_plane("Despeckled blue", Unspecified)?;
+        output.copy_from(ctx.gpu, input.read());
+        self.0.dispatch(ctx, input.read(), output.write())?;
         Ok(output)
     }
 }
-
 pub struct Prepared(Params);
 
 impl Prepared {
@@ -177,7 +182,7 @@ impl PreparedNode for Prepared {
         let mut output = ctx.output(ports.output)?;
         ctx.gpu
             .copy(input.buffer(), output.write(), input.buffer().size());
-        self.0.dispatch(ctx.gpu, input.buffer(), output.write())?;
+        self.0.dispatch(ctx, input.binding(), output.binding())?;
         Ok(output)
     }
 }

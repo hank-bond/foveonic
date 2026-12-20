@@ -21,7 +21,7 @@ The device keeps work-done, mapping and device-lost callbacks until a poll runs 
 - **[context.rs](./context.rs)** What one owner's work may do on the GPU. Every resource created through a context is charged to its owner. The executor gives each node run a context of its own, so node code never names an owner and the device learns what each node kind takes without the node's help. Code outside the nodes takes a context with its fixed owner.
 - **[device_memory.rs](./device_memory.rs)** Reads what the device reports about its memory. wgpu does not expose these numbers, so each backend has a small reader through wgpu's backend access, and nothing outside this module knows which backend it is on. The engine's GPU limit is derived here from what the device reports.
 - **[diagnostics.rs](./diagnostics.rs)** Resolves GPU timestamps once for native captures and headless reports.
-- **[field.rs](./field.rs)** Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
+- **[field.rs](./field.rs)** Compiles optional color-field pipelines on demand using the shader registry.
 - **[kernels.rs](./kernels.rs)** Provides the kernel identities and shader sources assembled by the build.
 - **[ledger.rs](./ledger.rs)** Tracks every engine submission on one device from admission to retirement, admits each against its tier's allowance and learns what work costs.
 - **[pipelines.rs](./pipelines.rs)** Builds device pipelines from the registered kernel sources and entry points.

@@ -5,6 +5,12 @@ pub(super) struct KernelSource {
     pub(super) entry: &'static str,
 }
 
+pub(super) struct FieldAccess {
+    pub used: u32,
+    pub writes: u32,
+    pub width: u32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Kernel(u16);
 
@@ -15,6 +21,14 @@ impl Kernel {
 
     pub(super) const fn index(self) -> usize {
         self.0 as usize
+    }
+
+    pub(super) fn field_access(self) -> &'static FieldAccess {
+        &FIELD_ACCESS[self.index() - SOURCES.len()]
+    }
+
+    pub(crate) fn field_groups(self, count: u32) -> u32 {
+        count.div_ceil(self.field_access().width)
     }
 
     pub const fn label(self) -> &'static str {

@@ -1,7 +1,10 @@
 //! Checks geometric fitting weights and GPU patch banks, row+1 bias consumption, and immutable inputs.
 use super::*;
 use crate::gpu::shader::sensor::banding as shader;
-use crate::gpu::Context;
+use crate::gpu::{
+    Binding::{Read, Write},
+    Context,
+};
 use crate::test_fixtures::{self, fixture};
 
 fn metadata(w: usize, h: usize) -> Metadata {
@@ -304,7 +307,7 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
                         area: [0; 4],
                         values: [0.; 4],
                         gains: [1.; 4],
-                        output: [0, 0, side, side],
+                        output_bounds: [0, 0, side, side],
                     })
                     .unwrap();
                 let batch = gpu.uniform(&[0_u32, 1, side, 6]).unwrap();

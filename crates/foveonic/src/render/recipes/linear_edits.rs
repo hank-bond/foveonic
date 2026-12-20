@@ -159,14 +159,14 @@ pub(super) fn alias(
     space: ColorSpace,
     output: &'static str,
 ) -> Result<()> {
-    recipe.final_id = recipe.graph.add(
+    recipe.final_id = super::connect_view(
+        &mut recipe.graph,
+        recipe.final_id,
         crate::graph::boundary::ImageAlias {
             dehaze_basis: None,
             data: DataType::LinearRgb(space),
             output,
-        }
-        .into(),
-        &[recipe.final_id],
+        },
     )?;
     let mut view = recipe.view();
     view.crop = recipe.rgb_bounds;
@@ -206,14 +206,14 @@ pub(super) fn build(
     }
     if needs_dehaze(settings, names) {
         let basis = dehaze_basis.ok_or("missing Dehaze camera basis")?;
-        recipe.final_id = recipe.graph.add(
+        recipe.final_id = super::connect_view(
+            &mut recipe.graph,
+            recipe.final_id,
             crate::graph::boundary::ImageAlias {
                 data: DataType::LinearRgb(space),
                 output: "dehaze.input",
                 dehaze_basis: Some(basis),
-            }
-            .into(),
-            &[recipe.final_id],
+            },
         )?;
         if requested(&recipe.graph, names) {
             return Ok(());
@@ -327,23 +327,23 @@ pub(super) fn build(
             "base-response.mask",
             names,
         )?;
-        let analysis_rgb = recipe.graph.add(
+        let analysis_rgb = super::connect_view(
+            &mut recipe.graph,
+            analysis.rgb,
             crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::LinearRgb(space),
                 output: "base-response.analysis",
-            }
-            .into(),
-            &[analysis.rgb],
+            },
         )?;
-        let analysis_mask = recipe.graph.add(
+        let analysis_mask = super::connect_view(
+            &mut recipe.graph,
+            analysis_guide_mask.index(),
             crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::BrightnessGuide,
                 output: "base-response.analysis-guide",
-            }
-            .into(),
-            &[analysis_guide_mask.index()],
+            },
         )?;
         let analysis_mask = recipe.graph.output_id(analysis_mask, BrightnessGuide)?;
         mask_inspection(
@@ -478,14 +478,14 @@ pub(super) fn build(
         white_balance(&mut guide, settings, space)?;
         let guide_final = guide.final_id;
         let mapping = recipe.graph.append(guide.graph, "color-editor-guide");
-        let guide_id = recipe.graph.add(
+        let guide_id = super::connect_view(
+            &mut recipe.graph,
+            mapping[guide_final],
             crate::graph::boundary::ImageAlias {
                 dehaze_basis: None,
                 data: DataType::LinearRgb(space),
                 output: "color-editor.guide",
-            }
-            .into(),
-            &[mapping[guide_final]],
+            },
         )?;
         advanced_guide = Some(guide_id);
         if requested(&recipe.graph, names) {

@@ -1,11 +1,13 @@
 //! Measures Fine bands and residual Coarse offsets on explicit power-of-two working grids.
 
-use crate::gpu::shader::color::directional_banding as shader;
+mod shader {
+    use super::{BandParams, Parameters as NoiseParams};
+    crate::gpu::bindings!(color::directional_banding);
+}
+
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        ReadGuard,
-    },
+    gpu::ReadGuard,
+    graph::contract::{InitialContents::Zeroed, ReadBinding},
     noise::Parameters,
     recipe::Key,
     render::{BandingAxisControls, MerrillBandingControls},
@@ -14,8 +16,6 @@ use crate::{
 
 const BLOCK_SIZE: u32 = 40;
 const SEAM_SUPPORT: u32 = 5;
-const WORKGROUP: u32 = 8;
-const DELTA_WORKGROUP: u32 = 64;
 const COMPONENT_BYTES: u64 = 12;
 const REFERENCE_FINE_WIDTH: u32 = 27;
 
@@ -263,114 +263,88 @@ impl BandParams {
     }
 }
 
-fn offset_bytes(extent: [u32; 2]) -> Result<u64> {
-    crate::graph::DataType::BandEstimates
-        .byte_len(extent)
-        .ok_or_else(|| "band offset size overflow".into())
-}
-
 fn measure_axis(
-    ctx: &Run<Ports>,
+    ctx: &mut Run<Ports>,
     port: Out<Ports, Plane>,
-    input: &ReadGuard,
+    input: ReadBinding<'_, f32>,
     prepared: &Prepared,
     direction: usize,
     kind: Band,
 ) -> Result<Image<Plane>> {
-    let gpu = ctx.gpu;
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
-    let [width, height] = band.estimate_extent(p, kind);
-    let bytes = offset_bytes([width, height])?;
     if band.strength == 0. {
         return ctx.zeroed(port, "Inactive directional band estimates");
     }
     if kind == Band::Coarse && p.window != p.full_frame().window {
         return Err("Coarse band measurement requires full working context".into());
     }
-    let mut smooth = gpu.storage(
-        "Directional neighborhoods",
-        p.atlas_pixels() * COMPONENT_BYTES,
-    )?;
-    let noise = gpu.uniform(&p)?;
-    let uniform = gpu.uniform(&band)?;
-    let lookup = gpu.upload(
+    let extent = band.estimate_extent(p, kind);
+    let mut smooth = ctx
+        .scratch_plane::<[f32; 3]>("Directional neighborhoods", Zeroed)?
+        .flatten();
+    let params = &ctx.uniform(&p)?;
+    let band = &ctx.uniform(&band)?;
+    let lookup = ctx.upload_table(
         "Directional range weights",
         &super::reconstruction::tables(p),
     )?;
-    gpu.dispatch(
-        shader::NEIGHBORHOODS,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&noise)),
-            (2, Write(smooth.write())),
-            (5, Read(&lookup)),
-            (6, Read(&uniform)),
-        ],
-        p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
-    );
-    let groups = [width.div_ceil(DELTA_WORKGROUP), height];
-    let measure = |raw| {
-        gpu.dispatch(
-            shader::BLOCK_DELTAS,
-            &mut [
-                (0, Read(input)),
-                (1, Read(&noise)),
-                (2, Read(&smooth)),
-                (3, Write(raw)),
-                (6, Read(&uniform)),
-            ],
-            groups,
-        )
+    shader::Neighborhoods {
+        input_pixels: input,
+        params,
+        smoothed: smooth.write(),
+        table: lookup.binding(),
+        band,
+    }
+    .dispatch(ctx);
+    let measure = |estimates| shader::BlockDeltas {
+        input_pixels: input,
+        params,
+        smoothed: smooth.read(),
+        estimates,
+        band,
     };
     if kind == Band::Coarse {
-        let mut raw = gpu.storage("Measured band offsets", bytes)?;
-        measure(raw.write());
+        let mut raw = ctx
+            .scratch_plane_over::<[f32; 3]>("Measured band offsets", Zeroed, extent)?
+            .flatten();
+        measure(raw.write()).dispatch_over(ctx.gpu, extent);
         let mut coherent = ctx.zeroed(port, "Axis-coherent Coarse offsets")?;
-        gpu.dispatch(
-            shader::FIT_OFFSETS,
-            &mut [
-                (1, Read(&noise)),
-                (3, Read(&raw)),
-                (4, Write(coherent.write())),
-                (6, Read(&uniform)),
-            ],
-            groups,
-        );
+        shader::FitOffsets {
+            params,
+            estimates: raw.read(),
+            output_values: coherent.binding(),
+            band,
+        }
+        .dispatch_over(ctx.gpu, extent);
         Ok(coherent)
     } else {
         let mut output = ctx.zeroed(port, "Measured band offsets")?;
-        measure(output.write());
+        measure(output.binding()).dispatch_over(ctx.gpu, extent);
         Ok(output)
     }
 }
 
 fn correct_axis(
-    ctx: &Run<Ports>,
+    ctx: &mut Run<Ports>,
     port: Out<Ports, Plane>,
-    input: &ReadGuard,
-    estimates: &ReadGuard,
+    input: ReadBinding<'_, f32>,
+    estimates: ReadBinding<'_, f32>,
     prepared: &Prepared,
     direction: usize,
     kind: Band,
 ) -> Result<Image<Plane>> {
-    let gpu = ctx.gpu;
     let p = prepared.params;
     let band = prepared.uniform(direction, kind);
     let mut output = ctx.zeroed(port, "Corrected band tiles")?;
-    let noise = gpu.uniform(&p)?;
-    let uniform = gpu.uniform(&band)?;
-    gpu.dispatch(
-        shader::CORRECT,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&noise)),
-            (3, Read(estimates)),
-            (4, Write(output.write())),
-            (6, Read(&uniform)),
-        ],
-        p.atlas_extent().map(|v| v.div_ceil(WORKGROUP)),
-    );
+    shader::Correct {
+        input_pixels: input,
+        params: &ctx.uniform(&p)?,
+        estimates,
+        output_values: output.binding(),
+        band: &ctx.uniform(&band)?,
+    }
+    .dispatch(ctx);
     Ok(output)
 }
 // Preserve every native tile's halo and phase when packing a regional atlas.
@@ -510,28 +484,33 @@ impl PreparedNode for Pass {
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let p = self.prepared.params;
-        let input = ctx.read(ports.input).buffer();
+        let input = ctx.read(ports.input);
         let result = match self.stage {
-            _ if self.returns_input_tiles() => ctx.publish(ports.result, input.clone())?,
+            _ if self.returns_input_tiles() => ctx.publish(ports.result, input.buffer().clone())?,
             Stage::Tiles => {
                 p.with_input_bounds(p.input_bounds)?;
                 if p.input_extent() != [p.source[0], p.source[1]] {
                     return Err("Banding input does not match sensor extent".into());
                 }
                 let mut output = ctx.zeroed(ports.result, "Noise input tiles")?;
-                super::reconstruction::pack_tiles(ctx.gpu, input, p, output.write())?;
+                super::reconstruction::pack_tiles(ctx, input.binding(), p, output.binding())?;
                 output
             }
-            Stage::Window => select_window(ctx, ports.result, input, p)?,
-            Stage::Measure(kind, axis) => {
-                measure_axis(ctx, ports.result, input, &self.prepared, axis.index(), kind)?
-            }
+            Stage::Window => select_window(ctx, ports.result, input.buffer(), p)?,
+            Stage::Measure(kind, axis) => measure_axis(
+                ctx,
+                ports.result,
+                input.binding(),
+                &self.prepared,
+                axis.index(),
+                kind,
+            )?,
             Stage::Correct(kind, axis) => correct_axis(
                 ctx,
                 ports.result,
-                input,
+                input.binding(),
                 ctx.read(ports.estimates.ok_or("missing band estimates")?)
-                    .buffer(),
+                    .binding(),
                 &self.prepared,
                 axis.index(),
                 kind,
@@ -540,11 +519,11 @@ impl PreparedNode for Pass {
         let projection = if let Some(port) = ports.projection.filter(|p| ctx.needed(p)) {
             let mut output = ctx.output(port)?;
             super::reconstruction::project_into(
-                ctx.gpu,
-                result.buffer(),
+                ctx,
+                result.read(),
                 self.prepared.params,
                 3,
-                output.write(),
+                output.binding(),
             )?;
             Some(output)
         } else {

@@ -6,6 +6,7 @@ use super::{
     FORMAT_VERSION, MINIMUM_CAPTURES,
 };
 use crate::gpu::shader;
+use crate::graph::contract::{InitialContents::Zeroed, Scratch, Uniform};
 use crate::{
     gpu::{
         Binding::{Read, Write},
@@ -48,41 +49,35 @@ fn floats(bytes: Vec<u8>) -> Vec<f32> {
         .map(|v| f32::from_le_bytes(*v))
         .collect()
 }
-fn black_levels(gpu: &Context, original: &ReadGuard, source: &Source) -> Result<ReadGuard> {
+fn black_levels(gpu: &Context, original: &Scratch<f32>, source: &Source) -> Result<ReadGuard> {
     let params = calibration::black(&source.metadata)?;
-    let uniform = gpu.uniform(&params)?;
-    let mut histogram = gpu.storage("Cap black histogram", calibration::HISTOGRAM_BYTES)?;
-    let mut black = gpu.storage("Cap black levels", calibration::BLACK_LEVELS_BYTES)?;
-    gpu.dispatch(
-        shader::sensor::black::HISTOGRAM_PASS,
-        &mut [
-            (0, Read(original)),
-            (1, Write(histogram.write())),
-            (2, Read(&uniform)),
-        ],
-        [params.source[2].div_ceil(64), 1],
-    );
-    gpu.dispatch(
-        shader::sensor::black::MEAN_PASS,
-        &mut [
-            (1, Read(&histogram)),
-            (2, Read(&uniform)),
-            (3, Write(black.write())),
-        ],
-        [calibration::BLACK_CHANNELS, 1],
-    );
-    Ok(black)
+    let uniform = Uniform::new(gpu, &params)?;
+    let mut histogram = Scratch::plane(
+        gpu,
+        "Cap black histogram",
+        Zeroed,
+        [calibration::HISTOGRAM_BINS, calibration::BLACK_CHANNELS],
+    )?;
+    let mut black = Scratch::plane(
+        gpu,
+        "Cap black levels",
+        Zeroed,
+        [1, calibration::BLACK_CHANNELS],
+    )?;
+    params.histogram(gpu, &uniform, original.read(), histogram.write());
+    calibration::black_mean(gpu, &uniform, histogram.read(), black.write());
+    Ok(black.into_buffer())
 }
 fn measure_profiles(
     gpu: &Context,
-    original: &ReadGuard,
+    original: &Scratch<f32>,
     black: &ReadGuard,
     params: Params,
     regions: shield_noise::Regions,
 ) -> Result<FrameProfiles> {
     let [right, bottom] = shield_noise::training_profiles(
         gpu,
-        original,
+        original.read(),
         params.source[..2].try_into().unwrap(),
         regions,
     )?;
@@ -95,7 +90,7 @@ fn measure_profiles(
         shader::noise_calibration::training::CAP_PROFILES,
         &mut [
             (0, Read(&uniform)),
-            (1, Read(original)),
+            (1, Read(original.buffer())),
             (4, Read(black)),
             (5, Write(profiles.write())),
         ],
@@ -191,7 +186,7 @@ fn measure_group(
             return Err("Cap group has inconsistent sensor geometry".into());
         }
         params.source[2] = index as u32 + 1;
-        let original = gpu.upload_sensor("Original cap layers", &source.pixels)?;
+        let original = Scratch::upload_sensor(gpu, "Original cap layers", &source.pixels)?;
         let black = black_levels(gpu, &original, &source)?;
         frames.push(
             measure_profiles(gpu, &original, &black, *params, regions).map_err(|e| {
@@ -206,7 +201,7 @@ fn measure_group(
             shader::noise_calibration::training::CAP_ACCUMULATE,
             &mut [
                 (0, Read(&uniform)),
-                (1, Read(&original)),
+                (1, Read(original.buffer())),
                 (2, Write(mean.write())),
                 (3, Write(m2.write())),
                 (4, Read(&black)),

@@ -3,9 +3,9 @@
 #[cfg(feature = "test-support")]
 pub use crate::gpu::live_devices;
 use crate::gpu::Gpu;
-use crate::graph::Graph;
 #[cfg(test)]
 use crate::graph::Operation;
+use crate::graph::{contract::ReadBinding, Graph};
 use crate::image::{Description, ImageTexture, Layout, RenderedImage, Shown, Space};
 use crate::inspection::Artifact;
 pub use crate::interactive::NativePhoto;
@@ -423,7 +423,7 @@ impl Engine {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("color pick must be inside the photograph".into());
         }
-        let crate::image::Space::LinearRgb(space) = guide.description().space else {
+        let Some((pixels, space)) = ReadBinding::linear_rgb(guide) else {
             return Err("color pick requires a linear color guide".into());
         };
         let view = guide.view();
@@ -431,7 +431,7 @@ impl Engine {
         let white = guide.description().linear_white as f32;
         crate::nodes::finish::color_editor::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            guide.buffer(),
+            pixels,
             crate::nodes::finish::color_editor::PickParams::new(
                 guide.description().extent,
                 space,
@@ -451,13 +451,13 @@ impl Engine {
         let image = crate::image::rendered(image);
         self.check_owner(image)?;
         use crate::nodes::finish::white_balance::{self, PickParams};
-        let crate::image::Space::LinearRgb(space) = image.description().space else {
+        let Some((pixels, space)) = ReadBinding::linear_rgb(image) else {
             return Err("White balance requires a linear color image.".into());
         };
         let view = image.view();
         white_balance::pick(
             &self.gpu.context(crate::gpu::Owner::Picks),
-            image.buffer(),
+            pixels,
             PickParams::new(
                 image.description().extent,
                 space,
@@ -476,8 +476,8 @@ impl Engine {
         if uv.iter().any(|v| !v.is_finite() || !(0. ..=1.).contains(v)) {
             return Err("haze pick must be inside the photograph".into());
         }
-        let input = crate::graph::contract::ReadBinding::linear_rgb(image)
-            .ok_or("haze selection requires a linear image")?;
+        let (input, _) =
+            ReadBinding::linear_rgb(image).ok_or("haze selection requires a linear image")?;
         let view = image.view();
         let pixel = image.pixel_at_uv(uv)?;
         let params = crate::nodes::finish::dehaze::Estimate::patch(
@@ -759,13 +759,14 @@ impl Engine {
             return Err("photographic export requires tone-mapped RGB".into());
         };
         let mut graph = Graph::default();
-        let input = graph.add(
+        let rendered = graph.connect(
             crate::graph::boundary::RenderedInput {
                 data: image.description.space.into(),
-            }
-            .into(),
-            &[],
+            },
+            "",
+            |_| Ok([]),
         )?;
+        let input = rendered.id(&rendered.ports.image)?.index();
         // The camera's output preference is independent of working primaries.
         let destination = image
             .settings

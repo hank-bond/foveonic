@@ -1,12 +1,9 @@
 //! Edits linear Hue, Saturation and Lightness and picks subject ranges from the same cleaned color guide.
 
-use crate::gpu::shader::finish::{color_editor, color_editor_pick};
+use crate::gpu::shader::finish::color_editor;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
+    gpu::Context,
     graph::{
         contract::{Builder, Image, In, InitialContents, Linear, PreparedNode, Run, Transform},
         SupportRule::{Halo, Pointwise},
@@ -342,19 +339,30 @@ impl From<[f32; 8]> for Sample {
     }
 }
 
+mod picker {
+    use super::PickParams;
+    crate::gpu::bindings!(finish::color_editor_pick);
+}
 /// Full photographic samples remain on the GPU.
-pub(crate) fn pick(gpu: &Context, guide: &ReadGuard, params: PickParams) -> Result<Sample> {
-    let uniform = gpu.uniform(&params)?;
-    let mut output = gpu.storage("Color Range pick", size_of::<Sample>() as u64)?;
-    gpu.dispatch(
-        color_editor_pick::COLOR_EDITOR_PICK,
-        &mut [
-            (0, Read(guide)),
-            (1, Read(&uniform)),
-            (2, Write(output.write())),
-        ],
-        [1, 1],
-    );
-    let bytes = gpu.readback(&output)?;
+pub(crate) fn pick(
+    gpu: &Context,
+    guide: crate::graph::contract::ReadBinding<'_, f32>,
+    params: PickParams,
+) -> Result<Sample> {
+    use crate::graph::contract::{InitialContents::Zeroed, Scratch, Uniform};
+    let uniform = Uniform::new(gpu, &params)?;
+    let mut output = Scratch::plane(
+        gpu,
+        "Color Range pick",
+        Zeroed,
+        [size_of::<Sample>() as u32 / 4, 1],
+    )?;
+    picker::ColorEditorPick {
+        src: guide,
+        p: &uniform,
+        dst: output.write(),
+    }
+    .dispatch_groups(gpu, [1, 1]);
+    let bytes = gpu.readback(output.buffer())?;
     Ok(*bytemuck::from_bytes::<Sample>(&bytes))
 }

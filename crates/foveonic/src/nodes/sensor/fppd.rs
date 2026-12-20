@@ -156,7 +156,7 @@ impl PreparedNode for Arc<Mono> {
             defects: defects.read(),
             output: blue.binding(),
         }
-        .dispatch_over(ctx, [self.params.count[0], self.params.count[1]]);
+        .dispatch_over(ctx.gpu, [self.params.count[0], self.params.count[1]]);
         Ok(blue)
     }
 }
@@ -192,7 +192,7 @@ impl PreparedNode for Arc<Color> {
                 .binding(),
             output: rgb.binding(),
         }
-        .dispatch_over(ctx, [self.params.count[0], self.params.count[1]]);
+        .dispatch_over(ctx.gpu, [self.params.count[0], self.params.count[1]]);
         Ok(rgb)
     }
 }

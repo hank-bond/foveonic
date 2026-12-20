@@ -19,7 +19,7 @@ const CELL_MEAN_WEIGHT: f32 = .25;
 @group(0) @binding(2) var<storage, read> color: array<f32>;
 @group(0) @binding(3) var<storage, read> spatial: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read> blue: array<f32>;
-@group(0) @binding(5) var<storage, read_write> vertical: array<vec2<f32>>;
+@group(0) @binding(5) var<storage, read_write> vertical: array<f32>;
 @group(0) @binding(6) var<storage, read_write> signed_guide: array<f32>;
 @group(0) @binding(7) var<storage, read_write> repaired: array<f32>;
 @group(0) @binding(8) var<storage, read_write> rgb: array<f32>;
@@ -54,7 +54,9 @@ fn blue_guide_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
             let y = u32(clamp(first+i32(k), 0, i32(params.shape.y)-1));
             sum = precise_pair_add(sum, precise_two_product(source[(y*params.shape.x+id.x)*3u+c], weights[k]));
         }
-        vertical[(id.y*params.shape.x+id.x)*3u+c] = sum;
+        let i = ((id.y*params.shape.x+id.x)*3u+c)*2u;
+        vertical[i] = sum.x;
+        vertical[i+1u] = sum.y;
     }
 }
 
@@ -71,7 +73,8 @@ fn blue_guide_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = vec2(0.);
         for (var k = 0u;k<4u;k++) {
             let x = u32(clamp(first+i32(k), 0, i32(params.shape.x)-1));
-            sum = precise_pair_add(sum, precise_pair_scale(vertical[(id.y*params.shape.x+x)*3u+c], weights[k]));
+            let i = ((id.y*params.shape.x+x)*3u+c)*2u;
+            sum = precise_pair_add(sum, precise_pair_scale(vec2(vertical[i], vertical[i+1u]), weights[k]));
         }
         // Pair comparison retains the truncation boundary when the high word rounds to an integer.
         var value = clamp(sum.x, 0., 32767.);

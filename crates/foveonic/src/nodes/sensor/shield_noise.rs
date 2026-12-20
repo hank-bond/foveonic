@@ -1,20 +1,17 @@
 //! Predicts native green-magenta row and column errors from the original shield samples.
 
 use super::noise_model;
-use crate::gpu::shader::sensor::shield_noise as shader;
 use crate::graph::{
     contract::{
-        BlackLevels, Builder, Image, In, NodeIdentity, Out, PreparedNode, Run, SensorLayers,
+        BlackLevels, Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
+        ReadBinding, Run, Scratch, SensorLayers, Uniform,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
 };
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard,
-    },
-    recipe::Key,
+    gpu::Context,
+    recipe::{Key, Shared},
     source::{Metadata, Result},
 };
 use std::sync::Arc;
@@ -55,11 +52,9 @@ impl Regions {
     }
 }
 
-const LAYERS: u64 = 3;
-const AXES: u64 = 2;
-const HISTOGRAM_BINS: u64 = 4096;
-const LINE_WORKGROUP: u32 = 64;
-const IMAGE_WORKGROUP: u32 = 8;
+const LAYERS: u32 = 3;
+const AXES: u32 = 2;
+const HISTOGRAM_BINS: u32 = 4096;
 use noise_model::{COLUMN_REFERENCE_LENGTH, MODEL_FLOATS};
 const BASIS_MINIMUM: f32 = 1e-6;
 const DIRECTION_SUM_TOLERANCE: f32 = 1e-5;
@@ -103,7 +98,7 @@ impl Params {
             || right[1] != active[1]
             || right[3] != active[3]
             || right[0] < active[2]
-            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / LAYERS
+            || u64::from(extent[0]) * u64::from(extent[1]) > u64::from(u32::MAX) / u64::from(LAYERS)
         {
             return Err("invalid shield-noise geometry".into());
         }
@@ -121,7 +116,7 @@ impl Params {
 #[derive(Clone, Debug)]
 pub struct Prepared {
     params: Params,
-    model: Vec<f32>,
+    model: Shared<f32>,
 }
 
 impl Prepared {
@@ -165,82 +160,79 @@ impl Prepared {
             return Err("invalid shield-noise model tables".into());
         }
         params.direction = [direction[0], direction[1], direction[2], 0.];
-        Ok(Self { params, model })
+        Ok(Self {
+            params,
+            model: model.into(),
+        })
     }
 
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.source[0], self.params.source[1]]
     }
-
-    pub(crate) fn key(&self) -> Key {
-        Key::pod(&self.params).slice(&self.model)
-    }
 }
 
 struct Measurement {
-    uniform: ReadGuard,
-    profiles: ReadGuard,
-    means: ReadGuard,
+    uniform: Uniform<Params>,
+    profiles: Scratch<f32>,
+    means: Scratch<f32>,
 }
 
-fn measure(gpu: &Context, original: &ReadGuard, params: &Params) -> Result<Measurement> {
+fn measure(gpu: &Context, original: ReadBinding<'_, f32>, params: &Params) -> Result<Measurement> {
     let maximum = params.source[2];
     let axes = if params.source[3] != 0 { AXES } else { 1 };
-    let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
-    let uniform = gpu.uniform(params)?;
-    let mut histogram = gpu.storage(
+    let uniform = Uniform::new(gpu, params)?;
+    let mut histogram = Scratch::plane(
+        gpu,
         "Shield sample histograms",
-        AXES * LAYERS * HISTOGRAM_BINS * 4,
+        Zeroed,
+        [HISTOGRAM_BINS, AXES * LAYERS],
     )?;
-    let mut guards = gpu.storage("Shield median and guard widths", AXES * LAYERS * 2 * 4)?;
-    let mut profiles = gpu.storage(
+    let mut guards = Scratch::<[f32; 2]>::plane(
+        gpu,
+        "Shield median and guard widths",
+        Zeroed,
+        [LAYERS, AXES],
+    )?
+    .flatten();
+    let mut profiles = Scratch::<[f32; LAYERS as usize]>::plane(
+        gpu,
         "Original shield profiles",
-        AXES * u64::from(maximum) * LAYERS * 4,
-    )?;
-    let mut means = gpu.storage("Shield profile means", AXES * LAYERS * 4)?;
+        Zeroed,
+        [maximum, AXES],
+    )?
+    .flatten();
+    let mut means = Scratch::plane(gpu, "Shield profile means", Zeroed, [LAYERS, AXES])?;
     let count = |r: [u32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
     let samples = count(params.right).max(if axes == AXES {
         count(params.bottom)
     } else {
         0
     });
-    gpu.dispatch(
-        shader::SHIELD_HISTOGRAM,
-        &mut [
-            (0, Read(&uniform)),
-            (2, Read(original)),
-            (5, Write(histogram.write())),
-        ],
-        [samples.div_ceil(LINE_WORKGROUP), axes as u32],
-    );
-    gpu.dispatch(
-        shader::SHIELD_GUARD,
-        &mut [
-            (0, Read(&uniform)),
-            (5, Read(&histogram)),
-            (6, Write(guards.write())),
-        ],
-        [LAYERS as u32, axes as u32],
-    );
-    gpu.dispatch(
-        shader::SHIELD_PROFILE,
-        &mut [
-            (0, Read(&uniform)),
-            (2, Read(original)),
-            (6, Read(&guards)),
-            (7, Write(profiles.write())),
-        ],
-        profile_groups,
-    );
-    gpu.dispatch(
-        shader::SHIELD_CENTER,
-        &mut [
-            (0, Read(&uniform)),
-            (7, Read(&profiles)),
-            (8, Write(means.write())),
-        ],
-        [LAYERS as u32, axes as u32],
-    );
+    shader::ShieldHistogram {
+        p: &uniform,
+        original,
+        histogram: histogram.write(),
+    }
+    .dispatch_over(gpu, [samples, axes]);
+    shader::ShieldGuard {
+        p: &uniform,
+        histogram: histogram.read(),
+        guards: guards.write(),
+    }
+    .dispatch_over(gpu, [LAYERS, axes]);
+    shader::ShieldProfile {
+        p: &uniform,
+        original,
+        guards: guards.read(),
+        profiles: profiles.write(),
+    }
+    .dispatch_over(gpu, [maximum, axes]);
+    shader::ShieldCenter {
+        p: &uniform,
+        profiles: profiles.read(),
+        means: means.write(),
+    }
+    .dispatch_over(gpu, [LAYERS, axes]);
     Ok(Measurement {
         uniform,
         profiles,
@@ -250,13 +242,13 @@ fn measure(gpu: &Context, original: &ReadGuard, params: &Params) -> Result<Measu
 
 pub(crate) fn training_profiles(
     gpu: &Context,
-    original: &ReadGuard,
+    original: ReadBinding<'_, f32>,
     extent: [u32; 2],
     regions: Regions,
 ) -> Result<[Vec<[f64; 3]>; 2]> {
     let params = Params::new(extent, regions, true)?;
     let measured = measure(gpu, original, &params)?;
-    let bytes = gpu.readback(&measured.profiles)?;
+    let bytes = gpu.readback(measured.profiles.buffer())?;
     let values: Vec<_> = bytes
         .as_chunks::<4>()
         .0
@@ -278,19 +270,19 @@ pub(crate) fn training_profiles(
     }))
 }
 
-mod layout {
+mod shader {
     use super::Params;
     crate::gpu::bindings!(sensor::shield_noise);
 }
 
 impl NodeIdentity for Arc<Prepared> {
     fn node_key(&self, _: &str) -> Key {
-        self.key()
+        Key::pod(&self.params).with_shared(&self.model)
     }
 
     fn account_node(&self, bytes: &mut crate::recipe::RetainedBytes) -> Option<()> {
         bytes.account_owner(self, |prepared, bytes| {
-            bytes.add_bytes(prepared.model.capacity() * size_of::<f32>());
+            prepared.model.account(bytes);
         });
         Some(())
     }
@@ -326,61 +318,48 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, p: Ports) -> Result<Self::Output> {
         let gpu = ctx.gpu;
-        let original = ctx.read(p.original).buffer();
-        let black = ctx.read(p.black).buffer();
-        let input = ctx.read(p.layers).buffer();
-        let [width, height] = self.extent();
+        let original = ctx.read(p.original).binding();
+        let black = ctx.read(p.black).binding();
+        let input = ctx.read(p.layers).binding();
+
         let maximum = self.params.source[2];
         let axes = if self.params.source[3] != 0 { AXES } else { 1 };
-        let profile_groups = [maximum.div_ceil(LINE_WORKGROUP), axes as u32];
+
         let Measurement {
             uniform,
             profiles,
             means,
         } = measure(gpu, original, &self.params)?;
-        let model = gpu.upload("Shield-noise model", &self.model)?;
-        let mut predictions = gpu.storage(
-            "Predicted shield color errors",
-            AXES * u64::from(maximum) * 4,
-        )?;
-        let mut prediction_means = gpu.storage("Shield prediction means", AXES * 4)?;
+        let model = ctx.upload_table("Shield-noise model", &self.model)?;
+        let mut predictions =
+            ctx.scratch_plane_over("Predicted shield color errors", Zeroed, [maximum, AXES])?;
+        let mut prediction_means =
+            ctx.scratch_plane_over("Shield prediction means", Zeroed, [1, AXES])?;
         let mut output = ctx.zeroed(p.output, "Shield-corrected native layers")?;
-        gpu.dispatch(
-            shader::SHIELD_PREDICT,
-            &mut [
-                (0, Read(&uniform)),
-                (3, Read(black)),
-                (4, Read(&model)),
-                (7, Read(&profiles)),
-                (8, Read(&means)),
-                (9, Write(predictions.write())),
-            ],
-            profile_groups,
-        );
-        gpu.dispatch(
-            shader::SHIELD_REDUCE,
-            &mut [
-                (0, Read(&uniform)),
-                (9, Read(&predictions)),
-                (10, Write(prediction_means.write())),
-            ],
-            [1, axes as u32],
-        );
-        gpu.dispatch(
-            shader::SHIELD_APPLY,
-            &mut [
-                (0, Read(&uniform)),
-                (1, Read(input)),
-                (2, Read(original)),
-                (9, Read(&predictions)),
-                (10, Read(&prediction_means)),
-                (11, Write(output.write())),
-            ],
-            [
-                width.div_ceil(IMAGE_WORKGROUP),
-                height.div_ceil(IMAGE_WORKGROUP),
-            ],
-        );
+        shader::ShieldPredict {
+            p: &uniform,
+            black,
+            model: model.binding(),
+            profiles: profiles.read(),
+            means: means.read(),
+            predictions: predictions.write(),
+        }
+        .dispatch_over(ctx.gpu, [maximum, axes]);
+        shader::ShieldReduce {
+            p: &uniform,
+            predictions: predictions.read(),
+            prediction_means: prediction_means.write(),
+        }
+        .dispatch_over(ctx.gpu, [1, axes]);
+        shader::ShieldApply {
+            p: &uniform,
+            input_pixels: input,
+            original,
+            predictions: predictions.read(),
+            prediction_means: prediction_means.read(),
+            output_pixels: output.binding(),
+        }
+        .dispatch(ctx);
         Ok(output)
     }
 }

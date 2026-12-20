@@ -6,7 +6,7 @@ struct Params { shape: vec4<u32>, controls: vec4<f32>, dark: vec4<f32> }
 @group(0) @binding(4) var<storage, read> intensity: array<f32>;
 @group(0) @binding(5) var<storage, read_write> destination: array<f32>;
 @group(0) @binding(6) var<storage, read_write> guide: array<i32>;
-@group(0) @binding(7) var<storage, read_write> mask: array<u32>;
+@group(0) @binding(7) var<storage, read_write> mask: array<f32>;
 
 fn nonnegative(value: vec2<f32>) -> bool {
     return value.x > 0.0 || (value.x == 0.0 && value.y >= 0.0);
@@ -70,7 +70,7 @@ fn uv_classify(
     destination[i + 1u] = center_yuv.y;
     destination[i + 2u] = center_yuv.z;
     guide[pixel] = 0;
-    mask[pixel] = 0u;
+    mask[pixel] = 0.;
     if id.x == 0u || id.y == 0u || id.x + 1u == width || id.y + 1u == height { return; }
     let center_rgb = vec3<f32>(
         tile_rgb_r[center_idx],
@@ -112,7 +112,7 @@ fn uv_classify(
         destination[i + 1u] = yuv_mean.y;
         destination[i + 2u] = yuv_mean.z;
         level = yuv_mean.x;
-        mask[pixel] = select(u32(level <= params.controls.x), 2u, neutral && !dark);
+        mask[pixel] = select(f32(level <= params.controls.x), 2., neutral && !dark);
     }
     guide[pixel] = i32(u32(i32(level)) << 16u) >> 16;
 }

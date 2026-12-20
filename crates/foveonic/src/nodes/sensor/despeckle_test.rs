@@ -66,6 +66,34 @@ fn metadata_tables_keep_their_rounding_and_reject_invalid_values() {
     assert!(tables([1.; 3], [f64::NAN, 15., 5.]).is_err());
     assert!(parameters(64, 64, [4, 8, 56, 56]).is_err());
 }
+
+#[test]
+fn scaled_thresholds_are_shared_with_the_cache_key() {
+    use crate::render::{MerrillSpeckleControls, Scale, WorkingGrid};
+    let controls = MerrillSpeckleControls {
+        threshold: 0.7,
+        ..Default::default()
+    };
+    let grid = WorkingGrid::new([64; 2], Scale::new(2).unwrap(), 8).unwrap();
+    let thresholds = prepare(&metadata(), [4.6, 2.2, 1.6], 1.).unwrap();
+    let expected: Vec<_> = thresholds
+        .tables
+        .iter()
+        .map(|value| value * controls.threshold * 0.5)
+        .collect();
+    let prepared = thresholds
+        .with_controls(controls)
+        .unwrap()
+        .on_grid(Some(grid));
+    let key = prepared.node_key("despeckle.layers");
+    assert_eq!(key, Key::pod(&prepared.params).slice(&expected));
+    let mut bytes = crate::recipe::RetainedBytes::default();
+    key.account(&mut bytes);
+    let used = bytes.bytes();
+    assert_eq!(prepared.account_node(&mut bytes), Some(()));
+    assert_eq!(bytes.bytes(), used);
+}
+
 fn metadata() -> Metadata {
     let mut metadata = Metadata::synthetic(
         crate::source::ProcessingFamily::Merrill,
@@ -199,7 +227,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
         let input = gpu.upload("Speckle fixture", original).unwrap();
         let p = Prepared {
             params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
-            tables: vec![0.; 3 * 4096],
+            tables: vec![0.; 3 * 4096].into(),
         };
         let mut profile = Profile::new(crate::profile::Mode::Gpu);
         let out = run_for_test(
@@ -252,7 +280,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
     let input = gpu.upload("Capacity fixture", &source).unwrap();
     let mut p = Prepared {
         params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
-        tables: vec![0.; 3 * 4096],
+        tables: vec![0.; 3 * 4096].into(),
     };
     p.params.source[3] = 1;
     let out = apply(&gpu, &input, &input, &p).unwrap();
@@ -272,7 +300,7 @@ fn gpu_despeckle_keeps_ordered_repairs_and_preserves_input() {
 fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects() {
     let metadata = metadata();
     let factors = [4.6_f32, 2.2, 1.6];
-    let prepared = prepare(&metadata, factors, 1.).unwrap();
+    let prepared = prepare(&metadata, factors, 1.).unwrap().on_grid(None);
     let old_tables = tables(factors.map(|v| f64::from(v) * 0.5), [15., 15., 5.]).unwrap();
     let gap = (prepared.tables[200] + old_tables[200]) * 0.5;
     assert!(prepared.tables[200] > old_tables[200]);
@@ -306,7 +334,7 @@ fn gpu_scale_matched_thresholds_keep_marginal_detail_and_correct_strong_defects(
         {
             let old = Prepared {
                 params: prepared.params,
-                tables: old_tables.clone(),
+                tables: old_tables.into(),
             };
             let output = apply(&gpu, &input, &input, &old).unwrap();
             let bytes = gpu.readback(&output).unwrap();
@@ -358,7 +386,9 @@ fn known_unlisted_red_speckles_are_corrected_and_artifacts_remain_independent() 
     // Protect the graph's parameter handoff, not just the preparation helper:
     // the rendered stage must use the actual calibration factors on its input.
     let factors = crate::render::merrill_gains(&source.metadata, &settings.white_balance).unwrap();
-    let prepared = prepare(&source.metadata, factors, 1.).unwrap();
+    let prepared = prepare(&source.metadata, factors, 1.)
+        .unwrap()
+        .on_grid(None);
     let expected = apply(&gpu, &images[0].buffer, &images[0].buffer, &prepared).unwrap();
     assert!(
         gpu.readback(&expected).unwrap() == bytemuck::cast_slice::<f32, u8>(after),
@@ -414,7 +444,7 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
     samples[(40 * 64 + 44) * 3] = 500.;
     let source = gpu.upload("Compact speckle fixture", &samples).unwrap();
     for size in [3, 5, 7] {
-        let prepared = Prepared {
+        let prepared = Thresholds {
             params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
             tables: vec![5.; 3 * 4096],
         }
@@ -423,7 +453,8 @@ fn compact_speckles_remove_small_clusters_and_preserve_lines_and_source() {
             threshold: 1.,
             size,
         })
-        .unwrap();
+        .unwrap()
+        .on_grid(None);
         let output = apply(&gpu, &source, &source, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -459,7 +490,7 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
         for size in [3, 5, 7] {
             let mut lookup = vec![150.; 3 * 4096];
             lookup[trigger * 4096..(trigger + 1) * 4096].fill(5.);
-            let prepared = Prepared {
+            let prepared = Thresholds {
                 params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
                 tables: lookup,
             }
@@ -468,7 +499,8 @@ fn compact_repairs_white_speckles_when_only_one_layer_crosses_threshold() {
                 threshold: 1.,
                 size,
             })
-            .unwrap();
+            .unwrap()
+            .on_grid(None);
             let output = apply(&gpu, &input, &input, &prepared).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -527,7 +559,7 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
                 .unwrap();
             let mut lookup = vec![10_000.; 3 * 4096];
             lookup[trigger * 4096..(trigger + 1) * 4096].fill(5.);
-            let prepared = Prepared {
+            let prepared = Thresholds {
                 params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
                 tables: lookup,
             }
@@ -536,7 +568,8 @@ fn compact_uses_shared_trimmed_donors_including_tied_extremes() {
                 threshold: 1.,
                 size: 7,
             })
-            .unwrap();
+            .unwrap()
+            .on_grid(None);
             let output = apply(&gpu, &input, &input, &prepared).unwrap();
             let bytes = gpu.readback(&output).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -571,7 +604,7 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
         .upload("Speckle layers with different support", &samples)
         .unwrap();
     for size in [5, 7] {
-        let prepared = Prepared {
+        let prepared = Thresholds {
             params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
             tables: vec![5.; 3 * 4096],
         }
@@ -580,7 +613,8 @@ fn compact_uses_smallest_detected_radius_for_every_layer() {
             threshold: 1.,
             size,
         })
-        .unwrap();
+        .unwrap()
+        .on_grid(None);
         let output = apply(&gpu, &input, &input, &prepared).unwrap();
         let bytes = gpu.readback(&output).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -611,7 +645,7 @@ fn compact_uses_original_highlight_codes_after_calibration() {
         .unwrap();
     let input = gpu.upload("Calibrated bright points", &calibrated).unwrap();
     for size in [3, 5, 7] {
-        let prepared = Prepared {
+        let prepared = Thresholds {
             params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
             tables: vec![5.; 3 * 4096],
         }
@@ -620,7 +654,8 @@ fn compact_uses_original_highlight_codes_after_calibration() {
             threshold: 1.,
             size,
         })
-        .unwrap();
+        .unwrap()
+        .on_grid(None);
         let out = apply(&gpu, &input, &raw, &prepared).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -683,7 +718,7 @@ fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() 
         .upload("Calibrated clipped outliers and highlights", &calibrated)
         .unwrap();
     for size in [3, 5, 7] {
-        let prepared = Prepared {
+        let prepared = Thresholds {
             params: parameters(64, 64, [8, 8, 56, 56]).unwrap(),
             tables: vec![5.; 3 * 4096],
         }
@@ -692,7 +727,8 @@ fn compact_repairs_isolated_clipped_layers_but_preserves_supported_highlights() 
             threshold: 0.8,
             size,
         })
-        .unwrap();
+        .unwrap()
+        .on_grid(None);
         let out = apply(&gpu, &input, &raw, &prepared).unwrap();
         let bytes = gpu.readback(&out).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
@@ -826,7 +862,7 @@ fn parallel_speckle_rounds_match_serial_chains_capacity_and_empty_work() {
         for capacity in [1, 7, (width * height / BANKS as usize) as u32] {
             let mut p = Prepared {
                 params: parameters(width as u32, height as u32, [8, 8, 56, 56]).unwrap(),
-                tables: vec![0.; 3 * 4096],
+                tables: vec![0.; 3 * 4096].into(),
             };
             p.params.source[3] = capacity;
             let before = gpu.executor().activity();
@@ -899,7 +935,8 @@ fn parallel_speckle_rounds_match_serial_replay_on_full_merrill_photographs() {
                     threshold,
                     ..Default::default()
                 })
-                .unwrap();
+                .unwrap()
+                .on_grid(None);
             let expected = serial_replay(&gpu, &input.buffer, &prepared);
             let actual = apply(&gpu, &input.buffer, &input.buffer, &prepared).unwrap();
             assert_eq!(
@@ -925,7 +962,7 @@ fn unequal_speckle_banks_include_the_last_detector_block() {
     let input = gpu.upload("unequal bank peaks", &pixels).unwrap();
     let prepared = Prepared {
         params: parameters(width as u32, height as u32, [8, 8, 56, 64]).unwrap(),
-        tables: vec![0.; 3 * 4096],
+        tables: vec![0.; 3 * 4096].into(),
     };
     let actual = apply(&gpu, &input, &input, &prepared).unwrap();
     assert!(
@@ -1040,7 +1077,7 @@ fn reduced_detection_repairs_bright_masks_and_preserves_dark_structure() {
         .unwrap();
     for divisor in [1, 2, 4, 8] {
         let grid = WorkingGrid::new([64 * divisor; 2], Scale::new(divisor).unwrap(), 8).unwrap();
-        let prepared = Prepared {
+        let prepared = Thresholds {
             params: parameters(
                 64 * divisor,
                 64 * divisor,

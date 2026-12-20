@@ -15,12 +15,11 @@ fn color_field_shaders_validate() {
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(code)));
-        if module.entry_points.iter().any(|e| e.name == "initialize") {
+        if let Some(initial) = module.entry_points.iter().find(|e| e.name == "initialize") {
             for entry in &module.entry_points {
                 assert_eq!(
-                    entry.workgroup_size,
-                    [SOLVER_GROUP_SIZE, 1, 1],
-                    "solver dispatch size drifted: {}",
+                    entry.workgroup_size, initial.workgroup_size,
+                    "solver workgroup size drifted for {}",
                     entry.name
                 );
             }
@@ -124,7 +123,8 @@ fn gpu_color_field_matches_independent_cpu_recovery_equations() {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, v)| v.then_some(i as u32))
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         };
         // The CPU sees precisely the float32 parameters uploaded to the shader.
         let p = std::array::from_fn(|i| f64::from(prepared.params.neutral[i]));
@@ -398,7 +398,7 @@ fn gpu_color_field_real_crops_match_identical_input_cpu_equations() {
                 repaired.push(marked || after[off..off + 3] != before[off..off + 3]);
             }
         }
-        prepared.repairs = local_sites;
+        prepared.repairs = local_sites.into();
         prepared.params.size = [
             width as u32,
             height as u32,
@@ -550,7 +550,7 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     let prepared = Prepared {
         grid: None,
         params: Params::zeroed(),
-        repairs: Vec::new(),
+        repairs: Default::default(),
     };
     let cancelled = || true;
     let execution = Execution {
@@ -589,13 +589,13 @@ fn gpu_color_field_reports_cancellation_and_invalid_preconditioners() {
     let equations = gpu
         .upload("invalid SPD preconditioner", &[equation])
         .unwrap();
-    let mut x = gpu
+    let x = gpu
         .upload("invalid solver initial state", &[0_f32; 4])
         .unwrap();
     let error = solve(
         &gpu,
-        &equations,
-        &mut x,
+        equations,
+        x,
         Solve {
             count: 1,
             metric: [1., 0., 0., 0.],
@@ -810,13 +810,13 @@ fn gpu_color_field_compensated_iterates_retain_small_color_updates() {
     let equations = gpu
         .upload("compensated color equation", &[equation])
         .unwrap();
-    let mut solution = gpu
+    let solution = gpu
         .upload("compensated color solution", &[[0_f32; 4]])
         .unwrap();
-    solve(
+    let solution = solve(
         &gpu,
-        &equations,
-        &mut solution,
+        equations,
+        solution,
         Solve {
             count: 1,
             metric: [1., 1., 0., 1.],
@@ -904,10 +904,10 @@ fn gpu_color_field_local_keeps_exactly_64_damped_sweeps_with_packed_scalars() {
     let equations = gpu
         .upload("packed scalar sweep equations", &equations)
         .unwrap();
-    let mut x = gpu
+    let x = gpu
         .upload("packed scalar sweep initial state", &vec![0_f32; count])
         .unwrap();
-    relax(&gpu, &equations, &mut x, count as u32, &|| Ok(())).unwrap();
+    let x = relax(&gpu, equations, x, count as u32, &|| Ok(())).unwrap();
     assert_eq!(x.size(), count as u64 * 4);
     let bytes = gpu.readback(&x).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
@@ -987,9 +987,9 @@ fn gpu_color_field_compaction_is_stable_across_groups_and_reused_domains() {
                 );
                 gpu.field_batch(
                     &[
-                        (field::COMPACT_RANK, count.div_ceil(256)),
+                        over(field::COMPACT_RANK, count),
                         (field::COMPACT_PREFIX, 1),
-                        (field::COMPACT_SCATTER, count.div_ceil(256)),
+                        over(field::COMPACT_SCATTER, count),
                     ],
                     &mut resources,
                 );
@@ -1080,9 +1080,9 @@ fn gpu_color_field_cutoff_changes_only_mixed_data_weights_not_original_neutral_w
         dispatch(&gpu, field::COLLECT_GRID, &mut resources, 2);
         gpu.field_batch(
             &[
-                (field::COMPACT_RANK, 1),
+                over(field::COMPACT_RANK, 2),
                 (field::COMPACT_PREFIX, 1),
-                (field::COMPACT_SCATTER, 1),
+                over(field::COMPACT_SCATTER, 2),
             ],
             &mut resources,
         );
@@ -1171,7 +1171,7 @@ fn gpu_color_field_cutoff_preserves_healthy_samples_brightness_and_consistent_re
                     tuning: [0.035, 0.75, 1., 1.],
                     options: [brightness, 1, 0, 0],
                 },
-                repairs: Vec::new(),
+                repairs: Default::default(),
             };
             let output = apply(
                 &gpu,
@@ -1327,8 +1327,8 @@ fn working_grid_maps_repair_sites_and_retains_complete_donor_cells() {
     assert_eq!(reduced.params.grid, [2, 1, 2, 8]);
     assert_eq!(reduced.params.options[3], 1);
     assert_eq!(
-        reduced.repairs,
-        vec![16 * 48 + 16, 16 * 48 + 24, 22 * 48 + 24]
+        &reduced.repairs[..],
+        &[16 * 48 + 16, 16 * 48 + 24, 22 * 48 + 24]
     );
     assert_eq!(reduced.params.size, [48, 40, 48 * 40, 3]);
 }

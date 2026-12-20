@@ -152,6 +152,7 @@ impl Parameters {
         self.region = region;
         Ok(self)
     }
+    #[cfg(test)]
     pub fn atlas_pixels(self) -> u64 {
         let [w, h] = self.atlas_extent();
         u64::from(w) * u64::from(h)

@@ -1,6 +1,7 @@
 //! Checks two-scale noise geometry contracts and residual lookup rounding.
 
 use super::*;
+use crate::gpu::Context;
 
 const GAINS: [f64; 3] = [1.1, 1., 1.2];
 
@@ -157,13 +158,19 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
         let mut lookup = vec![1.; 14344];
         lookup.resize(14344 + 1024, 0.);
         lookup[14344 + index] = -1.;
-        let mut output = gpu
-            .output_storage("Residual result", current_buffer.size())
-            .unwrap();
+        let mut copies = Vec::new();
+        let ctx = &mut Run::kernel_test(&gpu, [3, 1], &mut copies);
+        let mut output = ctx
+            .scratch_plane::<[f32; 3]>(
+                "Residual result",
+                crate::graph::contract::InitialContents::Unspecified,
+            )
+            .unwrap()
+            .flatten();
         residual_blend(
-            &gpu,
-            &current_buffer,
-            &candidate_buffer,
+            ctx,
+            ReadBinding::new(&current_buffer),
+            ReadBinding::new(&candidate_buffer),
             [3, 1],
             &Adaptive {
                 models: Default::default(),
@@ -173,7 +180,7 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
             output.write(),
         )
         .unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let mut expected = candidate;
         expected[pixel * 3..pixel * 3 + 3].copy_from_slice(&current[pixel * 3..pixel * 3 + 3]);
         assert_eq!(

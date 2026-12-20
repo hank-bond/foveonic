@@ -610,8 +610,7 @@ fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
     if w == 0 || h == 0 || tables.len() != count * LUT_LEN {
         return Err("invalid signed response geometry or tables".into());
     }
-    let [x, y] = shader::Main::WORKGROUP;
-    if [w.div_ceil(x), h.div_ceil(y)]
+    if shader::Main::groups([w, h])
         .iter()
         .any(|&groups| groups > ctx.gpu.limits().max_compute_workgroups_per_dimension)
     {

@@ -276,7 +276,7 @@ impl PreparedNode for Arc<Prepared> {
                 calibration: &calibration,
                 grid_values: grid.binding(),
             }
-            .dispatch_over(ctx, full);
+            .dispatch_over(ctx.gpu, full);
             Evidence::Calibrated {
                 clipping,
                 calibration,
@@ -291,7 +291,7 @@ impl PreparedNode for Arc<Prepared> {
                 output_a: current.write(),
                 black,
             }
-            .dispatch_over(ctx, full);
+            .dispatch_over(ctx.gpu, full);
             Evidence::Native {
                 original: ctx.read(native.original).binding(),
                 black,
@@ -316,7 +316,7 @@ impl PreparedNode for Arc<Prepared> {
                     source: current.read(),
                     output_a: coarse.write(),
                 }
-                .dispatch_over(ctx, extent);
+                .dispatch_over(ctx.gpu, extent);
                 Some(coarse)
             };
             let coarse = downsampled.as_ref().unwrap_or(&current).read();
@@ -331,7 +331,7 @@ impl PreparedNode for Arc<Prepared> {
                 output_b: moments_b.write(),
                 output_c: moments_c.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             let mut a = workspace(ctx, extent, 3)?;
             let mut b = workspace(ctx, extent, 3)?;
             let mut weight = workspace(ctx, extent, 3)?;
@@ -344,7 +344,7 @@ impl PreparedNode for Arc<Prepared> {
                 output_b: b.write(),
                 output_c: weight.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             // The four-component moment plane has room for averaged weights.
             let mut average_a = moments_b;
             let mut average_b = moments_c;
@@ -358,7 +358,7 @@ impl PreparedNode for Arc<Prepared> {
                 output_b: average_b.write(),
                 output_c: average_weight.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             let mut delta = a;
             drop((b, weight));
             shader::MultiscaleApply {
@@ -369,7 +369,7 @@ impl PreparedNode for Arc<Prepared> {
                 auxiliary_c: average_weight.read(),
                 output_a: delta.write(),
             }
-            .dispatch_over(ctx, extent);
+            .dispatch_over(ctx.gpu, extent);
             drop((average_a, average_b, average_weight, downsampled));
             params.controls[3] = UPDATE_PHASE;
             let update = ctx.uniform(&params)?;
@@ -385,7 +385,7 @@ impl PreparedNode for Arc<Prepared> {
                 auxiliary_c: delta.read(),
                 output_a: next.write(),
             }
-            .dispatch_over(ctx, full);
+            .dispatch_over(ctx.gpu, full);
             spare = Some(std::mem::replace(&mut current, next));
         }
         let mut output = ctx.zeroed(ports.output, "Multiscale sensor layers")?;

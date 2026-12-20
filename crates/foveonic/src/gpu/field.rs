@@ -1,20 +1,11 @@
-//! Compiles optional color-field kernels lazily and reflects their exact guarded resource access.
+//! Compiles optional color-field pipelines on demand using the shader registry.
 use super::{
     kernels::{FIELD_MODULES, LABELS, SOURCES},
     Gpu, Kernel,
 };
 use crate::source::Result;
-use wgpu::naga::{
-    front::wgsl,
-    valid::{Capabilities, GlobalUse, ValidationFlags, Validator},
-};
-
 pub(super) struct FieldKernels {
     pipelines: Vec<wgpu::ComputePipeline>,
-    pub(super) bindings: Vec<(u32, u32)>,
-    /// Invocations per workgroup of each kernel.
-    #[cfg(test)]
-    group_sizes: Vec<u64>,
 }
 
 /// Failed lazy compilation stays shared without losing its first typed report.
@@ -60,7 +51,7 @@ impl Gpu {
     pub(super) fn group_size(&self, kernel: Kernel) -> u64 {
         let index = kernel.index();
         if index >= SOURCES.len() {
-            return self.field_data().group_sizes[index - SOURCES.len()];
+            return u64::from(kernel.field_access().width);
         }
         self.shader_checks[index]
             .workgroup
@@ -71,7 +62,7 @@ impl Gpu {
     #[cfg(test)]
     pub(super) fn write_mask(&self, kernel: Kernel) -> u32 {
         if kernel.index() >= SOURCES.len() {
-            self.field_data().bindings[kernel.index() - SOURCES.len()].1
+            kernel.field_access().writes
         } else {
             self.shader_checks[kernel.index()].writes
         }
@@ -87,35 +78,10 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
     let _scope = crate::diagnostics::scope(crate::diagnostics::Category::Gpu, "gpu.field.compile");
     let mut result = FieldKernels {
         pipelines: Vec::new(),
-        bindings: Vec::new(),
-        #[cfg(test)]
-        group_sizes: Vec::new(),
     };
     for &(code, entries) in FIELD_MODULES {
         let first = SOURCES.len() + result.pipelines.len();
         let names = &LABELS[first..first + entries.len()];
-        let module = wgsl::parse_str(code).map_err(|error| {
-            super::failure(
-                "parse-color-field",
-                Box::new(super::DiagnosticError {
-                    message: error.emit_to_string(code),
-                    cause: error.into(),
-                }),
-                serde_json::json!({"entries":names}),
-            )
-        })?;
-        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-            .validate(&module)
-            .map_err(|error| {
-                super::failure(
-                    "validate-color-field",
-                    Box::new(super::DiagnosticError {
-                        message: error.emit_to_string(code),
-                        cause: error.into(),
-                    }),
-                    serde_json::json!({"entries":names}),
-                )
-            })?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = super::pipelines::shader_module(device, names[0], code);
         for (&entry, &name) in entries.iter().zip(names) {
@@ -128,33 +94,6 @@ fn compile(device: &wgpu::Device) -> Result<FieldKernels> {
                         .str("entry", entry)
                         .str("family", "color-field");
                 },
-            );
-            let ep = module
-                .entry_points
-                .iter()
-                .position(|p| p.name == entry)
-                .expect("registered color-field entry");
-            let function = info.get_entry_point(ep);
-            let mut used = 0;
-            let mut writes = 0;
-            for (handle, variable) in module.global_variables.iter() {
-                if let Some(binding) = &variable.binding {
-                    if !function[handle].is_empty() {
-                        used |= 1 << binding.binding;
-                    }
-                    if function[handle].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC) {
-                        writes |= 1 << binding.binding;
-                    }
-                }
-            }
-            result.bindings.push((used, writes));
-            #[cfg(test)]
-            result.group_sizes.push(
-                module.entry_points[ep]
-                    .workgroup_size
-                    .iter()
-                    .map(|&side| u64::from(side))
-                    .product(),
             );
             result.pipelines.push(device.create_compute_pipeline(
                 &wgpu::ComputePipelineDescriptor {
@@ -201,4 +140,29 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&original, &later));
         assert!(later.causes.iter().any(|cause| cause.os_code == Some(5)));
     }
+}
+
+#[test]
+fn generated_access_covers_every_lazy_shader() {
+    let mut i = 0;
+    for &(module, entries) in FIELD_MODULES {
+        for &entry in entries {
+            let shader = super::reflection::reflect(module, entry, entry);
+            let super::kernels::FieldAccess {
+                used,
+                writes,
+                width: size,
+            } = super::kernels::FIELD_ACCESS[i];
+            assert_eq!(shader.workgroup, [size, 1, 1]);
+            assert_eq!(used.count_ones() as usize, shader.bindings.len());
+            for arg in shader.bindings {
+                let variable = &shader.module.global_variables[arg.variable];
+                assert_eq!(variable.binding.as_ref().unwrap().binding, arg.slot);
+                assert_ne!(used & (1 << arg.slot), 0);
+                assert_eq!(writes & (1 << arg.slot) != 0, arg.writes);
+            }
+            i += 1;
+        }
+    }
+    assert_eq!(i, super::kernels::FIELD_ACCESS.len());
 }

@@ -2,12 +2,8 @@
 //!
 //! The finite positive-RGB contract follows the reference implementation's CSR worker.
 
-use crate::gpu::shader::color::chromatic_ratio as shader;
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard, WriteGuard,
-    },
+    graph::contract::{ReadBinding, Run, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -83,34 +79,33 @@ impl Prepared {
     }
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::chromatic_ratio);
+}
 pub(super) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
     prepared: &Prepared,
-    output: WriteGuard,
+    destination: WriteBinding<f32>,
 ) -> Result<()> {
-    let extent = prepared.extent();
-    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
-    if input.size() != bytes {
-        return Err("chromatic ratio input size does not match its extent".into());
+    let [width, height] = prepared.extent();
+    source.check_size([width, height, 3])?;
+    let params = &ctx.uniform(&prepared.params)?;
+    shader::ChromaticRatio {
+        source,
+        p: params,
+        coefficients: ctx
+            .upload_table("Chromatic ratio coefficients", &prepared.coefficients)?
+            .binding(),
+        intensity: ctx
+            .upload_table("Chromatic ratio intensity strengths", &prepared.intensity)?
+            .binding(),
+        destination,
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let coefficients = gpu.upload("Chromatic ratio coefficients", &prepared.coefficients)?;
-    let intensity = gpu.upload("Chromatic ratio intensity strengths", &prepared.intensity)?;
-    gpu.dispatch(
-        shader::CHROMATIC_RATIO,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&coefficients)),
-            (3, Read(&intensity)),
-            (4, Write(output)),
-        ],
-        [extent[0].div_ceil(8), extent[1].div_ceil(8)],
-    );
+    .dispatch(ctx);
     Ok(())
 }
-
 #[cfg(test)]
 #[path = "chromatic_ratio_test.rs"]
 mod tests;

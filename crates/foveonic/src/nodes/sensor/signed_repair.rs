@@ -116,7 +116,7 @@ impl PreparedNode for Defects {
             image: output.binding(),
             records: records.binding(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         Ok(output)
     }
 }
@@ -179,7 +179,7 @@ impl PreparedNode for Despeckle {
                 p: &ctx.uniform(&params)?,
                 image: output.binding(),
             }
-            .dispatch_over(ctx, [invocations, 1]);
+            .dispatch_over(ctx.gpu, [invocations, 1]);
         }
         Ok(output)
     }

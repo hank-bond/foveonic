@@ -290,7 +290,12 @@ impl Graph {
     }
 
     /// Requiring existing inputs prevents cycles and keeps execution order clear.
-    pub fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
+    fn insert_node(
+        &mut self,
+        operation: Operation,
+        inputs: &[usize],
+        scope: &str,
+    ) -> Result<&[usize]> {
         let validation = (|| -> Result<_> {
             if matches!(
                 operation,
@@ -310,7 +315,6 @@ impl Graph {
                 "inputs":inputs,"input_types":inputs.iter().map(|&id|self.outputs.get(id).map(|output|format!("{:?}",output.data))).collect::<Vec<_>>()})),
             ..Default::default()
         }))?;
-        let id = self.outputs.len();
         let producer = self.nodes.len();
         let mut outputs = Vec::with_capacity(declared.len());
         let inherited = self.input_geometry(inputs);
@@ -321,7 +325,7 @@ impl Graph {
                 data: output.data,
                 name: output.name,
                 geometry: output.geometry.relative_to(inherited),
-                cache_scope: String::new(),
+                cache_scope: scope.to_owned(),
                 view: None,
             });
         }
@@ -330,23 +334,23 @@ impl Graph {
             inputs: inputs.to_vec(),
             outputs,
         });
-        Ok(id)
+        Ok(&self.nodes[producer].outputs)
     }
 
-    /// Distinguish repeated numerical operations at different recipe boundaries.
-    /// Public inspection names stay independent of their stable cache scope.
+    // Tests construct arbitrary graphs, including invalid connections.
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, operation: Operation, inputs: &[usize]) -> Result<usize> {
+        self.add_scoped(operation, inputs, "")
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_scoped(
         &mut self,
         operation: Operation,
         inputs: &[usize],
         scope: &str,
     ) -> Result<usize> {
-        let id = self.add(operation, inputs)?;
-        let producer = self.outputs[id].producer;
-        for output in &self.nodes[producer].outputs {
-            self.outputs[*output].cache_scope = scope.to_owned();
-        }
-        Ok(id)
+        Ok(self.insert_node(operation, inputs, scope)?[0])
     }
 
     /// Append an independently authored branch with separate cache identities.
@@ -415,6 +419,7 @@ impl Graph {
         mapping
     }
 
+    #[cfg(test)]
     /// Finds a named output of the node that produced `output`.
     /// Names are local to that producer, so repeated operation names stay unambiguous.
     pub fn named_output(&self, output: usize, name: &str) -> Result<usize> {

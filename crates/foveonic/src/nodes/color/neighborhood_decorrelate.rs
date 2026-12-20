@@ -3,14 +3,8 @@
 //! The reference implementation updates every neighbor after visiting a center.
 //! Each GPU destination replays its contributing centers in that same order.
 
-use crate::gpu::shader::color::{
-    neighborhood_decorrelate as decorrelate, neighborhood_decorrelate_stats as stats,
-};
 use crate::{
-    gpu::{
-        Binding::{Read, Write},
-        Context, ReadGuard, WriteGuard,
-    },
+    graph::contract::{ReadBinding, Run, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -83,48 +77,48 @@ impl Prepared {
     }
 }
 
+mod shader {
+    use super::Params;
+    crate::gpu::bindings!(color::neighborhood_decorrelate);
+    crate::gpu::bindings!(color::neighborhood_decorrelate_stats);
+}
 pub(super) fn apply(
-    gpu: &Context,
-    input: &ReadGuard,
+    ctx: &mut Run<impl Sized>,
+    source: ReadBinding<f32>,
     prepared: &Prepared,
-    output: WriteGuard,
+    destination: WriteBinding<f32>,
 ) -> Result<()> {
     let [width, height] = prepared.extent();
-    let pixels = u64::from(width) * u64::from(height);
-    if input.size() != pixels * 12 {
-        return Err("neighborhood noise input does not match its extent".into());
+    source.check_size([width, height, 3])?;
+    let params = &ctx.uniform(&prepared.params)?;
+    let model = ctx.upload_table("Neighborhood variance coefficients", &prepared.model)?;
+    let intensity = ctx.upload_table("Neighborhood intensity weights", &prepared.intensity)?;
+    let range = ctx.upload_table("Neighborhood range weights", &prepared.range)?;
+
+    let mut stats = ctx
+        .scratch_plane::<[f32; 7]>(
+            "Neighborhood noise statistics",
+            crate::graph::contract::InitialContents::Zeroed,
+        )?
+        .flatten();
+    shader::NeighborhoodNoiseStats {
+        source,
+        params,
+        model: model.binding(),
+        intensity: intensity.binding(),
+        stats: stats.write(),
     }
-    let uniform = gpu.uniform(&prepared.params)?;
-    let model = gpu.upload("Neighborhood variance coefficients", &prepared.model)?;
-    let intensity = gpu.upload("Neighborhood intensity weights", &prepared.intensity)?;
-    let range = gpu.upload("Neighborhood range weights", &prepared.range)?;
-    let mut stats = gpu.storage("Neighborhood noise statistics", pixels * 28)?;
-    let groups = [width.div_ceil(8), height.div_ceil(8)];
-    gpu.dispatch(
-        stats::NEIGHBORHOOD_NOISE_STATS,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&model)),
-            (3, Read(&intensity)),
-            (4, Write(stats.write())),
-        ],
-        groups,
-    );
-    gpu.dispatch(
-        decorrelate::NEIGHBORHOOD_DECORRELATE,
-        &mut [
-            (0, Read(input)),
-            (1, Read(&uniform)),
-            (2, Read(&stats)),
-            (3, Read(&range)),
-            (4, Write(output)),
-        ],
-        groups,
-    );
+    .dispatch(ctx);
+    shader::NeighborhoodDecorrelate {
+        source,
+        params,
+        stats: stats.read(),
+        range_weights: range.binding(),
+        destination,
+    }
+    .dispatch(ctx);
     Ok(())
 }
-
 #[cfg(test)]
 #[path = "neighborhood_decorrelate_test.rs"]
 mod tests;

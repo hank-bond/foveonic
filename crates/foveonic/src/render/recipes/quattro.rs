@@ -43,7 +43,7 @@ use super::{requested, BuiltRecipe, FamilyRecipe};
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{CorrectedSensorBlue, Sensor},
+        contract::{CorrectedSensorBlue, Mask, Sensor},
         Graph,
     },
     interactive::Execution,
@@ -320,19 +320,22 @@ fn compose(
     let raw_params = phase_extraction::Params::new(width, height)?;
     let (source_op, raw_params) = if low {
         (
-            crate::graph::boundary::Source.into(),
+            graph.connect(crate::graph::boundary::Source, "", |_| Ok([]))?,
             raw_params.with_triplets(),
         )
     } else {
         (
-            crate::graph::boundary::SourcePhaseCells {
-                extent: [width, height],
-            }
-            .into(),
+            graph.connect(
+                crate::graph::boundary::SourcePhaseCells {
+                    extent: [width, height],
+                },
+                "",
+                |_| Ok([]),
+            )?,
             raw_params,
         )
     };
-    let input = graph.add(source_op, &[])?;
+    let input = source_op.id(&source_op.ports.image)?.index();
     let cells = graph.output_id(input, raw_params.input_kind())?;
     // Native regional requests can reuse the original sensor cells.
     if names == ["final"] && fast_available(metadata) && !reduced {
@@ -508,7 +511,7 @@ fn compose(
         sparse_blue
     };
     let mismatch = if low {
-        phase_corrected_blue.index()
+        phase_corrected_blue
     } else {
         let blue = if is_interchangeable {
             if let Some(prepared) = sd::pattern(metadata)? {
@@ -571,12 +574,12 @@ fn compose(
             let node = graph.connect(highlights::prepare_blue(metadata)?, "", |p| {
                 Ok([p.input.bind(clusters)])
             })?;
-            node.id(&node.ports.output)?.index()
+            node.id(&node.ports.output)?
         } else {
-            clusters.index()
+            clusters
         }
     };
-    finish!(mismatch);
+    finish!(mismatch.index());
     // The DP1 optical correction belongs after factory repairs and before
     // highlight restoration. Other DP recipes keep the same RGB history.
     let optical_controls = optical::prepare(metadata)?.map(std::sync::Arc::new);
@@ -590,9 +593,8 @@ fn compose(
     let restoration = highlights::prepare_restoration(metadata)?;
     let preview_restoration = early_reduction.then(|| restoration.clone());
     let node = graph.connect(restoration, "", |p| Ok([p.input.bind(chroma)]))?;
-    let restored_id = node.id(&node.ports.rgb)?;
-    let restored = restored_id.index();
-    let native_highlight_mask = node.id(&node.ports.mask)?.index();
+    let restored = node.id(&node.ports.rgb)?;
+    let native_highlight_mask = node.id(&node.ports.mask)?;
     let native_recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
     if is_tiger && names.contains(&inspection::RECOVERY_MASK) {
         let flags = native_recovery_mask.ok_or("missing recovery flags")?;
@@ -604,16 +606,15 @@ fn compose(
         let mask = mask.id(&mask.ports.output)?;
         finish!(mask.index());
     }
-    let native_recovery_mask = native_recovery_mask.map(|id| id.index());
-    finish!(restored);
+    finish!(restored.index());
     let mismatch = if low {
         let node = graph.connect(
             crate::nodes::color::extract_blue::Prepared([width, height]),
             "",
-            |p| Ok([p.input.bind(restored_id)]),
+            |p| Ok([p.input.bind(restored)]),
         )?;
-        let blue = node.id(&node.ports.output)?.index();
-        finish!(blue);
+        let blue = node.id(&node.ports.output)?;
+        finish!(blue.index());
         blue
     } else {
         mismatch
@@ -673,7 +674,7 @@ fn compose(
         let (shaded, blue) = stage2::shade_preprocessing(
             &mut graph,
             metadata,
-            restored_id,
+            restored,
             mismatch,
             small_white_balance.as_deref().expect("reduced balance"),
         )?;
@@ -690,7 +691,7 @@ fn compose(
                 Ok(output)
             };
         let rgb = pool(
-            shaded,
+            shaded.index(),
             [width, height],
             color_geometry,
             Signal::Rgb,
@@ -698,14 +699,14 @@ fn compose(
         )?;
         let blue_geometry = if low { color_geometry } else { output_geometry };
         let blue = pool(
-            blue,
+            blue.index(),
             metadata.record.extent.stored,
             blue_geometry,
             Signal::Blue,
             "sensor-blue-grid",
         )?;
         let mask = pool(
-            native_highlight_mask,
+            native_highlight_mask.index(),
             [width, height],
             color_geometry,
             Signal::Mask,
@@ -714,7 +715,7 @@ fn compose(
         let flags = native_recovery_mask
             .map(|flags| {
                 pool(
-                    flags,
+                    flags.index(),
                     [width, height],
                     color_geometry,
                     Signal::Flags,
@@ -722,11 +723,20 @@ fn compose(
                 )
             })
             .transpose()?;
-        (rgb, blue, mask, flags)
+        (
+            graph.output_id(rgb, Sensor)?,
+            graph.output_id(blue, CorrectedSensorBlue)?,
+            graph.output_id(mask, Mask)?,
+            flags.map(|id| graph.output_id(id, Mask)).transpose()?,
+        )
     } else {
-        for input in [restored, mismatch, native_highlight_mask]
-            .into_iter()
-            .chain(native_recovery_mask)
+        for input in [
+            restored.index(),
+            mismatch.index(),
+            native_highlight_mask.index(),
+        ]
+        .into_iter()
+        .chain(native_recovery_mask.map(|id| id.index()))
         {
             graph.retain_as_sensor_data(input);
         }
@@ -741,7 +751,7 @@ fn compose(
         let node = graph.connect(
             std::sync::Arc::new(monochrome::prepare_stage1_on_grid(metadata, grid)?),
             "",
-            |p| Ok([p.source.input().from(noise_input)]),
+            |p| Ok([p.source.input().bind(noise_input)]),
         )?;
         (
             node.id(&node.ports.rgb)?,
@@ -756,7 +766,7 @@ fn compose(
                 settings.parameters.processing_quality,
             )?),
             "",
-            |p| Ok([p.input.from(noise_input)]),
+            |p| Ok([p.input.bind(noise_input)]),
         )?;
         (
             node.id(&node.ports.rgb)?,
@@ -910,7 +920,7 @@ fn compose(
         reconstruction_view,
         wait_for_reconstruction,
     )?;
-    finish!(reconstructed);
+    finish!(reconstructed.index());
     let extent = [params.source[0], params.source[1]];
     let spatial_input = if settings.is_monochrome() {
         let weights = if settings.monochrome.mix == crate::render::MonochromeControls::default().mix
@@ -922,9 +932,9 @@ fn compose(
         let node = graph.connect(
             code_channel_map::Prepared::mix(extent, weights)?,
             "mono-mix",
-            |p| Ok([p.input.from(reconstructed)]),
+            |p| Ok([p.input.bind(reconstructed)]),
         )?;
-        node.id(&node.ports.output)?.index()
+        node.id(&node.ports.output)?
     } else {
         reconstructed
     };
@@ -962,11 +972,11 @@ fn compose(
             stage3::prepare_sharpen(metadata, extent, spatial_controls)?
         };
         let node = graph.connect(prepared, "", |p| {
-            Ok([p.rgb.from(contrast), p.detail.from(detail)])
+            Ok([p.rgb.bind(contrast), p.detail.bind(detail)])
         })?;
         node.id(&node.ports.output)?
     } else {
-        graph.output_id(contrast, crate::graph::contract::UnsignedCodeRgb)?
+        contrast
     };
     finish!(sharpened.index());
     // The same sharpening base selects the proportional table and the optional
@@ -1064,9 +1074,10 @@ fn compose(
         // The reconstruction and Lab conversion operate on linear-light codes.
         // Keep their 16384-code nominal white for the export basis to interpret.
         // The unsigned precision does not imply a photographic transfer curve.
-        let final_id = graph.add(
-            crate::graph::boundary::LinearCodeBase.into(),
-            &[response_input.index()],
+        let final_id = super::connect_view(
+            &mut graph,
+            response_input.index(),
+            crate::graph::boundary::LinearCodeBase,
         )?;
         return Ok(BuiltRecipe {
             sampling: None,
@@ -1091,17 +1102,18 @@ fn compose(
             .iter()
             .any(|n| super::linear_edits::requested_output(n))
     {
-        let codes = graph.add(
-            crate::graph::boundary::LinearCodeBase.into(),
-            &[response_input.index()],
+        let codes = super::connect_view(
+            &mut graph,
+            response_input.index(),
+            crate::graph::boundary::LinearCodeBase,
         )?;
-        let id = graph.add(
+        let id = super::connect_view(
+            &mut graph,
+            codes,
             crate::graph::boundary::LinearCodeRgb {
                 space,
                 white: appearance::LINEAR_CODE_WHITE,
-            }
-            .into(),
-            &[codes],
+            },
         )?;
         let recipe = BuiltRecipe {
             sampling: None,

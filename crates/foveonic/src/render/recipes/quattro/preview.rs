@@ -3,7 +3,7 @@
 use super::{defects, stage2};
 use crate::{
     graph::{
-        contract::{OutputId, Sensor},
+        contract::{CorrectedSensorBlue, Mask, OutputId, Sensor},
         Graph,
     },
     nodes::{
@@ -23,10 +23,10 @@ pub(super) struct NativeRepairs {
 }
 
 pub(super) struct WorkingInputs {
-    pub rgb: usize,
-    pub blue: usize,
-    pub highlight_mask: usize,
-    pub recovery_mask: Option<usize>,
+    pub rgb: OutputId<Sensor>,
+    pub blue: OutputId<CorrectedSensorBlue>,
+    pub highlight_mask: OutputId<Mask>,
+    pub recovery_mask: Option<OutputId<Mask>>,
 }
 
 /// Catalogue repairs keep native coordinates. Neighborhood detection and
@@ -60,6 +60,7 @@ pub(super) fn build(
         |p| Ok([p.input().from(repaired.index())]),
     )?;
     let unfiltered = pooled.id(pooled.ports.output())?;
+    let unfiltered = graph.output_id(unfiltered.index(), Sensor)?;
     let restoration = native.restoration;
     let node = graph.connect(
         restoration.evidence(pool(pool::Signal::Rgb)?)?,
@@ -75,7 +76,7 @@ pub(super) fn build(
     let node = graph.connect(
         Arc::new(defects::prepare_despeckle(metadata)?.on_grid(geometry, energy)?),
         "working-grid",
-        |p| Ok([p.input.from(unfiltered.index())]),
+        |p| Ok([p.input.bind(unfiltered)]),
     )?;
     let rgb = node.id(&node.ports.output)?;
     let node = graph.connect(restoration.on_grid(geometry)?, "working-grid", |p| {
@@ -86,18 +87,12 @@ pub(super) fn build(
         Ok([
             p.input.bind(rgb),
             clipping.controls.bind(evidence),
-            clipping.unfiltered.from(unfiltered.index()),
+            clipping.unfiltered.bind(unfiltered),
         ])
     })?;
     let restored = node.id(&node.ports.rgb)?;
-    let highlight_mask = node.id(&node.ports.mask)?.index();
-    let recovery_mask = node
-        .ports
-        .flags
-        .as_ref()
-        .map(|h| node.id(h))
-        .transpose()?
-        .map(|id| id.index());
+    let highlight_mask = node.id(&node.ports.mask)?;
+    let recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
     let rgb = if let Some(prepared) = stage2::prepare_shading(metadata, white_balance)? {
         stage2::shade_rgb(
             graph,
@@ -113,9 +108,11 @@ pub(super) fn build(
         "",
         |p| Ok([p.input.bind(rgb)]),
     )?;
-    let rgb = rgb.index();
-    let blue = node.id(&node.ports.output)?.index();
-    for input in [rgb, blue, highlight_mask].into_iter().chain(recovery_mask) {
+    let blue = node.id(&node.ports.output)?;
+    for input in [rgb.index(), blue.index(), highlight_mask.index()]
+        .into_iter()
+        .chain(recovery_mask.map(|id| id.index()))
+    {
         graph.retain_for_session(input);
         graph.retain_as_sensor_data(input);
     }

@@ -277,7 +277,7 @@ impl PreparedNode for Arc<Prepared> {
             weights: weights.binding(),
             destination: output.binding(),
         }
-        .dispatch_over(ctx, self.extent());
+        .dispatch_over(ctx.gpu, self.extent());
         Ok(output)
     }
 }

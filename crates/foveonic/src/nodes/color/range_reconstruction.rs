@@ -293,31 +293,31 @@ impl PreparedNode for Arc<Prepared> {
             p,
             dst: a.write(),
         }
-        .dispatch_over(ctx, reduced);
+        .dispatch_over(ctx.gpu, reduced);
         shader::EstimateBlack {
             src: a.read(),
             p,
             dst: black.write(),
         }
-        .dispatch_over(ctx, [1, 1]);
+        .dispatch_over(ctx.gpu, [1, 1]);
         shader::Bilateral {
             src: a.read(),
             p,
             dst: b.write(),
         }
-        .dispatch_over(ctx, reduced);
+        .dispatch_over(ctx.gpu, reduced);
         shader::EdgeGuide {
             src: b.read(),
             p,
             dst: guide.write(),
         }
-        .dispatch_over(ctx, reduced);
+        .dispatch_over(ctx.gpu, reduced);
         shader::Neutralize {
             src: b.read(),
             p,
             dst: a.write(),
         }
-        .dispatch_over(ctx, reduced);
+        .dispatch_over(ctx.gpu, reduced);
         for _ in 0..local_iterations {
             shader::MeanHorizontal {
                 src: a.read(),
@@ -325,14 +325,14 @@ impl PreparedNode for Arc<Prepared> {
                 other: guide.read(),
                 dst: scratch.write(),
             }
-            .dispatch_over(ctx, [rh, 1]);
+            .dispatch_over(ctx.gpu, [rh, 1]);
             shader::MeanVertical {
                 src: scratch.read(),
                 p,
                 other: guide.read(),
                 dst: b.write(),
             }
-            .dispatch_over(ctx, [rw, 1]);
+            .dispatch_over(ctx.gpu, [rw, 1]);
             std::mem::swap(&mut a, &mut b);
         }
         let mut expanded = ctx

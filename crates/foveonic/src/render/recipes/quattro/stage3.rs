@@ -1,6 +1,7 @@
 //! Prepares local contrast and adaptive sharpening on native or working sensor grids.
 use super::WorkingGrid;
 use crate::{
+    graph::contract::{OutputId, UnsignedCodeRgb},
     nodes::finish::{proportional_sharpen, wavelet_contrast},
     source::{Metadata, Result},
 };
@@ -265,10 +266,10 @@ pub(super) struct Controls {
 pub(super) fn build_contrast(
     graph: &mut crate::graph::Graph,
     metadata: &Metadata,
-    rgb: usize,
+    rgb: OutputId<UnsignedCodeRgb>,
     mode: &str,
     controls: Controls,
-) -> Result<usize> {
+) -> Result<OutputId<UnsignedCodeRgb>> {
     use crate::nodes::color::packed_lab::{Codes, Prepared};
     use std::sync::Arc;
     let full = extent(metadata, controls.grid)?;
@@ -279,11 +280,11 @@ pub(super) fn build_contrast(
     };
     let converted = if uses_box_contrast(metadata)? {
         let prepared = prepare_box_contrast(metadata, controls, extent)?;
-        let node = graph.connect(prepared, "", |p| Ok([p.input.from(rgb)]))?;
-        node.id(&node.ports.output)?.index()
+        let node = graph.connect(prepared, "", |p| Ok([p.input.bind(rgb)]))?;
+        node.id(&node.ports.output)?
     } else {
         let node = graph.connect(Prepared::new(extent, Codes::Lab, RGB_TO_XYZ)?, "", |p| {
-            Ok([p.codes.input().from(rgb)])
+            Ok([p.codes.input().from(rgb.index())])
         })?;
         let lab = node.id(node.ports.codes.output())?;
         let prepared = prepare_lce(
@@ -303,7 +304,8 @@ pub(super) fn build_contrast(
         let node = graph.connect(Prepared::new(extent, Codes::Rgb, XYZ_TO_RGB)?, "", |p| {
             Ok([p.codes.input().bind(adjusted)])
         })?;
-        node.id(node.ports.codes.output())?.index()
+        let output = node.id(node.ports.codes.output())?;
+        graph.output_id(output.index(), UnsignedCodeRgb)?
     };
     Ok(converted)
 }

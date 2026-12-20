@@ -2,7 +2,10 @@
 
 use super::stage2::Signals;
 use crate::{
-    graph::{contract::Sensor, Graph},
+    graph::{
+        contract::{CorrectedSensorBlue, Mask, OutputId, Sensor},
+        Graph,
+    },
     nodes::finish::code_crop,
     source::{Metadata, Result},
 };
@@ -52,8 +55,8 @@ impl Prepared {
         graph: &mut Graph,
         metadata: &Metadata,
         signals: &Signals,
-        mask: usize,
-    ) -> Result<(Signals, usize)> {
+        mask: OutputId<Mask>,
+    ) -> Result<(Signals, OutputId<Mask>)> {
         let high = metadata.record.extent.stored;
         let low = high.map(|v| v / 2);
         let rect = self.physical.map(|v| v / 2);
@@ -65,16 +68,16 @@ impl Prepared {
         let filtered = extract(signals.filtered.index(), low, rect, "region.filtered")?;
         let calibrated = extract(signals.calibrated.index(), low, rect, "region.calibrated")?;
         let processed = extract(signals.processed.index(), low, rect, "region.processed")?;
-        let blue = extract(signals.blue, high, self.physical, "region.blue")?;
-        let mask = extract(mask, low, rect, "region.mask")?;
+        let blue = extract(signals.blue.index(), high, self.physical, "region.blue")?;
+        let mask = extract(mask.index(), low, rect, "region.mask")?;
         Ok((
             Signals {
                 filtered: graph.output_id(filtered, Sensor)?,
                 calibrated: graph.output_id(calibrated, Sensor)?,
                 processed: graph.output_id(processed, Sensor)?,
-                blue,
+                blue: graph.output_id(blue, CorrectedSensorBlue)?,
             },
-            mask,
+            graph.output_id(mask, Mask)?,
         ))
     }
 }
