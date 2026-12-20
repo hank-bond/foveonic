@@ -2,14 +2,14 @@
 summary: "The GUI uses a persistent three-pane workspace with a reflowing organizer, current-buffer scopes, and reorderable editor sections."
 kind: reference
 status: accepted
-implementation: conforming
+implementation: incomplete
 ---
 
 # GUI workspace
 
 ## Requirements
 
-- The desktop app **must** use the owner's layered-X artwork as its application icon. The light appearance **must** use a light neutral background with a lighter top and darker bottom and a softly lit graphite X. The dark appearance **must** use a softly lit light X on a dark background with the same colored slabs and geometry. Both **must** distinguish the colored slabs at small sizes and use a restrained opaque bevel that follows the light direction. Foreground Liquid Glass, refraction, and translucent glossy rims **must not** be applied. Preserve both the original and current logo as editable SVGs for future projection changes. Foreground scale is a visual-review choice; 90% of the background width is the current trial, not an Apple rule. Imported icon copies **may** adjust framing while preserving the original artwork. Dock icons **must** use Apple's production-compiled macOS margins and size renditions, not a full-canvas Composer preview or a guessed shrink percentage.
+- The desktop app **must** use a lowercase italic serif f with curled ends and a continuous curved stem. The light appearance **must** use a graphite face on a light neutral background and the dark appearance a silver face on a charcoal background. Both **must** share the same geometry and thick blue, green and red plates. Keep the plates distinct at small sizes. The face **must** have a restrained directional bevel without foreground Liquid Glass, refraction or glossy translucent rims. Preserve the earlier X and current f as editable SVGs. Dock icons **must** use Apple's production-compiled margins and size renditions.
 - On macOS, the supported local GUI workflow **must** build and launch a local `.app` bundle targeting macOS 15 or later. It must contain both appearances in one compiled Icon Composer asset and the compiler-generated ICNS for older systems. macOS **must** control supported icon appearance selection according to the user's system icon settings, without a static runtime Dock override. Building **must not** install or publish the app. The application and preference identities **must** remain stable. Direct Cargo launches are not the macOS icon workflow.
 - The workspace **must** keep an organizer on the left, the selected image in the middle, and tools on the right. The organizer **must** offer the grid, metadata list and large-preview views in [browser review](./browser-review.md); resizing its pane **must** reflow the icon columns. Visible image labels **must** omit the `.x3f` extension. The underlying paths and full-path hover help remain unchanged. All browser views **must** share a minimum pane width that accommodates one grid cell.
 - Browse and Import **must** discover X3Fs recursively beneath the chosen root. Show photographs in the root first, then each descendant folder's photographs in deterministic folder order, with the active metadata sort applied inside each folder. All browser layouts **must** start a new group for each containing folder. Descendant groups **must** show a divider above a root-relative folder label, followed directly by their photographs without a second divider. Empty and fully concealed groups **must** omit their headings. The selected root **must not** have a separate top-level label. Descendant labels **must** remain relative to that root as selection changes. Hidden metadata entries and symbolic links **must** be excluded from discovery. A scan failure **must** preserve the previous browser. The grouped scroll area **must** limit drawing to visible rows. Thumbnail preparation follows the [visible-first folder pass](./browser-previews.md). Navigation and range selection **must** span groups while skipping folder headings, with Up/Down retaining the current column where the next image row allows it.
@@ -73,7 +73,7 @@ Photographic workspace examples informed the three-pane arrangement. The navigat
 
 ## Conformance
 
-Icon and bundle tests cover light/dark specialization references, preserved RGB layers/geometry, disabled glass, compiler metadata, executable permissions, and input-path forwarding. Native macOS 26 checks confirm Aqua/DarkAqua compiled icon stacks, native bundle-icon recognition, release/debug builds, and both direct bundled and LaunchServices smoke launches. The owner accepted the implemented appearance and closed the visual/system-style checkpoint in the [icon plan](../../plans/archived/icon-background.md).
+Icon and bundle tests cover the two appearances, shared curves and RGB layers, disabled glass, compiler metadata, executable permissions and input-path forwarding. The [earlier icon checks](../../plans/archived/icon-background.md) covered the X. The italic f still needs a native bundle check in both appearances.
 
 Viewport scope tests and owner acceptance are recorded in the [viewport scopes plan](../../plans/archived/viewport-scopes.md).
 
