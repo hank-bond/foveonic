@@ -31,8 +31,8 @@ fn half_sampling_preserves_constants_and_filters_alternating_pixels() {
     let input = gpu.upload("Alternating RGB", &pixels).unwrap();
     let prepared = Prepared::new([8, 8], Ratio::Half).unwrap();
     let mut copies = Vec::new();
-    let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
-    let mut b = Builder::kernel_test(prepared.extent());
+    let ctx = &mut Run::kernel(&gpu, prepared.extent(), &mut copies);
+    let mut b = Builder::kernel(prepared.extent());
     let mut output = ctx
         .acquire(b.plane::<[f32; 3]>(
             "Test result",

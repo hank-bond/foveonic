@@ -76,8 +76,7 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
     let edge_raw = gpu.upload("Original edge fixture", &seed).unwrap();
     let geometry = geometry();
     let mut copies = vec![];
-    let ctx =
-        &mut crate::graph::contract::Run::kernel_test(&gpu, geometry.atlas_extent(), &mut copies);
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, geometry.atlas_extent(), &mut copies);
     let mut edge = ctx
         .scratch_plane(
             "Pattern seed",

@@ -111,9 +111,9 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
             )
             .unwrap();
             let mut copies = Vec::new();
-            let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
+            let ctx = &mut Run::kernel(&gpu, prepared.extent(), &mut copies);
             let output = prepared
-                .declare(&mut Builder::kernel_test(prepared.extent()))
+                .declare(&mut Builder::kernel(prepared.extent()))
                 .apply(
                     ctx,
                     ReadBinding::new(&gpu.upload("Fixture scalar codes", &pixels).unwrap()),

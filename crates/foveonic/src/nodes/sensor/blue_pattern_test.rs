@@ -27,15 +27,14 @@ fn directional_pattern_repair_reuses_dirty_planes_and_preserves_input() {
     let input = gpu.upload("Striped blue samples", &values).unwrap();
     let node = Prepared::new(extent, 1., 100.).unwrap();
     let run = || {
-        crate::graph::contract::run_for_test(
+        crate::graph::contract::check_allocation(
             device,
             "BluePattern",
             &node,
             extent,
-            &[&input],
-            &mut Default::default(),
+            &[(&input, extent)],
+            &[true],
         )
-        .unwrap()
     };
     let expected = gpu.readback(run().buffer()).unwrap();
     let original = bytemuck::cast_slice::<_, u8>(&values);

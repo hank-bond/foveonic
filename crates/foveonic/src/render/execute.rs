@@ -4087,6 +4087,14 @@ mod observation_tests {
         .unwrap()
         .graph;
         let targets = names.map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+        let cost = |selected: &[usize]| {
+            let node = graph.outputs[targets[0]].producer;
+            planned_costs(&engine, &graph, input.context(), selected, None)[node].allocation
+        };
+        assert_eq!(cost(&targets[1..]), Default::default());
+        let rgb = cost(&targets[..1]);
+        assert!(rgb.output_bytes > 0 && rgb.temporary_bytes > 0);
+        assert_eq!(cost(&targets), rgb);
         let mut profile = Profile::new(Mode::Wall);
         engine
             .run_graph(

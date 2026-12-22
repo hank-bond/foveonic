@@ -50,7 +50,7 @@ fn preparation_rejects_bad_sparse_geometry_and_tables() {
 #[test]
 #[ignore = "gpu"]
 fn calibration_checks_both_grids_and_returns_pre_shading_samples() {
-    use crate::graph::contract::run_for_test_with_grids;
+    use crate::graph::contract::{check_allocation, run_for_test_with_grids};
 
     let gpu = crate::gpu::Context::test();
     let extent = [33, 13];
@@ -95,19 +95,36 @@ fn calibration_checks_both_grids_and_returns_pre_shading_samples() {
         };
         assert!(run([13, 33], blue_extent).is_err());
         assert!(run(extent, [blue_extent[1], blue_extent[0]]).is_err());
-        let (out, (out_blue, scratch)) = run(extent, blue_extent).unwrap();
-        assert_eq!(out.buffer().size(), rgb.size());
-        assert_eq!(out_blue.buffer().size(), blue.size());
-        let pixels = gpu.readback(out.buffer()).unwrap();
-        assert_eq!(
-            &bytemuck::cast_slice::<u8, f32>(&pixels)[..6],
-            &[4., 9., 20., 2., 3., 4.]
-        );
-        let phases = gpu.readback(out_blue.buffer()).unwrap();
-        assert_eq!(bytemuck::cast_slice::<u8, f32>(&phases)[0], 20.);
-        assert_eq!(
-            gpu.readback(scratch.buffer()).unwrap(),
-            bytemuck::cast_slice::<_, u8>(&[[2f32, 3., 10.]; 6])
-        );
+        for required in [
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+            [true, true, false],
+            [false, true, true],
+            [true, false, true],
+            [true; 3],
+        ] {
+            let (out, (out_blue, scratch)) = check_allocation(
+                gpu.executor(),
+                "HlpCalibration",
+                &p,
+                extent,
+                &[(&rgb, extent), (&blue, blue_extent)],
+                &required,
+            );
+            assert_eq!(out.buffer().size(), rgb.size());
+            assert_eq!(out_blue.buffer().size(), blue.size());
+            let pixels = gpu.readback(out.buffer()).unwrap();
+            assert_eq!(
+                &bytemuck::cast_slice::<u8, f32>(&pixels)[..6],
+                &[4., 9., 20., 2., 3., 4.]
+            );
+            let phases = gpu.readback(out_blue.buffer()).unwrap();
+            assert_eq!(bytemuck::cast_slice::<u8, f32>(&phases)[0], 20.);
+            assert_eq!(
+                gpu.readback(scratch.buffer()).unwrap(),
+                bytemuck::cast_slice::<_, u8>(&[[2f32, 3., 10.]; 6])
+            );
+        }
     }
 }

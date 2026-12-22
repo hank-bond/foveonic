@@ -29,3 +29,38 @@ fn zero_support_identity_and_reduction_axes_are_normalized() {
         }
     }
 }
+
+#[test]
+#[ignore = "gpu"]
+fn phase_gains_preserve_threshold_and_odd_edges() {
+    use crate::{gpu::Context, graph::contract::check_allocation};
+    use std::sync::Arc;
+
+    let gpu = Context::test();
+    let extent = [5, 3];
+    let prepared = Arc::new(Prepared::new(extent, [2, 2], vec![2., 3., 4., 5.], 9.).unwrap());
+    let samples = [
+        [1_f32, 2., 3., 4., 5.],
+        [6., 7., 8., 9., 10.],
+        [11., 12., 13., 14., 15.],
+    ];
+    let input = gpu.upload("Blue samples", &samples).unwrap();
+    let output = check_allocation(
+        gpu.executor(),
+        "PhaseGain",
+        &prepared,
+        extent,
+        &[(&input, extent)],
+        &[true],
+    );
+    let expected = [
+        [2_f32, 6., 6., 12., 5.],
+        [24., 35., 32., 9., 10.],
+        [11., 12., 13., 14., 15.],
+    ];
+    assert_eq!(
+        gpu.readback(output.buffer()).unwrap(),
+        bytemuck::bytes_of(&expected)
+    );
+    assert_eq!(gpu.readback(&input).unwrap(), bytemuck::bytes_of(&samples));
+}

@@ -1,15 +1,18 @@
 //! Corrects sparse RGB gains and paired mono defects with explicit numerical grids.
 
-use super::defect_set::DefectSet;
+use super::defect_set::{map_extent, DefectSet, Expansion};
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run, Sensor},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, InitialContents::Zeroed, PreparedNode, Rewrite,
+            Run, Sensor, Slot, TableSlot, UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 use std::sync::Arc;
 
 mod shader {
@@ -121,9 +124,14 @@ impl<const MONO: bool> crate::graph::contract::NodeIdentity for Arc<Prepared<MON
 
 pub(crate) struct MonoPorts {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
+    params: UniformSlot<Self, Params>,
+    gains: TableSlot<Self, f32>,
+    map: Slot<Self, u32>,
+    expansion: Option<Expansion<Self>>,
 }
 
 impl PreparedNode for Arc<Mono> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = MonoPorts;
     type Output = Image<CorrectedSensorBlue>;
     fn node_label(&self) -> &'static str {
@@ -132,6 +140,14 @@ impl PreparedNode for Arc<Mono> {
     fn describe_ports(&self, b: &mut Builder<MonoPorts>) -> MonoPorts {
         b.require_extent(self.extent());
         MonoPorts {
+            params: b.uniform(),
+            gains: b.table_slot("Sparse phase gains", self.gains.len()),
+            map: b.plane(
+                "Packed defect map",
+                Zeroed,
+                Fixed(map_extent(self.extent())),
+            ),
+            expansion: self.defects.expansion(b),
             blue: b.rewrite(
                 "phase-detection.blue",
                 CorrectedSensorBlue,
@@ -147,12 +163,12 @@ impl PreparedNode for Arc<Mono> {
     fn execute(&self, ctx: &mut Run<MonoPorts>, ports: MonoPorts) -> Result<Self::Output> {
         // Even the widest patch cannot reach another pair on the validated grid.
         let mut blue = ctx.rewrite(ports.blue)?;
-        let defects = self.defects.expand(ctx)?;
+        let mut defects = ctx.acquire(ports.map)?;
+        self.defects
+            .expand_into(ctx, ports.expansion, defects.write())?;
         shader::Mono {
-            p: &ctx.uniform(&self.params)?,
-            gains: ctx
-                .upload_table("Sparse phase gains", &self.gains)?
-                .binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
+            gains: ctx.upload_declared(ports.gains, &self.gains)?.binding(),
             defects: defects.read(),
             output: blue.binding(),
         }
@@ -163,9 +179,12 @@ impl PreparedNode for Arc<Mono> {
 
 pub(crate) struct ColorPorts {
     pub rgb: Rewrite<Self, Sensor>,
+    params: UniformSlot<Self, Params>,
+    gains: TableSlot<Self, f32>,
 }
 
 impl PreparedNode for Arc<Color> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ColorPorts;
     type Output = Image<Sensor>;
     fn node_label(&self) -> &'static str {
@@ -174,6 +193,8 @@ impl PreparedNode for Arc<Color> {
     fn describe_ports(&self, b: &mut Builder<ColorPorts>) -> ColorPorts {
         b.require_extent(self.extent());
         ColorPorts {
+            params: b.uniform(),
+            gains: b.table_slot("Sparse phase gains", self.gains.len()),
             rgb: b.rewrite(
                 "phase-detection.rgb",
                 Sensor,
@@ -186,10 +207,8 @@ impl PreparedNode for Arc<Color> {
     fn execute(&self, ctx: &mut Run<ColorPorts>, ports: ColorPorts) -> Result<Self::Output> {
         let mut rgb = ctx.rewrite(ports.rgb)?;
         shader::Color {
-            p: &ctx.uniform(&self.params)?,
-            gains: ctx
-                .upload_table("Sparse phase gains", &self.gains)?
-                .binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
+            gains: ctx.upload_declared(ports.gains, &self.gains)?.binding(),
             output: rgb.binding(),
         }
         .dispatch_over(ctx.gpu, [self.params.count[0], self.params.count[1]]);

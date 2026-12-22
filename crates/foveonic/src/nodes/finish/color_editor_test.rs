@@ -1,6 +1,6 @@
 //! Checks six-color response, neutral protection and identical gain for color and monochrome samples.
 use super as color_editor;
-use crate::graph::contract::run_for_test;
+use crate::graph::contract::{check_allocation, run_for_test, test_outputs, PreparedNode};
 use crate::{color_space::ColorSpace, gpu::Context, profile::Profile};
 
 #[test]
@@ -54,6 +54,10 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
             false,
         );
         params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+        assert_eq!(
+            params.declared_scratch_bytes(extent, &[true], &test_outputs(&params, extent)),
+            Some(0)
+        );
         let (neutral, forwarded, dispatches) = edit(&params, &guide);
         assert_eq!(neutral, mono);
         assert!(forwarded);
@@ -98,7 +102,7 @@ fn gpu_color_sensitivity_sectors_gray_and_signed_samples() {
 #[ignore = "gpu"]
 fn both_editors_require_matching_image_and_guide_grids() {
     use super::super::advanced_color;
-    use crate::graph::contract::{run_for_test_with_grids, PreparedNode};
+    use crate::graph::contract::run_for_test_with_grids;
     fn check(node: &impl PreparedNode) {
         let gpu = Context::test();
         let image = gpu.upload("editor RGB", &[0.2_f32; 5 * 3 * 3]).unwrap();
@@ -175,15 +179,14 @@ fn gpu_color_and_monochrome_share_the_same_chromaticity_preserving_gain() {
         false,
     );
     let read = |input: &crate::gpu::ReadGuard| {
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "LinearColorEditor",
             &params,
             extent,
-            &[input, &guide],
-            &mut Profile::default(),
-        )
-        .unwrap();
+            &[(input, extent), (&guide, extent)],
+            &[true],
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         bytemuck::cast_slice::<u8, f32>(&bytes).to_vec()
     };
@@ -309,15 +312,14 @@ fn gpu_editor_eight_ranges_leave_unselected_color_centers_unchanged() {
         let mut params =
             color_editor::Prepared::new(controls, ColorSpace::Srgb, 4096., 4096., 1., false);
         params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "LinearColorEditor",
             &params,
             extent,
-            &[&input, &input],
-            &mut Profile::default(),
-        )
-        .unwrap();
+            &[(&input, extent), (&input, extent)],
+            &[true],
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         for (band, expected) in colors.iter().enumerate() {

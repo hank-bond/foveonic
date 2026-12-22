@@ -4,7 +4,7 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, NodeIdentity, Out, PreparedNode, Read, Run,
-            Transform, Unary,
+            TableSlot, Transform, UniformSlot,
         },
         SupportRule, Window,
     },
@@ -61,13 +61,32 @@ impl NodeIdentity for Defects {
     }
 }
 
-type Ports = Unary<CalibratedLayers>;
+pub(crate) struct Ports<W> {
+    image: Transform<Self, CalibratedLayers>,
+    work: Option<W>,
+}
+
+impl<W> Ports<W> {
+    pub(crate) fn input(&self) -> &In<Self, CalibratedLayers> {
+        self.image.input()
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, CalibratedLayers> {
+        self.image.output()
+    }
+}
 
 impl Params {
-    fn ports(&self, b: &mut Builder<Ports>, name: &'static str, identity: bool) -> Ports {
+    fn ports<W>(
+        &self,
+        b: &mut Builder<Ports<W>>,
+        name: &'static str,
+        identity: bool,
+        declare: impl FnOnce(&mut Builder<Ports<W>>) -> W,
+    ) -> Ports<W> {
         let extent = [self.source[0], self.source[1]];
         b.require_extent(extent);
-        Unary {
+        Ports {
             image: b.transform(
                 name,
                 CalibratedLayers,
@@ -76,14 +95,19 @@ impl Params {
                 Window::Whole,
                 identity,
             ),
+            work: if identity {
+                None
+            } else {
+                b.over_grid(|b, _| Ok(declare(b)))
+            },
         }
     }
 }
 
-fn copy_input<'a>(
-    ctx: &Run<'a, Ports>,
-    source: In<Ports, CalibratedLayers>,
-    destination: Out<Ports, CalibratedLayers>,
+fn copy_input<'a, P>(
+    ctx: &Run<'a, P>,
+    source: In<P, CalibratedLayers>,
+    destination: Out<P, CalibratedLayers>,
 ) -> Result<(Read<'a, CalibratedLayers>, Image<CalibratedLayers>)> {
     let input = ctx.read(source);
     let mut output = ctx.zeroed(destination, "Ordered signed RGB repair")?;
@@ -92,27 +116,38 @@ fn copy_input<'a>(
     Ok((input, output))
 }
 
+pub(crate) struct Repair {
+    params: UniformSlot<Ports<Self>, Params>,
+    records: TableSlot<Ports<Self>, u32>,
+}
+
 impl PreparedNode for Defects {
-    type Ports = Ports;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<Repair>;
     type Output = Image<CalibratedLayers>;
 
     fn node_label(&self) -> &'static str {
         "submit ordered signed defect repair"
     }
 
-    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        self.params.ports(b, "repair.layers", self.is_identity())
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        self.params
+            .ports(b, "repair.layers", self.is_identity(), |b| Repair {
+                params: b.uniform(),
+                records: b.table_slot("Packed signed repair records", self.records.len()),
+            })
     }
 
-    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
         let (input, mut output) = match ports.image {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => copy_input(ctx, input, output)?,
         };
-        let records = ctx.upload_table("Packed signed repair records", &self.records)?;
+        let repair = ports.work.ok_or("missing signed repair work")?;
+        let records = ctx.upload_declared(repair.records, &self.records)?;
         shader::Repair {
             original: input.binding(),
-            p: &ctx.uniform(&self.params)?,
+            p: &ctx.upload_uniform(repair.params, &self.params)?,
             image: output.binding(),
             records: records.binding(),
         }
@@ -146,37 +181,52 @@ impl NodeParameters for Despeckle {
     }
 }
 
+// Each batch starts from the completed preceding row. Every tile
+// recomputes one column of history on each side per row.
+const BATCH_ROWS: u32 = 32;
+
+pub(crate) struct Sweep {
+    batches: Vec<(u32, UniformSlot<Ports<Self>, Params>)>,
+}
+
 impl PreparedNode for Despeckle {
-    type Ports = Ports;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports<Sweep>;
     type Output = Image<CalibratedLayers>;
 
     fn node_label(&self) -> &'static str {
         "submit ordered signed despeckle"
     }
 
-    fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        self.params.ports(b, "despeckle.layers", self.is_identity())
+    fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        self.params
+            .ports(b, "despeckle.layers", self.is_identity(), |b| {
+                let height = self.params.source[1];
+                Sweep {
+                    batches: (1..height - 1)
+                        .step_by(BATCH_ROWS as usize)
+                        .map(|row| (row, b.uniform()))
+                        .collect(),
+                }
+            })
     }
 
-    fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
         let (input, mut output) = match ports.image {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => copy_input(ctx, input, output)?,
         };
-        let [width, height] = ctx.extent;
-        // Each batch starts from the completed preceding row. Every tile
-        // recomputes one column of history on each side per row.
-        const ROWS: u32 = 32;
+        let sweep = ports.work.ok_or("missing signed despeckle work")?;
+        let [width, _] = ctx.extent;
         const LANES: u32 = shader::Despeckle::WORKGROUP[0];
-        const COLUMNS: u32 = LANES - 2 * ROWS;
-        let batches = (height - 2).div_ceil(ROWS);
+        const COLUMNS: u32 = LANES - 2 * BATCH_ROWS;
         let invocations = (width - 2).div_ceil(COLUMNS) * LANES;
-        for batch in 0..batches {
+        for (row, slot) in sweep.batches {
             let mut params = self.params;
-            params.source[2] = 1 + batch * ROWS;
+            params.source[2] = row;
             shader::Despeckle {
                 original: input.binding(),
-                p: &ctx.uniform(&params)?,
+                p: &ctx.upload_uniform(slot, &params)?,
                 image: output.binding(),
             }
             .dispatch_over(ctx.gpu, [invocations, 1]);
@@ -190,16 +240,20 @@ mod tests {
     use super::*;
     use crate::{
         gpu::{Context, Gpu, ReadGuard},
-        graph::contract::run_for_test,
+        graph::contract::{check_allocation, run_for_test, test_outputs},
         profile::{Mode, Profile},
     };
 
-    fn run(
+    fn forward(
         gpu: &Gpu,
         node: &impl PreparedNode<Output = Image<CalibratedLayers>>,
         extent: [u32; 2],
         input: &ReadGuard,
     ) -> Result<Image<CalibratedLayers>> {
+        assert_eq!(
+            node.declared_scratch_bytes(extent, &[true], &test_outputs(node, extent)),
+            Some(0)
+        );
         run_for_test(
             gpu,
             node.node_label(),
@@ -261,16 +315,22 @@ mod tests {
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
         let mut profile = Profile::new(if timestamps { Mode::Gpu } else { Mode::Wall });
+        let sweep = Despeckle::new(extent, true);
         let output = run_for_test(
             gpu.executor(),
             "SignedDespeckle",
-            &Despeckle::new(extent, true),
+            &sweep,
             extent,
             &[&source],
             &mut profile,
         )
         .unwrap();
-        assert_eq!(gpu.executor().activity().since(before).dispatches, 3);
+        let activity = gpu.executor().activity().since(before);
+        assert_eq!(activity.dispatches, 3);
+        assert_eq!(
+            sweep.declared_scratch_bytes(extent, &[true], &test_outputs(&sweep, extent)),
+            Some(activity.uniform_bytes)
+        );
         assert_eq!(
             gpu.executor().observed().largest_submission().invocations,
             3 * 256
@@ -292,10 +352,11 @@ mod tests {
         let before = gpu.executor().activity();
         let repair = Defects::new(extent, [0; 2], Vec::new()).unwrap();
         let sweep = Despeckle::new(extent, true);
-        let repaired = run(gpu.executor(), &repair, extent, &input).unwrap();
-        let swept = run(gpu.executor(), &sweep, extent, &input).unwrap();
+        let repaired = forward(gpu.executor(), &repair, extent, &input).unwrap();
+        let swept = forward(gpu.executor(), &sweep, extent, &input).unwrap();
         let activity = gpu.executor().activity().since(before);
         assert_eq!(activity.dispatches, 0);
+        assert_eq!(activity.allocations, 0);
         assert_eq!(activity.device_copy_bytes, 0);
         for output in [repaired, swept] {
             assert!(output.buffer().shares_storage(&input));
@@ -304,8 +365,8 @@ mod tests {
                 bytemuck::cast_slice::<_, u8>(&pixels)
             );
         }
-        assert!(run(gpu.executor(), &repair, [5, 2], &input).is_err());
-        assert!(run(gpu.executor(), &sweep, [5, 2], &input).is_err());
+        assert!(forward(gpu.executor(), &repair, [5, 2], &input).is_err());
+        assert!(forward(gpu.executor(), &sweep, [5, 2], &input).is_err());
     }
 
     #[test]
@@ -333,14 +394,28 @@ mod tests {
                 .collect();
             let input = gpu.upload("Signed repair fixture", &input).unwrap();
             let extent = [width, height];
+            let inputs = [(&input, extent)];
             let output = if mode == 0 {
                 let repair = Defects::new(extent, [0; 2], records).unwrap();
-                run(gpu.executor(), &repair, extent, &input)
+                check_allocation(
+                    gpu.executor(),
+                    "SignedRepair",
+                    &repair,
+                    extent,
+                    &inputs,
+                    &[true],
+                )
             } else {
                 let sweep = Despeckle::new(extent, mode == 2);
-                run(gpu.executor(), &sweep, extent, &input)
-            }
-            .unwrap();
+                check_allocation(
+                    gpu.executor(),
+                    "SignedDespeckle",
+                    &sweep,
+                    extent,
+                    &inputs,
+                    &[true],
+                )
+            };
             outputs.push(
                 bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec(),
             );

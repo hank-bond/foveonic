@@ -1,7 +1,10 @@
 //! Checks normalized integral mixing, the exact equal-weight mean and red-to-blue copies.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, run_for_test},
+};
 
 fn map(input: &[[f32; 3]], prepared: Prepared) -> Vec<[f32; 3]> {
     let gpu = Context::test();
@@ -9,15 +12,14 @@ fn map(input: &[[f32; 3]], prepared: Prepared) -> Vec<[f32; 3]> {
         .upload("Channel map input", input.as_flattened())
         .unwrap();
     let extent = prepared.extent();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "CodeChannelMap",
         &prepared,
         extent,
-        &[&source],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&source, extent)],
+        &[true],
+    );
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap())
         .as_chunks::<3>()
         .0

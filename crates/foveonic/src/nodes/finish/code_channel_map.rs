@@ -2,7 +2,9 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        contract::{
+            Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot, UnsignedCodeRgb,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -88,9 +90,12 @@ impl NodeParameters for Prepared {
 pub(crate) struct Ports {
     pub input: In<Self, UnsignedCodeRgb>,
     pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    coefficients: TableSlot<Self, [f32; 2]>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<UnsignedCodeRgb>;
 
@@ -103,14 +108,18 @@ impl PreparedNode for Prepared {
         Ports {
             input: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
             output: b.output("channel-map.rgb", UnsignedCodeRgb, Fixed(self.extent())),
+            params: b.uniform(),
+            coefficients: b.table_slot(
+                "Integral channel mixing coefficients",
+                self.coefficients.len(),
+            ),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let uniform = ctx.uniform(&self.params)?;
-        let weights =
-            ctx.upload_table("Integral channel mixing coefficients", &self.coefficients)?;
+        let uniform = ctx.upload_uniform(ports.params, &self.params)?;
+        let weights = ctx.upload_declared(ports.coefficients, &self.coefficients)?;
         let mut output = ctx.output(ports.output)?;
         shader::CodeChannelMap {
             source: input.binding(),

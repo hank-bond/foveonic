@@ -1,7 +1,10 @@
 //! Sharpens integral RGB codes from signed quarter-code detail and an adaptive amount table.
 use crate::{
     graph::{
-        contract::{Builder, Detail, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        contract::{
+            Builder, Detail, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot,
+            UnsignedCodeRgb,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -87,14 +90,18 @@ pub(crate) struct Ports {
     pub rgb: In<Self, UnsignedCodeRgb>,
     pub detail: In<Self, Detail>,
     pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    table: TableSlot<Self, f32>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+
     fn node_label(&self) -> &'static str {
         "apply adaptive proportional sharpening"
     }
-    type Ports = Ports;
-    type Output = Image<UnsignedCodeRgb>;
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.params.shape[0], self.params.shape[1]]);
@@ -102,6 +109,8 @@ impl PreparedNode for Prepared {
             rgb: b.input(UnsignedCodeRgb, SupportRule::Pointwise, Window::Whole),
             detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
             output: b.output("sharpen.rgb", UnsignedCodeRgb, Inherited),
+            params: b.uniform(),
+            table: b.table_slot("Adaptive sharpening amounts", self.table.len()),
         }
     }
 
@@ -109,8 +118,8 @@ impl PreparedNode for Prepared {
         let rgb = ctx.read(ports.rgb);
         let detail = ctx.read(ports.detail);
         let mut output = ctx.output(ports.output)?;
-        let params = ctx.uniform(&self.params)?;
-        let table = ctx.upload_table("Adaptive sharpening amounts", &self.table)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let table = ctx.upload_declared(ports.table, &self.table)?;
         shader::ProportionalSharpen {
             rgb: rgb.binding(),
             detail: detail.binding(),

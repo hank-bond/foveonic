@@ -190,7 +190,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.geometry = [4, 0, 21, 1];
     p.tile[3] = 21;
     let mut copies = vec![];
-    let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
     let mut bilateral = ctx
         .scratch_plane::<[f32; 3]>("Global bilateral verification", Zeroed)
         .unwrap()
@@ -270,7 +270,7 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p = p.full_frame();
     p.tile = [56, 52, 8, 11];
     let mut copies = vec![];
-    let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
     let mut copied = ctx
         .scratch_plane::<[f32; 3]>("Context tiles", Zeroed)
         .unwrap()
@@ -517,8 +517,7 @@ fn noise_base_and_luminance_conditioning_keep_sampled_output() {
                 [1, 1],
             );
             let mut copies = vec![];
-            let ctx =
-                &mut crate::graph::contract::Run::kernel_test(gpu, p.atlas_extent(), &mut copies);
+            let ctx = &mut crate::graph::contract::Run::kernel(gpu, p.atlas_extent(), &mut copies);
             let mut filtered = ctx
                 .scratch_plane::<[f32; 3]>("Bilateral fixture", Zeroed)?
                 .flatten();

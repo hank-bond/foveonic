@@ -67,7 +67,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
             .collect();
         let expected_yuv = cpu_convert(&pixels, RGB_TO_YUV);
         let mut copies = Vec::new();
-        let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+        let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
         let rgb_buf = gpu.upload("UV synthetic RGB", &pixels).unwrap();
         let yuv_buf = convert(ctx, ReadBinding::new(&rgb_buf), extent, RGB_TO_YUV).unwrap();
         let actual_yuv_bytes = gpu.readback(yuv_buf.buffer()).unwrap();
@@ -186,7 +186,7 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
         })
         .collect();
     let mut copies = Vec::new();
-    let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+    let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
     let rgb_buf = gpu.upload("UV recycle RGB", &pixels).unwrap();
     let prepared = Prepared::new(extent, model, intensity, threshold).unwrap();
 
@@ -237,6 +237,6 @@ fn apply(
     yuv: ReadBinding<f32>,
     prepared: &Prepared,
 ) -> Result<Classification> {
-    let work = prepared.declare(&mut Builder::kernel_test(prepared.extent()));
+    let work = prepared.declare(&mut Builder::kernel(prepared.extent()));
     classify(ctx, work, rgb, yuv, prepared)
 }

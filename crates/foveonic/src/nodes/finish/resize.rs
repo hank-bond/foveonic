@@ -4,11 +4,10 @@
 // from the reference implementation's resizing.rs at e47af35.
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    gpu::Context,
     graph::{
         contract::{
             Builder, Image, In, InitialContents::Unspecified, Kind, Mapped, Out, PreparedNode,
-            ReadBinding, Run, Scratch, Table, Uniform,
+            ReadBinding, Run, Scratch, Slot, TableSlot, UniformSlot,
         },
         DataType, SupportRule, Window,
     },
@@ -24,6 +23,7 @@ mod tests;
 
 const PHASES: usize = 16;
 const TAPS: usize = 4;
+const COEFFICIENTS: usize = PHASES * PHASES * TAPS * TAPS;
 const ANGLE: f64 = f64::from_bits(0x4009_21f9_f01b_866e);
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -48,7 +48,7 @@ fn validate_scales(sx: f64, sy: f64) -> Result<()> {
 fn coefficients(sx: f64, sy: f64) -> Result<Vec<f32>> {
     validate_scales(sx, sy)?;
     let radial = (sx / sy) > 0.9 && (sx / sy) < 1.1;
-    let mut values = vec![0.; PHASES * PHASES * TAPS * TAPS];
+    let mut values = vec![0.; COEFFICIENTS];
     if radial {
         let scale = (sx + sy) * 0.5;
         let frequency = scale.mul_add(0.43, 0.43).min(0.88).min(scale * 0.86);
@@ -265,14 +265,48 @@ pub(crate) fn input_bounds(
 }
 
 /// Only resized exports need a floating-point intermediate.
-fn resize(
-    gpu: &Context,
+struct Resize<P> {
+    prepared: Prepared,
+    rgb: Slot<P, [f32; 3]>,
+    params: UniformSlot<P, EncodeParams>,
+    mapping: UniformSlot<P, Mapping>,
+    weights: TableSlot<P, f32>,
+}
+
+fn declare_resize<P>(b: &mut Builder<P>, params: &EncodeParams) -> Result<Option<Resize<P>>> {
+    let Some(prepared) = Prepared::new(params)? else {
+        return Ok(None);
+    };
+    let [w, h, ..] = params.output;
+    let count = if prepared.scales.is_some() {
+        COEFFICIENTS
+    } else {
+        1
+    };
+    Ok(Some(Resize {
+        prepared,
+        rgb: b.plane(
+            "Resized photographic RGB",
+            Unspecified,
+            foveonic_engine::Geometry::Fixed([w, h]),
+        ),
+        params: b.uniform(),
+        mapping: b.uniform(),
+        weights: b.table_slot("Photographic resize phases", count),
+    }))
+}
+
+fn resize<P>(
+    ctx: &Run<P>,
     input: ReadBinding<f32>,
     params: &EncodeParams,
+    work: Option<Resize<P>>,
 ) -> Result<(Option<Scratch<f32>>, EncodeParams)> {
-    let Some(prepared) = Prepared::new(params)? else {
+    let Some(work) = work else {
         return Ok((None, *params));
     };
+    let prepared = work.prepared;
+    let gpu = ctx.gpu;
     if params.source[3] != 0 {
         return Err("photographic resize requires packed floating RGB".into());
     }
@@ -284,17 +318,13 @@ fn resize(
     {
         return Err("photographic resize exceeds GPU dispatch limits".into());
     }
-    let mut output =
-        Scratch::<[f32; 3]>::plane(gpu, "Resized photographic RGB", Unspecified, [ow, oh])?
-            .flatten();
-    let uniform = Uniform::new(gpu, params)?;
-    let mapping = Uniform::new(gpu, &prepared.mapping)?;
+    let mut output = ctx.acquire(work.rgb)?.flatten();
+    let uniform = ctx.upload_uniform(work.params, params)?;
+    let mapping = ctx.upload_uniform(work.mapping, &prepared.mapping)?;
     let key = prepared
         .scales
         .map_or([0, 0], |[sx, sy]| [sx.to_bits(), sy.to_bits()]);
-    let weights = Table::cached(gpu, key, "Photographic resize phases", || {
-        prepared.build_coefficients()
-    })?;
+    let weights = ctx.cached_table(work.weights, key, || prepared.build_coefficients())?;
     shader::Main {
         input_pixels: input,
         params: &uniform,
@@ -384,8 +414,12 @@ impl NodeParameters for Encode {
 pub(crate) struct Ports {
     pub input: In<Self, Mapped>,
     pub output: Out<Self, Encoded>,
+    resize: Option<Resize<Self>>,
+    params: UniformSlot<Self, EncodeParams>,
+    transform: UniformSlot<Self, Transform>,
 }
 impl PreparedNode for Encode {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Encoded>;
     fn node_label(&self) -> &'static str {
@@ -401,6 +435,11 @@ impl PreparedNode for Encode {
             (SupportRule::Resample(self.params), Window::Whole)
         };
         Ports {
+            resize: b
+                .over_grid(|b, _| declare_resize(b, &self.params))
+                .flatten(),
+            params: b.uniform(),
+            transform: b.uniform(),
             input: b.input(Mapped(self.space), rule, window),
             output: b.output(
                 "export.rgb16",
@@ -411,15 +450,18 @@ impl PreparedNode for Encode {
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let (resized, params) = resize(ctx.gpu, input.binding(), &self.params)?;
-        let transform = &ctx.uniform(&Transform {
-            rows: self.destination.transform(self.space),
-        })?;
+        let (resized, params) = resize(ctx, input.binding(), &self.params, ports.resize)?;
+        let transform = &ctx.upload_uniform(
+            ports.transform,
+            &Transform {
+                rows: self.destination.transform(self.space),
+            },
+        )?;
         let mut output = ctx.zeroed(ports.output, "Encoded packed RGB16")?;
         let [w, h, ..] = params.output;
         encode::Main {
             input_pixels: resized.as_ref().map_or(input.binding(), Scratch::read),
-            params: &ctx.uniform(&params)?,
+            params: &ctx.upload_uniform(ports.params, &params)?,
             output_pixels: output.binding(),
             transform,
         }

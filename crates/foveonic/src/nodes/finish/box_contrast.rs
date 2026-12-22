@@ -3,8 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, Image, In, InitialContents, Out, PreparedNode, ReadBinding, Run, Uniform,
-            UnsignedCodeRgb, WriteBinding,
+            Builder, Image, In, InitialContents::Zeroed, Out, PreparedNode, ReadBinding, Run, Slot,
+            Uniform, UniformSlot, UnsignedCodeRgb, WriteBinding,
         },
         SupportRule, Window,
     },
@@ -74,11 +74,15 @@ impl crate::recipe::NodeParameters for Prepared {
 }
 
 pub(crate) struct Ports {
+    horizontal: Slot<Self, f32>,
+    first: Slot<Self, [f32; 3]>,
+    passes: [UniformSlot<Self, Params>; 2],
     pub input: In<Self, UnsignedCodeRgb>,
     pub output: Out<Self, UnsignedCodeRgb>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<UnsignedCodeRgb>;
 
@@ -89,6 +93,9 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         Ports {
+            horizontal: b.plane("Rounded horizontal luma mean", Zeroed, Inherited),
+            first: b.plane("Box local-contrast RGB", Zeroed, Inherited),
+            passes: self.passes.map(|_| b.uniform()),
             input: b.input(
                 UnsignedCodeRgb,
                 // At the last legal center the horizontal kernel can sample column
@@ -104,8 +111,7 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let mut horizontal =
-            ctx.scratch_plane("Rounded horizontal luma mean", InitialContents::Zeroed)?;
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
         let mut pass = |ctx: &mut Run<Ports>,
                         params: &Uniform<Params>,
                         source: ReadBinding<f32>,
@@ -124,12 +130,11 @@ impl PreparedNode for Prepared {
             }
             .dispatch(ctx);
         };
-        let params = ctx.uniform(&self.passes[0])?;
-        let mut first = ctx
-            .scratch_plane::<[f32; 3]>("Box local-contrast RGB", InitialContents::Zeroed)?
-            .flatten();
+        let [first_pass, second_pass] = ports.passes;
+        let params = ctx.upload_uniform(first_pass, &self.passes[0])?;
+        let mut first = ctx.acquire(ports.first)?.flatten();
         pass(ctx, &params, input.binding(), first.write());
-        let params = ctx.uniform(&self.passes[1])?;
+        let params = ctx.upload_uniform(second_pass, &self.passes[1])?;
         let mut output = ctx.output(ports.output)?;
         pass(ctx, &params, first.read(), output.binding());
         Ok(output)

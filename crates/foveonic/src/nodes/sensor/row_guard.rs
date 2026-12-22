@@ -1,11 +1,11 @@
 //! Bounds row offsets with scale-aware image evidence, Gaussian supports and layer covariance.
 
-use super::calibration::{Calibration, Layers, BLACK_GRID};
+use super::calibration::{Calibration, Layers, WorkingCalibration, BLACK_GRID};
 use super::noise_model;
 use crate::graph::{
     contract::{
         BlackLevels, Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity,
-        Out, PreparedNode, Run, SensorLayers,
+        Out, PreparedNode, Run, SensorLayers, Slot, TableSlot, UniformSlot,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
@@ -201,9 +201,22 @@ pub(crate) struct Ports {
     pub shield_corrected: In<Self, SensorLayers>,
     pub black: In<Self, BlackLevels>,
     pub output: Out<Self, Layers>,
+    working: Option<WorkingCalibration<Self>>,
+    params: UniformSlot<Self, Params>,
+    final_mean: UniformSlot<Self, Params>,
+    weights: TableSlot<Self, f32>,
+    spans: Slot<Self, f32>,
+    stats: Slot<Self, f32>,
+    field: Slot<Self, f32>,
+    highpass: Slot<Self, f32>,
+    guarded: Slot<Self, f32>,
+    means: Slot<Self, f32>,
+    residual: Slot<Self, [f32; LAYERS as usize]>,
+    variance: Slot<Self, [f32; LAYERS as usize]>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Layers>;
     fn node_label(&self) -> &'static str {
@@ -220,8 +233,35 @@ impl PreparedNode for Arc<Prepared> {
         } else {
             Layers::Native
         };
+        let [_, _, columns, rows] = self.params.source;
+        let span_count = self.params.sampling[1];
+        let row_field = Fixed([rows, LAYERS]);
+        let evidence = Fixed([columns, rows]);
         Ports {
             calibrated,
+            working: self
+                .working
+                .as_ref()
+                .map(|(grid, c)| WorkingCalibration::declare(b, *grid, c)),
+            params: b.uniform(),
+            final_mean: b.uniform(),
+            weights: b.table_slot("Row Gaussian weights", self.weights.len()),
+            spans: b.plane(
+                "Independent row spans",
+                Zeroed,
+                Fixed([rows, span_count * SPAN_COMPONENTS]),
+            ),
+            stats: b.plane(
+                "Robust row statistics",
+                Zeroed,
+                Fixed([rows, ROW_COMPONENTS]),
+            ),
+            field: b.plane("Row reliability field", Zeroed, row_field),
+            highpass: b.plane("Row high-pass field", Zeroed, row_field),
+            guarded: b.plane("Guarded row field", Zeroed, row_field),
+            means: b.plane("Row field means", Zeroed, Fixed([2, LAYERS])),
+            residual: b.plane("Row evidence and signal workspace", Zeroed, evidence),
+            variance: b.plane("Row pixel variances", Zeroed, evidence),
             original: b.input(SensorLayers, Global, Whole),
             shield_corrected: b.input(SensorLayers, Global, Whole),
             black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
@@ -235,41 +275,29 @@ impl PreparedNode for Arc<Prepared> {
         let original = ctx.read(ports.original).binding();
         let shield_corrected = ctx.read(ports.shield_corrected).binding();
         let black = ctx.read(ports.black).binding();
-        let clipping;
         let reduced = if let Some(input) = ports.calibrated {
-            let flags = super::highlight::clipping_flags(ctx, self.grid())?;
-            clipping = ctx.upload_table("Row guard clipping evidence", &flags)?;
-            Some((ctx.read(input).binding(), clipping.binding()))
+            let (grid, c) = self.working.as_ref().unwrap();
+            let tables = ports.working.unwrap().upload(ctx, *grid, c)?;
+            Some((ctx.read(input).binding(), tables))
         } else {
             None
         };
         let [_, _, columns, rows] = self.params.source;
         let span_count = self.params.sampling[1];
-        let mut spans = ctx.scratch_plane_over(
-            "Independent row spans",
-            Zeroed,
-            [rows, span_count * SPAN_COMPONENTS],
-        )?;
-        let mut stats =
-            ctx.scratch_plane_over("Robust row statistics", Zeroed, [rows, ROW_COMPONENTS])?;
-        let mut field = ctx.scratch_plane_over("Row reliability field", Zeroed, [rows, LAYERS])?;
-        let mut highpass = ctx.scratch_plane_over("Row high-pass field", Zeroed, [rows, LAYERS])?;
-        let mut guarded = ctx.scratch_plane_over("Guarded row field", Zeroed, [rows, LAYERS])?;
-        let mut means = ctx.scratch_plane_over("Row field means", Zeroed, [2, LAYERS])?;
-        let mut output = ctx.zeroed(ports.output, "Guarded sensor layers")?;
-        let weights = ctx.upload_table("Row Gaussian weights", &self.weights)?;
+        let mut spans = ctx.acquire(ports.spans)?;
+        let mut stats = ctx.acquire(ports.stats)?;
+        let mut field = ctx.acquire(ports.field)?;
+        let mut highpass = ctx.acquire(ports.highpass)?;
+        let mut guarded = ctx.acquire(ports.guarded)?;
+        let mut means = ctx.acquire(ports.means)?;
+        let weights = ctx.upload_declared(ports.weights, &self.weights)?;
         let weights = weights.binding();
-        let p = &ctx.uniform(&self.params)?;
-        let mut residual = ctx.scratch_plane_over(
-            "Row evidence and signal workspace",
-            Zeroed,
-            [columns * LAYERS, rows],
-        )?;
-        let mut variance =
-            ctx.scratch_plane_over("Row pixel variances", Zeroed, [columns * LAYERS, rows])?;
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
+        let mut residual = ctx.acquire(ports.residual)?.flatten();
+        let mut variance = ctx.acquire(ports.variance)?.flatten();
         let evidence_residual = residual.write();
         let evidence_variance = variance.write();
-        if let Some((_, clipping)) = reduced {
+        if let Some((_, tables)) = &reduced {
             shader::RowGuardEvidenceReduced {
                 p,
                 original,
@@ -277,7 +305,7 @@ impl PreparedNode for Arc<Prepared> {
                 weights,
                 evidence_residual,
                 evidence_variance,
-                clipping,
+                clipping: tables.clipping.binding(),
             }
             .dispatch_over(ctx.gpu, [columns, rows]);
         } else {
@@ -345,7 +373,7 @@ impl PreparedNode for Arc<Prepared> {
             ..self.params
         };
         shader::RowGuardMean {
-            p: &ctx.uniform(&final_params)?,
+            p: &ctx.upload_uniform(ports.final_mean, &final_params)?,
             field: guarded.read(),
             means: means.write(),
         }
@@ -361,11 +389,9 @@ impl PreparedNode for Arc<Prepared> {
         let guarded = guarded.read();
         let means = means.read();
         let guide = guide.read();
+        let mut output = ctx.zeroed(ports.output, "Guarded sensor layers")?;
         let output_pixels = output.binding();
-        if let Some((calibrated_input, clipping)) = reduced {
-            let (_, c) = self.working.as_ref().unwrap();
-            let calibration = ctx.uniform(&c.params)?;
-            let grid = ctx.upload_table("Row guard spatial calibration", &c.grid_values)?;
+        if let Some((calibrated_input, tables)) = reduced {
             shader::RowGuardApplyCalibrated {
                 p,
                 weights,
@@ -373,9 +399,9 @@ impl PreparedNode for Arc<Prepared> {
                 means,
                 guide,
                 output_pixels,
-                calibration: &calibration,
-                grid_values: grid.binding(),
-                clipping,
+                calibration: &tables.params,
+                grid_values: tables.grid.binding(),
+                clipping: tables.clipping.binding(),
                 calibrated_input,
             }
             .dispatch(ctx);

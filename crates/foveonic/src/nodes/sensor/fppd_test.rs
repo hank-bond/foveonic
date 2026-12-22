@@ -1,6 +1,6 @@
 //! Checks sparse gain and paired interpolation context and branches.
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test, profile::Profile};
+use crate::{gpu::Context, graph::contract::check_allocation};
 #[test]
 fn rejects_unowned_patch_context() {
     assert!(Mono::new([40, 40], [10, 11, 16, 32], [1, 1], vec![1.; 2]).is_err());
@@ -10,13 +10,8 @@ fn rejects_unowned_patch_context() {
 #[ignore = "gpu"]
 fn sparse_chroma_and_all_paired_luma_branches() {
     let gpu = Context::test();
-    let p = Color::new(
-        [19, 17],
-        [2, 3, 8, 8],
-        [2, 2],
-        vec![1.5, 0.5, 2., 3., 4., 5.],
-    )
-    .unwrap();
+    let extent = [19, 17];
+    let p = Color::new(extent, [2, 3, 8, 8], [2, 2], vec![1.5, 0.5, 2., 3., 4., 5.]).unwrap();
     let values = (0..19 * 17 * 3)
         .map(|v| v as f32 + 0.125)
         .collect::<Vec<_>>();
@@ -30,15 +25,14 @@ fn sparse_chroma_and_all_paired_luma_branches() {
         }
     }
     let input = gpu.upload("Sparse chroma fixture", &values).unwrap();
-    let out = run_for_test(
+    let out = check_allocation(
         gpu.executor(),
         "FppdColor",
         &Arc::new(p),
-        [19, 17],
-        &[&input],
-        &mut Profile::default(),
-    )
-    .unwrap();
+        extent,
+        &[(&input, extent)],
+        &[true],
+    );
     assert_eq!(
         gpu.readback(out.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&expected)
@@ -85,6 +79,7 @@ fn sparse_chroma_and_all_paired_luma_branches() {
             false,
         ),
     ];
+    let extent = [40, 40];
     for (index, (pattern, masked)) in patterns.iter().enumerate() {
         let mut values = vec![100.; 40 * 40];
         for row in 0..4 {
@@ -101,20 +96,19 @@ fn sparse_chroma_and_all_paired_luma_branches() {
         } else {
             vec![]
         };
-        let p = Mono::new([40, 40], [16, 16, 16, 32], [1, 1], vec![1.1, 0.9])
+        let p = Mono::new(extent, [16, 16, 16, 32], [1, 1], vec![1.1, 0.9])
             .unwrap()
             .with_defects(defects.clone())
             .unwrap();
         let input = gpu.upload("Paired luma fixture", &values).unwrap();
-        let out = run_for_test(
+        let out = check_allocation(
             gpu.executor(),
             "FppdMono",
             &Arc::new(p),
-            [40, 40],
-            &[&input],
-            &mut Profile::default(),
-        )
-        .unwrap();
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
         let bytes = gpu.readback(out.buffer()).unwrap();
         assert_eq!(
             gpu.readback(&input).unwrap(),

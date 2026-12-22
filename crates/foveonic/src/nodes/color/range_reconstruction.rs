@@ -4,14 +4,14 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, InitialContents::Unspecified, LinearCodeRgb,
-            NodeIdentity, Out, PreparedNode, Run,
+            NodeIdentity, Out, PreparedNode, Run, Slot, TableSlot, UniformSlot,
         },
         SupportRule, Window,
     },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 use std::sync::Arc;
 
 mod shader {
@@ -221,12 +221,25 @@ impl NodeIdentity for Arc<Prepared> {
     }
 }
 
+struct Filter {
+    reduced: Slot<Ports, [f32; 4]>,
+    filtered: Slot<Ports, [f32; 4]>,
+    black: Slot<Ports, [f32; 4]>,
+    guide: Option<Slot<Ports, f32>>,
+    luminance: Slot<Ports, f32>,
+    diffused: Slot<Ports, f32>,
+}
+
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, i32>,
+    filter: Option<Filter>,
     pub input: In<Self, CalibratedLayers>,
     pub output: Out<Self, LinearCodeRgb>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<LinearCodeRgb>;
 
@@ -235,8 +248,21 @@ impl PreparedNode for Arc<Prepared> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        b.require_extent([self.params.shape[0], self.params.shape[1]]);
+        let [width, height, rw, rh] = self.params.shape;
+        b.require_extent([width, height]);
+        let reduced = Fixed([rw, rh]);
         Ports {
+            params: b.uniform(),
+            tables: b.table_slot("Range tapered color lookup", self.tables.len()),
+            filter: (self.params.channel_noise[3] != 0.).then(|| Filter {
+                reduced: b.plane("Range reduced RGB", Unspecified, reduced),
+                filtered: b.plane("Range filtered RGB", Unspecified, reduced),
+                black: b.plane("Range damped black estimate", Unspecified, Fixed([1, 1])),
+                guide: (self.iterations[0] > 0)
+                    .then(|| b.plane("Range fixed edge guide", Unspecified, reduced)),
+                luminance: b.plane("Range original luminance", Unspecified, Inherited),
+                diffused: b.plane("Range diffused luminance", Unspecified, Inherited),
+            }),
             input: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
             output: b.output("reconstruction.codes", LinearCodeRgb, Inherited),
         }
@@ -244,72 +270,42 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input).binding();
-        let params = ctx.uniform(&self.params)?;
-        let tables = ctx.upload_table("Range tapered color lookup", &self.tables)?;
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         let tables = tables.binding();
-        let p = &params;
-        if self.params.channel_noise[3] == 0.0 {
-            let black = ctx.upload_table("Floating color zero offset", &[0_f32; 4])?;
-            let mut packed = ctx
-                .scratch_plane::<[f32; 4]>("Floating color input", Unspecified)?
-                .flatten();
+        let Some(filter) = ports.filter else {
             let mut output = ctx.output(ports.output)?;
-            shader::Pack {
+            shader::ColorOnly {
                 src: input,
                 p,
-                dst: packed.write(),
-            }
-            .dispatch(ctx);
-            shader::Finish {
-                src: packed.read(),
-                p,
-                other: packed.read(),
                 dst: output.binding(),
                 tables,
-                black: black.binding(),
             }
             .dispatch(ctx);
             return Ok(output);
-        }
+        };
         let [_, _, rw, rh] = self.params.shape;
         let reduced = [rw, rh];
         let [local_iterations, noise_iterations, constant_iterations] = self.iterations;
-        let mut a = ctx
-            .scratch_plane_over::<[f32; 4]>("Range reduced RGB", Unspecified, reduced)?
-            .flatten();
-        let mut b = ctx
-            .scratch_plane_over::<[f32; 4]>("Range filtered RGB", Unspecified, reduced)?
-            .flatten();
-        let mut guide = ctx.scratch_plane_over("Range fixed edge guide", Unspecified, reduced)?;
-        let mut scratch = ctx
-            .scratch_plane_over::<[f32; 4]>("Range recursive scratch", Unspecified, reduced)?
-            .flatten();
-        let mut black = ctx
-            .scratch_plane_over::<[f32; 4]>("Range damped black estimate", Unspecified, [1, 1])?
-            .flatten();
-
+        let mut a = ctx.acquire(filter.reduced)?.flatten();
         shader::Reduce {
             src: input,
             p,
             dst: a.write(),
         }
         .dispatch_over(ctx.gpu, reduced);
+        let mut black = ctx.acquire(filter.black)?.flatten();
         shader::EstimateBlack {
             src: a.read(),
             p,
             dst: black.write(),
         }
         .dispatch_over(ctx.gpu, [1, 1]);
+        let mut b = ctx.acquire(filter.filtered)?.flatten();
         shader::Bilateral {
             src: a.read(),
             p,
             dst: b.write(),
-        }
-        .dispatch_over(ctx.gpu, reduced);
-        shader::EdgeGuide {
-            src: b.read(),
-            p,
-            dst: guide.write(),
         }
         .dispatch_over(ctx.gpu, reduced);
         shader::Neutralize {
@@ -318,42 +314,40 @@ impl PreparedNode for Arc<Prepared> {
             dst: a.write(),
         }
         .dispatch_over(ctx.gpu, reduced);
-        for _ in 0..local_iterations {
-            shader::MeanHorizontal {
-                src: a.read(),
+        if let Some(slot) = filter.guide {
+            let mut guide = ctx.acquire(slot)?;
+            shader::EdgeGuide {
+                src: b.read(),
                 p,
-                other: guide.read(),
-                dst: scratch.write(),
+                dst: guide.write(),
             }
-            .dispatch_over(ctx.gpu, [rh, 1]);
-            shader::MeanVertical {
-                src: scratch.read(),
-                p,
-                other: guide.read(),
-                dst: b.write(),
+            .dispatch_over(ctx.gpu, reduced);
+            for _ in 0..local_iterations {
+                shader::MeanHorizontal {
+                    src: a.read(),
+                    p,
+                    other: guide.read(),
+                    dst: b.write(),
+                }
+                .dispatch_over(ctx.gpu, [rh, 1]);
+                shader::MeanVertical {
+                    src: b.read(),
+                    p,
+                    other: guide.read(),
+                    dst: a.write(),
+                }
+                .dispatch_over(ctx.gpu, [rw, 1]);
             }
-            .dispatch_over(ctx.gpu, [rw, 1]);
-            std::mem::swap(&mut a, &mut b);
         }
-        let mut expanded = ctx
-            .scratch_plane::<[f32; 4]>("Range expanded RGB", Unspecified)?
-            .flatten();
-        shader::Expand {
-            src: a.read(),
-            p,
-            dst: expanded.write(),
-        }
-        .dispatch(ctx);
-        // Let the recycler reuse reduced planes for full-resolution luminance and output.
-        drop((a, b, guide, scratch));
-        let mut lum_a = ctx.scratch_plane("Range original luminance", Unspecified)?;
-        let mut lum_b = ctx.scratch_plane("Range diffused luminance", Unspecified)?;
+        drop(b);
+        let mut lum_a = ctx.acquire(filter.luminance)?;
         shader::Luminance {
             src: input,
             p,
             dst: lum_a.write(),
         }
         .dispatch(ctx);
+        let mut lum_b = ctx.acquire(filter.diffused)?;
         // Every iteration owns a complete immutable input. The reference implementation's
         // overlapping worker strips race across iterations, so it has no unique target.
         for _ in 0..noise_iterations {
@@ -383,7 +377,7 @@ impl PreparedNode for Arc<Prepared> {
         drop(lum_a);
         let mut output = ctx.output(ports.output)?;
         shader::Finish {
-            src: expanded.read(),
+            src: a.read(),
             p,
             other: lum_b.read(),
             dst: output.binding(),

@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor},
+        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor, TableSlot, UniformSlot},
         SupportRule, Window,
     },
     recipe::NodeParameters,
@@ -94,9 +94,13 @@ impl Prepared {
 pub(crate) struct Ports {
     pub input: In<Self, Sensor>,
     pub output: Out<Self, Sensor>,
+    params: UniformSlot<Self, Params>,
+    noise: TableSlot<Self, f32>,
+    projection: TableSlot<Self, [f32; 2]>,
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -107,6 +111,9 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         builder.require_extent(self.extent());
         Ports {
+            params: builder.uniform(),
+            noise: builder.table_slot("RGB despeckle noise", self.noise.len()),
+            projection: builder.table_slot("RGB despeckle projection", self.projection.len()),
             input: builder.input(
                 Sensor,
                 SupportRule::Halo {
@@ -127,12 +134,10 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         let mut output = ctx.output(ports.output)?;
         shader::RgbDespeckle {
             pixels: ctx.read(ports.input).binding(),
-            p: &ctx.uniform(&self.params)?,
-            noise: ctx
-                .upload_table("RGB despeckle noise", &self.noise)?
-                .binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
+            noise: ctx.upload_declared(ports.noise, &self.noise)?.binding(),
             matrix: ctx
-                .upload_table("RGB despeckle projection", &self.projection)?
+                .upload_declared(ports.projection, &self.projection)?
                 .binding(),
             output: output.binding(),
         }

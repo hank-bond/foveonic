@@ -2,7 +2,9 @@
 
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -114,26 +116,37 @@ fn axis(source: u32, destination: u32) -> Vec<Axis> {
 pub(crate) struct Ports {
     pub input: In<Self, CorrectedSensorBlue>,
     pub output: Out<Self, CorrectedSensorBlue>,
+    params: UniformSlot<Self, Params>,
+    map: TableSlot<Self, f32>,
+    axes: TableSlot<Self, Axis>,
 }
+
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<CorrectedSensorBlue>;
+
     fn node_label(&self) -> &'static str {
         "apply sensor phase gain maps"
     }
-    type Ports = Ports;
-    type Output = Image<CorrectedSensorBlue>;
+
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         Ports {
             input: b.input(CorrectedSensorBlue, SupportRule::Pointwise, Window::Whole),
             output: b.output("phase-gain.blue", CorrectedSensorBlue, Inherited),
+            params: b.uniform(),
+            map: b.table_slot("Phase gain map", self.map.len()),
+            axes: b.table_slot("Phase gain resize axes", self.axes.len()),
         }
     }
+
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let mut output = ctx.zeroed(ports.output, "Phase gain corrected blue")?;
-        let uniform = ctx.uniform(&self.params)?;
-        let map = ctx.upload_table("Phase gain map", &self.map)?;
-        let axes = ctx.upload_table("Phase gain resize axes", &self.axes)?;
+        let uniform = ctx.upload_uniform(ports.params, &self.params)?;
+        let map = ctx.upload_declared(ports.map, &self.map)?;
+        let axes = ctx.upload_declared(ports.axes, &self.axes)?;
         shader::PhaseGain {
             source: input.binding(),
             params: &uniform,
@@ -145,6 +158,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         Ok(output)
     }
 }
+
 #[cfg(test)]
 #[path = "phase_gain_test.rs"]
 mod tests;

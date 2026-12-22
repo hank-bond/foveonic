@@ -3,7 +3,7 @@
 //! The finite positive-RGB contract follows the reference implementation's CSR worker.
 
 use crate::{
-    graph::contract::{ReadBinding, Run, WriteBinding},
+    graph::contract::{Builder, ReadBinding, Run, TableSlot, UniformSlot, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -83,29 +83,48 @@ mod shader {
     use super::Params;
     crate::gpu::bindings!(color::chromatic_ratio);
 }
-pub(super) fn apply(
-    ctx: &mut Run<impl Sized>,
-    source: ReadBinding<f32>,
-    prepared: &Prepared,
-    destination: WriteBinding<f32>,
-) -> Result<()> {
-    let [width, height] = prepared.extent();
-    source.check_size([width, height, 3])?;
-    let params = &ctx.uniform(&prepared.params)?;
-    shader::ChromaticRatio {
-        source,
-        p: params,
-        coefficients: ctx
-            .upload_table("Chromatic ratio coefficients", &prepared.coefficients)?
-            .binding(),
-        intensity: ctx
-            .upload_table("Chromatic ratio intensity strengths", &prepared.intensity)?
-            .binding(),
-        destination,
-    }
-    .dispatch(ctx);
-    Ok(())
+
+pub(super) struct Work<P> {
+    params: UniformSlot<P, Params>,
+    coefficients: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
 }
+
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            params: b.uniform(),
+            coefficients: b.table_slot("Chromatic ratio coefficients", self.coefficients.len()),
+            intensity: b.table_slot("Chromatic ratio intensity strengths", self.intensity.len()),
+        }
+    }
+
+    pub(super) fn apply<P>(
+        &self,
+        ctx: &mut Run<P>,
+        work: Work<P>,
+        source: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
+    ) -> Result<()> {
+        let [width, height] = self.extent();
+        source.check_size([width, height, 3])?;
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        shader::ChromaticRatio {
+            source,
+            p: params,
+            coefficients: ctx
+                .upload_declared(work.coefficients, &self.coefficients)?
+                .binding(),
+            intensity: ctx
+                .upload_declared(work.intensity, &self.intensity)?
+                .binding(),
+            destination,
+        }
+        .dispatch(ctx);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[path = "chromatic_ratio_test.rs"]
 mod tests;

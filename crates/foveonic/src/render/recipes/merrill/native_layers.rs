@@ -68,10 +68,7 @@ impl Speckles {
                 None => self.sensor_codes,
             };
             graph.connect(prepared, "", |p| {
-                Ok([
-                    p.layers.bind(input),
-                    p.original.as_ref().unwrap().bind(codes),
-                ])
+                Ok([p.layers.bind(input), p.original().unwrap().bind(codes)])
             })?
         } else {
             graph.connect(prepared, "", |p| Ok([p.layers.bind(input)]))?

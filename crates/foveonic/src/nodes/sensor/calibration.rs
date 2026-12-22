@@ -6,7 +6,7 @@ use super::areas::rectangle;
 use crate::graph::{
     contract::{
         BlackLevels, Builder, CalibratedLayers, Histogram, Image, In, Kind, Out, PreparedNode,
-        ReadBinding, Run, SensorLayers, TableSlot, Uniform, UniformSlot, WriteBinding,
+        ReadBinding, Run, SensorLayers, Table, TableSlot, Uniform, UniformSlot, WriteBinding,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
@@ -14,6 +14,7 @@ use crate::graph::{
 use crate::{
     color_space::ColorSpace,
     gpu::Context,
+    render::WorkingGrid,
     source::{Metadata, Result},
 };
 use foveonic_engine::Geometry::{Fixed, Inherited};
@@ -23,22 +24,6 @@ pub(crate) const HISTOGRAM_BINS: u32 = 4096;
 pub(crate) const BLACK_LEVELS_BYTES: u64 = BLACK_CHANNELS as u64 * size_of::<f32>() as u64;
 pub(crate) const HISTOGRAM_BYTES: u64 =
     BLACK_CHANNELS as u64 * HISTOGRAM_BINS as u64 * size_of::<u32>() as u64;
-
-pub(crate) fn black_allocation(
-    output_bytes: u64,
-    return_histogram: bool,
-) -> Option<crate::render::allocation::GpuAllocation> {
-    use crate::render::allocation::{uploaded_bytes, GpuAllocation};
-
-    let uniform = uploaded_bytes::<CalibrationParams>(1)?;
-    // Levels always read the histogram, even when it stays private.
-    let scratch = if return_histogram {
-        uniform
-    } else {
-        uniform.checked_add(HISTOGRAM_BYTES)?
-    };
-    GpuAllocation::new(output_bytes, scratch)
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -224,6 +209,7 @@ impl Kind for Layers {
 }
 
 pub(crate) struct BlackPorts {
+    params: UniformSlot<Self, CalibrationParams>,
     pub input: In<Self, SensorLayers>,
     pub levels: Out<Self, BlackLevels>,
     pub histogram: Out<Self, Histogram>,
@@ -267,6 +253,7 @@ pub(crate) fn black_mean(
 }
 
 impl PreparedNode for CalibrationParams {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = BlackPorts;
     type Output = (Option<Image<BlackLevels>>, Image<Histogram>);
     fn node_label(&self) -> &'static str {
@@ -275,7 +262,8 @@ impl PreparedNode for CalibrationParams {
 
     fn describe_ports(&self, b: &mut Builder<BlackPorts>) -> BlackPorts {
         b.require_extent([self.source[0], self.source[1]]);
-        BlackPorts {
+        let ports = BlackPorts {
+            params: b.uniform(),
             input: b.input(SensorLayers, Global, Whole),
             levels: b.output("black.levels", BlackLevels, BLACK_GRID),
             histogram: b.output(
@@ -283,12 +271,14 @@ impl PreparedNode for CalibrationParams {
                 Histogram,
                 Fixed([HISTOGRAM_BINS, BLACK_CHANNELS]),
             ),
-        }
+        };
+        b.always_written(&ports.histogram);
+        ports
     }
 
     fn execute(&self, ctx: &mut Run<BlackPorts>, p: BlackPorts) -> Result<Self::Output> {
         let mut histogram = ctx.zeroed(p.histogram, "Dark-shield histogram")?;
-        let params = ctx.uniform(self)?;
+        let params = ctx.upload_uniform(p.params, self)?;
         self.histogram(
             ctx.gpu,
             &params,
@@ -306,9 +296,64 @@ impl PreparedNode for CalibrationParams {
     }
 }
 
+struct CalibrationSlots<P> {
+    grid: TableSlot<P, f32>,
+    params: UniformSlot<P, CalibrationParams>,
+}
+
+impl Calibration {
+    fn declare<P>(&self, b: &mut Builder<P>) -> CalibrationSlots<P> {
+        CalibrationSlots {
+            grid: b.table_slot("Spatial gain grids", self.grid_values.len()),
+            params: b.uniform(),
+        }
+    }
+
+    fn upload<P>(
+        &self,
+        ctx: &Run<P>,
+        slots: CalibrationSlots<P>,
+    ) -> Result<(Uniform<CalibrationParams>, Table<f32>)> {
+        let grid = ctx.upload_declared(slots.grid, &self.grid_values)?;
+        Ok((ctx.upload_uniform(slots.params, &self.params)?, grid))
+    }
+}
+
+pub(super) struct WorkingCalibration<P> {
+    calibration: CalibrationSlots<P>,
+    clipping: TableSlot<P, u32>,
+}
+
+pub(super) struct WorkingTables {
+    pub params: Uniform<CalibrationParams>,
+    pub grid: Table<f32>,
+    pub clipping: Table<u32>,
+}
+
+impl<P> WorkingCalibration<P> {
+    pub fn declare(b: &mut Builder<P>, grid: WorkingGrid, c: &Calibration) -> Self {
+        let [w, h] = grid.extent;
+        let words = super::highlight::clipping_words(w as usize * h as usize);
+        Self {
+            calibration: c.declare(b),
+            clipping: b.table_slot("Working-grid clipping evidence", words),
+        }
+    }
+
+    pub fn upload(self, ctx: &Run<P>, grid: WorkingGrid, c: &Calibration) -> Result<WorkingTables> {
+        let flags = super::highlight::clipping_flags(ctx, Some(grid))?;
+        let clipping = ctx.upload_declared(self.clipping, &flags)?;
+        let (params, grid) = c.upload(ctx, self.calibration)?;
+        Ok(WorkingTables {
+            params,
+            grid,
+            clipping,
+        })
+    }
+}
+
 pub(crate) struct CalibrationPorts {
-    grid: TableSlot<Self, f32>,
-    params: UniformSlot<Self, CalibrationParams>,
+    calibration: CalibrationSlots<Self>,
     pub layers: In<Self, SensorLayers>,
     pub black: In<Self, BlackLevels>,
     pub output: Out<Self, CalibratedLayers>,
@@ -325,8 +370,7 @@ impl PreparedNode for Calibration {
     fn describe_ports(&self, b: &mut Builder<CalibrationPorts>) -> CalibrationPorts {
         b.require_extent([self.params.source[0], self.params.source[1]]);
         CalibrationPorts {
-            grid: b.table_slot("Spatial gain grids", self.grid_values.len()),
-            params: b.uniform(),
+            calibration: self.declare(b),
             layers: b.input(SensorLayers, Pointwise, Whole),
             black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
             output: b.output("calibration.layers", CalibratedLayers, Inherited),
@@ -339,12 +383,12 @@ impl PreparedNode for Calibration {
         p: CalibrationPorts,
     ) -> Result<Self::Output> {
         let mut output = ctx.zeroed(p.output, "Calibrated sensor layers")?;
-        let grid = ctx.upload_declared(p.grid, &self.grid_values)?;
+        let (params, grid) = self.upload(ctx, p.calibration)?;
         calibrate::Main {
             input_pixels: ctx.read(p.layers).binding(),
             black: ctx.read(p.black).binding(),
             grid_values: grid.binding(),
-            calibration: &ctx.upload_uniform(p.params, &self.params)?,
+            calibration: &params,
             output_pixels: output.binding(),
         }
         .dispatch(ctx);

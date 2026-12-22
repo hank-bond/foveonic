@@ -5,11 +5,13 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Linear, NodeIdentity, Out, PreparedNode, Run},
+        contract::{
+            Builder, Image, In, Linear, NodeIdentity, Out, PreparedNode, Run, TableSlot,
+            UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::{Key, RetainedBytes, Shared},
-    render::allocation::{uploaded_bytes, GpuAllocation},
     source::Result,
 };
 use foveonic_engine::Geometry::Inherited;
@@ -34,12 +36,6 @@ impl Prepared {
     fn period(&self) -> u32 {
         (self.values.len() / 3) as u32
     }
-
-    pub(crate) fn allocation(&self, output_bytes: u64) -> Option<GpuAllocation> {
-        let lookup = uploaded_bytes::<i32>(self.values.len())?;
-        let uniform = uploaded_bytes::<Params>(1)?;
-        GpuAllocation::new(output_bytes, lookup.checked_add(uniform)?)
-    }
 }
 
 impl NodeIdentity for Prepared {
@@ -54,11 +50,14 @@ impl NodeIdentity for Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    lookup: TableSlot<Self, i32>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, Linear>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Linear>;
 
@@ -68,6 +67,8 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         Ports {
+            params: builder.uniform(),
+            lookup: builder.table_slot("ColorDQ lookup", self.values.len()),
             input: builder.input(Linear(self.space), SupportRule::Pointwise, Window::Whole),
             output: builder.output("color-dq.rgb", Linear(self.space), Inherited),
         }
@@ -76,13 +77,16 @@ impl PreparedNode for Prepared {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let [width, height] = ctx.extent;
         let mut output = ctx.output(ports.output)?;
-        let lookup = ctx.upload_table("ColorDQ lookup", &self.values)?;
+        let lookup = ctx.upload_declared(ports.lookup, &self.values)?;
         shader::Main {
             input_pixels: ctx.read(ports.input).binding(),
             table: lookup.binding(),
-            params: &ctx.uniform(&Params {
-                source: [width, height, self.period(), 0],
-            })?,
+            params: &ctx.upload_uniform(
+                ports.params,
+                &Params {
+                    source: [width, height, self.period(), 0],
+                },
+            )?,
             output_pixels: output.binding(),
         }
         .dispatch(ctx);
@@ -195,15 +199,14 @@ mod tests {
         ]
         .concat();
         let input = gpu.upload("ColorDQ input", &pixels).unwrap();
-        let output = crate::graph::contract::run_for_test(
+        let output = crate::graph::contract::check_allocation(
             gpu.executor(),
             "ColorDq",
             &table,
             [3, 2],
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, [3, 2])],
+            &[true],
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         assert_eq!(bytes.len(), 3 * 2 * 12);
         let result = bytemuck::cast_slice::<u8, f32>(&bytes);

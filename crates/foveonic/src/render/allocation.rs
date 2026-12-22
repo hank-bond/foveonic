@@ -1,9 +1,6 @@
 //! Estimates GPU allocations from resolved node declarations, audited formulas and a generic fallback.
 
-use crate::{
-    graph::Operation,
-    nodes::{color::texture, sensor::calibration},
-};
+use crate::{graph::Operation, nodes::color::texture};
 
 /// Operations without an audited contract reserve temporaries at three times
 /// their output size. Measured Quattro noise, repair and blending operations
@@ -225,9 +222,6 @@ fn estimate(
         (operation, [true]) if operation.storage_alias().is_some() => {
             Some(GpuAllocation::default())
         }
-        (Operation::Black(p), outputs) if outputs.contains(&true) => {
-            calibration::black_allocation(output_bytes, *outputs.get(p.handles().histogram.slot())?)
-        }
         (Operation::Texture(p), outputs) => {
             let ports = p.handles();
             if !*outputs.get(ports.layers.slot())? {
@@ -241,15 +235,9 @@ fn estimate(
                 },
             )
         }
-        (Operation::Color(_), [true]) => GpuAllocation::new(
-            output_bytes,
-            uploaded_bytes::<crate::nodes::color::matrix::Params>(1)?,
-        ),
-        (Operation::ColorDq(node), [true]) => node.allocation(output_bytes),
         (Operation::StitchLayers(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::StitchEdges(stitch), [true]) => stitch.allocation(output_bytes),
         (Operation::AdaptiveToneFit(p), [true]) => p.allocation(output_bytes),
-        (Operation::Tone(tone), [true]) => tone.allocation(output_bytes),
         // It allocates every output whichever are required.
         (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),
         _ => None,

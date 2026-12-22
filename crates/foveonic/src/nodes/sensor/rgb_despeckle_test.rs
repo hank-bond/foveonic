@@ -1,6 +1,6 @@
 //! Checks immutable RGB outlier filtering against independent equations.
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test, profile::Profile};
+use crate::{gpu::Context, graph::contract::check_allocation};
 use std::sync::Arc;
 
 #[test]
@@ -34,15 +34,14 @@ fn reduced_detection_repairs_bright_outliers_and_keeps_dark_details() {
             let input = gpu
                 .upload("Reduced RGB detection fixture", &values)
                 .unwrap();
-            let output = run_for_test(
+            let output = check_allocation(
                 gpu.executor(),
                 "RgbDespeckle",
                 &prepared,
                 grid.extent,
-                &[&input],
-                &mut Profile::default(),
-            )
-            .unwrap();
+                &[(&input, grid.extent)],
+                &[true],
+            );
             let bytes = gpu.readback(output.buffer()).unwrap();
             let result: &[f32] = bytemuck::cast_slice(&bytes);
             let expected = if value == 0. { 0. } else { 100. };
@@ -68,15 +67,14 @@ fn isolated_rgb_outlier_is_repaired() {
     let center = (4 * 9 + 4) * 3;
     values[center..center + 3].fill(1000.);
     let input = gpu.upload("RGB outlier fixture", &values).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "RgbDespeckle",
         &Arc::new(prepared),
         extent,
-        &[&input],
-        &mut Profile::default(),
-    )
-    .unwrap();
+        &[(&input, extent)],
+        &[true],
+    );
     let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     for value in &actual[center..center + 3] {

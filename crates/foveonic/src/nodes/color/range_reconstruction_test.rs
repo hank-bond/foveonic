@@ -5,20 +5,19 @@ use crate::gpu::{
     Binding::{Read, Write},
     Context, ReadGuard,
 };
-use crate::graph::contract::run_for_test;
+use crate::graph::contract::check_allocation;
 use crate::test_fixtures::{self, fixture};
 
 fn reconstruct(gpu: &Context, input: &ReadGuard, prepared: &Arc<Prepared>) -> Vec<u8> {
     let [w, h, _, _] = prepared.params.shape;
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "RangeReconstruct",
         prepared,
         [w, h],
-        &[input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(input, [w, h])],
+        &[true],
+    );
     assert_eq!(output.buffer().size(), u64::from(w * h) * 12);
     gpu.readback(output.buffer()).unwrap()
 }
@@ -149,10 +148,10 @@ fn gpu_range_constant_and_deterministic_diffusion() {
     let gpu = Context::test();
     let input = vec![100_f32; 32 * 32 * 3];
     let src = gpu.upload("range constant fixture", &input).unwrap();
-    for factor in [1, 2, 4] {
+    for (factor, iterations) in [(1, 1), (2, 0), (2, 1), (4, 1)] {
         let mut c = controls();
         c.downsample = factor;
-        c.local_iterations = 1;
+        c.local_iterations = iterations;
         c.diffusion_iterations = 2;
         c.constant_iterations = 1;
         let p = Arc::new(Prepared::new([32, 32], c).unwrap());
@@ -378,7 +377,7 @@ fn full_range_pipeline_overwrites_recycled_spare_and_matches_fresh_run() {
     let [w, h, rw, rh] = p.params.shape;
     let reduced = rw * rh * 4;
     let full = w * h;
-    let dirty = [reduced, reduced, reduced, full * 4, full, full, full * 3].map(|len| {
+    let dirty = [reduced, reduced, full, full, full * 3].map(|len| {
         gpu.upload("Dirty range plane", &vec![12345_f32; len as usize])
             .unwrap()
     });

@@ -2,7 +2,9 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        contract::{
+            Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot, UnsignedCodeRgb,
+        },
         SupportRule, Window,
     },
     source::Result,
@@ -16,7 +18,8 @@ mod shader {
 
 /// Each sample reads its 3x3 neighbourhood.
 const SUPPORT: u32 = 1;
-const MAX_SIGNAL: u32 = 16384;
+const MAX_SIGNAL: usize = 16384;
+const THRESHOLD_COUNT: usize = MAX_SIGNAL + 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -56,14 +59,18 @@ impl crate::recipe::NodeParameters for Params {
 pub(crate) struct Ports {
     pub input: In<Self, UnsignedCodeRgb>,
     pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    thresholds: TableSlot<Self, f32>,
 }
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
+    type Output = Image<UnsignedCodeRgb>;
+
     fn node_label(&self) -> &'static str {
         "sharpen individual RGB channels"
     }
-    type Ports = Ports;
-    type Output = Image<UnsignedCodeRgb>;
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.shape[0], self.shape[1]]);
@@ -77,12 +84,14 @@ impl PreparedNode for Params {
                 Window::Whole,
             ),
             output: b.output("color-sharpen.rgb", UnsignedCodeRgb, Inherited),
+            params: b.uniform(),
+            thresholds: b.table_slot("Channel sharpening thresholds", THRESHOLD_COUNT),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let table: Vec<f32> = (0..=MAX_SIGNAL)
+        let table: Vec<f32> = (0..THRESHOLD_COUNT)
             .map(|i| {
                 // The reference leaves entry 16384 unwritten. Complete the continuous
                 // threshold at its 20-code limit instead of using allocator contents.
@@ -92,8 +101,8 @@ impl PreparedNode for Params {
             })
             .collect();
 
-        let table = ctx.upload_table("Channel sharpening thresholds", &table)?;
-        let params = ctx.uniform(self)?;
+        let table = ctx.upload_declared(ports.thresholds, &table)?;
+        let params = ctx.upload_uniform(ports.params, self)?;
         let mut output = ctx.output(ports.output)?;
         shader::ColorSharpen {
             source: input.binding(),

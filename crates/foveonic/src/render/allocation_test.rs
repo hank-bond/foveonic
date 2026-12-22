@@ -52,10 +52,12 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
         exposure: 1.,
         space: ColorSpace::Srgb,
     });
-    assert!(estimate(&tone, &[true], 128 * 96 * 12).is_some());
-    for required in [&[][..], &[false], &[true, false]] {
-        assert!(estimate(&tone, required, 128 * 96 * 12).is_none());
-    }
+    let bound = single_output(&tone);
+    assert_eq!(bound.output_bytes, 128 * 96 * 12);
+    assert_eq!(
+        bound.temporary_bytes,
+        4096 * 4 + size_of::<crate::graph::contract::ScalarParams>() as u64
+    );
     assert!(estimate(&Operation::NoiseBase(NoiseBase(parameters())), &[true], 0).is_none());
     assert_eq!(
         estimate(
@@ -85,11 +87,12 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
 }
 
 fn single_output(op: &Operation) -> GpuAllocation {
-    use crate::graph::RenderNode;
-    let port = &op.ports().outputs[0];
-    let extent = port.geometry.resolve([128, 96]);
-    let bytes = port.data.byte_len(extent).unwrap();
-    estimate(op, &[true], bytes).unwrap()
+    let extent = [128, 96];
+    let outputs = test_outputs(op, extent);
+    let (allocation, basis) =
+        node_allocation(op, &[true], extent, outputs[0].bytes, &outputs).unwrap();
+    assert_eq!(basis, Basis::Audited);
+    allocation
 }
 
 #[test]

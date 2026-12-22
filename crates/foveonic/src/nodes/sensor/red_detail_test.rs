@@ -1,7 +1,10 @@
 //! Checks the disabled bypass, flat red planes, border columns and sharpening of a red peak.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, run_for_test, test_outputs},
+};
 
 const EXTENT: [u32; 2] = [9, 7];
 
@@ -16,23 +19,37 @@ fn run(input: &[f32], params: &Params) -> Vec<f32> {
     let gpu = Context::test();
     let source = gpu.upload("Red detail input", input).unwrap();
     let before = gpu.executor().activity();
-    let output = run_for_test(
-        gpu.executor(),
-        "RedDetail",
-        params,
-        EXTENT,
-        &[&source],
-        &mut Default::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        output.buffer().shares_storage(&source),
-        params.shape[2] == 0
-    );
-    assert_eq!(
-        gpu.executor().activity().since(before).dispatches,
-        if params.shape[2] == 0 { 0 } else { 2 }
-    );
+    let pass = params.shape[2] == 0;
+    let output = if pass {
+        assert_eq!(
+            params.declared_scratch_bytes(EXTENT, &[true], &test_outputs(params, EXTENT)),
+            Some(0)
+        );
+        run_for_test(
+            gpu.executor(),
+            "RedDetail",
+            params,
+            EXTENT,
+            &[&source],
+            &mut Default::default(),
+        )
+        .unwrap()
+    } else {
+        check_allocation(
+            gpu.executor(),
+            "RedDetail",
+            params,
+            EXTENT,
+            &[(&source, EXTENT)],
+            &[true],
+        )
+    };
+    assert_eq!(output.buffer().shares_storage(&source), pass);
+    let activity = gpu.executor().activity().since(before);
+    assert_eq!(activity.dispatches, if pass { 0 } else { 2 });
+    if pass {
+        assert_eq!(activity.allocations, 0);
+    }
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 

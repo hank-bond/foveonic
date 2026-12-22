@@ -4,7 +4,10 @@
 //! Each GPU destination replays its contributing centers in that same order.
 
 use crate::{
-    graph::contract::{ReadBinding, Run, WriteBinding},
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Slot, TableSlot, UniformSlot,
+        WriteBinding,
+    },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -82,43 +85,65 @@ mod shader {
     crate::gpu::bindings!(color::neighborhood_decorrelate);
     crate::gpu::bindings!(color::neighborhood_decorrelate_stats);
 }
-pub(super) fn apply(
-    ctx: &mut Run<impl Sized>,
-    source: ReadBinding<f32>,
-    prepared: &Prepared,
-    destination: WriteBinding<f32>,
-) -> Result<()> {
-    let [width, height] = prepared.extent();
-    source.check_size([width, height, 3])?;
-    let params = &ctx.uniform(&prepared.params)?;
-    let model = ctx.upload_table("Neighborhood variance coefficients", &prepared.model)?;
-    let intensity = ctx.upload_table("Neighborhood intensity weights", &prepared.intensity)?;
-    let range = ctx.upload_table("Neighborhood range weights", &prepared.range)?;
 
-    let mut stats = ctx
-        .scratch_plane::<[f32; 7]>(
-            "Neighborhood noise statistics",
-            crate::graph::contract::InitialContents::Zeroed,
-        )?
-        .flatten();
-    shader::NeighborhoodNoiseStats {
-        source,
-        params,
-        model: model.binding(),
-        intensity: intensity.binding(),
-        stats: stats.write(),
-    }
-    .dispatch(ctx);
-    shader::NeighborhoodDecorrelate {
-        source,
-        params,
-        stats: stats.read(),
-        range_weights: range.binding(),
-        destination,
-    }
-    .dispatch(ctx);
-    Ok(())
+pub(super) struct Work<P> {
+    params: UniformSlot<P, Params>,
+    model: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
+    range: TableSlot<P, f32>,
+    stats: Slot<P, [f32; 7]>,
 }
+
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            params: b.uniform(),
+            model: b.table_slot("Neighborhood variance coefficients", self.model.len()),
+            intensity: b.table_slot("Neighborhood intensity weights", self.intensity.len()),
+            range: b.table_slot("Neighborhood range weights", self.range.len()),
+            stats: b.plane(
+                "Neighborhood noise statistics",
+                Zeroed,
+                foveonic_engine::Geometry::Inherited,
+            ),
+        }
+    }
+
+    pub(super) fn apply<P>(
+        &self,
+        ctx: &mut Run<P>,
+        work: Work<P>,
+        source: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
+    ) -> Result<()> {
+        let [width, height] = self.extent();
+        source.check_size([width, height, 3])?;
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        let model = ctx.upload_declared(work.model, &self.model)?;
+        let intensity = ctx.upload_declared(work.intensity, &self.intensity)?;
+        let range = ctx.upload_declared(work.range, &self.range)?;
+
+        let mut stats = ctx.acquire(work.stats)?.flatten();
+        shader::NeighborhoodNoiseStats {
+            source,
+            params,
+            model: model.binding(),
+            intensity: intensity.binding(),
+            stats: stats.write(),
+        }
+        .dispatch(ctx);
+        shader::NeighborhoodDecorrelate {
+            source,
+            params,
+            stats: stats.read(),
+            range_weights: range.binding(),
+            destination,
+        }
+        .dispatch(ctx);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[path = "neighborhood_decorrelate_test.rs"]
 mod tests;

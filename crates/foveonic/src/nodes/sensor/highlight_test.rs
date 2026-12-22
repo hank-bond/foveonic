@@ -12,42 +12,37 @@ struct Output {
     pixels: Option<ReadGuard>,
     density: Option<ReadGuard>,
 }
-fn apply(
-    gpu: &Context,
-    input: Option<&ReadGuard>,
-    p: &Prepared,
-    want_density: bool,
-) -> Result<Output> {
-    use crate::graph::contract::run_for_test;
+fn apply(gpu: &Context, input: Option<&ReadGuard>, p: &Prepared, want_density: bool) -> Output {
+    use crate::graph::contract::check_allocation;
     let prepared = Arc::new(p.clone());
-    let pixels = input
-        .map(|i| {
-            run_for_test(
-                gpu.executor(),
-                "Highlights",
-                &prepared,
-                p.extent(),
-                &[i],
-                &mut Profile::default(),
-            )
-            .map(|v| v.buffer().clone())
-        })
-        .transpose()?;
-    let density = want_density
-        .then(|| {
-            run_for_test(
-                gpu.executor(),
-                "HighlightDensity",
-                &Density(prepared),
-                p.extent(),
-                &[],
-                &mut Profile::default(),
-            )
-            .map(|v| v.buffer().clone())
-        })
-        .transpose()?;
-    Ok(Output { pixels, density })
+    let extent = p.extent();
+    let pixels = input.map(|i| {
+        check_allocation(
+            gpu.executor(),
+            "Highlights",
+            &prepared,
+            extent,
+            &[(i, extent)],
+            &[true],
+        )
+        .buffer()
+        .clone()
+    });
+    let density = want_density.then(|| {
+        check_allocation(
+            gpu.executor(),
+            "HighlightDensity",
+            &Density(prepared),
+            extent,
+            &[],
+            &[true],
+        )
+        .buffer()
+        .clone()
+    });
+    Output { pixels, density }
 }
+
 /// Largest difference in codes from the recorded output, for float32 GPU
 /// arithmetic that differs between graphics adapters.
 const ADAPTER_TOLERANCE: f32 = 0.012;
@@ -185,10 +180,7 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
     for (limit, step) in [(Some(300), 4), (None, 1)] {
         prepared.donor_limit = limit;
         assert_eq!(prepared.processing_params().donor_step, step);
-        let restored = apply(&gpu, Some(&input), &prepared, false)
-            .unwrap()
-            .pixels
-            .unwrap();
+        let restored = apply(&gpu, Some(&input), &prepared, false).pixels.unwrap();
         let pixels = gpu.readback(&restored).unwrap();
         let rgb = bytemuck::cast_slice::<u8, f32>(&pixels);
         assert_eq!(&rgb[clipped * 3..clipped * 3 + 2], &[3000., 3000.]);
@@ -199,6 +191,86 @@ fn sampled_donors_restore_clipped_pixels_between_sampling_points() {
             assert!((750. ..850.).contains(&blue));
         }
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn deferred_clipping_uses_the_working_grid_and_overwrites_recycled_storage() {
+    use crate::graph::contract::check_allocation_with_clipping;
+    use crate::render::{Scale, WorkingGrid};
+
+    fn check<T>(
+        gpu: &Context,
+        kind: &'static str,
+        node: &impl PreparedNode<Output = Image<T>>,
+        inputs: &[(&ReadGuard, [u32; 2])],
+        prepared: &Prepared,
+        expected: &ReadGuard,
+        dispatches: u64,
+    ) {
+        let device = gpu.executor();
+        let extent = prepared.extent();
+        let before = device.activity();
+        let actual =
+            check_allocation_with_clipping(device, kind, node, extent, inputs, &[true], &|grid| {
+                assert_eq!(grid.unwrap().extent, extent);
+                Ok(prepared.flags.clone().unwrap())
+            });
+        let work = device.activity().since(before);
+        assert_eq!(work.dispatches, dispatches);
+        assert_eq!(work.submissions, work.dispatches);
+        assert!(work.reused_bytes >= u64::from(extent[0]) * u64::from(extent[1]) * 4);
+        assert!(gpu.readback(actual.buffer()).unwrap() == gpu.readback(expected).unwrap());
+    }
+
+    let gpu = Context::test();
+    let device = gpu.executor();
+    // Odd cell count exercises the last packed word and a partial donor block.
+    let grid = WorkingGrid::new([1057, 1001], Scale::new(2).unwrap(), 1).unwrap();
+    let cells = (grid.extent[0] * grid.extent[1]) as usize;
+    let mut flags = vec![0; cells];
+    flags[cells / 2] = 7;
+    let prepared = Prepared {
+        params: Params {
+            extent: grid.native,
+            area: [2, 2, grid.native[0] - 3, grid.native[1] - 3],
+            value: [7000., 0., 0., 0.],
+            ..Default::default()
+        },
+        grid: Some(grid),
+        flags: Some(pack_clipping(&flags).into()),
+        donor_limit: None,
+    };
+    let input = gpu
+        .upload("Highlight layers", &[3000_f32, 3000., 1500.].repeat(cells))
+        .unwrap();
+    let expected = apply(&gpu, Some(&input), &prepared, true);
+    let deferred = Arc::new(prepared.clone().on_grid(Some(grid)));
+    let _reuse = device.reuse_scope();
+    device.drop_spare();
+    let dirty = [(); 4].map(|_| {
+        gpu.upload("Dirty highlight plane", &vec![f32::NAN; cells])
+            .unwrap()
+    });
+    drop(dirty);
+    check(
+        &gpu,
+        "Highlights",
+        &deferred,
+        &[(&input, grid.extent)],
+        &prepared,
+        expected.pixels.as_ref().unwrap(),
+        11,
+    );
+    check(
+        &gpu,
+        "HighlightDensity",
+        &Density(deferred),
+        &[],
+        &prepared,
+        expected.density.as_ref().unwrap(),
+        3,
+    );
 }
 
 #[test]
@@ -227,7 +299,7 @@ fn gpu_threshold_changes_only_brightness_blend_and_keeps_density_and_input() {
         for ev in [-2_f32, -1., 0., 0.25, 1., 2.] {
             let threshold = 5500. * ev.exp2();
             prepared.params.value[0] = threshold;
-            let result = apply(&gpu, Some(&input), &prepared, true).unwrap();
+            let result = apply(&gpu, Some(&input), &prepared, true);
             let density = gpu.readback(result.density.as_ref().unwrap()).unwrap();
             assert_eq!(
                 density,
@@ -569,7 +641,7 @@ fn gpu_highlight_restoration_keeps_saturation_and_density() {
     {
         let samples: Vec<_> = values(&f["input"]).into_iter().map(|v| v as f32).collect();
         let input = gpu.upload("Immutable highlight fixture", &samples).unwrap();
-        let result = apply(&gpu, Some(&input), &p, true).unwrap();
+        let result = apply(&gpu, Some(&input), &p, true);
         let floats =
             |buffer| bytemuck::cast_slice::<u8, f32>(&gpu.readback(buffer).unwrap()).to_vec();
         let output = floats(result.pixels.as_ref().unwrap());
@@ -588,7 +660,7 @@ fn gpu_highlight_restoration_keeps_saturation_and_density() {
             bytemuck::cast_slice::<f32, u8>(&samples)
         );
     }
-    let result = apply(&gpu, None, &p, true).unwrap();
+    let result = apply(&gpu, None, &p, true);
     assert!(result.pixels.is_none());
     assert!(result.density.is_some());
 }
@@ -671,10 +743,7 @@ fn preview_original_clipping_survives_averaging() {
                 grid: Some(grid),
                 donor_limit: None,
             };
-            let actual = apply(&gpu, Some(&input), &recovery, false)
-                .unwrap()
-                .pixels
-                .unwrap();
+            let actual = apply(&gpu, Some(&input), &recovery, false).pixels.unwrap();
             let bytes = gpu.readback(&actual).unwrap();
             let values: &[f32] = bytemuck::cast_slice(&bytes);
             let p = ((16 / divisor + grid.origin[1]) * grid.extent[0]

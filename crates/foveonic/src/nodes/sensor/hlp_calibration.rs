@@ -2,7 +2,10 @@
 
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor, TableSlot,
+            UniformSlot,
+        },
         SupportRule::{Global, Pointwise},
         Window::Whole,
     },
@@ -125,9 +128,13 @@ pub(crate) struct Ports {
     pub rgb: Out<Self, Sensor>,
     pub blue: Out<Self, CorrectedSensorBlue>,
     pub scratch: Out<Self, Sensor>,
+    params: UniformSlot<Self, Params>,
+    lut: TableSlot<Self, u32>,
+    gains: TableSlot<Self, Gain>,
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = (Image<Sensor>, (Image<CorrectedSensorBlue>, Image<Sensor>));
     fn node_label(&self) -> &'static str {
@@ -136,7 +143,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         let blue = Fixed(self.blue_extent());
-        Ports {
+        let ports = Ports {
             source_rgb: b.input(Sensor, Pointwise, Whole),
             source_blue: b.input_grid(CorrectedSensorBlue, blue, Global, Whole),
             rgb: b.output("hlp.rgb", Sensor, Inherited),
@@ -147,7 +154,14 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 Fixed(self.scratch_extent()),
                 Global,
             ),
-        }
+            params: b.uniform(),
+            lut: b.table_slot("Sparse correction LUT", self.lut.len()),
+            gains: b.table_slot("Sparse shading gains", self.gains.len()),
+        };
+        b.always_written(&ports.rgb);
+        b.always_written(&ports.blue);
+        b.always_written(&ports.scratch);
+        ports
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let mut rgb = ctx.output(ports.rgb)?;
@@ -156,13 +170,9 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         shader::HlpCalibration {
             rgb: ctx.read(ports.source_rgb).binding(),
             blue: ctx.read(ports.source_blue).binding(),
-            p: &ctx.uniform(&self.params)?,
-            lut: ctx
-                .upload_table("Sparse correction LUT", &self.lut)?
-                .binding(),
-            gains: ctx
-                .upload_table("Sparse shading gains", &self.gains)?
-                .binding(),
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
+            lut: ctx.upload_declared(ports.lut, &self.lut)?.binding(),
+            gains: ctx.upload_declared(ports.gains, &self.gains)?.binding(),
             out_rgb: rgb.binding(),
             out_blue: blue.binding(),
             scratch: scratch.binding(),

@@ -1,7 +1,7 @@
 //! Checks photographic phase tables, fixed crop mapping, GPU borders, and immutable RGB.
 
 use super::*;
-use crate::gpu::ReadGuard;
+use crate::gpu::{Context, ReadGuard};
 use crate::test_fixtures::{self, fixture};
 
 fn apply(
@@ -9,9 +9,16 @@ fn apply(
     input: &ReadGuard,
     params: &EncodeParams,
 ) -> Result<(ReadGuard, EncodeParams)> {
-    let (resized, params) = gpu
-        .executor()
-        .test_table_upload(|node| resize(node, ReadBinding::new(input), params))?;
+    let (resized, params) = gpu.executor().test_table_upload(|node| {
+        let [w, h, ..] = params.source;
+        let slots = declare_resize(&mut Builder::kernel([w, h]), params)?;
+        resize(
+            &Run::kernel(node, [w, h], &mut Vec::new()),
+            ReadBinding::new(input),
+            params,
+            slots,
+        )
+    })?;
     Ok((
         resized.as_ref().map_or(input, Scratch::buffer).clone(),
         params,
@@ -403,4 +410,27 @@ fn encoded_storage_follows_the_output_grid_after_rebasing() {
     };
     assert!(bind([10, 7]).is_ok());
     assert!(bind([7, 10]).is_err());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn encode_declares_native_and_resized_storage() {
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let extent = [15, 9];
+    let input = gpu.upload("RGB", &[0.5_f32; 15 * 9 * 3]).unwrap();
+    for output in [[3, 5], [2, 4], [2, 3]] {
+        let node = Encode {
+            params: params(extent, [3, 2, 8, 5], 90, output),
+            space: ColorSpace::Srgb,
+            destination: TiffColorSpace::Srgb,
+        };
+        crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "Encode",
+            &node,
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+    }
 }

@@ -159,7 +159,7 @@ pub(crate) fn convert(
     extent: [u32; 2],
     matrix: [f64; 9],
 ) -> Result<Scratch<f32>> {
-    let b = &mut Builder::kernel_test(extent);
+    let b = &mut Builder::kernel(extent);
     let mut output = ctx
         .acquire(b.plane::<[f32; 3]>(
             "RGB/YUV conversion",

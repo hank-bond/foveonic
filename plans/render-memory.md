@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. Next finish the filter and table groups, including Despeckle, Highlights and RangeReconstruct. Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. Next finish the remaining formulas and the repair and monochrome nodes. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -1099,6 +1099,29 @@ The other active paths cover channel extraction, blue refresh and mismatch corre
 **Checks.** Independent review strengthened the forwarding and high-pass tests. The first focused run caught a test that required CodeGain to use the old fallback. Its replacement checks actual GPU bytes and scaling at two sizes. The fallback arithmetic has its own unit test. On the M1 Pro, 894 unit tests and 100 focused GPU and original-file checks passed. No shader, allocator or scheduler policy changed.
 
 Six trials per workflow against main on the same Mac found no flagged regression in latency or process peak. One-photo warm edits took 16.7 → 16.8 ms, eight-photo edits 32.9 → 25.2 ms and eight under pressure 66.6 → 41.6 ms. Watch one-photo opening (258.3 → 290.3 ms) and two-photo 200% zoom (323.5 → 338.1 ms). This comparison includes earlier branch work. The GUI checks for Quattro monochrome, inspection and scopes passed together after the first inspection attempt deferred during compilation.
+
+### Filters, tables and resize
+
+**Migration.** At `e2ad554b`, 20 parameter-only operations had joined the first 34. This group adds 33 variants including four former formulas (Black, Color, ColorDq and Tone). Of 117 variants, 87 now declare scratch, ten use separate formulas, 14 use the generic estimate and six import or forward storage. The scheduler and allocator are unchanged.
+
+**What disappeared?** Despeckle binds record planes only for ordered repair. Highlights acquires the map after the donor work. The Classic reconstruction shader samples the reduced planes in the color pass, avoiding a full-size intermediate. Turning the filter off reads the input directly. The guide exists only when local iterations use it. The export node declares the resized plane and coefficient table only when resizing. Shield training and standalone kernel tests bind the same scratch declarations as the graph.
+
+**What did we measure?** On M1 Pro, comparing with `e2ad554b`, all 12 synthetic Range cases and four DP1 inspection readbacks matched exactly. These are tracked peaks for RangeReconstruct, in MiB. They exclude other live graph buffers. The declared sum covers successive requests, even when releases lower the peak.
+
+| DP1 filtering | Scale | Node peak before → after | New declared total | Dispatches |
+|---|---|---:|---:|---:|
+| On | Quarter | 12.49 → 7.62 | 8.83 | 12 → 11 |
+| On | Native | 169.97 → 110.26 | 133.22 | 12 → 11 |
+| Off | Quarter | 8.53 → 3.66 | 3.66 | 2 → 1 |
+| Off | Native | 128.63 → 55.13 | 55.13 | 2 → 1 |
+
+All 112 deliveries matched across eight mixed photos at 576 MiB, opening then 13 changes. Of 758 logged operations, 695 paired with a plan on graph and node. No measured peak exceeded the corresponding estimate in either build. The earlier build used generic estimates for 29 of those executions across Highlights, Despeckle and RangeReconstruct. The new build used none. The other 63 executions had no pair. The largest remaining difference on this trace was 42.87 MiB above peak for TwoScaleNoise. Check the effect on admission before optimizing it.
+
+**Checks.** The first release build passed 895 units and 350 focused GPU and original-file tests. Independent review caught a test marker that the maintained planner rejected. After correcting it, the planner accepted the inventory. The same units and 13 focused checks passed after adding direct resize, no-guide Range and forwarded-only ChannelNoise cases. The resize check starts on a fresh device so a warm phase table cannot hide the upload.
+
+**Mac comparison.** Six trials per workflow against main found no flagged regressions. One-photo warm edits took 16.7 ms in both builds. Eight-photo edits took 32.9 → 24.9 ms and 66.6 → 41.7 ms under pressure. Peak process memory in the two-photo cache workflow fell from 1,632 to 1,575 MiB. Keep watching opening one photo (258.3 → 278.5 ms) and foreground 200% zoom (322.9 → 341.6 ms). These comparisons include earlier branch changes. Quattro monochrome, inspection and scopes passed in the native app.
+
+**Follow-up.** Measure dirty-plane reuse in ChannelNoise before removing three possible clears. BluePattern and Multiscale still charge successive allocations together. Compare that sum with measured live storage on active inputs before changing admission.
 
 ## Later cycle for execution scheduling
 

@@ -3,7 +3,7 @@
 use super::Cells;
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Kind, Out, PreparedNode, Run},
+        contract::{Builder, Image, In, Kind, Out, PreparedNode, Run, UniformSlot},
         DataType, SupportRule, Window,
     },
     source::Result,
@@ -166,6 +166,7 @@ pub(crate) struct Ports {
     pub input: In<Self, Cells>,
     pub rgb: Out<Self, Rgb>,
     pub blue: Out<Self, Blue>,
+    params: UniformSlot<Self, Params>,
 }
 
 impl crate::recipe::NodeParameters for Params {
@@ -175,6 +176,7 @@ impl crate::recipe::NodeParameters for Params {
 }
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "extract sensor phases"
     }
@@ -189,11 +191,15 @@ impl PreparedNode for Params {
         } else {
             ("sensor.rgb", "sensor.blue")
         };
-        Ports {
+        let ports = Ports {
             input: b.input(self.input_kind(), SupportRule::Global, Window::Whole),
             rgb: b.output(rgb, Rgb { calibrated }, Inherited),
             blue: b.output(blue, Blue { calibrated }, Fixed(self.blue_extent())),
-        }
+            params: b.uniform(),
+        };
+        b.always_written(&ports.rgb);
+        b.always_written(&ports.blue);
+        ports
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
@@ -202,7 +208,7 @@ impl PreparedNode for Params {
         let mut blue = ctx.zeroed(ports.blue, "Extracted blue codes")?;
         shader::PhaseExtraction {
             source: source.binding(),
-            params: &ctx.uniform(self)?,
+            params: &ctx.upload_uniform(ports.params, self)?,
             rgb: rgb.binding(),
             blue: blue.binding(),
         }

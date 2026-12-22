@@ -310,7 +310,10 @@ pub(crate) fn train(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{nodes::sensor::calibrated_defects, noise_calibration::SensorDefects};
+    use crate::{
+        graph::contract::check_allocation, nodes::sensor::calibrated_defects,
+        noise_calibration::SensorDefects,
+    };
 
     #[test]
     fn capture_error_keeps_path_and_original_io_cause() {
@@ -443,15 +446,17 @@ mod tests {
             points,
         };
         let defects = calibrated_defects::defects(&map).unwrap();
-        let fixed = crate::graph::contract::run_for_test(
-            gpu.executor(),
-            "CalibratedDefects",
-            &calibrated_defects::Prepared::new(defects.clone(), false),
-            extent,
-            &[&original],
-            &mut Default::default(),
-        )
-        .unwrap();
+        let repair = |input: &ReadGuard, clipped_only| {
+            check_allocation(
+                gpu.executor(),
+                "CalibratedDefects",
+                &calibrated_defects::Prepared::new(defects.clone(), clipped_only),
+                extent,
+                &[(input, extent)],
+                &[true],
+            )
+        };
+        let fixed = repair(&original, false);
         let result = floats(gpu.readback(fixed.buffer()).unwrap());
         for (i, value) in result.iter().enumerate() {
             let pixel = (i / 3) as u32;
@@ -472,15 +477,7 @@ mod tests {
             })
             .collect();
         let quiet_input = gpu.upload("Quiet learned locations", &quiet).unwrap();
-        let quiet_fixed = crate::graph::contract::run_for_test(
-            gpu.executor(),
-            "CalibratedDefects",
-            &calibrated_defects::Prepared::new(defects.clone(), false),
-            extent,
-            &[&quiet_input],
-            &mut Default::default(),
-        )
-        .unwrap();
+        let quiet_fixed = repair(&quiet_input, false);
         assert_eq!(
             gpu.readback(quiet_fixed.buffer()).unwrap(),
             bytemuck::cast_slice::<_, u8>(&quiet)
@@ -490,15 +487,7 @@ mod tests {
             floats(gpu.readback(&original).unwrap())[persistent as usize * 3 + 1],
             63.
         );
-        let clipped_fixed = crate::graph::contract::run_for_test(
-            gpu.executor(),
-            "CalibratedDefects",
-            &calibrated_defects::Prepared::new(defects, true),
-            extent,
-            &[&original],
-            &mut Default::default(),
-        )
-        .unwrap();
+        let clipped_fixed = repair(&original, true);
         let result = floats(gpu.readback(clipped_fixed.buffer()).unwrap());
         assert_eq!(result[clipped as usize * 3], 13.);
         assert_eq!(result[persistent as usize * 3 + 1], 63.);

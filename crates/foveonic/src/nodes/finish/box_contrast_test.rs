@@ -38,7 +38,7 @@ fn ordered_boxes_read_both_radii_and_preserve_the_input_grid() {
 fn box_contrast_right_edge_uses_the_first_column_of_the_last_support_row() {
     use crate::{
         gpu::Context,
-        graph::{contract::run_for_test, input_demand},
+        graph::{contract::check_allocation, input_demand},
     };
     use foveonic_engine::Demand;
 
@@ -57,15 +57,14 @@ fn box_contrast_right_edge_uses_the_first_column_of_the_last_support_row() {
         pixels[center] = [1096.; 3];
         pixels[row * 64] = [sample; 3];
         let input = gpu.upload("Box contrast right edge", &pixels).unwrap();
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "BoxContrast",
             &params,
             extent,
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, extent)],
+            &[true],
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         bytemuck::cast_slice::<u8, f32>(&bytes)[center * 3]
     };

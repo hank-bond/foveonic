@@ -4,6 +4,7 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, Linear, NodeIdentity, Out, PreparedNode, Run,
+            UniformSlot,
         },
         SupportRule, Window,
     },
@@ -20,7 +21,7 @@ mod shader {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct Params {
+struct Params {
     source: [u32; 4],
     origin: [u32; 4],
     matrix: [[f32; 4]; 3],
@@ -68,10 +69,12 @@ impl NodeIdentity for Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub input: In<Self, CalibratedLayers>,
     pub output: Out<Self, Linear>,
 }
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Linear>;
     fn node_label(&self) -> &'static str {
@@ -83,6 +86,7 @@ impl PreparedNode for Prepared {
             Some(rect) => b.input(CalibratedLayers, SupportRule::Fixed(rect), Window::Reads),
         };
         Ports {
+            params: b.uniform(),
             input,
             output: b.output("color.rgb", Linear(self.space), self.geometry()),
         }
@@ -95,11 +99,14 @@ impl PreparedNode for Prepared {
         }
         let extent = self.geometry().resolve(ctx.extent);
         let mut output = ctx.output(p.output)?;
-        let params = ctx.uniform(&Params {
-            source: [extent[0], extent[1], w, 0],
-            origin: [left, top, 0, 0],
-            matrix: self.params.matrix,
-        })?;
+        let params = ctx.upload_uniform(
+            p.params,
+            &Params {
+                source: [extent[0], extent[1], w, 0],
+                origin: [left, top, 0, 0],
+                matrix: self.params.matrix,
+            },
+        )?;
         shader::Main {
             input_pixels: ctx.read(p.input).binding(),
             params: &params,

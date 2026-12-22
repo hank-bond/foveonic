@@ -252,7 +252,7 @@ pub(crate) fn project(
     components: u32,
 ) -> Result<crate::gpu::ReadGuard> {
     let mut copies = vec![];
-    let ctx = &mut Run::kernel_test(gpu, params.output_extent(), &mut copies);
+    let ctx = &mut Run::kernel(gpu, params.output_extent(), &mut copies);
     let [w, h] = params.output_extent();
     let mut output = ctx.scratch_plane_over(
         "Projected processing tiles",

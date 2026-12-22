@@ -160,7 +160,7 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
         lookup.resize(14344 + 1024, 0.);
         lookup[14344 + index] = -1.;
         let mut copies = Vec::new();
-        let ctx = &mut Run::kernel_test(&gpu, [3, 1], &mut copies);
+        let ctx = &mut Run::kernel(&gpu, [3, 1], &mut copies);
         let mut output = ctx
             .scratch_plane::<[f32; 3]>(
                 "Residual result",
@@ -175,7 +175,7 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
         };
         blend_residual(
             ctx,
-            adaptive.residual(&mut Builder::kernel_test([3, 1])),
+            adaptive.residual(&mut Builder::kernel([3, 1])),
             ReadBinding::new(&current_buffer),
             ReadBinding::new(&candidate_buffer),
             [3, 1],

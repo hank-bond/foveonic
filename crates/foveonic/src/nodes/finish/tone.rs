@@ -5,7 +5,10 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams},
+        contract::{
+            Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, ScalarParams, TableSlot,
+            UniformSlot,
+        },
         SupportRule, Window,
     },
     nodes::color::color_mode,
@@ -330,25 +333,15 @@ pub(crate) struct Tone {
     pub space: ColorSpace,
 }
 
-impl Tone {
-    /// Reserve the curve upload even when a previous run may have cached it.
-    pub(crate) fn allocation(
-        &self,
-        output_bytes: u64,
-    ) -> Option<crate::render::allocation::GpuAllocation> {
-        use crate::render::allocation::{uploaded_bytes, GpuAllocation};
-        let curve = uploaded_bytes::<f32>(self.curve.len())?;
-        let uniform = uploaded_bytes::<ScalarParams>(1)?;
-        GpuAllocation::new(output_bytes, curve.checked_add(uniform)?)
-    }
-}
-
 pub(crate) struct TonePorts {
+    params: UniformSlot<Self, ScalarParams>,
+    curve: TableSlot<Self, f32>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, Mapped>,
 }
 
 impl PreparedNode for Tone {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit tone"
     }
@@ -357,6 +350,8 @@ impl PreparedNode for Tone {
 
     fn describe_ports(&self, builder: &mut Builder<TonePorts>) -> TonePorts {
         TonePorts {
+            params: builder.uniform(),
+            curve: builder.table_slot("Color-mode tone curve", self.curve.len()),
             input: builder.input(Linear(self.space), SupportRule::Pointwise, Window::Keeps),
             output: builder.output("tone.rgb", Mapped(self.space), Inherited),
         }
@@ -366,8 +361,11 @@ impl PreparedNode for Tone {
         debug_assert!(ctx.needed(&ports.output));
         let source = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
-        let curve = ctx.table("Color-mode tone curve", &self.curve)?;
-        let params = ctx.uniform(&ScalarParams::new(ctx.extent, [self.exposure, 0., 0., 0.]))?;
+        let curve = ctx.bind_shared(ports.curve, &self.curve)?;
+        let params = ctx.upload_uniform(
+            ports.params,
+            &ScalarParams::new(ctx.extent, [self.exposure, 0., 0., 0.]),
+        )?;
         shader::Main {
             input_pixels: source.binding(),
             curve: &curve,

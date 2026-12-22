@@ -307,7 +307,7 @@ fn inactive_bands_preserve_source_and_directional_passes_reduce_matching_noise()
         .collect();
     let input = gpu.upload("Directional synthetic sensor", &source).unwrap();
     let mut copies = vec![];
-    let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
+    let ctx = &mut crate::graph::contract::Run::kernel(&gpu, p.atlas_extent(), &mut copies);
     let raw = super::super::reconstruction::raw_tiles(
         ctx,
         crate::graph::contract::ReadBinding::new(&input),

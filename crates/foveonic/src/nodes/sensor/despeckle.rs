@@ -8,7 +8,7 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, NodeIdentity, Out,
-            PreparedNode, Run, SensorLayers,
+            PreparedNode, Run, SensorLayers, Slot, TableSlot, UniformSlot,
         },
         SupportRule::{Global, Halo},
         Window::Whole,
@@ -16,7 +16,7 @@ use crate::{
     recipe::{Key, Shared},
     source::{MatrixEncoding, Metadata, Result},
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 mod shader {
     use super::Params;
     crate::gpu::bindings!(sensor::despeckle);
@@ -230,66 +230,102 @@ impl NodeIdentity for Prepared {
 
 pub(crate) struct Ports {
     pub layers: In<Self, CalibratedLayers>,
-    pub original: Option<In<Self, SensorLayers>>,
     pub output: Out<Self, CalibratedLayers>,
+    params: UniformSlot<Self, Params>,
+    thresholds: TableSlot<Self, f32>,
+    detector: Detector,
+}
+
+enum Detector {
+    Compact(In<Ports, SensorLayers>),
+    Ordered(RecordPlanes),
+}
+
+struct RecordPlanes {
+    marks: Slot<Ports, u32>,
+    counts: Slot<Ports, u32>,
+    records: Slot<Ports, [u32; 2]>,
+}
+
+impl Ports {
+    pub(crate) fn original(&self) -> Option<&In<Self, SensorLayers>> {
+        match &self.detector {
+            Detector::Compact(original) => Some(original),
+            Detector::Ordered(_) => None,
+        }
+    }
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
+
     fn node_label(&self) -> &'static str {
         "submit despeckle"
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        b.require_extent([self.params.source[0], self.params.source[1]]);
-        let compact = self.needs_sensor_codes();
+        let [width, height, blocks, capacity] = self.params.source;
+        b.require_extent([width, height]);
         let halo = |radius| Halo {
             radius,
             alignment: 1,
         };
+        let (layers, detector) = if self.needs_sensor_codes() {
+            (
+                b.input(CalibratedLayers, halo(self.max_radius()), Whole),
+                Detector::Compact(b.input(SensorLayers, halo(SENSOR_CODE_REACH), Whole)),
+            )
+        } else {
+            (
+                b.input(CalibratedLayers, Global, Whole),
+                Detector::Ordered(RecordPlanes {
+                    marks: b.plane("Speckle block ranks", Zeroed, Fixed([blocks, BLOCK])),
+                    counts: b.plane(
+                        "Speckle block prefixes and bank counts",
+                        Zeroed,
+                        Fixed([blocks + BANKS, 1]),
+                    ),
+                    records: b.plane("Ordered speckle records", Zeroed, Fixed([capacity, BANKS])),
+                }),
+            )
+        };
         Ports {
-            layers: b.input(
-                CalibratedLayers,
-                if compact {
-                    halo(self.max_radius())
-                } else {
-                    Global
-                },
-                Whole,
-            ),
-            original: compact.then(|| b.input(SensorLayers, halo(SENSOR_CODE_REACH), Whole)),
+            layers,
+            detector,
             output: b.output("despeckle.layers", CalibratedLayers, Inherited),
+            params: b.uniform(),
+            thresholds: b.table_slot("Speckle threshold tables", self.tables.len()),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let [_, _, blocks, capacity] = self.params.source;
         let input_pixels = ctx.read(ports.layers).binding();
         let mut output = ctx.zeroed(ports.output, "Despeckled sensor layers")?;
-        let params = &ctx.uniform(&self.params)?;
-        let lookup = ctx.upload_table("Speckle threshold tables", &self.tables)?;
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let lookup = ctx.upload_declared(ports.thresholds, &self.tables)?;
         let thresholds = lookup.binding();
-        if let Some(original) = ports.original {
-            shader::Compact {
-                input_pixels,
-                thresholds,
-                params,
-                pixels: output.binding(),
-                original_pixels: ctx.read(original).binding(),
+        let planes = match ports.detector {
+            Detector::Compact(original) => {
+                shader::Compact {
+                    input_pixels,
+                    thresholds,
+                    params,
+                    pixels: output.binding(),
+                    original_pixels: ctx.read(original).binding(),
+                }
+                .dispatch(ctx);
+                return Ok(output);
             }
-            .dispatch(ctx);
-            return Ok(output);
-        }
-        let mut marks = ctx.scratch_plane_over("Speckle block ranks", Zeroed, [blocks, BLOCK])?;
-        let mut counts = ctx.scratch_plane_over(
-            "Speckle block prefixes and bank counts",
-            Zeroed,
-            [blocks + BANKS, 1],
-        )?;
-        let mut records =
-            ctx.scratch_plane_over("Ordered speckle records", Zeroed, [capacity, BANKS])?;
+            Detector::Ordered(planes) => planes,
+        };
+        let mut marks = ctx.acquire(planes.marks)?;
+        let mut counts = ctx.acquire(planes.counts)?;
+        let mut records = ctx.acquire(planes.records)?;
+        let [_, _, blocks, capacity] = self.params.source;
         let cells = [blocks * BLOCK, 1];
+        let record_grid = [capacity, BANKS];
         shader::Detect {
             input_pixels,
             thresholds,
@@ -320,7 +356,7 @@ impl PreparedNode for Prepared {
                 counts: counts.read(),
                 records: records.write(),
             }
-            .dispatch_over(ctx.gpu, [capacity, BANKS]);
+            .dispatch_over(ctx.gpu, record_grid);
             shader::RepairReady {
                 params,
                 pixels: output.binding(),
@@ -328,7 +364,7 @@ impl PreparedNode for Prepared {
                 counts: counts.read(),
                 records: records.read(),
             }
-            .dispatch_over(ctx.gpu, [capacity, BANKS]);
+            .dispatch_over(ctx.gpu, record_grid);
         }
         // Compact unfinished records so the ordered pass visits only the remainder.
         shader::Remaining {

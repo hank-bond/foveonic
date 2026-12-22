@@ -1,7 +1,7 @@
 //! Holds sparse defects as sorted pixel indices with a state of up to three bits each, searched in place or expanded on the GPU into a packed map.
 
 use crate::{
-    graph::contract::{InitialContents, Run, Scratch, WriteBinding},
+    graph::contract::{Builder, Run, TableSlot, UniformSlot, WriteBinding},
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -31,6 +31,11 @@ pub struct DefectSet {
     entries: Shared<[u32; 2]>,
     /// The largest state, so expansion checks it fits the map without a scan.
     widest: u32,
+}
+
+pub(super) struct Expansion<P> {
+    params: UniformSlot<P, Params>,
+    entries: TableSlot<P, [u32; 2]>,
 }
 
 impl DefectSet {
@@ -95,46 +100,48 @@ impl DefectSet {
         }
     }
 
-    /// A new packed map holding every entry's state, which must fit two bits.
-    pub(super) fn expand<P>(&self, ctx: &mut Run<P>) -> Result<Scratch<u32>> {
-        let mut map = ctx.scratch_plane_over(
-            "Packed defect map",
-            InitialContents::Zeroed,
-            map_extent(self.extent),
-        )?;
-        self.expand_into(ctx, map.write())?;
-        Ok(map)
+    pub(super) fn expansion<P>(&self, b: &mut Builder<P>) -> Option<Expansion<P>> {
+        (!self.entries.is_empty()).then(|| Expansion {
+            params: b.uniform(),
+            entries: b.table_slot("Defect set", self.entries.len()),
+        })
     }
 
     pub(super) fn expand_into<P>(
         &self,
         ctx: &mut Run<P>,
+        expansion: Option<Expansion<P>>,
         map: WriteBinding<'_, u32>,
     ) -> Result<()> {
         if self.widest > MAXIMUM_MAP_STATE {
             return Err("defect state too wide for a packed map".into());
         }
-        let count = self.len();
-        if count == 0 {
+        let Some(expansion) = expansion else {
             return Ok(());
-        }
+        };
+        let count = self.len();
         let group = shader::ExpandDefects::WORKGROUP[0];
         let width = count
             .div_ceil(group)
             .min(ctx.gpu.limits().max_compute_workgroups_per_dimension)
             * group;
         shader::ExpandDefects {
-            p: &ctx.uniform(&Params {
-                shape: [self.extent[0], count, width, 0],
-            })?,
-            entries: ctx.upload_table("Defect set", &self.entries)?.binding(),
+            p: &ctx.upload_uniform(
+                expansion.params,
+                &Params {
+                    shape: [self.extent[0], count, width, 0],
+                },
+            )?,
+            entries: ctx
+                .upload_declared(expansion.entries, &self.entries)?
+                .binding(),
             defects: map,
         }
         .dispatch_over(ctx.gpu, [width, count.div_ceil(width)]);
         Ok(())
     }
 }
-fn map_extent([width, height]: [u32; 2]) -> [u32; 2] {
+pub(super) fn map_extent([width, height]: [u32; 2]) -> [u32; 2] {
     [width.div_ceil(PIXELS_PER_WORD), height]
 }
 

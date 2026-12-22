@@ -35,7 +35,7 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     let adaptive: Vec<f32> = (0..16384).map(|i| 0.75 + (i % 64) as f32 * 0.005).collect();
     let range: Vec<f32> = (0..2048).map(|i| (-(i as f32) / 320.0).exp()).collect();
 
-    // Direct CPU oracle for standalone `apply_range` covering tiled (radius <= 8)
+    // Direct CPU oracle for standalone range filtering covering tiled (radius <= 8)
     // and untiled fallback (radius = 9), adaptive and non-adaptive, and bottom-edge truncation.
     let oracle_range = |pixels: &[f32],
                         extent: [u32; 2],
@@ -129,12 +129,19 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
         )
         .unwrap();
         let mut copies = Vec::new();
-        let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+        let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
         let mut out = ctx
             .scratch_plane::<[f32; 3]>("Standalone RGB range filter", Unspecified)
             .unwrap()
             .flatten();
-        apply_range(ctx, ReadBinding::new(&input), &prepared, out.write()).unwrap();
+        prepared
+            .apply(
+                ctx,
+                prepared.declare(&mut Builder::kernel(extent)),
+                ReadBinding::new(&input),
+                out.write(),
+            )
+            .unwrap();
         let bytes = gpu.readback(out.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let expected = oracle_range(
@@ -184,9 +191,9 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     .with_checkerboard_taps();
     gpu.executor().drop_spare();
     let mut copies = Vec::new();
-    let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
+    let ctx = &mut Run::kernel(&gpu, extent, &mut copies);
     let run = |ctx: &mut Run<()>| {
-        let mut b = Builder::kernel_test(extent);
+        let mut b = Builder::kernel(extent);
         let balanced = prepared
             .balance(&mut b)
             .apply(ctx, ReadBinding::new(&input), &prepared)

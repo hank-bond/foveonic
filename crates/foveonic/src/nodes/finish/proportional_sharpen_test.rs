@@ -8,7 +8,7 @@ fn rejects_invalid_controls() {
 #[test]
 #[ignore = "gpu"]
 fn proportional_sharpen_reads_signed_detail_on_the_rgb_grid() {
-    use crate::graph::contract::run_for_test_with_grids;
+    use crate::graph::contract::{check_allocation, run_for_test_with_grids};
 
     let gpu = crate::gpu::Context::test();
     let extent = [5, 1];
@@ -29,7 +29,14 @@ fn proportional_sharpen_reads_signed_detail_on_the_rgb_grid() {
     };
     assert!(run(extent, [1, 5]).is_err());
     assert!(run([1, 5], extent).is_err());
-    let output = run(extent, extent).unwrap();
+    let output = check_allocation(
+        gpu.executor(),
+        "ProportionalSharpen",
+        &prepared,
+        extent,
+        &[(&rgb, extent), (&detail, extent)],
+        &[true],
+    );
     let expected = [48_f32, 101., 99., 60., 65534.].map(|v| [v; 3]);
     assert_eq!(
         gpu.readback(output.buffer()).unwrap(),

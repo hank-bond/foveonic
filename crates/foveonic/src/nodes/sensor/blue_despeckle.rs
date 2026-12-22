@@ -1,14 +1,18 @@
 //! Repairs immutable blue planes with paired dark-speckle, general-neighborhood, or neighbor-range equations.
 
 use crate::{
-    graph::contract::{InitialContents::Unspecified, ReadBinding, Scratch, WriteBinding},
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, InitialContents::Unspecified, Out,
+            PreparedNode, ReadBinding, Run, Scratch, Slot, UniformSlot, WriteBinding,
+        },
         SupportRule, Window,
     },
     recipe::{Key, NodeParameters},
     source::Result,
 };
+
+use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use super::Params;
@@ -55,22 +59,29 @@ impl Params {
         [self.shape[0], self.shape[1]]
     }
 
-    fn dispatch(
+    fn dispatch<P>(
         &self,
-        ctx: &mut Run<impl Sized>,
+        ctx: &mut Run<P>,
+        params: UniformSlot<P, Self>,
         source: ReadBinding<f32>,
         output: WriteBinding<f32>,
     ) -> Result<()> {
         shader::BlueDespeckle {
             source,
-            params: &ctx.uniform(self)?,
+            params: &ctx.upload_uniform(params, self)?,
             output,
         }
         .dispatch(ctx);
         Ok(())
     }
 }
+
 pub(crate) struct NeighborRange(Params);
+
+pub(crate) struct Repair<P> {
+    params: UniformSlot<P, Params>,
+    blue: Slot<P, f32>,
+}
 
 impl NeighborRange {
     pub(crate) fn new(extent: [u32; 2], noise: [f32; 3], threshold: f32) -> Result<Self> {
@@ -90,17 +101,27 @@ impl NeighborRange {
         Key::pod(&self.0)
     }
 
-    pub(crate) fn apply(
+    pub(crate) fn declare<P>(&self, b: &mut Builder<P>) -> Repair<P> {
+        Repair {
+            params: b.uniform(),
+            blue: b.plane("Despeckled blue", Unspecified, Inherited),
+        }
+    }
+
+    pub(crate) fn apply<P>(
         &self,
-        ctx: &mut Run<impl Sized>,
+        ctx: &mut Run<P>,
+        repair: Repair<P>,
         input: Scratch<f32>,
     ) -> Result<Scratch<f32>> {
-        let mut output = ctx.scratch_plane("Despeckled blue", Unspecified)?;
+        let mut output = ctx.acquire(repair.blue)?;
         output.copy_from(ctx.gpu, input.read());
-        self.0.dispatch(ctx, input.read(), output.write())?;
+        self.0
+            .dispatch(ctx, repair.params, input.read(), output.write())?;
         Ok(output)
     }
 }
+
 pub struct Prepared(Params);
 
 impl Prepared {
@@ -143,12 +164,15 @@ impl NodeParameters for Prepared {
         v.scalar(&self.0)
     }
 }
+
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub input: In<Self, CorrectedSensorBlue>,
     pub output: Out<Self, CorrectedSensorBlue>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
     fn node_label(&self) -> &'static str {
@@ -164,16 +188,13 @@ impl PreparedNode for Prepared {
             ("luma-despeckle.blue", 2, 1)
         };
         Ports {
+            params: b.uniform(),
             input: b.input(
                 CorrectedSensorBlue,
                 SupportRule::Halo { radius, alignment },
                 Window::Whole,
             ),
-            output: b.output(
-                name,
-                CorrectedSensorBlue,
-                foveonic_engine::Geometry::Inherited,
-            ),
+            output: b.output(name, CorrectedSensorBlue, Inherited),
         }
     }
 
@@ -182,7 +203,8 @@ impl PreparedNode for Prepared {
         let mut output = ctx.output(ports.output)?;
         ctx.gpu
             .copy(input.buffer(), output.write(), input.buffer().size());
-        self.0.dispatch(ctx, input.binding(), output.binding())?;
+        self.0
+            .dispatch(ctx, ports.params, input.binding(), output.binding())?;
         Ok(output)
     }
 }

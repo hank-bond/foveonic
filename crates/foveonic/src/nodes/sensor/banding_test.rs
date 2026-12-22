@@ -20,7 +20,7 @@ fn metadata(w: usize, h: usize) -> Metadata {
 
 fn layout(d: &Description) -> Layout<()> {
     let [w, h, ..] = d.params.source;
-    d.layout(&mut Builder::kernel_test([w, h])).unwrap()
+    d.layout(&mut Builder::kernel([w, h])).unwrap()
 }
 
 #[test]

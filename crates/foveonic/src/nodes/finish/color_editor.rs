@@ -5,7 +5,10 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     gpu::Context,
     graph::{
-        contract::{Builder, Image, In, InitialContents, Linear, PreparedNode, Run, Transform},
+        contract::{
+            Builder, Image, In, InitialContents::Zeroed, Linear, PreparedNode, Run, Scratch, Slot,
+            Transform, UniformSlot,
+        },
         SupportRule::{Halo, Pointwise},
         Window::Whole,
     },
@@ -207,12 +210,41 @@ pub(super) fn guide_matrix(space: ColorSpace) -> [[f32; 4]; 3] {
     })
 }
 
+enum AdjustmentMap {
+    Lightness(Slot<Ports, [f32; 2]>),
+    Chromatic(Slot<Ports, [f32; 4]>),
+}
+
+impl AdjustmentMap {
+    fn declare(b: &mut Builder<Ports>, label: &'static str, chromatic: bool) -> Self {
+        if chromatic {
+            Self::Chromatic(b.plane(label, Zeroed, Inherited))
+        } else {
+            Self::Lightness(b.plane(label, Zeroed, Inherited))
+        }
+    }
+
+    fn acquire(self, ctx: &Run<Ports>) -> Result<Scratch<f32>> {
+        Ok(match self {
+            Self::Lightness(slot) => ctx.acquire(slot)?.flatten(),
+            Self::Chromatic(slot) => ctx.acquire(slot)?.flatten(),
+        })
+    }
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    maps: [AdjustmentMap; 2],
+}
+
 pub(crate) struct Ports {
+    work: Option<Work>,
     pub image: Transform<Self, Linear>,
     pub guide: In<Self, Linear>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Linear>;
 
@@ -226,15 +258,17 @@ impl PreparedNode for Prepared {
             radius: self.guide_radius(),
             alignment: 1,
         };
+        let pass = self.passes_through();
         Ports {
-            image: b.transform(
-                "color-editor.rgb",
-                rgb,
-                Inherited,
-                Pointwise,
-                Whole,
-                self.passes_through(),
-            ),
+            work: (!pass).then(|| Work {
+                params: b.uniform(),
+                maps: [
+                    color_editor::COLOR_EDITOR_MAP.label(),
+                    color_editor::COLOR_EDITOR_FILTER.label(),
+                ]
+                .map(|label| AdjustmentMap::declare(b, label, self.filter[1] != 0)),
+            }),
+            image: b.transform("color-editor.rgb", rgb, Inherited, Pointwise, Whole, pass),
             guide: b.input(rgb, halo, Whole),
         }
     }
@@ -258,27 +292,21 @@ impl PreparedNode for Prepared {
             from_srgb: TiffColorSpace::from(self.space).transform(ColorSpace::Srgb),
             protection: self.protection,
         };
-        let plane = |ctx: &Run<Ports>, label| {
-            if chromatic != 0 {
-                ctx.scratch_plane::<[f32; 4]>(label, InitialContents::Zeroed)
-                    .map(|s| s.flatten())
-            } else {
-                ctx.scratch_plane::<[f32; 2]>(label, InitialContents::Zeroed)
-                    .map(|s| s.flatten())
-            }
-        };
-        let mut map = plane(ctx, color_editor::COLOR_EDITOR_MAP.label())?;
+        let work = ports.work.ok_or("missing color adjustment maps")?;
+        let p = &ctx.upload_uniform(work.params, &params)?;
+        let [map, horizontal] = work.maps;
+        let mut map = map.acquire(ctx)?;
         shader::ColorEditorMap {
             src: guide.binding(),
-            p: &ctx.uniform(&params)?,
+            p,
             dst: map.write(),
         }
         .dispatch(ctx);
-        let mut horizontal = plane(ctx, color_editor::COLOR_EDITOR_FILTER.label())?;
+        let mut horizontal = horizontal.acquire(ctx)?;
         // The shared smoothing function reads the adjustment map through both slots.
         shader::ColorEditorFilter {
             src: map.read(),
-            p: &ctx.uniform(&params)?,
+            p,
             dst: horizontal.write(),
             aux: map.read(),
         }
@@ -287,7 +315,7 @@ impl PreparedNode for Prepared {
         let mut output = ctx.zeroed(output, color_editor::COLOR_EDITOR_APPLY.label())?;
         shader::ColorEditorApply {
             src: image.binding(),
-            p: &ctx.uniform(&params)?,
+            p,
             dst: output.binding(),
             aux: horizontal.read(),
         }
@@ -349,7 +377,7 @@ pub(crate) fn pick(
     guide: crate::graph::contract::ReadBinding<'_, f32>,
     params: PickParams,
 ) -> Result<Sample> {
-    use crate::graph::contract::{InitialContents::Zeroed, Scratch, Uniform};
+    use crate::graph::contract::Uniform;
     let uniform = Uniform::new(gpu, &params)?;
     let mut output = Scratch::plane(
         gpu,

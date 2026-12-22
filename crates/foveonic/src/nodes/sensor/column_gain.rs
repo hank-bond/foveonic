@@ -3,7 +3,7 @@
 use super::Cells;
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run},
+        contract::{Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot},
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -75,11 +75,15 @@ impl Prepared {
 pub(crate) struct Ports {
     pub input: In<Self, Cells>,
     pub output: Out<Self, Cells>,
+    params: UniformSlot<Self, Params>,
+    gains: TableSlot<Self, f32>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Cells>;
+
     fn node_label(&self) -> &'static str {
         "correct packed sensor columns"
     }
@@ -95,16 +99,18 @@ impl PreparedNode for Prepared {
         Ports {
             input: b.input(Cells { triplets }, SupportRule::Pointwise, Window::Whole),
             output: b.output(name, Cells { triplets }, Inherited),
+            params: b.uniform(),
+            gains: b.table_slot("Column gain coefficients", self.gains.len()),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
-        let gains = ctx.upload_table("Column gain coefficients", &self.gains)?;
+        let gains = ctx.upload_declared(ports.gains, &self.gains)?;
         shader::ColumnGain {
             source: input.binding(),
-            p: &ctx.uniform(&self.params)?,
+            p: &ctx.upload_uniform(ports.params, &self.params)?,
             gains: gains.binding(),
             destination: output.binding(),
         }

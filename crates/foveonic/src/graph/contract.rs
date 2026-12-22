@@ -892,16 +892,6 @@ impl ScalarParams {
 
 pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
 
-impl<T: bytemuck::Pod> Table<T> {
-    pub(crate) fn cached(
-        gpu: &Context,
-        key: [u64; 2],
-        label: &'static str,
-        build: impl FnOnce() -> Result<Vec<T>>,
-    ) -> Result<Self> {
-        Ok(Table(gpu.cached_upload(key, label, build)?, PhantomData))
-    }
-}
 impl<T> Table<T> {
     pub(crate) fn binding(&self) -> ReadBinding<'_, T> {
         ReadBinding(&self.0, PhantomData)
@@ -1046,10 +1036,9 @@ impl<'a> Invocation<'a> {
     }
 }
 
-/// Bind just the scratch declarations for a standalone kernel test.
-#[cfg(test)]
+/// Bind scratch declarations for a kernel run outside a graph, such as calibration training.
 impl Builder<'_, ()> {
-    pub(crate) fn kernel_test(extent: [u32; 2]) -> Self {
+    pub(crate) fn kernel(extent: [u32; 2]) -> Self {
         Self::new(Mode::Bind {
             extent,
             required: &|_| unreachable!(),
@@ -1069,6 +1058,21 @@ pub(crate) fn check_allocation<N: PreparedNode>(
     inputs: &[(&ReadGuard, [u32; 2])],
     required: &[bool],
 ) -> N::Output {
+    check_allocation_with_clipping(gpu, kind, node, extent, inputs, required, &|_| {
+        Err("missing clipping evidence".into())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn check_allocation_with_clipping<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    node: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    required: &[bool],
+    clipping: ClippingProvider<'_>,
+) -> N::Output {
     assert!(N::DECLARES_SCRATCH);
     let outputs = test_outputs(node, extent);
     assert_eq!(outputs.len(), required.len());
@@ -1082,14 +1086,15 @@ pub(crate) fn check_allocation<N: PreparedNode>(
         .map(|(port, _)| port.bytes)
         .sum();
     let before = gpu.activity();
-    let result = run_for_test_outputs(
+    let result = run_test(
         gpu,
         kind,
         node,
         extent,
         inputs,
-        &|slot| required[slot],
         &mut Default::default(),
+        &|slot| required[slot],
+        clipping,
     )
     .unwrap();
     let work = gpu.activity().since(before);
@@ -1146,28 +1151,6 @@ pub(crate) fn run_for_test_outputs<N: PreparedNode>(
         profile,
         required,
         &|_| Err("missing clipping evidence".into()),
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn run_for_test_with_clipping<N: PreparedNode>(
-    gpu: &crate::gpu::Gpu,
-    kind: &'static str,
-    prepared: &N,
-    extent: [u32; 2],
-    inputs: &[(&ReadGuard, [u32; 2])],
-    profile: &mut crate::profile::Profile,
-    clipping: ClippingProvider<'_>,
-) -> Result<N::Output> {
-    run_test(
-        gpu,
-        kind,
-        prepared,
-        extent,
-        inputs,
-        profile,
-        &|_| true,
-        clipping,
     )
 }
 
@@ -1247,9 +1230,8 @@ pub(crate) struct Run<'a, P> {
     marker: PhantomData<fn() -> P>,
 }
 
-#[cfg(test)]
 impl<'a> Run<'a, ()> {
-    pub(crate) fn kernel_test(
+    pub(crate) fn kernel(
         gpu: &'a Context<'a>,
         extent: [u32; 2],
         copies: &'a mut Vec<ForcedCopy>,
@@ -1435,6 +1417,21 @@ impl<P> Run<'_, P> {
     ) -> Result<Table<T>> {
         self.upload_table(slot.check(values)?, values)
     }
+
+    pub(crate) fn cached_table<T: bytemuck::Pod>(
+        &self,
+        slot: TableSlot<P, T>,
+        key: [u64; 2],
+        build: impl FnOnce() -> Result<Vec<T>>,
+    ) -> Result<Table<T>> {
+        let buffer = self.gpu.cached_upload(key, slot.label, || {
+            let values = build()?;
+            slot.check(&values)?;
+            Ok(values)
+        })?;
+        Ok(Table(buffer, PhantomData))
+    }
+
     pub(crate) fn bind_shared<T: bytemuck::Pod + Send + Sync + 'static>(
         &self,
         slot: TableSlot<P, T>,

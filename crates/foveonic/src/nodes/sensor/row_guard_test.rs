@@ -467,7 +467,7 @@ fn row_guard_matches_independent_confidence_and_preserves_sensor_contracts() {
         .unwrap();
     let corrected = gpu.upload("Native row shield fixture", &input).unwrap();
     let pedestal = gpu.upload("Native row black fixture", &black).unwrap();
-    let result = crate::graph::contract::run_for_test_with_grids(
+    let result = crate::graph::contract::check_allocation(
         gpu.executor(),
         "RowGuard",
         &Arc::new(prepared.clone()),
@@ -477,9 +477,8 @@ fn row_guard_matches_independent_confidence_and_preserves_sensor_contracts() {
             (&corrected, prepared.extent()),
             (&pedestal, [1, 3]),
         ],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[true],
+    );
     let bytes = gpu.readback(result.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
     let mut changed = 0;
@@ -627,7 +626,7 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
         let shield_buffer = gpu.upload("Resized post-shield evidence", &shield).unwrap();
         let black_buffer = gpu.upload("Native black levels", &black).unwrap();
         let input_buffer = gpu.upload("Repaired calibrated layers", &input).unwrap();
-        let output = crate::graph::contract::run_for_test_with_clipping(
+        let output = crate::graph::contract::check_allocation_with_clipping(
             gpu.executor(),
             "RowGuard",
             &Arc::new(p.clone()),
@@ -638,13 +637,12 @@ fn resized_rows_match_independent_equations_and_preserve_repairs() {
                 (&shield_buffer, p.extent()),
                 (&black_buffer, [1, 3]),
             ],
-            &mut Default::default(),
+            &[true],
             &|grid| {
                 assert_eq!(grid.unwrap().extent, p.extent());
                 Ok(crate::nodes::sensor::highlight::pack_clipping(&flags).into())
             },
-        )
-        .unwrap();
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
         let mut changed = 0;
@@ -718,7 +716,7 @@ fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() 
             )
             .unwrap();
         let black = gpu.upload("Black levels", &[18_f32, 16., 19.]).unwrap();
-        let output = crate::graph::contract::run_for_test_with_clipping(
+        let output = crate::graph::contract::check_allocation_with_clipping(
             gpu.executor(),
             "RowGuard",
             &Arc::new(p.clone()),
@@ -729,13 +727,12 @@ fn resized_rows_handle_single_cells_and_short_spans_without_inventing_offsets() 
                 (&shield, p.extent()),
                 (&black, [1, 3]),
             ],
-            &mut Default::default(),
+            &[true],
             &|grid| {
                 assert_eq!(grid.unwrap().extent, p.extent());
                 Ok(crate::nodes::sensor::highlight::pack_clipping(&vec![0_u32; count]).into())
             },
-        )
-        .unwrap();
+        );
         for value in bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(output.buffer()).unwrap()) {
             for (actual, expected) in value.iter().zip([5.98, 8.97, 1.495]) {
                 assert!((actual - expected).abs() < 1e-4);

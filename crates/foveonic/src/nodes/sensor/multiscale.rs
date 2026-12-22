@@ -1,10 +1,10 @@
 //! Filters sensor-layer color differences with scale-aware supports and a local calibration basis.
 
-use super::calibration::{Calibration, Layers, BLACK_GRID};
+use super::calibration::{Calibration, Layers, WorkingCalibration, WorkingTables, BLACK_GRID};
 use crate::graph::{
     contract::{
         BlackLevels, Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
-        ReadBinding, Run, Scratch, SensorLayers, Table, Uniform,
+        ReadBinding, Run, SensorLayers, Slot, UniformSlot,
     },
     SupportRule::{Global, Halo, Pointwise},
     Window::Whole,
@@ -140,7 +140,11 @@ impl Prepared {
         self.working.as_ref().map(|(grid, _)| *grid)
     }
 
-    fn stages(&self) -> [Stage; 3] {
+    fn padded_extent(&self) -> [u32; 2] {
+        [self.params.source[2], self.params.source[3]]
+    }
+
+    fn stages(&self) -> [Stage; STAGES.len()] {
         let d = self.params.sampling[0];
         STAGES.map(|stage| {
             let scale = (stage.scale / d).max(1);
@@ -201,6 +205,11 @@ pub(crate) struct Ports {
     pub input: In<Self, Layers>,
     pub native: Option<Native>,
     pub output: Out<Self, Layers>,
+    working: Option<WorkingCalibration<Self>>,
+    params: UniformSlot<Self, Params>,
+    current: Slot<Self, [f32; 3]>,
+    spare: Slot<Self, [f32; 3]>,
+    stages: [StageSlots; STAGES.len()],
 }
 
 pub(crate) struct Native {
@@ -208,8 +217,38 @@ pub(crate) struct Native {
     pub black: In<Ports, BlackLevels>,
 }
 
-fn workspace(ctx: &Run<Ports>, [w, h]: [u32; 2], components: u32) -> Result<Scratch<f32>> {
-    ctx.scratch_plane_over("Multiscale workspace", Zeroed, [w * components, h])
+struct StageSlots {
+    stage: Stage,
+    extent: [u32; 2],
+    params: UniformSlot<Ports, Params>,
+    update: UniformSlot<Ports, Params>,
+    coarse: Option<Slot<Ports, [f32; 3]>>,
+    moments_a: Slot<Ports, [f32; MOMENT_COMPONENTS as usize]>,
+    moments_b: Slot<Ports, [f32; 3]>,
+    moments_c: Slot<Ports, [f32; 3]>,
+    a: Slot<Ports, [f32; 3]>,
+    b: Slot<Ports, [f32; 3]>,
+    weight: Slot<Ports, [f32; 3]>,
+}
+
+impl Stage {
+    fn declare(self, b: &mut Builder<Ports>, full: [u32; 2]) -> StageSlots {
+        let extent = full.map(|v| v / self.scale);
+        let grid = Fixed(extent);
+        StageSlots {
+            stage: self,
+            extent,
+            params: b.uniform(),
+            update: b.uniform(),
+            coarse: (self.scale > 1).then(|| b.plane("Multiscale downsample", Zeroed, grid)),
+            moments_a: b.plane("Multiscale moments A", Zeroed, grid),
+            moments_b: b.plane("Multiscale moments B", Zeroed, grid),
+            moments_c: b.plane("Multiscale moments C", Zeroed, grid),
+            a: b.plane("Multiscale coefficients A", Zeroed, grid),
+            b: b.plane("Multiscale coefficients B", Zeroed, grid),
+            weight: b.plane("Multiscale weights", Zeroed, grid),
+        }
+    }
 }
 
 enum Evidence<'a> {
@@ -217,14 +256,11 @@ enum Evidence<'a> {
         original: ReadBinding<'a, f32>,
         black: ReadBinding<'a, f32>,
     },
-    Calibrated {
-        clipping: Table<u32>,
-        calibration: Uniform<super::calibration::CalibrationParams>,
-        grid: Table<f32>,
-    },
+    Calibrated(WorkingTables),
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Layers>;
     fn node_label(&self) -> &'static str {
@@ -243,7 +279,16 @@ impl PreparedNode for Arc<Prepared> {
         } else {
             Layers::Calibrated
         };
+        let full = self.padded_extent();
         Ports {
+            params: b.uniform(),
+            working: self
+                .working
+                .as_ref()
+                .map(|(grid, c)| WorkingCalibration::declare(b, *grid, c)),
+            current: b.plane("Multiscale layers", Zeroed, Fixed(full)),
+            spare: b.plane("Multiscale updated layers", Zeroed, Fixed(full)),
+            stages: self.stages().map(|stage| stage.declare(b, full)),
             input: b.input(layers, filter, Whole),
             native: native.then(|| Native {
                 original: b.input(SensorLayers, Pointwise, Whole),
@@ -255,33 +300,21 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input).binding();
-        let full = [self.params.source[2], self.params.source[3]];
+        let full = self.padded_extent();
         let mut params = self.params;
-        let reduced = if let Some((grid, c)) = &self.working {
-            let flags = super::highlight::clipping_flags(ctx, Some(*grid))?;
-            Some((ctx.upload_table("Multiscale clipping evidence", &flags)?, c))
-        } else {
-            None
-        };
-        let mut current = workspace(ctx, full, 3)?;
-        let mut spare = None;
-        let uniform = ctx.uniform(&params)?;
-        let evidence = if let Some((clipping, c)) = reduced {
-            let calibration = ctx.uniform(&c.params)?;
-            let grid = ctx.upload_table("Multiscale spatial calibration", &c.grid_values)?;
+        let mut current = ctx.acquire(ports.current)?.flatten();
+        let uniform = ctx.upload_uniform(ports.params, &params)?;
+        let evidence = if let Some((grid, c)) = &self.working {
+            let tables = ports.working.unwrap().upload(ctx, *grid, c)?;
             shader::MultiscalePrepareCalibrated {
                 p: &uniform,
                 source: input,
                 output_a: current.write(),
-                calibration: &calibration,
-                grid_values: grid.binding(),
+                calibration: &tables.params,
+                grid_values: tables.grid.binding(),
             }
             .dispatch_over(ctx.gpu, full);
-            Evidence::Calibrated {
-                clipping,
-                calibration,
-                grid,
-            }
+            Evidence::Calibrated(tables)
         } else {
             let native = ports.native.unwrap();
             let black = ctx.read(native.black).binding();
@@ -297,20 +330,19 @@ impl PreparedNode for Arc<Prepared> {
                 black,
             }
         };
-        for Stage {
-            scale,
-            radius,
-            strength,
-        } in self.stages()
-        {
-            let extent = full.map(|v| v / scale);
+        let mut spare = ctx.acquire(ports.spare)?.flatten();
+        for slots in ports.stages {
+            let Stage {
+                scale,
+                radius,
+                strength,
+            } = slots.stage;
+            let extent = slots.extent;
             params.stage = [extent[0], extent[1], scale, radius];
             params.controls = [strength, 1. / (scale * scale) as f32, VARIANCE_FLOOR, 0.];
-            let p = &ctx.uniform(&params)?;
-            let downsampled = if scale == 1 {
-                None
-            } else {
-                let mut coarse = workspace(ctx, extent, 3)?;
+            let p = &ctx.upload_uniform(slots.params, &params)?;
+            let downsampled = if let Some(slot) = slots.coarse {
+                let mut coarse = ctx.acquire(slot)?.flatten();
                 shader::MultiscaleDownsample {
                     p,
                     source: current.read(),
@@ -318,12 +350,14 @@ impl PreparedNode for Arc<Prepared> {
                 }
                 .dispatch_over(ctx.gpu, extent);
                 Some(coarse)
+            } else {
+                None
             };
             let coarse = downsampled.as_ref().unwrap_or(&current).read();
             // Separate moment planes keep individual buffers small at full resolution.
-            let mut moments_a = workspace(ctx, extent, MOMENT_COMPONENTS)?;
-            let mut moments_b = workspace(ctx, extent, 3)?;
-            let mut moments_c = workspace(ctx, extent, 3)?;
+            let mut moments_a = ctx.acquire(slots.moments_a)?.flatten();
+            let mut moments_b = ctx.acquire(slots.moments_b)?.flatten();
+            let mut moments_c = ctx.acquire(slots.moments_c)?.flatten();
             shader::MultiscaleMoments {
                 p,
                 source: coarse,
@@ -332,9 +366,9 @@ impl PreparedNode for Arc<Prepared> {
                 output_c: moments_c.write(),
             }
             .dispatch_over(ctx.gpu, extent);
-            let mut a = workspace(ctx, extent, 3)?;
-            let mut b = workspace(ctx, extent, 3)?;
-            let mut weight = workspace(ctx, extent, 3)?;
+            let mut a = ctx.acquire(slots.a)?.flatten();
+            let mut b = ctx.acquire(slots.b)?.flatten();
+            let mut weight = ctx.acquire(slots.weight)?.flatten();
             shader::MultiscaleCoefficients {
                 p,
                 auxiliary_a: moments_a.read(),
@@ -372,24 +406,21 @@ impl PreparedNode for Arc<Prepared> {
             .dispatch_over(ctx.gpu, extent);
             drop((average_a, average_b, average_weight, downsampled));
             params.controls[3] = UPDATE_PHASE;
-            let update = ctx.uniform(&params)?;
-            let mut next = match spare.take() {
-                Some(buffer) => buffer,
-                None => workspace(ctx, full, 3)?,
-            };
+            let update = ctx.upload_uniform(slots.update, &params)?;
             shader::MultiscaleApply {
                 p: &update,
                 source: current.read(),
                 auxiliary_a: delta.read(),
                 auxiliary_b: delta.read(),
                 auxiliary_c: delta.read(),
-                output_a: next.write(),
+                output_a: spare.write(),
             }
             .dispatch_over(ctx.gpu, full);
-            spare = Some(std::mem::replace(&mut current, next));
+            std::mem::swap(&mut current, &mut spare);
         }
+        drop(spare);
         let mut output = ctx.zeroed(ports.output, "Multiscale sensor layers")?;
-        let p = &ctx.uniform(&params)?;
+        let p = &uniform;
         let source = current.read();
         let output_a = output.binding();
         match evidence {
@@ -401,19 +432,15 @@ impl PreparedNode for Arc<Prepared> {
                 original,
             }
             .dispatch(ctx),
-            Evidence::Calibrated {
-                clipping,
-                calibration,
-                grid,
-            } => {
+            Evidence::Calibrated(tables) => {
                 shader::MultiscaleFinishCalibrated {
                     p,
                     source,
                     output_a,
                     original: input,
-                    calibration: &calibration,
-                    grid_values: grid.binding(),
-                    clipping: clipping.binding(),
+                    calibration: &tables.params,
+                    grid_values: tables.grid.binding(),
+                    clipping: tables.clipping.binding(),
                 }
                 .dispatch(ctx);
             }

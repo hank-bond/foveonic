@@ -4,7 +4,7 @@ use super::noise_model;
 use crate::graph::{
     contract::{
         BlackLevels, Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
-        ReadBinding, Run, Scratch, SensorLayers, Uniform,
+        ReadBinding, Run, Scratch, SensorLayers, Slot, TableSlot, Uniform, UniformSlot,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
@@ -14,6 +14,7 @@ use crate::{
     recipe::{Key, Shared},
     source::{Metadata, Result},
 };
+use foveonic_engine::Geometry::Fixed;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -171,37 +172,67 @@ impl Prepared {
     }
 }
 
+struct MeasurementSlots<P> {
+    params: UniformSlot<P, Params>,
+    histogram: Slot<P, u32>,
+    guards: Slot<P, [f32; 2]>,
+    profiles: Slot<P, [f32; LAYERS as usize]>,
+    means: Slot<P, f32>,
+}
+
+impl Params {
+    fn axes(&self) -> u32 {
+        if self.source[3] != 0 {
+            AXES
+        } else {
+            1
+        }
+    }
+
+    fn measurement<P>(&self, b: &mut Builder<P>) -> MeasurementSlots<P> {
+        let axes = self.axes();
+        MeasurementSlots {
+            params: b.uniform(),
+            histogram: b.plane(
+                "Shield sample histograms",
+                Zeroed,
+                Fixed([HISTOGRAM_BINS, axes * LAYERS]),
+            ),
+            guards: b.plane(
+                "Shield median and guard widths",
+                Zeroed,
+                Fixed([LAYERS, axes]),
+            ),
+            profiles: b.plane(
+                "Original shield profiles",
+                Zeroed,
+                Fixed([self.source[2], axes]),
+            ),
+            means: b.plane("Shield profile means", Zeroed, Fixed([LAYERS, axes])),
+        }
+    }
+}
+
 struct Measurement {
     uniform: Uniform<Params>,
     profiles: Scratch<f32>,
     means: Scratch<f32>,
 }
 
-fn measure(gpu: &Context, original: ReadBinding<'_, f32>, params: &Params) -> Result<Measurement> {
+fn measure<P>(
+    ctx: &Run<P>,
+    original: ReadBinding<'_, f32>,
+    params: &Params,
+    slots: MeasurementSlots<P>,
+) -> Result<Measurement> {
+    let gpu = ctx.gpu;
     let maximum = params.source[2];
-    let axes = if params.source[3] != 0 { AXES } else { 1 };
-    let uniform = Uniform::new(gpu, params)?;
-    let mut histogram = Scratch::plane(
-        gpu,
-        "Shield sample histograms",
-        Zeroed,
-        [HISTOGRAM_BINS, AXES * LAYERS],
-    )?;
-    let mut guards = Scratch::<[f32; 2]>::plane(
-        gpu,
-        "Shield median and guard widths",
-        Zeroed,
-        [LAYERS, AXES],
-    )?
-    .flatten();
-    let mut profiles = Scratch::<[f32; LAYERS as usize]>::plane(
-        gpu,
-        "Original shield profiles",
-        Zeroed,
-        [maximum, AXES],
-    )?
-    .flatten();
-    let mut means = Scratch::plane(gpu, "Shield profile means", Zeroed, [LAYERS, AXES])?;
+    let axes = params.axes();
+    let uniform = ctx.upload_uniform(slots.params, params)?;
+    let mut histogram = ctx.acquire(slots.histogram)?;
+    let mut guards = ctx.acquire(slots.guards)?.flatten();
+    let mut profiles = ctx.acquire(slots.profiles)?.flatten();
+    let mut means = ctx.acquire(slots.means)?;
     let count = |r: [u32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
     let samples = count(params.right).max(if axes == AXES {
         count(params.bottom)
@@ -247,7 +278,10 @@ pub(crate) fn training_profiles(
     regions: Regions,
 ) -> Result<[Vec<[f64; 3]>; 2]> {
     let params = Params::new(extent, regions, true)?;
-    let measured = measure(gpu, original, &params)?;
+    let slots = params.measurement(&mut Builder::kernel(extent));
+    let mut copies = Vec::new();
+    let ctx = Run::kernel(gpu, extent, &mut copies);
+    let measured = measure(&ctx, original, &params, slots)?;
     let bytes = gpu.readback(measured.profiles.buffer())?;
     let values: Vec<_> = bytes
         .as_chunks::<4>()
@@ -293,9 +327,14 @@ pub(crate) struct Ports {
     pub original: In<Self, SensorLayers>,
     pub black: In<Self, BlackLevels>,
     pub output: Out<Self, SensorLayers>,
+    measurement: MeasurementSlots<Self>,
+    model: TableSlot<Self, f32>,
+    predictions: Slot<Self, f32>,
+    prediction_means: Slot<Self, f32>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<SensorLayers>;
     fn node_label(&self) -> &'static str {
@@ -304,37 +343,39 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
+        let axes = self.params.axes();
         Ports {
+            measurement: self.params.measurement(b),
+            model: b.table_slot("Shield-noise model", self.model.len()),
+            predictions: b.plane(
+                "Predicted shield color errors",
+                Zeroed,
+                Fixed([self.params.source[2], axes]),
+            ),
+            prediction_means: b.plane("Shield prediction means", Zeroed, Fixed([1, axes])),
             layers: b.input(SensorLayers, Pointwise, Whole),
             original: b.input(SensorLayers, Global, Whole),
             black: b.input_grid(BlackLevels, super::calibration::BLACK_GRID, Global, Whole),
-            output: b.output(
-                "shield-noise.layers",
-                SensorLayers,
-                foveonic_engine::Geometry::Fixed(self.extent()),
-            ),
+            output: b.output("shield-noise.layers", SensorLayers, Fixed(self.extent())),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, p: Ports) -> Result<Self::Output> {
-        let gpu = ctx.gpu;
         let original = ctx.read(p.original).binding();
         let black = ctx.read(p.black).binding();
         let input = ctx.read(p.layers).binding();
 
         let maximum = self.params.source[2];
-        let axes = if self.params.source[3] != 0 { AXES } else { 1 };
+        let axes = self.params.axes();
 
         let Measurement {
             uniform,
             profiles,
             means,
-        } = measure(gpu, original, &self.params)?;
-        let model = ctx.upload_table("Shield-noise model", &self.model)?;
-        let mut predictions =
-            ctx.scratch_plane_over("Predicted shield color errors", Zeroed, [maximum, AXES])?;
-        let mut prediction_means =
-            ctx.scratch_plane_over("Shield prediction means", Zeroed, [1, AXES])?;
+        } = measure(ctx, original, &self.params, p.measurement)?;
+        let model = ctx.upload_declared(p.model, &self.model)?;
+        let mut predictions = ctx.acquire(p.predictions)?;
+        let mut prediction_means = ctx.acquire(p.prediction_means)?;
         let mut output = ctx.zeroed(p.output, "Shield-corrected native layers")?;
         shader::ShieldPredict {
             p: &uniform,

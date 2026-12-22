@@ -8,6 +8,7 @@ use crate::{
 
 pub(crate) struct Ports {
     output: Out<Self, DefectMap>,
+    expansion: Option<Expansion<Self>>,
 }
 impl PreparedNode for DefectSet {
     type Ports = Ports;
@@ -17,12 +18,13 @@ impl PreparedNode for DefectSet {
     }
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports {
+            expansion: self.expansion(b),
             output: b.output("test.map", DefectMap, foveonic_engine::Geometry::Inherited),
         }
     }
-    fn execute(&self, ctx: &mut Run<Self::Ports>, output: Self::Ports) -> Result<Self::Output> {
-        let mut map = ctx.zeroed(output.output, "Packed map")?;
-        self.expand_into(ctx, map.binding())?;
+    fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
+        let mut map = ctx.zeroed(ports.output, "Packed map")?;
+        self.expand_into(ctx, ports.expansion, map.binding())?;
         Ok(map)
     }
 }

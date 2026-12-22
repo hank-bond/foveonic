@@ -3,7 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, InitialContents, PreparedNode, Run, Transform, Unary,
+            Builder, CalibratedLayers, Image, In, InitialContents, Out, PreparedNode, Run, Slot,
+            Transform, UniformSlot,
         },
         SupportRule, Window,
     },
@@ -41,9 +42,23 @@ impl NodeParameters for Params {
     }
 }
 
-type Ports = Unary<CalibratedLayers>;
+pub(crate) struct Ports {
+    image: Transform<Self, CalibratedLayers>,
+    work: Option<(Slot<Self, i32>, UniformSlot<Self, Params>)>,
+}
+
+impl Ports {
+    pub(crate) fn input(&self) -> &In<Self, CalibratedLayers> {
+        self.image.input()
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, CalibratedLayers> {
+        self.image.output()
+    }
+}
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
 
@@ -53,7 +68,8 @@ impl PreparedNode for Params {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.shape[0], self.shape[1]]);
-        Unary {
+        let pass = self.passes_through();
+        Ports {
             image: b.transform(
                 "red-detail.layers",
                 CalibratedLayers,
@@ -63,8 +79,14 @@ impl PreparedNode for Params {
                     alignment: 1,
                 },
                 Window::Whole,
-                self.passes_through(),
+                pass,
             ),
+            work: (!pass).then(|| {
+                (
+                    b.plane("Red detail horizontal", InitialContents::Zeroed, Inherited),
+                    b.uniform(),
+                )
+            }),
         }
     }
 
@@ -73,9 +95,10 @@ impl PreparedNode for Params {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => (ctx.read(input), output),
         };
-        let mut horizontal = ctx.scratch_plane("Red detail horizontal", InitialContents::Zeroed)?;
+        let (horizontal, params) = ports.work.ok_or("missing red detail work")?;
+        let mut horizontal = ctx.acquire(horizontal)?;
         let mut output = ctx.zeroed(output, "Red detail output")?;
-        let params = ctx.uniform(self)?;
+        let params = ctx.upload_uniform(params, self)?;
         shader::Horizontal {
             source: input.binding(),
             params: &params,

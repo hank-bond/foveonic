@@ -355,30 +355,45 @@ impl RangePrepared {
     }
 }
 
-pub(crate) fn apply_range(
-    ctx: &mut Run<impl Sized>,
-    source: ReadBinding<f32>,
-    prepared: &RangePrepared,
-    destination: WriteBinding<f32>,
-) -> Result<()> {
-    let [width, height] = prepared.extent();
-    source.check_size([width, height, 3])?;
-    shader::RgbPrefilterRange {
-        source,
-        // Standalone filtering never reads this binding.
-        mask: source,
-        params: &ctx.uniform(&prepared.params)?,
-        coefficients: ctx
-            .upload_table("Standalone RGB range noise model", &prepared.model)?
-            .binding(),
-        intensity: ctx
-            .upload_table("Standalone RGB range conditioning", &prepared.intensity)?
-            .binding(),
-        range_weights: ctx
-            .upload_table("Standalone RGB range weights", &prepared.range)?
-            .binding(),
-        destination,
+pub(super) struct RangeWork<P> {
+    params: UniformSlot<P, Params>,
+    model: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
+    range: TableSlot<P, f32>,
+}
+
+impl RangePrepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> RangeWork<P> {
+        RangeWork {
+            params: b.uniform(),
+            model: b.table_slot("Standalone RGB range noise model", self.model.len()),
+            intensity: b.table_slot("Standalone RGB range conditioning", self.intensity.len()),
+            range: b.table_slot("Standalone RGB range weights", self.range.len()),
+        }
     }
-    .dispatch_over(ctx.gpu, prepared.extent());
-    Ok(())
+
+    pub(super) fn apply<P>(
+        &self,
+        ctx: &mut Run<P>,
+        work: RangeWork<P>,
+        source: ReadBinding<f32>,
+        destination: WriteBinding<f32>,
+    ) -> Result<()> {
+        let [width, height] = self.extent();
+        source.check_size([width, height, 3])?;
+        shader::RgbPrefilterRange {
+            source,
+            // Standalone filtering never reads this binding.
+            mask: source,
+            params: &ctx.upload_uniform(work.params, &self.params)?,
+            coefficients: ctx.upload_declared(work.model, &self.model)?.binding(),
+            intensity: ctx
+                .upload_declared(work.intensity, &self.intensity)?
+                .binding(),
+            range_weights: ctx.upload_declared(work.range, &self.range)?.binding(),
+            destination,
+        }
+        .dispatch_over(ctx.gpu, self.extent());
+        Ok(())
+    }
 }

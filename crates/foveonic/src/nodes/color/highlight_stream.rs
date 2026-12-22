@@ -4,13 +4,14 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, Out, PreparedNode, Run,
+            Slot, UniformSlot,
         },
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params;
@@ -92,9 +93,13 @@ impl NodeParameters for Prepared {
 pub(crate) struct Ports {
     pub input: In<Self, CalibratedLayers>,
     pub output: Out<Self, CalibratedLayers>,
+    history: Option<Slot<Self, u32>>,
+    scratch: Slot<Self, [i32; 3]>,
+    params: [UniformSlot<Self, Params>; 2],
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CalibratedLayers>;
 
@@ -107,6 +112,20 @@ impl PreparedNode for Prepared {
         Ports {
             input: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
             output: b.output("highlight.layers", CalibratedLayers, Inherited),
+            history: b.over_grid(|b, [w, h]| {
+                let words = 2 * u64::from(h) + (u64::from(w) * u64::from(h)).div_ceil(32);
+                Ok(b.plane(
+                    "Highlight flag bits and row bounds",
+                    Zeroed,
+                    Fixed([words.try_into()?, 1]),
+                ))
+            }),
+            scratch: b.plane(
+                "Highlight three-row RGB",
+                Zeroed,
+                Fixed([self.extent[0], 3]),
+            ),
+            params: [b.uniform(), b.uniform()],
         }
     }
 
@@ -117,23 +136,23 @@ impl PreparedNode for Prepared {
         let input = ctx.read(ports.input);
         let pad = |[r, g, b]: [i32; 3]| [r, g, b, 0];
         let mut output = ctx.zeroed(ports.output, "Highlight neutralized signed RGB")?;
-        let words = 2 * u64::from(h) + (u64::from(w) * u64::from(h)).div_ceil(32);
-        let mut history = ctx.scratch_plane_over(
-            "Highlight flag bits and row bounds",
-            Zeroed,
-            [words.try_into()?, 1],
-        )?;
-        let mut scratch = ctx
-            .scratch_plane_over::<[i32; 3]>("Highlight three-row RGB", Zeroed, [w, 3])?
-            .flatten();
+        let mut history = ctx.acquire(ports.history.ok_or("missing highlight history")?)?;
+        let mut scratch = ctx.acquire(ports.scratch)?.flatten();
 
-        for (stage, extent) in [(INITIALIZE, [w, h]), (ORDERED_SWEEP, [1, 1])] {
-            let params = ctx.uniform(&Params {
-                size: [w, h, u32::from(self.bulb), stage],
-                fix: pad(self.fix),
-                apriori: pad(self.apriori),
-                scaled: pad(self.scaled),
-            })?;
+        let [initialize, sweep] = ports.params;
+        for (stage, extent, slot) in [
+            (INITIALIZE, [w, h], initialize),
+            (ORDERED_SWEEP, [1, 1], sweep),
+        ] {
+            let params = ctx.upload_uniform(
+                slot,
+                &Params {
+                    size: [w, h, u32::from(self.bulb), stage],
+                    fix: pad(self.fix),
+                    apriori: pad(self.apriori),
+                    scaled: pad(self.scaled),
+                },
+            )?;
             shader::Main {
                 params: &params,
                 input_rgb: input.binding(),
@@ -170,15 +189,14 @@ fn gpu_stream_keeps_its_stateful_output() {
             .map(|x| x.as_f64().unwrap() as f32)
             .collect();
         let input = gpu.upload("Highlight stream fixture", &source).unwrap();
-        let output = crate::graph::contract::run_for_test(
+        let output = crate::graph::contract::check_allocation(
             gpu.executor(),
             "HighlightStream",
             &p,
             p.extent,
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, p.extent)],
+            &[true],
+        );
         assert_eq!(output.buffer().size(), source.len() as u64 * 4);
         let actual =
             bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec();

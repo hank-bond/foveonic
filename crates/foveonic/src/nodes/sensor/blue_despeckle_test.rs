@@ -21,15 +21,14 @@ fn physical_bottom_pairs_preserve_pixels_without_inventing_tail_context() {
         pixels[second] = 0.;
         let source = gpu.upload("Dark pair near the bottom", &pixels).unwrap();
         let prepared = Prepared::dark_pairs(extent, [1., 0., 0.], 1., 10.).unwrap();
-        let output = crate::graph::contract::run_for_test(
+        let output = crate::graph::contract::check_allocation(
             gpu.executor(),
             "BlueDespeckle",
             &prepared,
             extent,
-            &[&source],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&source, extent)],
+            &[true],
+        );
         let mut expected = pixels.clone();
         if height == 22 {
             expected[first] = 100.;

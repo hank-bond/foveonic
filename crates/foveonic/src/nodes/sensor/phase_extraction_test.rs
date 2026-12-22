@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::gpu::{Context, ReadGuard};
-use crate::graph::contract::run_for_test;
+use crate::graph::contract::{check_allocation, run_for_test};
 
 fn extract(gpu: &Context, input: &ReadGuard, params: &Params) -> Result<(Image<Rgb>, Image<Blue>)> {
     run_for_test(
@@ -13,6 +13,34 @@ fn extract(gpu: &Context, input: &ReadGuard, params: &Params) -> Result<(Image<R
         &[input],
         &mut Default::default(),
     )
+}
+
+#[test]
+#[ignore = "gpu"]
+fn extraction_charges_both_destinations_for_each_requested_subset() {
+    let gpu = Context::test();
+    let cells = Params::new(5, 3).unwrap();
+    for params in [cells, cells.with_triplets()] {
+        let samples = if params.is_triplets() { 3 } else { 6 };
+        let input = gpu
+            .upload("Extraction cells", &vec![1_f32; 5 * 3 * samples])
+            .unwrap();
+        for required in [[true, false], [false, true], [true, true]] {
+            let (rgb, blue) = check_allocation(
+                gpu.executor(),
+                "PhaseExtraction",
+                &params,
+                params.extent(),
+                &[(&input, params.extent())],
+                &required,
+            );
+            assert_eq!(rgb.buffer().size(), 180);
+            assert_eq!(
+                blue.buffer().size(),
+                if params.is_triplets() { 60 } else { 240 }
+            );
+        }
+    }
 }
 
 #[test]

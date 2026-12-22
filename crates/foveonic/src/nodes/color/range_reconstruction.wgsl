@@ -64,14 +64,6 @@ fn taps(k: u32, f: u32) -> f32 {
     return array<f32, 8>(.0313, .0938, .1563, .2188, .2188, .1563, .0938, .0313)[k];
 }
 
-@compute @workgroup_size(8, 8)
-fn pack(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (full(id)) {
-        let i = id.y * p.shape.x + id.x;
-        put(i, rgb(i, 3u));
-    }
-}
-
 // Pair symmetric samples from the outside inward, retaining the recovered
 // four / eight-tap Float32 coefficient literals and horizontal final-column rule.
 fn reduced_column(x: u32, tap: u32) -> u32 {
@@ -313,10 +305,9 @@ fn mean_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-@compute @workgroup_size(8, 8)
-fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (!full(id)) {
-        return;
+fn expand(id: vec3<u32>) -> vec3<f32> {
+    if (p.support.x == 1u) {
+        return rgb(id.y * p.shape.x + id.x, 4u);
     }
     let q = (vec2<f32>(id.xy) + .5) / f32(p.support.x)-.5;
     let a = vec2<i32>(floor(q));
@@ -325,7 +316,7 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let h = p.shape.w;
     let top = mix(rgb(index(a.x, a.y, w, h), 4u), rgb(index(a.x + 1, a.y, w, h), 4u), t.x);
     let bottom = mix(rgb(index(a.x, a.y + 1, w, h), 4u), rgb(index(a.x + 1, a.y + 1, w, h), 4u), t.x);
-    put(id.y * p.shape.x + id.x, mix(top, bottom, t.y));
+    return mix(top, bottom, t.y);
 }
 
 @compute @workgroup_size(8, 8)
@@ -391,21 +382,29 @@ fn lookup(c: u32, value: i32) -> i32 {
     return tables[c * n + (u32(clamp(value, -limit, limit))&(n-1u))];
 }
 
-// Preserve floating matrix values until final signed16 narrowing. Integer tanh
-// lookups remove chroma residuals; their luminance uses recovered R:G:B weights 1:2:1.
 @compute @workgroup_size(8, 8)
 fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!full(id)) {
         return;
     }
     let i = id.y * p.shape.x + id.x;
-    let v = rgb(i, 4u);
-    var ratio = 1.;
-    if (p.channel_noise.w != 0.) {
-        ratio = (p.weights.w + other[i]) / (p.weights.w + max(0., luma(v)));
-    }
+    let v = expand(id);
+    let ratio = (p.weights.w + other[i]) / (p.weights.w + max(0., luma(v)));
     let neutral_black = (black[0] + 2.*black[1] + black[2]) * .25;
     let corrected = v-(vec3(black[0], black[1], black[2])-vec3(neutral_black));
+    apply_color(i, corrected, ratio);
+}
+
+@compute @workgroup_size(8, 8)
+fn color_only(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!full(id)) { return; }
+    let i = id.y * p.shape.x + id.x;
+    apply_color(i, rgb(i, 3u), 1.);
+}
+
+// Preserve floating matrix values until final signed16 narrowing. Integer tanh
+// lookups remove chroma residuals; their luminance uses recovered R:G:B weights 1:2:1.
+fn apply_color(i: u32, corrected: vec3<f32>, ratio: f32) {
     var value = vec3<f32>();
     for (var c = 0u; c<3u; c++) {
         let row = p.matrix[c];

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     gpu::Context,
     graph::{
-        contract::{check_allocation, run_for_test, run_for_test_with_grids},
+        contract::{check_allocation, run_for_test_with_grids},
         RenderNode,
     },
 };
@@ -126,15 +126,14 @@ fn shadow_neutralization_preserves_brightness_and_protects_lights_and_strong_col
     }
     .prepare(ColorSpace::Srgb, 1.)
     .unwrap();
-    let guide = run_for_test(
+    let guide = check_allocation(
         gpu.executor(),
         "ShadowNeutralGuide",
         &p.guide(),
         extent,
-        &[&input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&input, extent)],
+        &[true],
+    );
     let inputs = |grid| [(&input, extent), (guide.buffer(), grid)];
     assert!(run_for_test_with_grids(
         gpu.executor(),

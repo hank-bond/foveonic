@@ -10,11 +10,18 @@ fn run(input: &[f32], model: [f64; 9]) -> Vec<f32> {
     let prepared = Prepared::new(EXTENT, [1.; 3], model).unwrap();
     let source = gpu.upload("Chromatic ratio input", input).unwrap();
     let mut copies = Vec::new();
-    let ctx = &mut Run::kernel_test(&gpu, EXTENT, &mut copies);
+    let ctx = &mut Run::kernel(&gpu, EXTENT, &mut copies);
     let mut output = ctx
         .upload_scratch("Chromatic ratio output", &vec![f32::NAN; input.len()])
         .unwrap();
-    apply(ctx, ReadBinding::new(&source), &prepared, output.write()).unwrap();
+    prepared
+        .apply(
+            ctx,
+            prepared.declare(&mut Builder::kernel(EXTENT)),
+            ReadBinding::new(&source),
+            output.write(),
+        )
+        .unwrap();
     assert_eq!(
         gpu.readback(&source).unwrap(),
         bytemuck::cast_slice::<f32, u8>(input)

@@ -4,8 +4,8 @@ use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     graph::{
         contract::{
-            Builder, Image, In, InitialContents, Linear, Out, PreparedNode, Run, ShadowColorGuide,
-            UniformSlot,
+            Builder, Image, In, InitialContents::Zeroed, Linear, Out, PreparedNode, Run,
+            ShadowColorGuide, Slot, UniformSlot,
         },
         SupportRule, Window,
     },
@@ -112,11 +112,16 @@ impl NodeParameters for Guide {
 }
 
 pub(crate) struct GuidePorts {
+    guide: Slot<Self, [f32; 4]>,
+    horizontal: Slot<Self, [f32; 4]>,
+    first: UniformSlot<Self, Params>,
+    second: UniformSlot<Self, Params>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, ShadowColorGuide>,
 }
 
 impl PreparedNode for Guide {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "prepare regional shadow color"
     }
@@ -125,6 +130,10 @@ impl PreparedNode for Guide {
 
     fn describe_ports(&self, b: &mut Builder<GuidePorts>) -> GuidePorts {
         GuidePorts {
+            guide: b.plane("Shadow color", Zeroed, Inherited),
+            horizontal: b.plane("Horizontal shadow color", Zeroed, Inherited),
+            first: b.uniform(),
+            second: b.uniform(),
             input: b.input(
                 Linear(self.space),
                 SupportRule::Halo {
@@ -146,19 +155,15 @@ impl PreparedNode for Guide {
             to_srgb: self.to_srgb,
             from_srgb: [[0.; 4]; 3],
         };
-        let first = ctx.uniform(&params(0))?;
-        let mut guide = ctx
-            .scratch_plane::<[f32; 4]>("Shadow color", InitialContents::Zeroed)?
-            .flatten();
+        let first = ctx.upload_uniform(ports.first, &params(0))?;
+        let mut guide = ctx.acquire(ports.guide)?.flatten();
         shader::Analyze {
             input_pixels: input.binding(),
             p: &first,
             output_pixels: guide.write(),
         }
         .dispatch(ctx);
-        let mut horizontal = ctx
-            .scratch_plane::<[f32; 4]>("Horizontal shadow color", InitialContents::Zeroed)?
-            .flatten();
+        let mut horizontal = ctx.acquire(ports.horizontal)?.flatten();
         shader::RegionalFilter {
             input_pixels: guide.read(),
             p: &first,
@@ -169,7 +174,7 @@ impl PreparedNode for Guide {
         let mut output = ctx.output(ports.output)?;
         shader::RegionalFilter {
             input_pixels: horizontal.read(),
-            p: &ctx.uniform(&params(1))?,
+            p: &ctx.upload_uniform(ports.second, &params(1))?,
             output_pixels: output.binding(),
             guide_pixels: guide.read(),
         }

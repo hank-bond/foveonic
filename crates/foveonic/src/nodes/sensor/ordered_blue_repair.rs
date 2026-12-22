@@ -1,6 +1,6 @@
 //! Groups ordered mono defect records into independent GPU batches without changing their dependencies.
 
-use super::defect_set::DefectSet;
+use super::defect_set::{DefectSet, Expansion};
 use crate::{
     graph::{
         contract::{
@@ -243,6 +243,7 @@ impl<const STAGE: u32> Prepared<STAGE> {
 pub(crate) struct DirectionalPorts {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
     pub map: Out<Self, DefectMap>,
+    expansion: Option<Expansion<Self>>,
 }
 
 impl PreparedNode for Arc<Directional> {
@@ -254,6 +255,7 @@ impl PreparedNode for Arc<Directional> {
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         DirectionalPorts {
             blue: self.blue(b, "luma-repair.directional"),
+            expansion: self.marks.expansion(b),
             map: b.output("luma-repair.defects", DefectMap, Fixed(self.extent())),
         }
     }
@@ -262,7 +264,8 @@ impl PreparedNode for Arc<Directional> {
             return Ok((ctx.forward(ports.blue)?, None));
         }
         let mut map = ctx.zeroed(ports.map, "Packed defect map")?;
-        self.marks.expand_into(ctx, map.binding())?;
+        self.marks
+            .expand_into(ctx, ports.expansion, map.binding())?;
         let blue = if self.is_identity() {
             ctx.forward(ports.blue)?
         } else {

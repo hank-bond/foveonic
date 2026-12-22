@@ -235,6 +235,26 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
             noise_model::embedded().unwrap(),
         )
         .unwrap();
+        if columns {
+            let profiles = training_profiles(
+                &gpu,
+                ReadBinding::new(&original_buffer),
+                extent,
+                Regions {
+                    active,
+                    bottom,
+                    right,
+                },
+            )
+            .unwrap();
+            for (axis, profile) in profiles.iter().enumerate() {
+                let expected = measured_profile(&original, &p, axis);
+                assert_eq!(profile.len(), expected.len());
+                for (actual, expected) in profile.iter().flatten().zip(expected.iter().flatten()) {
+                    assert!((actual - expected).abs() < 0.0005);
+                }
+            }
+        }
         for high in [false, true] {
             let black = gpu
                 .upload(
@@ -242,7 +262,7 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
                     &[if high { 31_f32 } else { 16_f32 }; 3],
                 )
                 .unwrap();
-            let result = crate::graph::contract::run_for_test_with_grids(
+            let result = crate::graph::contract::check_allocation(
                 gpu.executor(),
                 "ShieldNoise",
                 &Arc::new(p.clone()),
@@ -252,9 +272,8 @@ fn native_shield_predictions_match_robust_independent_profiles_in_both_states() 
                     (&original_buffer, p.extent()),
                     (&black, [1, 3]),
                 ],
-                &mut Default::default(),
-            )
-            .unwrap();
+                &[true],
+            );
             let result = result.buffer();
             let bytes = gpu.readback(result).unwrap();
             let actual = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);

@@ -83,8 +83,7 @@ fn gpu_polyphase_keeps_down_restore_scalar_rows_and_tile_resets() {
             let input = Scratch::upload(&gpu, "Resample fixture", &two).unwrap();
             let retained = input.buffer().clone();
             let mut copies = vec![];
-            let ctx =
-                &mut Run::kernel_test(&gpu, [p.params.source[0], p.params.source[1]], &mut copies);
+            let ctx = &mut Run::kernel(&gpu, [p.params.source[0], p.params.source[1]], &mut copies);
             let out = apply(ctx, input, &p, 3).unwrap();
             let samples =
                 bytemuck::cast_slice::<u8, f32>(&gpu.readback(out.buffer()).unwrap()).to_vec();
@@ -139,7 +138,7 @@ fn refuse_scalar_storage_as_rgb_tiles() {
     )
     .unwrap();
     let mut copies = vec![];
-    let ctx = &mut Run::kernel_test(&gpu, [w, h], &mut copies);
+    let ctx = &mut Run::kernel(&gpu, [w, h], &mut copies);
     assert!(
         apply(ctx, plane, &p, 3).is_err(),
         "accepted scalar storage as RGB tiles"
