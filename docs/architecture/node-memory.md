@@ -12,6 +12,8 @@ For example, Dehaze returns a fixed 32-byte analysis. Its scratch estimate inclu
 
 The [planner](../specs/render-nodes.md#memory) sizes declared scratch for the current request. During migration, set `DECLARES_SCRATCH` only when the declaration covers every path, including zero-work branches. Unconverted operations still use audited formulas or a generic allowance. The allocator records actual use independently.
 
+Use [`check_allocation`](../../crates/foveonic/src/graph/contract.rs) in a GPU test with fresh outputs and cold uploads. It compares the requested output and scratch bytes with all storage, upload and uniform requests during execution. Exercise each branch that changes allocation. [Fixed-point color](../../crates/foveonic/src/nodes/sensor/fixed_point_test.rs) includes destinations written even when the caller wants only one output. Check aliasing, cached uploads and in-place edits separately. Use a lifetime trace to measure the simultaneous peak when the node releases scratch early.
+
 ## Before marking a node migrated
 
 Start from a [typed node](../../crates/foveonic/src/nodes/finish/root_detail.rs). Declare each output once, then request storage with its handle. The same declaration supplies the size to the planner and allocator. The exhaustive [storage layout](../../crates/foveonic/src/graph.rs) gives each data type an exact logical length at the resolved grid. Only overflow prevents sizing it. The layout cannot tell whether the declared grid matches the algorithm. If the node has to repeat the byte calculation or modify a shared check to get an ordinary output through, investigate the [interface](./principles.md#justify-each-design-choice) before adding a workaround.

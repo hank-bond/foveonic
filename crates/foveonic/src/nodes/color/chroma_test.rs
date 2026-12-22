@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     gpu::{Context, ReadGuard},
-    graph::contract::run_for_test,
+    graph::contract::{check_allocation, run_for_test},
     test_fixtures::{self, fixture},
 };
 
@@ -11,15 +11,14 @@ where
     Prepared<T>: PreparedNode<Output = Image<T>> + Clone + Into<crate::graph::Operation>,
 {
     let [w, h, _, _] = prepared.params.shape;
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         prepared.clone().into().kind(),
         prepared,
         [w, h],
-        &[input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(input, [w, h])],
+        &[true],
+    );
     gpu.readback(output.buffer()).unwrap()
 }
 
@@ -362,5 +361,13 @@ fn recursive_sweeps_use_coarse_columns_rows_then_full_columns() {
     assert_eq!(
         largest.kernel,
         crate::gpu::shader::color::chroma::RECURSIVE_HORIZONTAL_PASS.label()
+    );
+
+    let reduced = prepared.on_grid(extent, 2).unwrap();
+    let start = gpu.activity();
+    assert_eq!(filter(&ctx, &input, &reduced).len(), bytes.len());
+    assert_eq!(
+        gpu.activity().since(start).storage_bytes,
+        (33 * 257 + 65 * 257 + 65 * 513) * 12
     );
 }

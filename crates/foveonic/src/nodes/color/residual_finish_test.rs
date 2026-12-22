@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     gpu::{Context, DeclaredOutput},
-    graph::contract::{run_for_test_with_grids, InputGrid, Invocation},
+    graph::contract::{check_allocation, run_for_test_with_grids, InputGrid, Invocation},
     profile::Profile,
 };
 
@@ -165,15 +165,14 @@ fn detail_is_damped_exactly_where_its_packed_mask_is_set() {
             let mask = gpu
                 .upload("Detail mask", &byte_mask::pack(values, mask_extent))
                 .unwrap();
-            let output = run_for_test_with_grids(
+            let output = check_allocation(
                 gpu.executor(),
                 "ResidualDetail",
                 &params,
                 extent,
                 &[(&input, extent), (&gains, extent), (&mask, mask_extent)],
-                &mut Profile::default(),
-            )
-            .unwrap();
+                &[true],
+            );
             bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
         };
         let cells = (mask_extent[0] * mask_extent[1]) as usize;

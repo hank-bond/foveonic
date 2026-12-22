@@ -1,6 +1,6 @@
 //! Checks crop and rotation validation, whole-cell copies and fixed-point region positions.
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 #[test]
 fn rejects_invalid_crop_and_rotation() {
@@ -67,15 +67,14 @@ fn render(crop: Prepared, pixels: &[[f32; 3]]) -> Vec<[f32; 3]> {
     let gpu = Context::test();
     let input = gpu.upload("crop input", pixels.as_flattened()).unwrap();
     let extent = crop.input_extent();
-    let image = run_for_test(
+    let image = check_allocation(
         gpu.executor(),
         "CodeCrop",
         &Arc::new(crop),
         extent,
-        &[&input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&input, extent)],
+        &[true],
+    );
     let data = gpu.readback(image.buffer()).unwrap();
     bytemuck::cast_slice(&data).to_vec()
 }

@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor},
+        contract::{Builder, Image, In, Out, PreparedNode, Run, Sensor, TableSlot, UniformSlot},
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -63,11 +63,14 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, f32>,
     pub input: In<Self, Sensor>,
     pub output: Out<Self, Sensor>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -76,6 +79,8 @@ impl PreparedNode for Prepared {
     }
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         Ports {
+            params: b.uniform(),
+            tables: b.table_slot("Prepared chroma-sector matrices", self.tables.len()),
             input: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
             output: b.output("sector-color.rgb", Sensor, Inherited),
         }
@@ -88,10 +93,13 @@ impl PreparedNode for Prepared {
             return Err("chroma-sector input geometry differs".into());
         }
         let [w, h] = ctx.extent;
-        let params = ctx.uniform(&Params {
-            shape: [w, h, 0, 0],
-        })?;
-        let tables = ctx.upload_table("Prepared chroma-sector matrices", &self.tables)?;
+        let params = ctx.upload_uniform(
+            ports.params,
+            &Params {
+                shape: [w, h, 0, 0],
+            },
+        )?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         let mut output = ctx.output(ports.output)?;
         shader::SectorColor {
             source: source.binding(),

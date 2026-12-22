@@ -4,6 +4,7 @@ use super::uv_repair;
 use crate::graph::{
     contract::{
         Builder, Image, In, InitialContents, Mask, NodeIdentity, Out, PreparedNode, Run, Sensor,
+        Slot, TableSlot, UniformSlot,
     },
     SupportRule, Window,
 };
@@ -11,6 +12,7 @@ use crate::{
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 use std::sync::Arc;
 
 /// The chroma outlier clamp reads a 7x7 window (raw_color_blend_chroma.wgsl).
@@ -205,12 +207,20 @@ impl NodeIdentity for Arc<Prepared> {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    neutralized: Slot<Self, [f32; 3]>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    tables: TableSlot<Self, f32>,
+    conversion: UniformSlot<Self, uv_repair::Params>,
+    to_yuv: TableSlot<Self, [f32; 2]>,
+    to_rgb: TableSlot<Self, [f32; 2]>,
     pub rgb: In<Self, Sensor>,
     pub mask: Option<In<Self, Mask>>,
     pub output: Out<Self, Sensor>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -225,25 +235,30 @@ impl PreparedNode for Arc<Prepared> {
             alignment: 1,
         };
         Ports {
+            params: b.uniform(),
+            neutralized: b.plane(
+                "Highlight neutralized RGB",
+                InitialContents::Zeroed,
+                Inherited,
+            ),
+            matrix: b.table_slot("Adaptive camera-color matrix", self.matrix.len()),
+            tables: b.table_slot("Adaptive raw-color response tables", self.tables.len()),
+            conversion: b.uniform(),
+            to_yuv: b.table_slot("RGB/YUV double coefficients", uv_repair::RGB_TO_YUV.len()),
+            to_rgb: b.table_slot("RGB/YUV double coefficients", uv_repair::YUV_TO_RGB.len()),
             rgb: b.input(Sensor, halo, Window::Whole),
             mask: self
                 .requires_highlight_mask()
                 .then(|| b.input(Mask, halo, Window::Whole)),
-            output: b.output(
-                "raw-color.rgb",
-                Sensor,
-                foveonic_engine::Geometry::Inherited,
-            ),
+            output: b.output("raw-color.rgb", Sensor, Inherited),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb = ctx.read(ports.rgb);
         let mask = ports.mask.map(|p| ctx.read(p));
-        let params = ctx.uniform(&self.params)?;
-        let mut neutralized = ctx
-            .scratch_plane::<[f32; 3]>("Highlight neutralized RGB", InitialContents::Zeroed)?
-            .flatten();
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let mut neutralized = ctx.acquire(ports.neutralized)?.flatten();
         if let Some(mask) = mask {
             shader::RawColorNeutralizeMasked {
                 source: rgb.binding(),
@@ -264,27 +279,21 @@ impl PreparedNode for Arc<Prepared> {
         shader::RawColorResponse {
             source: neutralized.read(),
             params: &params,
-            matrix: ctx
-                .upload_table("Adaptive camera-color matrix", &self.matrix)?
-                .binding(),
-            tables: ctx
-                .table("Adaptive raw-color response tables", &self.tables)?
-                .binding(),
+            matrix: ctx.upload_declared(ports.matrix, &self.matrix)?.binding(),
+            tables: ctx.bind_shared(ports.tables, &self.tables)?.binding(),
             destination: out.binding(),
         }
         .dispatch(ctx);
         // The response has consumed the neutralized pixels. Alternate the two
         // planes through YUV conversion and chroma limiting.
-        let params = ctx.uniform(&uv_repair::conversion_params(ctx.extent)?)?;
+        let params =
+            ctx.upload_uniform(ports.conversion, &uv_repair::conversion_params(ctx.extent)?)?;
         let mut yuv = neutralized;
         uv_repair::UvConvert {
             source: out.read(),
             params: &params,
             matrix: ctx
-                .upload_table(
-                    "RGB/YUV double coefficients",
-                    &uv_repair::RGB_TO_YUV.map(uv_repair::pair),
-                )?
+                .upload_declared(ports.to_yuv, &uv_repair::RGB_TO_YUV.map(uv_repair::pair))?
                 .binding(),
             destination: yuv.write(),
         }
@@ -293,10 +302,7 @@ impl PreparedNode for Arc<Prepared> {
             source: yuv.read(),
             params: &params,
             matrix: ctx
-                .upload_table(
-                    "RGB/YUV double coefficients",
-                    &uv_repair::YUV_TO_RGB.map(uv_repair::pair),
-                )?
+                .upload_declared(ports.to_rgb, &uv_repair::YUV_TO_RGB.map(uv_repair::pair))?
                 .binding(),
             destination: out.binding(),
         }

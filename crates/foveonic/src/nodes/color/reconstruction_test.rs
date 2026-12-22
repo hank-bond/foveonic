@@ -977,40 +977,12 @@ fn noise_allocations_match_declarations_for_each_output_subset() {
         node: &N,
         inputs: &[(&ReadGuard, [u32; 2])],
     ) -> N::Output {
-        use crate::graph::contract::{run_for_test_outputs, test_outputs};
+        use crate::graph::{contract::check_allocation, RenderNode};
 
-        assert!(N::DECLARES_SCRATCH);
         let extent = inputs[0].1;
-        let outputs = test_outputs(node, extent);
+        let outputs = node.ports().outputs;
         let run = |required: &[bool]| {
-            let scratch = node
-                .declared_scratch_bytes(extent, required, &outputs)
-                .unwrap();
-            let output_bytes: u64 = outputs
-                .iter()
-                .zip(required)
-                .filter(|(_, needed)| **needed)
-                .map(|(port, _)| port.bytes)
-                .sum();
-            let device = gpu.executor();
-            let before = device.activity();
-            let result = run_for_test_outputs(
-                device,
-                kind,
-                node,
-                extent,
-                inputs,
-                &|slot| required[slot],
-                &mut Profile::default(),
-            )
-            .unwrap();
-            let work = device.activity().since(before);
-            assert_eq!(
-                work.storage_bytes + work.uniform_bytes + work.upload_bytes,
-                output_bytes + scratch,
-                "{kind} {extent:?} outputs {required:?}"
-            );
-            result
+            check_allocation(gpu.executor(), kind, node, extent, inputs, required)
         };
         let mut required = vec![false; outputs.len()];
         for mask in 1..(1_usize << outputs.len()) - 1 {

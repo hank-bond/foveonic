@@ -1,7 +1,9 @@
 //! Crops, rotates and resizes integral RGB codes with fixed-point mapping and source-derived interpolation phases.
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run, UnsignedCodeRgb},
+        contract::{
+            Builder, Image, In, Out, PreparedNode, Run, TableSlot, UniformSlot, UnsignedCodeRgb,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -248,9 +250,12 @@ fn interpolation_kernel(sx: f64, sy: f64) -> Vec<f32> {
 pub(crate) struct Ports {
     pub input: In<Self, UnsignedCodeRgb>,
     pub output: Out<Self, UnsignedCodeRgb>,
+    params: UniformSlot<Self, Params>,
+    kernel: TableSlot<Self, f32>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<UnsignedCodeRgb>;
 
@@ -261,6 +266,8 @@ impl PreparedNode for Arc<Prepared> {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.input_extent());
         Ports {
+            params: b.uniform(),
+            kernel: b.table_slot("Code interpolation phases", self.kernel.len()),
             input: b.input(UnsignedCodeRgb, SupportRule::Global, Window::Whole),
             output: b.output("crop.rgb", UnsignedCodeRgb, Fixed(self.extent())),
         }
@@ -268,8 +275,8 @@ impl PreparedNode for Arc<Prepared> {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let uniform = ctx.uniform(&self.params)?;
-        let weights = ctx.upload_table("Code interpolation phases", &self.kernel)?;
+        let uniform = ctx.upload_uniform(ports.params, &self.params)?;
+        let weights = ctx.upload_declared(ports.kernel, &self.kernel)?;
         let mut output = ctx.output(ports.output)?;
         shader::CodeCrop {
             source: input.binding(),

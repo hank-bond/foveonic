@@ -3,10 +3,12 @@ mod shader {
     use super::Params;
     crate::gpu::bindings!(finish::wavelet_contrast);
 }
-use crate::graph::contract::{InitialContents::Zeroed, Scratch};
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Out, PreparedNode, Run},
+        contract::{
+            Builder, Image, In, InitialContents::Unspecified, Out, PreparedNode, Run, Slot,
+            TableSlot, UniformSlot,
+        },
         SupportRule, Window,
     },
     nodes::color::packed_lab::Codes,
@@ -173,12 +175,21 @@ impl NodeParameters for Prepared {
     }
 }
 
+type StepSlot = UniformSlot<Ports, [u32; 4]>;
+
 pub(crate) struct Ports {
     pub input: In<Self, Codes>,
     pub output: Out<Self, Codes>,
+    first: Slot<Self, f32>,
+    second: Slot<Self, f32>,
+    params: UniformSlot<Self, Params>,
+    gains: TableSlot<Self, [f32; 4]>,
+    kernel: TableSlot<Self, f32>,
+    steps: [Option<[StepSlot; 2]>; LEVELS as usize],
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Codes>;
 
@@ -188,7 +199,18 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
+        let [pw, ph, _, _] = self.params.shape;
+        let padded = Fixed([pw, ph]);
         Ports {
+            // Extraction fills the first plane. The first lift or gain fills the second.
+            first: b.plane("Wavelet first plane", Unspecified, padded),
+            second: b.plane("Wavelet second plane", Unspecified, padded),
+            params: b.uniform(),
+            gains: b.table_slot("Wavelet detail gains", self.gains.len()),
+            kernel: b.table_slot("Lowest-band sharpening kernel", self.kernel.len()),
+            steps: std::array::from_fn(|level| {
+                (level < self.params.levels[0] as usize).then(|| [b.uniform(), b.uniform()])
+            }),
             input: b.input(
                 Codes::Lab,
                 SupportRule::Halo {
@@ -208,12 +230,11 @@ impl PreparedNode for Arc<Prepared> {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
         let [pw, ph, _, _] = self.params.shape;
-        let mut a = ctx.scratch_plane_over("Wavelet first plane", Zeroed, [pw, ph])?;
-        let mut b = ctx.scratch_plane_over("Wavelet second plane", Zeroed, [pw, ph])?;
-        let p = &ctx.uniform(&self.params)?;
-        let gains = ctx.upload_table("Wavelet detail gains", &self.gains)?;
-        let kernel = ctx.upload_table("Lowest-band sharpening kernel", &self.kernel)?;
-        let levels = self.params.levels[0];
+        let mut a = ctx.acquire(ports.first)?;
+        let mut b = ctx.acquire(ports.second)?;
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
+        let gains = ctx.upload_declared(ports.gains, &self.gains)?;
+        let kernel = ctx.upload_declared(ports.kernel, &self.kernel)?;
         shader::DwtExtract {
             packed: input.binding(),
             p,
@@ -222,41 +243,29 @@ impl PreparedNode for Arc<Prepared> {
         .dispatch_over(ctx.gpu, [pw, ph]);
         const COLUMN: u32 = 1;
         const ROW: u32 = 0;
-        let lift = |ctx: &mut Run<Ports>,
-                    inverse: bool,
-                    level: u32,
-                    axis: u32,
-                    source: &Scratch<f32>,
-                    target: &mut Scratch<f32>|
-         -> Result<()> {
+        // Only the low/low area shrinks. The first plane keeps completed bands.
+        let mut steps = Vec::with_capacity(self.params.levels[0] as usize);
+        for (level, [column, row]) in ports.steps.into_iter().flatten().enumerate() {
             let width = pw >> level;
             let height = ph >> level;
-            let step = &ctx.uniform(&[width, height, axis, 0])?;
-            let source = source.read();
-            let destination = target.write();
-            if inverse {
-                shader::DwtInverse {
-                    p,
-                    source,
-                    destination,
-                    step,
-                }
-                .dispatch_over(ctx.gpu, [width, height]);
-            } else {
-                shader::DwtForward {
-                    p,
-                    source,
-                    destination,
-                    step,
-                }
-                .dispatch_over(ctx.gpu, [width, height]);
+            let extent = [width, height];
+            let column = ctx.upload_uniform(column, &[width, height, COLUMN, 0])?;
+            let row = ctx.upload_uniform(row, &[width, height, ROW, 0])?;
+            shader::DwtForward {
+                p,
+                source: a.read(),
+                destination: b.write(),
+                step: &column,
             }
-            Ok(())
-        };
-        // Only the low/low area shrinks. The first plane keeps completed bands.
-        for level in 0..levels {
-            lift(ctx, false, level, COLUMN, &a, &mut b)?;
-            lift(ctx, false, level, ROW, &b, &mut a)?;
+            .dispatch_over(ctx.gpu, extent);
+            shader::DwtForward {
+                p,
+                source: b.read(),
+                destination: a.write(),
+                step: &row,
+            }
+            .dispatch_over(ctx.gpu, extent);
+            steps.push((extent, column, row));
         }
         shader::DwtGain {
             p,
@@ -267,9 +276,21 @@ impl PreparedNode for Arc<Prepared> {
         }
         .dispatch_over(ctx.gpu, [pw, ph]);
         // Reconstruct in reverse order with completed bands in the second plane.
-        for level in (0..levels).rev() {
-            lift(ctx, true, level, ROW, &b, &mut a)?;
-            lift(ctx, true, level, COLUMN, &a, &mut b)?;
+        for (extent, column, row) in steps.into_iter().rev() {
+            shader::DwtInverse {
+                p,
+                source: b.read(),
+                destination: a.write(),
+                step: &row,
+            }
+            .dispatch_over(ctx.gpu, extent);
+            shader::DwtInverse {
+                p,
+                source: a.read(),
+                destination: b.write(),
+                step: &column,
+            }
+            .dispatch_over(ctx.gpu, extent);
         }
         drop(a);
         let mut output = ctx.output(ports.output)?;

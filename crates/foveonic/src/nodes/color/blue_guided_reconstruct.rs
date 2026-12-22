@@ -5,12 +5,13 @@
 //! whole-frame comparisons measure the resulting integer-code error explicitly.
 //! The doubled route's physical margins use the nonnegative resized guide and
 //! unit residual, independently of native allocation aliases.
+use super::{histogram_bilateral, scalar_bilateral};
 use crate::{
-    graph::contract::{InitialContents::Unspecified, ReadBinding, Scratch},
     graph::{
         contract::{
-            Builder, CorrectedSensorBlue, Image, In, LuminanceRatio, NodeIdentity, Out,
-            PreparedNode, Run, Sensor, UnsignedCodeRgb,
+            Builder, CorrectedSensorBlue, Image, In, InitialContents::Unspecified, LuminanceRatio,
+            NodeIdentity, Out, PreparedNode, ReadBinding, Run, Scratch, Sensor, Slot, TableSlot,
+            UniformSlot, UnsignedCodeRgb,
         },
         SupportRule::Global,
         Window::Whole,
@@ -54,8 +55,8 @@ pub struct Prepared {
 
 #[derive(Clone, Debug)]
 enum BlueFilter {
-    Histogram(super::histogram_bilateral::Prepared),
-    Scalar(super::scalar_bilateral::Prepared),
+    Histogram(histogram_bilateral::Prepared),
+    Scalar(scalar_bilateral::Prepared),
 }
 impl BlueFilter {
     fn with_extent(self, extent: [u32; 2]) -> Result<Self> {
@@ -64,19 +65,34 @@ impl BlueFilter {
             Self::Scalar(filter) => Self::Scalar(filter.with_extent(extent)?),
         })
     }
-    fn apply(&self, ctx: &mut Run<Ports>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+    fn declare(&self, b: &mut Builder<Ports>) -> FilterWork {
         match self {
-            Self::Histogram(filter) => super::histogram_bilateral::apply(ctx, input, filter),
-            Self::Scalar(filter) => super::scalar_bilateral::apply(ctx, input, filter),
+            Self::Histogram(filter) => FilterWork::Histogram(filter.declare(b)),
+            Self::Scalar(filter) => FilterWork::Scalar(filter.declare(b)),
         }
     }
 }
+
+enum FilterWork {
+    Histogram(histogram_bilateral::Work<Ports>),
+    Scalar(scalar_bilateral::Work<Ports>),
+}
+
+impl FilterWork {
+    fn apply(self, ctx: &mut Run<Ports>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        match self {
+            Self::Histogram(filter) => filter.apply(ctx, input),
+            Self::Scalar(filter) => filter.apply(ctx, input),
+        }
+    }
+}
+
 impl Prepared {
     pub(crate) fn new(
         extent: [u32; 2],
         suppression: f32,
         noise: [f64; 3],
-        blue_filter: Option<super::histogram_bilateral::Prepared>,
+        blue_filter: Option<histogram_bilateral::Prepared>,
     ) -> Result<Self> {
         let [w, h] = extent;
         if w < MIN_SIDE
@@ -126,7 +142,7 @@ impl Prepared {
     pub(crate) fn same_size(
         extent: [u32; 2],
         noise: [f64; 3],
-        filter: Option<super::histogram_bilateral::Prepared>,
+        filter: Option<histogram_bilateral::Prepared>,
     ) -> Result<Self> {
         if filter
             .as_ref()
@@ -143,7 +159,7 @@ impl Prepared {
     pub(crate) fn native_size(
         extent: [u32; 2],
         noise: [f64; 3],
-        filter: Option<super::scalar_bilateral::Prepared>,
+        filter: Option<scalar_bilateral::Prepared>,
     ) -> Result<Self> {
         if filter.as_ref().is_some_and(|f| f.extent() != extent) {
             return Err("native reconstruction filter extent mismatch".into());
@@ -217,7 +233,21 @@ impl NodeIdentity for Arc<Prepared> {
     }
 }
 
+enum Reconstruction {
+    Doubled {
+        spatial: TableSlot<Ports, [f32; 2]>,
+        signed: Slot<Ports, [f32; 3]>,
+        repaired: Slot<Ports, f32>,
+    },
+    Reduced {
+        averaged: Option<Slot<Ports, f32>>,
+    },
+}
+
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
+    reconstruction: Reconstruction,
+    filter: Option<FilterWork>,
     pub guide: In<Self, Sensor>,
     pub preprocessed: In<Self, Sensor>,
     pub color: In<Self, Sensor>,
@@ -227,6 +257,7 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = (Image<UnsignedCodeRgb>, Image<LuminanceRatio>);
 
@@ -241,18 +272,43 @@ impl PreparedNode for Arc<Prepared> {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         let grid = Fixed(self.output_extent());
+        let rgb = b.output("reconstruction.rgb", UnsignedCodeRgb, grid);
+        let residual = b.output("reconstruction.residual", LuminanceRatio, grid);
+        b.always_written(&rgb);
+        b.always_written(&residual);
+        let reconstruction = if self.doubles_output() {
+            Reconstruction::Doubled {
+                spatial: b.table_slot("Quarter-cell spatial weights", self.spatial.len()),
+                signed: b.plane("Signed code guide", Unspecified, grid),
+                repaired: b.plane("Blue outlier correction", Unspecified, grid),
+            }
+        } else {
+            Reconstruction::Reduced {
+                averaged: (self.blue_extent() != self.extent())
+                    .then(|| b.plane("Averaged calibrated blue", Unspecified, grid)),
+            }
+        };
+        // Filtering affects only the residual. The signed guide reads repaired blue.
+        let filter = self
+            .blue_filter
+            .as_ref()
+            .filter(|_| b.needed(&residual))
+            .map(|filter| filter.declare(b));
         Ports {
+            params: b.uniform(),
+            reconstruction,
+            filter,
             guide: b.input(Sensor, Global, Whole),
             preprocessed: b.input(Sensor, Global, Whole),
             color: b.input(Sensor, Global, Whole),
             blue: b.input_grid(
                 CorrectedSensorBlue,
-                foveonic_engine::Geometry::Fixed(self.blue_extent()),
+                Fixed(self.blue_extent()),
                 Global,
                 Whole,
             ),
-            rgb: b.output("reconstruction.rgb", UnsignedCodeRgb, grid),
-            residual: b.output("reconstruction.residual", LuminanceRatio, grid),
+            rgb,
+            residual,
         }
     }
 
@@ -260,84 +316,87 @@ impl PreparedNode for Arc<Prepared> {
         let source = ctx.read(ports.guide).binding();
         let color = ctx.read(ports.color).binding();
         let blue = ctx.read(ports.blue).binding();
-        let params = &ctx.uniform(&self.params)?;
-        if !self.doubles_output() {
-            let mut residual = ctx.output(ports.residual)?;
-            let mut mean;
-            let mut blue = blue;
-            if self.params.controls[3] != NATIVE_SIZE_OUTPUT {
-                let mut averaged = ctx.scratch_plane("Averaged calibrated blue", Unspecified)?;
-                shader::ReducedBlue {
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        match ports.reconstruction {
+            Reconstruction::Reduced { averaged } => {
+                let mut mean;
+                let mut blue = blue;
+                if let Some(slot) = averaged {
+                    mean = ctx.acquire(slot)?;
+                    shader::ReducedBlue {
+                        params,
+                        blue,
+                        repaired: mean.write(),
+                    }
+                    .dispatch(ctx);
+                    blue = mean.read();
+                }
+
+                if let Some(filter) = ports.filter {
+                    mean = filter.apply(ctx, blue)?;
+                    blue = mean.read();
+                }
+                let mut rgb = ctx.output(ports.rgb)?;
+                let mut residual = ctx.output(ports.residual)?;
+                shader::ReducedRestore {
                     params,
+                    source,
+                    color,
                     blue,
-                    repaired: averaged.write(),
+                    rgb: rgb.binding(),
+                    residual: residual.binding(),
                 }
                 .dispatch(ctx);
-                mean = averaged;
-                blue = mean.read();
+                Ok((rgb, residual))
             }
-
-            if let Some(filter) = &self.blue_filter {
-                mean = filter.apply(ctx, blue)?;
-                blue = mean.read();
+            Reconstruction::Doubled {
+                spatial,
+                signed,
+                repaired,
+            } => {
+                let extent = self.output_extent();
+                let spatial = ctx.upload_declared(spatial, &self.spatial)?;
+                // Two words per sample at half width occupy exactly one full RGB plane.
+                let mut rgb = ctx.output(ports.rgb)?;
+                let mut signed = ctx.acquire(signed)?.flatten();
+                let mut repaired = ctx.acquire(repaired)?;
+                shader::BlueGuideVertical {
+                    params,
+                    source: ctx.read(ports.preprocessed).binding(),
+                    vertical: rgb.binding(),
+                }
+                .dispatch_over(ctx.gpu, [ctx.extent[0], extent[1]]);
+                shader::BlueOutliers {
+                    params,
+                    blue,
+                    repaired: repaired.write(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                shader::BlueGuideHorizontal {
+                    params,
+                    blue: repaired.read(),
+                    vertical: rgb.read(),
+                    signed_guide: signed.write(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                if let Some(filter) = ports.filter {
+                    repaired = filter.apply(ctx, repaired.read())?;
+                }
+                let mut residual = ctx.output(ports.residual)?;
+                shader::BlueGuidedRestore {
+                    params,
+                    source,
+                    color,
+                    spatial: spatial.binding(),
+                    blue: repaired.read(),
+                    signed_guide: signed.read(),
+                    rgb: rgb.binding(),
+                    residual: residual.binding(),
+                }
+                .dispatch_over(ctx.gpu, extent);
+                Ok((rgb, residual))
             }
-            let mut rgb = ctx.output(ports.rgb)?;
-            shader::ReducedRestore {
-                params,
-                source,
-                color,
-                blue,
-                rgb: rgb.binding(),
-                residual: residual.binding(),
-            }
-            .dispatch(ctx);
-            return Ok((rgb, residual));
         }
-        let extent = self.output_extent();
-        let spatial = ctx.upload_table("Quarter-cell spatial weights", &self.spatial)?;
-        // Two words per sample at half width occupy exactly one full RGB plane.
-        let mut rgb = ctx.output(ports.rgb)?;
-        let mut signed = ctx
-            .scratch_plane_over::<[f32; 3]>("Signed code guide", Unspecified, extent)?
-            .flatten();
-        let mut repaired =
-            ctx.scratch_plane_over("Blue outlier correction", Unspecified, extent)?;
-        shader::BlueGuideVertical {
-            params,
-            source: ctx.read(ports.preprocessed).binding(),
-            vertical: rgb.binding(),
-        }
-        .dispatch_over(ctx.gpu, [ctx.extent[0], extent[1]]);
-        shader::BlueOutliers {
-            params,
-            blue,
-            repaired: repaired.write(),
-        }
-        .dispatch_over(ctx.gpu, extent);
-        shader::BlueGuideHorizontal {
-            params,
-            blue: repaired.read(),
-            vertical: rgb.read(),
-            signed_guide: signed.write(),
-        }
-        .dispatch_over(ctx.gpu, extent);
-        // Filtering affects only the residual. The signed guide always reads repaired blue.
-        if let Some(filter) = &self.blue_filter {
-            repaired = filter.apply(ctx, repaired.read())?;
-        }
-        let mut residual = ctx.output(ports.residual)?;
-        shader::BlueGuidedRestore {
-            params,
-            source,
-            color,
-            spatial: spatial.binding(),
-            blue: repaired.read(),
-            signed_guide: signed.read(),
-            rgb: rgb.binding(),
-            residual: residual.binding(),
-        }
-        .dispatch_over(ctx.gpu, extent);
-        Ok((rgb, residual))
     }
 }
 #[cfg(test)]

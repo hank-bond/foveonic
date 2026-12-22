@@ -6,7 +6,19 @@ use crate::gpu::{
     Binding::{Read, Write},
     Context, ReadGuard,
 };
-use crate::graph::contract::{run_for_test, InputGrid};
+use crate::graph::contract::{check_allocation, InputGrid};
+
+fn half_gain_transform() -> Arc<Transform> {
+    Arc::new(Transform {
+        output_scale: CodeScale::Ready,
+        params: TransformParams {
+            source: [5, 3, 2, 1],
+            matrix: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]],
+            bounds: [-500, 24000, 0, 0],
+        },
+        tables: vec![0; 6].into(),
+    })
+}
 
 #[test]
 fn fixed_point_nodes_keep_table_keys_and_require_the_prepared_grid() {
@@ -31,15 +43,7 @@ fn fixed_point_nodes_keep_table_keys_and_require_the_prepared_grid() {
         correction.node_key("calibration.layers"),
         Key::pod(&correction.params).join(correction.knots.key())
     );
-    let transform = Arc::new(Transform {
-        output_scale: CodeScale::Ready,
-        params: TransformParams {
-            source: [5, 3, 2, 14],
-            matrix: [[0; 4]; 3],
-            bounds: [-500, 24000, 0, 0],
-        },
-        tables: vec![0; 6].into(),
-    });
+    let transform = half_gain_transform();
     check_grid(&transform);
     let expected = Key::pod(&transform.params)
         .slice(&transform.tables)
@@ -51,17 +55,75 @@ fn fixed_point_nodes_keep_table_keys_and_require_the_prepared_grid() {
 
 fn correct(gpu: &Context, input: &ReadGuard, prepared: Correction) -> Vec<u8> {
     let [w, h, _, _] = prepared.params.source;
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "FixedPointCalibration",
         &Arc::new(prepared),
         [w, h],
-        &[input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(input, [w, h])],
+        &[true],
+    );
     assert_eq!(output.buffer().size(), u64::from(w * h) * 12);
     gpu.readback(output.buffer()).unwrap()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn only_row_estimation_allocates_smoothing_buffers() {
+    let gpu = Context::test();
+    let pixels = vec![8_f32; 17 * 13 * 3];
+    let input = gpu.upload("Flat shield rows", &pixels).unwrap();
+    for (flags, words) in [
+        (0, 3),
+        (EXTRA_DRIFT, 40 + 13 * 9),
+        (EXTRA_DRIFT | ROW_OFFSETS, 40 + 13 * 21),
+    ] {
+        let prepared = Correction {
+            params: CorrectionParams {
+                source: [17, 13, 2, 0],
+                final_gain: [1.; 4],
+                controls: [0, flags, 0, 0],
+                drift_controls: [0, 13, 0, 0],
+                row_spans: [1, 4, 12, 15],
+                row_filter: [1., 0., 1., 0.],
+                ..Default::default()
+            },
+            knots: vec![1.; 13 * 2 * 3].into(),
+        };
+        let before = gpu.executor().activity();
+        let output = correct(&gpu, &input, prepared);
+        let work = gpu.executor().activity().since(before);
+        assert_eq!(work.storage_bytes, input.size() + 17 * 8 + words * 4);
+        assert_eq!(output, bytemuck::cast_slice::<f32, u8>(&pixels));
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn fixed_point_color_counts_both_shader_destinations_for_each_request() {
+    let gpu = Context::test();
+    let extent = [5, 3];
+    let pixels = [8_f32; 5 * 3 * 3];
+    let input = gpu.upload("Signed color input", &pixels).unwrap();
+    let transform = half_gain_transform();
+    for required in [[true, false], [false, true], [true, true]] {
+        let (codes, corrected) = check_allocation(
+            gpu.executor(),
+            "FixedPointColor",
+            &transform,
+            extent,
+            &[(&input, extent)],
+            &required,
+        );
+        assert_eq!(
+            gpu.readback(codes.buffer()).unwrap(),
+            bytemuck::cast_slice::<f32, u8>(&[4.; 5 * 3 * 3])
+        );
+        assert_eq!(
+            gpu.readback(corrected.buffer()).unwrap(),
+            bytemuck::cast_slice::<f32, u8>(&pixels)
+        );
+    }
 }
 
 #[test]

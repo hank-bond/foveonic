@@ -1,4 +1,4 @@
-//! Checks wavelet local-contrast padding validation.
+//! Checks wavelet padding, regional support and scratch use across lifting levels.
 use super::*;
 #[test]
 fn rejects_nondivisible_padding() {
@@ -63,5 +63,69 @@ fn regional_wavelet_keeps_padded_work_out_of_the_packed_output() {
             }
         );
         assert_eq!(read.window, Window::Whole);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn wavelet_allocations_match_the_active_levels_and_overwrite_recycled_padding() {
+    use crate::{gpu::Context, graph::contract::check_allocation};
+
+    let gpu = Context::test();
+    let device = gpu.executor();
+    let _scope = device.reuse_scope();
+    let whole = Prepared::new(
+        [567, 561],
+        [576, 576],
+        [2, 3, 565, 559],
+        [BandControl {
+            gain: 1.2,
+            limit: 100.,
+            slope: 0.5,
+        }; 6],
+        [1.; 9],
+        0.35,
+    )
+    .unwrap();
+    let region = whole.on_region([64, 64, 567, 561]).unwrap();
+    let extent = region.extent();
+    let values: Vec<_> = (0..extent[0] * extent[1] * 3)
+        .map(|i| (i * 37 % 8192) as f32)
+        .collect();
+    let input = gpu.upload("packed Lab", &values).unwrap();
+    let dirty = gpu.upload("NaNs", &vec![f32::NAN; 512 * 512]).unwrap();
+
+    for (divisor, levels) in [(1, 6), (4, 4), (64, 0)] {
+        let node = Arc::new(region.clone().on_sensor_scale(divisor).unwrap());
+        let run = || {
+            check_allocation(
+                device,
+                "WaveletContrast",
+                &node,
+                extent,
+                &[(&input, extent)],
+                &[true],
+            )
+        };
+        device.drop_spare();
+        let expected = gpu.readback(run().buffer()).unwrap();
+        device.drop_spare();
+        // Each padded plane is exactly large enough for the recycler.
+        let planes = [(); 2].map(|_| {
+            let mut plane = gpu.output_storage("recycled plane", dirty.size()).unwrap();
+            device.copy(&dirty, plane.write(), dirty.size());
+            plane
+        });
+        drop(planes);
+        let before = device.activity();
+        let result = run();
+        let delta = device.activity().since(before);
+        assert_eq!(delta.reused_bytes, 2 * dirty.size());
+        assert_eq!(delta.dispatches, 3 + 4 * levels);
+        assert_eq!(delta.submissions, delta.dispatches);
+        assert!(
+            gpu.readback(result.buffer()).unwrap() == expected,
+            "divisor {divisor}"
+        );
     }
 }

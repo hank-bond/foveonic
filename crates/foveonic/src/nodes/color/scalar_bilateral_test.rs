@@ -25,7 +25,10 @@ fn filter(input: &[f32], prepared: &Prepared) -> Vec<f32> {
     let source = gpu.upload("Scalar bilateral input", input).unwrap();
     let mut copies = Vec::new();
     let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
-    let output = apply(ctx, ReadBinding::new(&source), prepared).unwrap();
+    let output = prepared
+        .declare(&mut Builder::kernel_test(prepared.extent()))
+        .apply(ctx, ReadBinding::new(&source))
+        .unwrap();
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 

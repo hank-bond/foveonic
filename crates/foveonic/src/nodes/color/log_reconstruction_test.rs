@@ -1,7 +1,7 @@
 //! Checks guided log reconstruction contracts, physical decay extent and fixture outputs.
 use super::*;
 use crate::test_fixtures::{self, fixture};
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{gpu::Context, graph::contract::check_allocation};
 #[test]
 fn rejects_invalid_log_reconstruction_controls() {
     assert!(Prepared::new([16, 16], [0.; 10]).is_err());
@@ -76,18 +76,17 @@ fn gpu_log_reconstruction_keeps_its_bounded_output() {
         )
         .unwrap();
         let before = gpu.executor().activity();
-        let out = run_for_test(
+        let out = check_allocation(
             gpu.executor(),
             "LogReconstruct",
             &p,
             p.extent,
-            &[&original, &filtered],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&original, p.extent), (&filtered, p.extent)],
+            &[true],
+        );
         let activity = gpu.executor().activity().since(before);
         assert_eq!(activity.device_copy_bytes, 0);
-        assert_eq!(activity.dispatches, 23);
+        assert_eq!(activity.dispatches, 22);
         assert_eq!(
             out.buffer().size(),
             u64::from(p.extent[0] * p.extent[1]) * 12

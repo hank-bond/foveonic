@@ -4,7 +4,7 @@ use crate::{
     graph::{
         contract::{
             Builder, Detail, Image, In, LuminanceRatio, Mask, Out, PreparedNode, Rewrite, Run,
-            UnsignedCodeRgb,
+            UniformSlot, UnsignedCodeRgb,
         },
         SupportRule, Window,
     },
@@ -104,11 +104,13 @@ impl NodeParameters for Params {
 }
 
 pub(crate) struct RgbPorts {
+    params: UniformSlot<Self, Params>,
     pub rgb: Rewrite<Self, UnsignedCodeRgb>,
     pub gain: In<Self, LuminanceRatio>,
 }
 
 impl PreparedNode for Rgb {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = RgbPorts;
     type Output = Image<UnsignedCodeRgb>;
 
@@ -119,6 +121,7 @@ impl PreparedNode for Rgb {
     fn describe_ports(&self, b: &mut Builder<RgbPorts>) -> RgbPorts {
         b.require_extent(self.params.extent());
         RgbPorts {
+            params: b.uniform(),
             rgb: b.rewrite(
                 "residual.rgb",
                 UnsignedCodeRgb,
@@ -132,7 +135,7 @@ impl PreparedNode for Rgb {
 
     fn execute(&self, ctx: &mut Run<RgbPorts>, ports: RgbPorts) -> Result<Self::Output> {
         let gain = ctx.read(ports.gain);
-        let params = &ctx.uniform(&self.params)?;
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
         let mut target = ctx.rewrite_or_output(ports.rgb)?;
         let (source, destination) = target.bindings();
         let residual = gain.binding();
@@ -157,6 +160,7 @@ impl PreparedNode for Rgb {
 }
 
 pub(crate) struct DetailPorts {
+    params: UniformSlot<Self, Params>,
     pub rgb: In<Self, UnsignedCodeRgb>,
     pub gain: In<Self, LuminanceRatio>,
     pub mask: In<Self, Mask>,
@@ -164,6 +168,7 @@ pub(crate) struct DetailPorts {
 }
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = DetailPorts;
     type Output = Image<Detail>;
 
@@ -183,6 +188,7 @@ impl PreparedNode for Params {
             (Inherited, SupportRule::Pointwise)
         };
         DetailPorts {
+            params: b.uniform(),
             rgb: b.input(UnsignedCodeRgb, halo, Window::Whole),
             gain: b.input(LuminanceRatio, halo, Window::Whole),
             mask: b.input_grid(Mask, mask_grid, mask_support, Window::Whole),
@@ -203,7 +209,7 @@ impl PreparedNode for Params {
             source: rgb.binding(),
             residual: gain.binding(),
             mask: mask.binding(),
-            params: &ctx.uniform(self)?,
+            params: &ctx.upload_uniform(ports.params, self)?,
             destination: output.binding(),
         }
         .dispatch(ctx);

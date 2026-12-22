@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     gpu::{Context, ReadGuard},
-    graph::contract::run_for_test,
+    graph::contract::check_allocation,
     profile::Profile,
 };
 
@@ -35,15 +35,14 @@ fn plain_response(extent: [u32; 2]) -> Prepared {
 }
 
 fn run_unmasked(gpu: &Context, input: &ReadGuard, extent: [u32; 2]) -> Image<Sensor> {
-    run_for_test(
+    check_allocation(
         gpu.executor(),
         "RawColorBlend",
         &Arc::new(plain_response(extent)),
         extent,
-        &[input],
-        &mut Profile::default(),
+        &[(input, extent)],
+        &[true],
     )
-    .unwrap()
 }
 
 #[test]
@@ -192,15 +191,14 @@ fn packed_mask_neutralizes_only_recovered_pixels() {
         let mask = gpu
             .upload("Recovery flags", &byte_mask::pack(flags, extent))
             .unwrap();
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "RawColorBlend",
             &prepared,
             extent,
-            &[&input, &mask],
-            &mut Profile::default(),
-        )
-        .unwrap();
+            &[(&input, extent), (&mask, extent)],
+            &[true],
+        );
         bytemuck::cast_slice::<u8, [f32; 3]>(&gpu.readback(output.buffer()).unwrap()).to_vec()
     };
     let plain = render(&vec![0; cells]);

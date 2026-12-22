@@ -3058,7 +3058,7 @@ mod observation_tests {
             let costs = planned_costs(&engine, &graph, context, targets, Some(&mut cache));
             for (input, output) in [(source, lab), (lab, filtered), (filtered, rgb)] {
                 let cost = costs[graph.outputs[output].producer];
-                assert_eq!(cost.basis, Basis::Generic);
+                assert_eq!(cost.basis, Basis::Audited);
                 assert_eq!(cost.allocation.output_bytes, bytes);
                 let retained = input == source || targets.contains(&input);
                 assert_eq!(cost.released_bytes, if retained { 0 } else { bytes });

@@ -1,7 +1,7 @@
 //! Checks control validation, neutral Lab coordinates and the forward/inverse round trip.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 /// Linear sRGB to XYZ under D65; rows sum to the D65 white point.
 const SRGB_TO_XYZ: [f64; 9] = [
@@ -29,15 +29,14 @@ fn convert(gpu: &Context, input: &[f32], destination: Codes, matrix: [f64; 9]) -
     let prepared = Prepared::new([input.len() as u32 / 3, 1], destination, matrix).unwrap();
     assert_eq!(prepared.destination(), destination);
     let source = gpu.upload("Packed Lab input", input).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "PackedLab",
         &prepared,
         prepared.extent(),
-        &[&source],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&source, prepared.extent())],
+        &[true],
+    );
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 

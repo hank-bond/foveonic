@@ -3,15 +3,15 @@
 use crate::{
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, In, InitialContents, LinearCodeRgb, NodeIdentity,
-            Out, PreparedNode, Run,
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, LinearCodeRgb,
+            NodeIdentity, Out, PreparedNode, Run, Slot, TableSlot, UniformSlot,
         },
         SupportRule, Window,
     },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params;
@@ -217,13 +217,17 @@ impl<T> NodeIdentity for Prepared<T> {
     }
 }
 
-pub(crate) struct Ports<T> {
-    pub input: In<Self, T>,
-    pub output: Out<Self, T>,
+pub(crate) struct TaperedPorts {
+    pub input: In<Self, CalibratedLayers>,
+    pub output: Out<Self, CalibratedLayers>,
+    horizontal: Slot<Self, [i32; 3]>,
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, i32>,
 }
 
 impl PreparedNode for Tapered {
-    type Ports = Ports<CalibratedLayers>;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = TaperedPorts;
     type Output = Image<CalibratedLayers>;
 
     fn node_label(&self) -> &'static str {
@@ -241,20 +245,21 @@ impl PreparedNode for Tapered {
             radius,
             alignment: 1,
         };
-        Ports {
+        TaperedPorts {
             input: b.input(self.signal, halo, Window::Whole),
             output: b.output(name, self.signal, Inherited),
+            horizontal: b.plane("Signed chroma horizontal", Zeroed, Inherited),
+            params: b.uniform(),
+            tables: b.table_slot("Tapered signed chroma correction", self.tables.len()),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
         let source = ctx.read(ports.input);
-        let mut horizontal = ctx
-            .scratch_plane::<[i32; 3]>("Signed chroma horizontal", InitialContents::Zeroed)?
-            .flatten();
+        let mut horizontal = ctx.acquire(ports.horizontal)?.flatten();
         let mut output = ctx.zeroed(ports.output, "Signed chroma output")?;
-        let params = ctx.uniform(&self.params)?;
-        let tables = ctx.upload_table("Tapered signed chroma correction", &self.tables)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         shader::Horizontal {
             source: source.binding(),
             params: &params,
@@ -273,8 +278,19 @@ impl PreparedNode for Tapered {
     }
 }
 
+pub(crate) struct RecursivePorts {
+    pub input: In<Self, LinearCodeRgb>,
+    pub output: Out<Self, LinearCodeRgb>,
+    coarse_extent: [u32; 2],
+    coarse: Slot<Self, [i32; 3]>,
+    horizontal: Slot<Self, [i32; 3]>,
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, i32>,
+}
+
 impl PreparedNode for Recursive {
-    type Ports = Ports<LinearCodeRgb>;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = RecursivePorts;
     type Output = Image<LinearCodeRgb>;
 
     fn node_label(&self) -> &'static str {
@@ -282,39 +298,36 @@ impl PreparedNode for Recursive {
     }
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        b.require_extent([self.params.shape[0], self.params.shape[1]]);
-        Ports {
+        let [width, height, _, _] = self.params.shape;
+        b.require_extent([width, height]);
+        let group = match self.params.correction[3] {
+            0 => COARSE_GROUP,
+            group => group,
+        };
+        let coarse_extent = [width, height].map(|n| n.div_ceil(group));
+        RecursivePorts {
             input: b.input(self.signal, SupportRule::Global, Window::Whole),
             output: b.output("chroma.rgb-codes", self.signal, Inherited),
+            coarse_extent,
+            coarse: b.plane("Recursive chroma coarse", Zeroed, Fixed(coarse_extent)),
+            horizontal: b.plane(
+                "Recursive chroma horizontal",
+                Zeroed,
+                Fixed([width, coarse_extent[1]]),
+            ),
+            params: b.uniform(),
+            tables: b.table_slot("Recursive chroma lookup", self.tables.len()),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
         let source = ctx.read(ports.input);
-        let [width, height] = ctx.extent;
-        let group = match self.params.correction[3] {
-            0 => COARSE_GROUP,
-            group => group,
-        };
-        let coarse_width = width.div_ceil(group);
-        let coarse_height = height.div_ceil(group);
-        let mut coarse = ctx
-            .scratch_plane_over::<[i32; 3]>(
-                "Recursive chroma coarse",
-                InitialContents::Zeroed,
-                [coarse_width, coarse_height],
-            )?
-            .flatten();
-        let mut horizontal = ctx
-            .scratch_plane_over::<[i32; 3]>(
-                "Recursive chroma horizontal",
-                InitialContents::Zeroed,
-                [width, coarse_height],
-            )?
-            .flatten();
+        let [coarse_width, coarse_height] = ports.coarse_extent;
+        let mut coarse = ctx.acquire(ports.coarse)?.flatten();
+        let mut horizontal = ctx.acquire(ports.horizontal)?.flatten();
         let mut output = ctx.zeroed(ports.output, "Recursive chroma output")?;
-        let params = ctx.uniform(&self.params)?;
-        let tables = ctx.upload_table("Recursive chroma lookup", &self.tables)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         shader::RecursiveInit {
             source: source.binding(),
             params: &params,
@@ -334,7 +347,7 @@ impl PreparedNode for Recursive {
             destination: output.binding(),
             recursive_horizontal: horizontal.read(),
         }
-        .dispatch_over(ctx.gpu, [width, 1]);
+        .dispatch_over(ctx.gpu, [ctx.extent[0], 1]);
         Ok(output)
     }
 }

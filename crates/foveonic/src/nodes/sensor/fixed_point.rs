@@ -4,14 +4,14 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, InitialContents::Unspecified, Kind, NodeIdentity,
-            Out, PreparedNode, Run, SensorLayers,
+            Out, PreparedNode, Run, SensorLayers, Slot, TableSlot, UniformSlot,
         },
         DataType, SupportRule, Window,
     },
     recipe::{Key, NodeParameters, ParameterVisitor, RetainedBytes, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 use std::sync::Arc;
 
 mod correction {
@@ -81,9 +81,17 @@ impl NodeParameters for Correction {
 pub(crate) struct CorrectionPorts {
     pub input: In<Self, SensorLayers>,
     pub output: Out<Self, CalibratedLayers>,
+    params: UniformSlot<Self, CorrectionParams>,
+    knots: TableSlot<Self, f32>,
+    offsets: Slot<Self, i32>,
+    segments: Slot<Self, [u32; 2]>,
+    drift: Option<UniformSlot<Self, CorrectionParams>>,
+    rows: Option<UniformSlot<Self, CorrectionParams>>,
+    scaled: Option<Slot<Self, [f32; 3]>>,
 }
 
 impl PreparedNode for Arc<Correction> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = CorrectionPorts;
     type Output = Image<CalibratedLayers>;
 
@@ -92,16 +100,44 @@ impl PreparedNode for Arc<Correction> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        let [width, height, _, _] = self.params.source;
+        let [width, height, _, multiplier] = self.params.source;
         b.require_extent([width, height]);
+        let drift = self.params.controls[1] & EXTRA_DRIFT != 0;
+        let rows = self.params.controls[1] & ROW_OFFSETS != 0;
+        // Only row estimation uses the smoothing buffers after the Q14 offsets (see scratch_index).
+        const OFFSET_PREFIX_WORDS: u32 = 40;
+        const CORRECTION_WORDS: u32 = 9;
+        const SMOOTHING_WORDS: u32 = 12;
+        let words = if drift {
+            let per_row = CORRECTION_WORDS + if rows { SMOOTHING_WORDS } else { 0 };
+            OFFSET_PREFIX_WORDS + height * per_row
+        } else {
+            3
+        };
         CorrectionPorts {
             input: b.input(SensorLayers, SupportRule::Global, Window::Whole),
             output: b.output("calibration.layers", CalibratedLayers, Inherited),
+            params: b.uniform(),
+            knots: b.table_slot("Correction gain knots", self.knots.len()),
+            offsets: b.plane(
+                "Sparse sampled flare and shield corrections",
+                Unspecified,
+                Fixed([words, 1]),
+            ),
+            segments: b.plane(
+                "Fixed-point column gain segments",
+                Unspecified,
+                Fixed([width, 1]),
+            ),
+            drift: drift.then(|| b.uniform()),
+            rows: rows.then(|| b.uniform()),
+            scaled: (multiplier != 0)
+                .then(|| b.plane("Integer sample scaling", Unspecified, Inherited)),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        let [width, height, columns, multiplier] = self.params.source;
+        let [width, height, columns, _] = self.params.source;
         if width < 3
             || height < 3
             || columns < 2
@@ -114,43 +150,26 @@ impl PreparedNode for Arc<Correction> {
         }
 
         let input = ctx.read(ports.input).binding();
-        let params = &ctx.uniform(&self.params)?;
-        let knots = ctx.upload_table("Correction gain knots", &self.knots)?;
-        let extra = self.params.controls[1] & EXTRA_DRIFT != 0;
-        // Match the scratch layout beside scratch_index in WGSL.
-        const OFFSET_PREFIX_WORDS: u32 = 40;
-        const OFFSET_ROW_WORDS: u32 = 21;
-        let words = if extra {
-            OFFSET_PREFIX_WORDS + height * OFFSET_ROW_WORDS
-        } else {
-            3
-        };
-        let mut offsets = ctx.scratch_plane_over(
-            "Sparse sampled flare and shield corrections",
-            Unspecified,
-            [words, 1],
-        )?;
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let knots = ctx.upload_declared(ports.knots, &self.knots)?;
+        let mut offsets = ctx.acquire(ports.offsets)?;
 
         // Drift and flare each use one cooperative workgroup per channel.
         const CHANNELS: [u32; 2] = [3, 1];
-        if extra {
+        if let Some(slot) = ports.drift {
             let mut drift = self.params;
             drift.controls[3] = 1;
             correction::Statistics {
                 input_pixels: input,
-                params: &ctx.uniform(&drift)?,
+                params: &ctx.upload_uniform(slot, &drift)?,
                 measured_offsets: offsets.write(),
             }
             .dispatch_groups(ctx.gpu, CHANNELS);
         }
 
         let mut scaled;
-        let samples = if multiplier == 0 {
-            input
-        } else {
-            scaled = ctx
-                .scratch_plane::<[f32; 3]>("Integer sample scaling", Unspecified)?
-                .flatten();
+        let samples = if let Some(slot) = ports.scaled {
+            scaled = ctx.acquire(slot)?.flatten();
             correction::Scale {
                 input_pixels: input,
                 offsets: offsets.read(),
@@ -159,6 +178,8 @@ impl PreparedNode for Arc<Correction> {
             }
             .dispatch(ctx);
             scaled.read()
+        } else {
+            input
         };
         correction::Statistics {
             input_pixels: samples,
@@ -166,18 +187,17 @@ impl PreparedNode for Arc<Correction> {
             measured_offsets: offsets.write(),
         }
         .dispatch_groups(ctx.gpu, CHANNELS);
-        if self.params.controls[1] & ROW_OFFSETS != 0 {
+        if let Some(slot) = ports.rows {
             let mut rows = self.params;
             rows.controls[3] = 2;
             correction::Statistics {
                 input_pixels: samples,
-                params: &ctx.uniform(&rows)?,
+                params: &ctx.upload_uniform(slot, &rows)?,
                 measured_offsets: offsets.write(),
             }
             .dispatch_groups(ctx.gpu, [1, 1]);
         }
-        let mut segments =
-            ctx.scratch_plane_over("Fixed-point column gain segments", Unspecified, [width, 1])?;
+        let mut segments = ctx.acquire(ports.segments)?;
         correction::Segments {
             params,
             column_segments: segments.write(),
@@ -252,9 +272,12 @@ pub(crate) struct ColorPorts {
     pub input: In<Self, CalibratedLayers>,
     pub codes: Out<Self, CodeScale>,
     pub corrected: Out<Self, CalibratedLayers>,
+    params: UniformSlot<Self, TransformParams>,
+    tables: TableSlot<Self, i32>,
 }
 
 impl PreparedNode for Arc<Transform> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ColorPorts;
     type Output = (Image<CodeScale>, Image<CalibratedLayers>);
 
@@ -265,11 +288,16 @@ impl PreparedNode for Arc<Transform> {
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         let [width, height, _, _] = self.params.source;
         b.require_extent([width, height]);
-        ColorPorts {
+        let ports = ColorPorts {
             input: b.input(CalibratedLayers, SupportRule::Pointwise, Window::Whole),
             codes: b.output("color.codes", self.output_scale, Inherited),
             corrected: b.output("color.corrected-layers", CalibratedLayers, Inherited),
-        }
+            params: b.uniform(),
+            tables: b.table_slot("Signed nonlinear channel tables", self.tables.len()),
+        };
+        b.always_written(&ports.codes);
+        b.always_written(&ports.corrected);
+        ports
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
@@ -287,13 +315,13 @@ impl PreparedNode for Arc<Transform> {
             );
         }
         let input = ctx.read(ports.input);
-        let tables = ctx.upload_table("Signed nonlinear channel tables", &self.tables)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         let mut codes = ctx.output(ports.codes)?;
         let mut corrected = ctx.output(ports.corrected)?;
         color::Main {
             input_pixels: input.binding(),
             tables: tables.binding(),
-            params: &ctx.uniform(&self.params)?,
+            params: &ctx.upload_uniform(ports.params, &self.params)?,
             output_pixels: codes.binding(),
             corrected_layers: corrected.binding(),
         }

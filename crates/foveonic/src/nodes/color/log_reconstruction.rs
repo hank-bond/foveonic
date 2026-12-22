@@ -7,14 +7,14 @@ use crate::{
     graph::{
         contract::{
             Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, LinearCodeRgb,
-            NormalizedCodeRgb, Out, PreparedNode, Run, Scratch,
+            NormalizedCodeRgb, Out, PreparedNode, Run, Scratch, Slot, TableSlot, UniformSlot,
         },
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params;
@@ -132,7 +132,29 @@ impl NodeParameters for Prepared {
     }
 }
 
+struct EdgeWorkspace {
+    gradient: Scratch<f32>,
+    stats: Scratch<f32>,
+    deviation: Scratch<f32>,
+}
+
 pub(crate) struct Ports {
+    tables: TableSlot<Self, f32>,
+    params: UniformSlot<Self, Params>,
+    power: Slot<Self, [f32; 3]>,
+    residual: Slot<Self, [f32; 3]>,
+    gradient: Slot<Self, f32>,
+    stats: Slot<Self, [f32; 4]>,
+    deviation: Slot<Self, [f32; 4]>,
+    edges: [UniformSlot<Self, Params>; 2],
+    forward: Slot<Self, [f32; 4]>,
+    transpose: Slot<Self, [f32; 3]>,
+    guide: Slot<Self, f32>,
+    transposed: Slot<Self, f32>,
+    smooth: Slot<Self, f32>,
+    power_pass: [UniformSlot<Self, Params>; 2],
+    residual_pass: [UniformSlot<Self, Params>; 2],
+    guide_pass: [UniformSlot<Self, Params>; 2],
     pub original: In<Self, NormalizedCodeRgb>,
     pub filtered: In<Self, CalibratedLayers>,
     pub output: Out<Self, LinearCodeRgb>,
@@ -142,12 +164,13 @@ fn recursive(
     ctx: &mut Run<Ports>,
     input: &Scratch<f32>,
     guide: &Scratch<f32>,
+    slot: UniformSlot<Ports, Params>,
     params: Params,
     output: &mut Scratch<f32>,
     scratch: &mut Scratch<f32>,
 ) -> Result<()> {
     let rows = [params.shape[1], 1];
-    let params = ctx.uniform(&params)?;
+    let params = ctx.upload_uniform(slot, &params)?;
     shader::Forward {
         source: input.read(),
         reference: guide.read(),
@@ -166,18 +189,22 @@ fn recursive(
     Ok(())
 }
 
-impl Prepared {
-    fn edge(&self, ctx: &mut Run<Ports>, input: &Scratch<f32>, slope: f32) -> Result<Scratch<f32>> {
+impl EdgeWorkspace {
+    fn accumulate(
+        &mut self,
+        ctx: &mut Run<Ports>,
+        input: &Scratch<f32>,
+        guide: &mut Scratch<f32>,
+        slot: UniformSlot<Ports, Params>,
+        params: Params,
+    ) -> Result<()> {
+        let Self {
+            gradient,
+            stats,
+            deviation,
+        } = self;
         let rows = [ctx.extent[1], 1];
-        let mut gradient = ctx.scratch_plane("RGB gradient", Zeroed)?;
-        let mut stats = ctx
-            .scratch_plane_over::<[f32; 4]>("Compensated gradient row statistics", Zeroed, rows)?
-            .flatten();
-        let mut guide = ctx.scratch_plane("Sigmoid edge guidance", Zeroed)?;
-        let mut deviation = ctx
-            .scratch_plane_over::<[f32; 4]>("Gradient standard deviation", Zeroed, [1, 1])?
-            .flatten();
-        let params = &ctx.uniform(&self.params(ctx.extent, 3, 0, 0., slope))?;
+        let params = &ctx.upload_uniform(slot, &params)?;
         shader::Gradient {
             source: input.read(),
             params,
@@ -203,11 +230,12 @@ impl Prepared {
             statistics: deviation.read(),
         }
         .dispatch(ctx);
-        Ok(guide)
+        Ok(())
     }
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<LinearCodeRgb>;
 
@@ -218,6 +246,26 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent);
         Ports {
+            tables: b.table_slot("Log reconstruction numerical tables", self.tables.len()),
+            params: b.uniform(),
+            power: b.plane("Power-domain reference RGB", Zeroed, Inherited),
+            residual: b.plane("Log RGB residual", Zeroed, Inherited),
+            gradient: b.plane("RGB gradient", Zeroed, Inherited),
+            stats: b.plane(
+                "Compensated gradient row statistics",
+                Zeroed,
+                Fixed([self.extent[1], 1]),
+            ),
+            deviation: b.plane("Gradient standard deviation", Zeroed, Fixed([1, 1])),
+            edges: [b.uniform(), b.uniform()],
+            forward: b.plane("Recursive forward sums and weights", Zeroed, Inherited),
+            transpose: b.plane("Recursive filtered transpose", Zeroed, Inherited),
+            guide: b.plane("Combined edge guidance", Zeroed, Inherited),
+            transposed: b.plane("Transposed edge guidance", Zeroed, Inherited),
+            smooth: b.plane("Smoothed edge guidance", Zeroed, Inherited),
+            power_pass: [b.uniform(), b.uniform()],
+            residual_pass: [b.uniform(), b.uniform()],
+            guide_pass: [b.uniform(), b.uniform()],
             original: b.input(NormalizedCodeRgb, SupportRule::Global, Window::Whole),
             filtered: b.input(CalibratedLayers, SupportRule::Global, Window::Whole),
             output: b.output("reconstruction.codes", LinearCodeRgb, Inherited),
@@ -232,15 +280,11 @@ impl PreparedNode for Prepared {
         let [w, h] = ctx.extent;
         let source = ctx.read(ports.original).binding();
         let reference = ctx.read(ports.filtered).binding();
-        let tables = ctx.upload_table("Log reconstruction numerical tables", &self.tables)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
         let tables = tables.binding();
-        let params = &ctx.uniform(&self.params(ctx.extent, 3, 0, 0., 0.))?;
-        let mut power = ctx
-            .scratch_plane::<[f32; 3]>("Power-domain reference RGB", Zeroed)?
-            .flatten();
-        let mut residual = ctx
-            .scratch_plane::<[f32; 3]>("Log RGB residual", Zeroed)?
-            .flatten();
+        let params = &ctx.upload_uniform(ports.params, &self.params(ctx.extent, 3, 0, 0., 0.))?;
+        let mut power = ctx.acquire(ports.power)?.flatten();
+        let mut residual = ctx.acquire(ports.residual)?.flatten();
         shader::Prepare {
             source,
             reference,
@@ -250,21 +294,32 @@ impl PreparedNode for Prepared {
             guidance: residual.write(),
         }
         .dispatch(ctx);
-        let first = self.edge(ctx, &power, self.controls[5])?;
-        let mut scratch = ctx
-            .scratch_plane::<[f32; 4]>("Recursive forward sums and weights", Zeroed)?
-            .flatten();
-        let mut rgb = ctx
-            .scratch_plane::<[f32; 3]>("Recursive filtered transpose", Zeroed)?
-            .flatten();
+        let [first, second] = ports.edges;
+        let mut guide = ctx.acquire(ports.guide)?;
+        let mut edges = EdgeWorkspace {
+            gradient: ctx.acquire(ports.gradient)?,
+            stats: ctx.acquire(ports.stats)?.flatten(),
+            deviation: ctx.acquire(ports.deviation)?.flatten(),
+        };
+        edges.accumulate(
+            ctx,
+            &power,
+            &mut guide,
+            first,
+            self.params(ctx.extent, 3, 0, 0., self.controls[5]),
+        )?;
+        let mut scratch = ctx.acquire(ports.forward)?.flatten();
+        let mut rgb = ctx.acquire(ports.transpose)?.flatten();
 
         // The first transpose leaves zeros in the last column. Writing the second
         // back into power preserves its original samples in that column.
+        let [horizontal, vertical] = ports.power_pass;
         let decay = self.decay(0);
         recursive(
             ctx,
             &power,
-            &first,
+            &guide,
+            horizontal,
             self.params([w, h], 3, SKIP_LAST_ROW, decay, 0.),
             &mut rgb,
             &mut scratch,
@@ -272,27 +327,28 @@ impl PreparedNode for Prepared {
         recursive(
             ctx,
             &rgb,
-            &first,
+            &guide,
+            vertical,
             self.params([h, w], 3, SKIP_LAST_ROW, decay, 0.),
             &mut power,
             &mut scratch,
         )?;
-        let second = self.edge(ctx, &power, self.controls[6])?;
-        let mut guide = ctx.scratch_plane("Combined edge guidance", Zeroed)?;
-        shader::Combine {
-            source: first.read(),
-            reference: second.read(),
-            params,
-            destination: guide.write(),
-        }
-        .dispatch(ctx);
-        drop((power, first, second));
+        edges.accumulate(
+            ctx,
+            &power,
+            &mut guide,
+            second,
+            self.params(ctx.extent, 3, 0, 0., self.controls[6]),
+        )?;
+        drop((power, edges));
 
+        let [horizontal, vertical] = ports.residual_pass;
         let decay = self.decay(2);
         recursive(
             ctx,
             &residual,
             &guide,
+            horizontal,
             self.params([w, h], 3, GUIDED, decay, 0.),
             &mut rgb,
             &mut scratch,
@@ -301,19 +357,22 @@ impl PreparedNode for Prepared {
             ctx,
             &rgb,
             &guide,
+            vertical,
             self.params([h, w], 3, GUIDED | TRANSPOSE_GUIDE, decay, 0.),
             &mut residual,
             &mut scratch,
         )?;
         drop(rgb);
 
+        let [horizontal, vertical] = ports.guide_pass;
         let decay = self.decay(1);
-        let mut transposed = ctx.scratch_plane("Transposed edge guidance", Zeroed)?;
-        let mut smooth = ctx.scratch_plane("Smoothed edge guidance", Zeroed)?;
+        let mut transposed = ctx.acquire(ports.transposed)?;
+        let mut smooth = ctx.acquire(ports.smooth)?;
         recursive(
             ctx,
             &guide,
             &guide,
+            horizontal,
             self.params([w, h], 1, 0, decay, 0.),
             &mut transposed,
             &mut scratch,
@@ -322,6 +381,7 @@ impl PreparedNode for Prepared {
             ctx,
             &transposed,
             &guide,
+            vertical,
             self.params([h, w], 1, 0, decay, 0.),
             &mut smooth,
             &mut scratch,

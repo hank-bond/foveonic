@@ -52,15 +52,15 @@ fn each_pixel_uses_the_matrix_of_its_chroma_quadrant_and_ratio_bin() {
     let input: Vec<f32> = cases.iter().flat_map(|(rgb, _)| *rgb).collect();
     let prepared = Prepared::new(CHROMA, BOUNDARIES, sectors()).unwrap();
     let source = gpu.upload("Sector input", &input).unwrap();
-    let output = crate::graph::contract::run_for_test(
+    let extent = [cases.len() as u32, 1];
+    let output = crate::graph::contract::check_allocation(
         gpu.executor(),
         "SectorColor",
         &prepared,
-        [cases.len() as u32, 1],
-        &[&source],
-        &mut Default::default(),
-    )
-    .unwrap();
+        extent,
+        &[(&source, extent)],
+        &[true],
+    );
     let output = bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec();
     let expected: Vec<f32> = cases
         .iter()

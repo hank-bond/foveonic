@@ -1,7 +1,9 @@
 //! Filters scalar codes with continuous noise variance and a quantized range table before adaptive blending.
 
 use crate::{
-    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, TableSlot, UniformSlot,
+    },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -118,30 +120,52 @@ impl Prepared {
             .with_shared(&self.range)
             .with_shared(&self.adaptive)
     }
+
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            prepared: self.clone(),
+            params: b.uniform(),
+            intensity: b.table_slot("Scalar variance weights", self.intensity.len()),
+            range: b.table_slot("Scalar range weights", self.range.len()),
+            adaptive: b.table_slot("Scalar blend weights", self.adaptive.len()),
+            output: b.plane(
+                "Filtered scalar codes",
+                Zeroed,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+            ),
+        }
+    }
 }
 
-pub(crate) fn apply(
-    ctx: &mut Run<impl Sized>,
-    input: ReadBinding<f32>,
-    prepared: &Prepared,
-) -> Result<Scratch<f32>> {
-    input.check_size(prepared.extent())?;
-    let uniform = ctx.uniform(&prepared.params)?;
-    let intensity = ctx.upload_table("Scalar variance weights", &prepared.intensity)?;
-    let range = ctx.upload_table("Scalar range weights", &prepared.range)?;
-    let adaptive = ctx.upload_table("Scalar blend weights", &prepared.adaptive)?;
+pub(super) struct Work<P> {
+    prepared: Prepared,
+    params: UniformSlot<P, Params>,
+    intensity: TableSlot<P, f32>,
+    range: TableSlot<P, f32>,
+    adaptive: TableSlot<P, f32>,
+    output: Slot<P, f32>,
+}
 
-    let mut output = ctx.scratch_plane_over("Filtered scalar codes", Zeroed, prepared.extent())?;
-    shader::ScalarBilateral {
-        source: input,
-        params: &uniform,
-        intensity: intensity.binding(),
-        range: range.binding(),
-        adaptive: adaptive.binding(),
-        output: output.write(),
+impl<P> Work<P> {
+    pub(super) fn apply(self, ctx: &mut Run<P>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        let prepared = self.prepared;
+        input.check_size(prepared.extent())?;
+        let uniform = ctx.upload_uniform(self.params, &prepared.params)?;
+        let intensity = ctx.upload_declared(self.intensity, &prepared.intensity)?;
+        let range = ctx.upload_declared(self.range, &prepared.range)?;
+        let adaptive = ctx.upload_declared(self.adaptive, &prepared.adaptive)?;
+        let mut output = ctx.acquire(self.output)?;
+        shader::ScalarBilateral {
+            source: input,
+            params: &uniform,
+            intensity: intensity.binding(),
+            range: range.binding(),
+            adaptive: adaptive.binding(),
+            output: output.write(),
+        }
+        .dispatch_over(ctx.gpu, prepared.extent());
+        Ok(output)
     }
-    .dispatch_over(ctx.gpu, prepared.extent());
-    Ok(output)
 }
 #[cfg(test)]
 #[path = "scalar_bilateral_test.rs"]

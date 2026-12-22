@@ -3,7 +3,9 @@
 //! Independent neighborhoods replace the reference implementation's serial sliding
 //! histogram. Quantization and range weights agree; Float32 accumulation differs.
 use crate::{
-    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, TableSlot, UniformSlot,
+    },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -147,30 +149,52 @@ impl Prepared {
             .with_shared(&self.weights)
             .with_shared(&self.adaptive)
     }
+
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        Work {
+            prepared: self.clone(),
+            params: b.uniform(),
+            ranges: b.table_slot("Quantized bilateral ranges", self.ranges.len()),
+            weights: b.table_slot("Quantized bilateral weights", self.weights.len()),
+            adaptive: b.table_slot("Scalar adaptive blend", self.adaptive.len()),
+            output: b.plane(
+                "Filtered scalar codes",
+                Zeroed,
+                foveonic_engine::Geometry::Fixed(self.extent()),
+            ),
+        }
+    }
 }
 
-pub(crate) fn apply(
-    ctx: &mut Run<impl Sized>,
-    input: ReadBinding<f32>,
-    prepared: &Prepared,
-) -> Result<Scratch<f32>> {
-    input.check_size(prepared.extent())?;
-    let uniform = ctx.uniform(&prepared.params)?;
-    let ranges = ctx.upload_table("Quantized bilateral ranges", &prepared.ranges)?;
-    let weights = ctx.upload_table("Quantized bilateral weights", &prepared.weights)?;
-    let adaptive = ctx.upload_table("Scalar adaptive blend", &prepared.adaptive)?;
+pub(super) struct Work<P> {
+    prepared: Prepared,
+    params: UniformSlot<P, Params>,
+    ranges: TableSlot<P, [u32; 4]>,
+    weights: TableSlot<P, f32>,
+    adaptive: TableSlot<P, f32>,
+    output: Slot<P, f32>,
+}
 
-    let mut output = ctx.scratch_plane_over("Filtered scalar codes", Zeroed, prepared.extent())?;
-    shader::HistogramBilateral {
-        source: input,
-        params: &uniform,
-        ranges: ranges.binding(),
-        weights: weights.binding(),
-        adaptive: adaptive.binding(),
-        destination: output.write(),
+impl<P> Work<P> {
+    pub(super) fn apply(self, ctx: &mut Run<P>, input: ReadBinding<f32>) -> Result<Scratch<f32>> {
+        let prepared = self.prepared;
+        input.check_size(prepared.extent())?;
+        let uniform = ctx.upload_uniform(self.params, &prepared.params)?;
+        let ranges = ctx.upload_declared(self.ranges, &prepared.ranges)?;
+        let weights = ctx.upload_declared(self.weights, &prepared.weights)?;
+        let adaptive = ctx.upload_declared(self.adaptive, &prepared.adaptive)?;
+        let mut output = ctx.acquire(self.output)?;
+        shader::HistogramBilateral {
+            source: input,
+            params: &uniform,
+            ranges: ranges.binding(),
+            weights: weights.binding(),
+            adaptive: adaptive.binding(),
+            destination: output.write(),
+        }
+        .dispatch_over(ctx.gpu, prepared.extent());
+        Ok(output)
     }
-    .dispatch_over(ctx.gpu, prepared.extent());
-    Ok(output)
 }
 #[cfg(test)]
 #[path = "histogram_bilateral_test.rs"]

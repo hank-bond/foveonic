@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, Kind, PreparedNode, Rewrite, Run},
+        contract::{Builder, Image, Kind, PreparedNode, Rewrite, Run, UniformSlot},
         DataType, SupportRule, Window,
     },
     source::Result,
@@ -79,9 +79,11 @@ impl crate::recipe::NodeParameters for Prepared {
 
 pub(crate) struct Ports {
     pub codes: Rewrite<Self, Codes>,
+    params: UniformSlot<Self, Prepared>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Codes>;
 
@@ -100,6 +102,7 @@ impl PreparedNode for Prepared {
             Codes::Rgb => ("local-contrast.rgb", Codes::Lab),
         };
         Ports {
+            params: b.uniform(),
             codes: b.rewrite_as(
                 name,
                 input,
@@ -112,7 +115,7 @@ impl PreparedNode for Prepared {
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let params = ctx.uniform(self)?;
+        let params = ctx.upload_uniform(ports.params, self)?;
         let mut output = ctx.rewrite(ports.codes)?;
         shader::PackedLab {
             params: &params,

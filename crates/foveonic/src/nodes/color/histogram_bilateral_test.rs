@@ -112,12 +112,13 @@ fn parallel_filter_keeps_histogram_and_blend_output() {
             .unwrap();
             let mut copies = Vec::new();
             let ctx = &mut Run::kernel_test(&gpu, prepared.extent(), &mut copies);
-            let output = apply(
-                ctx,
-                ReadBinding::new(&gpu.upload("Fixture scalar codes", &pixels).unwrap()),
-                &prepared,
-            )
-            .unwrap();
+            let output = prepared
+                .declare(&mut Builder::kernel_test(prepared.extent()))
+                .apply(
+                    ctx,
+                    ReadBinding::new(&gpu.upload("Fixture scalar codes", &pixels).unwrap()),
+                )
+                .unwrap();
             let bytes = gpu.readback(output.buffer()).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             if !test_fixtures::updating() {

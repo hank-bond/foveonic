@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The owner approved the [production tock](#production-tock) on the representative nodes. Validate it on the [memory requirements](../docs/specs/render-scheduling.md#memory-requirements) before extending declarations to the remaining operations. Keep the maintained suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -891,6 +891,64 @@ Opening one photo and zooming the first of two photos took about 27 ms longer th
 The Mac change gate passed 62 of 63 jobs, including the browser, GPU and workspace checks. Background `smoke-scopes` timed out at 600 seconds. An isolated background retry stopped after the waveform step and timed out at 60 seconds. The same release binary and input passed the foreground check. The background case remains unresolved. Workspace Clippy, formatting, document generation and index tests passed.
 
 **Remaining limits.** Missing estimates are still handled inconsistently in the existing solo and group paths. The [scheduling requirement](../docs/specs/render-scheduling.md#admission-and-width) calls for rejecting the incomplete job. No valid request in these runs hit that case. Check reachability before adding recovery code. The tests here cover the Mac and the browser job in the change gate. Recheck discrete hardware and the full release matrix before release.
+
+## Scratch migration
+
+Start with the operations for which a bad estimate could change a real decision. Compare with the previous tranche on the same inputs. Use the [node memory checks](../docs/architecture/node-memory.md) before counting a declaration. Revisit each old allocation when it makes that declaration awkward.
+
+### Inventory after the first group
+
+Count variants in [Operation](../crates/foveonic/src/graph/operation.rs), including both code responses served by one implementation. Of 117 variants, 30 declare scratch, 14 have a [separate formula](../crates/foveonic/src/render/allocation.rs) for at least one path and 67 have neither. Account separately for three inputs (Source, SourcePhaseCells and RenderedInput) and three aliases (ImageAlias, LinearCodeBase and LinearCodeRgb). These six need a check on ownership and lifetime. They do not each imply a new allocation.
+
+| Remaining work | Variants | What to check |
+|---|---:|---|
+| Generic estimates seen in the mixed edit runs | 7 | TwoScaleNoise, Banding, Despeckle, Highlights, Pattern, RangeReconstruct and RootDetail. Start with TwoScaleNoise. |
+| Other operations without declarations or a formula | 60 | Exercise preparation, monochrome, inspection and optional controls with focused inputs. Include operations seen only in runs without estimates. |
+| Separate formulas | 14 | Replace each as its node moves. Check partial outputs and stage-dependent formulas such as DirectionalBanding before removing them. |
+
+TwoScaleNoise estimated 186.05 MiB and reached 135.71 MiB. It processes full and half grids in stages. Compare a direct declaration with a version that reuses storage inside the operation. Check that summing both stages would still make sensible admission decisions. Defer any general machinery for expressing stages until the behaviour warrants it.
+
+TwoScaleNoise set the estimate in all eleven sampled graphs. At 2,032,128 cells the ordinary path would request 213.47 MiB in a direct migration. Test using its output and consumed half-scale input for conversion, then using the balanced RGB plane for the upsampled candidate. The calculated sum falls to 161.14 MiB. Check the gain reversal, both branches, actual live peak and admissions before deciding. These are calculations. The traces did not label which branch ran.
+
+**Alias follow-up.** A second inspection name can refer to the same pixels. The [earlier trial](./self-contained-nodes.md#peer-outputs-and-inspection-roles) removed 30 of 41 ImageAlias executions with matching views on twelve inspection requests. Folding unlike views changed the visible crop. Revisit name-only operations separately from changes to framing, color interpretation and picker context. Keep the underlying allocation live through its last reader in either case.
+
+One example to investigate is the [brightness input](../crates/foveonic/src/render/recipes/linear_edits.rs). The recipe creates `brightness.input` and retains it. [Inspection](../crates/foveonic/src/inspection.rs) separately maps `linear.brightness` back to that name. Test whether the declared edge can answer the comparison directly. Check that the UI can discover availability before a render, that the retained result is still reused and that the difference uses the correct input and units when a node has multiple inputs.
+
+### First group
+
+Migrated 13 operations. Compare the largest estimate and largest measured charge for each kind in MiB. The Mac runs opened and edited four photos at 448 MiB and eight at 576 and 896 MiB using quarter-scale inputs from all three families. The charge counts the node's outputs and temporary storage, excluding existing inputs. Different requests can set the two maxima.
+
+| Operation | Previous estimate | New estimate | New peak |
+|---|---:|---:|---:|
+| LogReconstruct | 14.19 | 24.88 | 20.15 |
+| BlueGuidedReconstruct | 124.03 | 38.89 | 38.89 |
+| RawColorBlend | 93.02 | 46.54 | 46.54 |
+| WaveletContrast | 93.02 | 40.76 | 40.76 |
+| SectorColor, PackedLab and ResidualRgb, each | 93.02 | 23.26 | 23.26 |
+| CodeCrop | 56.11 | 14.03 | 14.03 |
+| FixedPointColor | 28.39 | 7.10 | 7.10 |
+| ChromaSmooth | 14.19 | 7.10 | 7.10 |
+| CodeChromaSmooth | 10.69 | 8.03 | 8.03 |
+
+FixedPointCalibration ran during preparation without a paired estimate. ResidualDetail was absent from these runs. Both have focused GPU checks. Across the mixed runs, all 280 photo results matched the previous tranche exactly. No paired node exceeded its estimate in 1,407 executions. The initial 36 focused Metal checks passed.
+
+LogReconstruct was the only underestimate observed before this group. It reached 21.33 MiB. A direct port declared 28.43 MiB. Reusing one workspace for both edge estimates and accumulating their maximum into one zeroed guide reduced the declaration to 24.88 MiB and removed the combine dispatch. Both trials reached 20.15 MiB. Early release explains why the declared sum can exceed the measured peak.
+
+**Repeated edits.** Compare the first group with `da45c255` on M1 Pro using the [production tock](#production-tock) workload. All 322 photo digests and 322 display textures matched. The table gives median elapsed time for 13 edits after opening, with two pairs per case in opposite orders. Use these as a regression screen. The GPU coverage figures come from separate timed command buffers.
+
+| Photos | Target | Before | After | GPU coverage |
+|---|---|---:|---:|---|
+| 1 | 896 MiB | 139.8 ms | 129.5 ms | 44% to 45% |
+| 2 | 896 MiB | 592.4 ms | 595.2 ms | 34% to 37% |
+| 4 | 448 MiB | 932.7 ms | 862.7 ms | 36% to 33% |
+| 8 | 576 MiB | 2,400.5 ms | 2,267.3 ms | 49% to 47% |
+| 8 | 896 MiB | 1,599.7 ms | 1,541.7 ms | 42% to 40% |
+
+Two independent reviews found no blocker. For later optimization, try unspecified initial contents on fully written planes in the bilateral filters, RawColorBlend and LogReconstruct. Verify dirty reuse and count submissions. The accumulated guide and the first RGB transpose in LogReconstruct rely on zeros.
+
+**Validation.** The production test build passed 894 unit tests and 164 focused GPU and original-file checks. Formatting, workspace Clippy, document generation and 12 index tests passed. The Mac change gate passed 62 of 63 jobs on snapshot `74ffe49d`. Background `smoke-scopes` timed out at 600 seconds again. The foreground rerun passed with the same binary (SHA-256 prefix `fb59ab8886`). The background failure remains open.
+
+**Application comparison.** Six trials per build against main (`9c8c8e90`) on the same Mac with separate memory measurements. Four of five workflows reused the coordinator's cached baseline. Under memory pressure, eight-photo warm edits took 66.7 ms on main and 41.8 ms here, the same time as the previous tranche. The other four workflows and all five peak memory results were within the comparison's noise thresholds. Opening one photo took 20.6 ms longer and zooming the first of two photos took 27.2 ms longer than main. Both differences were also present in the previous comparison. Discrete GPU and release checks remain outstanding.
 
 ## Later cycle for execution scheduling
 

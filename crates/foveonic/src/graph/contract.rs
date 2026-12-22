@@ -1037,6 +1037,61 @@ impl<'a> Invocation<'a> {
     }
 }
 
+/// Bind just the scratch declarations for a standalone kernel test.
+#[cfg(test)]
+impl Builder<'_, ()> {
+    pub(crate) fn kernel_test(extent: [u32; 2]) -> Self {
+        Self::new(Mode::Bind {
+            extent,
+            required: &|_| unreachable!(),
+            input: &|_| unreachable!(),
+        })
+    }
+}
+
+/// Check total requests in a run with fresh outputs and no cached uploads.
+/// Early releases can make the simultaneous peak smaller.
+#[cfg(test)]
+pub(crate) fn check_allocation<N: PreparedNode>(
+    gpu: &crate::gpu::Gpu,
+    kind: &'static str,
+    node: &N,
+    extent: [u32; 2],
+    inputs: &[(&ReadGuard, [u32; 2])],
+    required: &[bool],
+) -> N::Output {
+    assert!(N::DECLARES_SCRATCH);
+    let outputs = test_outputs(node, extent);
+    assert_eq!(outputs.len(), required.len());
+    let scratch = node
+        .declared_scratch_bytes(extent, required, &outputs)
+        .unwrap();
+    let output_bytes: u64 = outputs
+        .iter()
+        .zip(required)
+        .filter(|(_, needed)| **needed)
+        .map(|(port, _)| port.bytes)
+        .sum();
+    let before = gpu.activity();
+    let result = run_for_test_outputs(
+        gpu,
+        kind,
+        node,
+        extent,
+        inputs,
+        &|slot| required[slot],
+        &mut Default::default(),
+    )
+    .unwrap();
+    let work = gpu.activity().since(before);
+    assert_eq!(
+        work.storage_bytes + work.uniform_bytes + work.upload_bytes,
+        output_bytes + scratch,
+        "{kind} {extent:?} outputs {required:?}"
+    );
+    result
+}
+
 /// Runs a node with all outputs requested at their declared grids.
 #[cfg(test)]
 pub(crate) fn run_for_test<N: PreparedNode>(
