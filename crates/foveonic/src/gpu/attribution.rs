@@ -1,8 +1,6 @@
 //! Charges every GPU resource the engine creates to the owner that asked for
 //! it. Bytes an owner lets go stay counted to it until the GPU work that used
-//! them retires. Each node run is an owner of its own, so the books also keep
-//! the most each node kind took: outputs per planned byte, scratch per
-//! pixel of its input.
+//! them retires. Each node run has its own owner and peak.
 
 use crate::platform::sync::{Mutex, MutexGuard};
 use std::collections::BTreeMap;
@@ -149,63 +147,6 @@ impl MemoryReport {
     }
 }
 
-/// Bytes over a measure of size, such as input pixels, from the run that
-/// took the most for its size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Rate {
-    bytes: u64,
-    per: u64,
-}
-
-impl Rate {
-    /// A run that took `bytes` at size `per`. A size of zero counts as one.
-    fn new(bytes: u64, per: u64) -> Self {
-        Self {
-            bytes,
-            per: per.max(1),
-        }
-    }
-
-    /// Whether this takes more for its size than `other`.
-    fn exceeds(self, other: Self) -> bool {
-        u128::from(self.bytes) * u128::from(other.per)
-            > u128::from(other.bytes) * u128::from(self.per)
-    }
-
-    /// The bytes at size `per`, rounded up, so a run of the same size gets
-    /// exactly what it took.
-    pub(crate) fn at(self, per: u64) -> Option<u64> {
-        (u128::from(self.bytes) * u128::from(per))
-            .div_ceil(u128::from(self.per))
-            .try_into()
-            .ok()
-    }
-}
-
-/// The most GPU memory one run of a node kind took, each part the largest
-/// seen for its size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NodeMemory {
-    /// The storage it returned as outputs, per byte the plan sizes its
-    /// outputs. Above one when a reused spare buffer is larger than asked.
-    pub(crate) output: Rate,
-    /// What it held beyond its outputs at its peak, per pixel of its input.
-    pub(crate) scratch: Rate,
-}
-
-impl NodeMemory {
-    fn raise(&mut self, run: Self) {
-        for (learned, seen) in [
-            (&mut self.output, run.output),
-            (&mut self.scratch, run.scratch),
-        ] {
-            if seen.exceeds(*learned) {
-                *learned = seen;
-            }
-        }
-    }
-}
-
 /// What one node run took: the storage it returned as outputs, and what
 /// it held beyond them at its peak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -233,26 +174,12 @@ impl Run {
         self.kind
     }
 
-    /// Learn from this run, which returned `output_bytes` of its own
-    /// storage as outputs the plan sizes at `planned_bytes`, from an input of
-    /// `pixels`.
-    pub(crate) fn learn(&self, planned_bytes: u64, pixels: u64, output_bytes: u64) -> RunBytes {
-        let mut books = self.attribution.books();
-        let peak = books.runs.get(&self.owner()).copied().unwrap_or(0);
-        let bytes = RunBytes {
+    pub(crate) fn bytes(&self, output_bytes: u64) -> RunBytes {
+        let peak = self.attribution.books().runs[&self.owner()];
+        RunBytes {
             output_bytes,
             scratch_bytes: peak.saturating_sub(output_bytes),
-        };
-        let run = NodeMemory {
-            output: Rate::new(output_bytes, planned_bytes),
-            scratch: Rate::new(bytes.scratch_bytes, pixels),
-        };
-        books
-            .learned
-            .entry(self.kind())
-            .and_modify(|learned| learned.raise(run))
-            .or_insert(run);
-        bytes
+        }
     }
 }
 
@@ -309,8 +236,6 @@ struct Books {
     windows: Vec<(u64, Peaks)>,
     /// The peak of each node run that has not ended.
     runs: HashMap<Owner, u64>,
-    /// What each node kind took, from runs that returned their outputs.
-    learned: HashMap<&'static str, NodeMemory>,
     /// Bytes ever created and ever freed.
     #[cfg(test)]
     created: u64,
@@ -542,11 +467,6 @@ impl Attribution {
         };
         books.runs.insert(run.owner(), 0);
         run
-    }
-
-    /// What node kind `kind` took, once one of its runs has been learned.
-    pub(crate) fn learned(&self, kind: &str) -> Option<NodeMemory> {
-        self.books().learned.get(kind).copied()
     }
 
     /// How many staged copies have been queued, for [`Self::carried`].

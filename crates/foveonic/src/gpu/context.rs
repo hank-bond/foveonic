@@ -1,9 +1,8 @@
 //! What one owner's work may do on the GPU. Every resource created through
 //! a context is charged to its owner. The executor gives each node run a
-//! context of its own, so node code never names an owner and the device
-//! learns what each node kind takes without the node's help. Code outside
-//! the nodes takes a context with its fixed owner.
+//! context of its own. Code outside the nodes takes a context with its fixed owner.
 
+use super::storage::{TableUpload, UploadKey};
 use super::{
     attribution::Owner, Binding, Gpu, GpuTrace, Kernel, ReadGuard, WriteGuard, PACKED_SENSOR_LABEL,
     SENSOR_WIDEN_ROW_GROUPS, SENSOR_WIDEN_WORKGROUP, STORAGE_USAGE,
@@ -29,11 +28,9 @@ enum Held<'a> {
 
 /// One node run: its owner, declared outputs in order, and sizes.
 struct NodeRun<'a> {
+    uploads: std::cell::RefCell<Vec<TableUpload>>,
     run: super::attribution::Run,
     outputs: &'a [DeclaredOutput],
-    /// What the plan sizes the outputs it requires at.
-    planned_bytes: u64,
-    input_pixels: u64,
     /// Bytes of this run's own storage it returned as outputs.
     returned_bytes: std::cell::Cell<u64>,
     /// Whether it returned storage that was not its own.
@@ -76,15 +73,11 @@ impl Gpu {
         }
     }
 
-    /// The context for one run of a node of `kind` with these outputs,
-    /// whose required ones the plan sizes at `planned_bytes`, reading an
-    /// input of `input_extent`.
+    /// The context for one run of a node of `kind` with these outputs.
     pub(crate) fn node_context<'a>(
         &'a self,
         kind: &'static str,
         outputs: &'a [DeclaredOutput],
-        planned_bytes: u64,
-        input_extent: [u32; 2],
     ) -> Context<'a> {
         let run = self.attribution.begin_run(kind);
         Context {
@@ -92,14 +85,37 @@ impl Gpu {
             owner: run.owner(),
             timings: None,
             node: Some(NodeRun {
+                uploads: Default::default(),
                 run,
                 outputs,
-                planned_bytes,
-                input_pixels: u64::from(input_extent[0]) * u64::from(input_extent[1]),
                 returned_bytes: Default::default(),
                 passed_on: Default::default(),
             }),
         }
+    }
+
+    /// Run a standalone table test through the same publication boundary as a graph.
+    #[cfg(test)]
+    pub(crate) fn test_table_upload<T>(
+        &self,
+        run: impl FnOnce(&Context) -> Result<T>,
+    ) -> Result<T> {
+        let mut node = self.node_context("upload", &[]);
+        let mut work = self.own_work();
+        let result = work.record(self, || run(&node))?;
+        let mut uploads = Vec::new();
+        node.take_uploads(&mut uploads);
+        if !uploads.is_empty() && work.last().is_none() {
+            // A cache-only test has no consuming dispatch to carry the copy.
+            work.record(self, || {
+                self.submit(
+                    self.device.create_command_encoder(&Default::default()),
+                    super::Work::default(),
+                );
+            });
+        }
+        work.retire_with_uploads(uploads)?;
+        Ok(result)
     }
 
     /// A context on this executor charged to the test.
@@ -188,17 +204,11 @@ impl Context<'_> {
         }
     }
 
-    /// Learn what this node run took, after it has returned its outputs.
-    /// Only a run that finished is learned: one that failed part way would
-    /// teach too little. Nor is one that passed an input on as an output:
-    /// a later run of its kind that writes that output would need more.
-    pub(crate) fn learn(&self) -> Option<super::RunBytes> {
+    /// Report the run after publication. The memory log omits runs that
+    /// pass through storage charged to another owner.
+    pub(crate) fn run_bytes(&self) -> Option<super::RunBytes> {
         let node = self.node.as_ref().filter(|node| !node.passed_on.get())?;
-        Some(node.run.learn(
-            node.planned_bytes,
-            node.input_pixels,
-            node.returned_bytes.get(),
-        ))
+        Some(node.run.bytes(node.returned_bytes.get()))
     }
 
     pub(crate) fn upload<T: bytemuck::Pod>(&self, label: &str, values: &[T]) -> Result<ReadGuard> {
@@ -250,6 +260,18 @@ impl Context<'_> {
         ))
     }
 
+    fn remember_upload(&self, key: UploadKey, buffer: ReadGuard) {
+        if let Some(node) = &self.node {
+            node.uploads.borrow_mut().push(TableUpload { key, buffer });
+        }
+    }
+
+    pub(crate) fn take_uploads(&mut self, pending: &mut Vec<TableUpload>) {
+        if let Some(node) = &mut self.node {
+            pending.append(node.uploads.get_mut());
+        }
+    }
+
     /// Upload an immutable shared table once and reuse its GPU buffer while the
     /// CPU owner stays alive (bounded LRU, freed when memory is trimmed).
     pub(crate) fn upload_shared<T: bytemuck::Pod + Send + Sync + 'static>(
@@ -257,12 +279,12 @@ impl Context<'_> {
         label: &str,
         values: &crate::recipe::Shared<T>,
     ) -> Result<ReadGuard> {
-        let key = super::storage::UploadKey::Shared(values.weak_owner());
+        let key = UploadKey::Shared(values.weak_owner());
         if let Some(cached) = self.gpu().uploads.get(&key) {
             return Ok(cached);
         }
         let guard = self.upload(label, values)?;
-        self.gpu().uploads.insert(key, guard.clone());
+        self.remember_upload(key, guard.clone());
         Ok(guard)
     }
 
@@ -274,13 +296,13 @@ impl Context<'_> {
         label: &'static str,
         build: impl FnOnce() -> Result<Vec<T>>,
     ) -> Result<ReadGuard> {
-        let cache_key = super::storage::UploadKey::Keyed(label, key);
+        let cache_key = UploadKey::Keyed(label, key);
         if let Some(cached) = self.gpu().uploads.get(&cache_key) {
             return Ok(cached);
         }
         let values = build()?;
         let guard = self.upload(label, &values)?;
-        self.gpu().uploads.insert(cache_key, guard.clone());
+        self.remember_upload(cache_key, guard.clone());
         Ok(guard)
     }
 

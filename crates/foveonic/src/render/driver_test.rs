@@ -632,6 +632,69 @@ fn random_edits_views_cancels_and_trims_match_fresh_renders() {
 
 #[test]
 #[ignore = "gpu originals"]
+fn cancelled_refresh_preserves_the_last_edits_restart_and_sensor_inputs() {
+    let engine = Engine::new().unwrap();
+    let source = fixture();
+    let settings = settings();
+    let mut working = working(&engine, &source, &settings);
+    let mut profile = Profile::default();
+    let edit = |working: &mut WorkingSet| {
+        image(
+            working
+                .render_reduced(
+                    &engine,
+                    1,
+                    &settings,
+                    Purpose::Edit,
+                    || false,
+                    &mut Profile::default(),
+                )
+                .unwrap()
+                .unwrap(),
+        )
+    };
+    let original = edit(&mut working);
+    let protected = |working: &WorkingSet| {
+        let cache = &working.reduced(1).unwrap().cache;
+        let sensors = cache
+            .sensor_data_buffers()
+            .map(|buffer| buffer.identity())
+            .collect::<Vec<_>>();
+        (
+            cache.restart_use(),
+            sensors,
+            cache.optional_bytes_besides_finishing_input(),
+        )
+    };
+    let before = protected(&working);
+    assert!(before.0.is_some() && !before.1.is_empty());
+    assert!(working.reduced(1).unwrap().cache.optional_bytes() > before.2);
+
+    let mut refresh = settings.clone();
+    refresh.parameters.working_scale = Scale::new(4).unwrap();
+    // Exercise both cancellation before planning and after GPU work begins.
+    for immediately in [true, true, false] {
+        let start = engine.gpu_activity();
+        let cancelled = working
+            .refresh_reduced(
+                &engine,
+                1,
+                &source,
+                &refresh,
+                Purpose::Edit,
+                || immediately || engine.gpu_activity().since(start).dispatches > 0,
+                &mut profile,
+            )
+            .unwrap();
+        assert!(cancelled.is_none());
+        assert_eq!(protected(&working), before);
+    }
+    let resumed = edit(&mut working);
+    assert!(engine.readback_image(&original).unwrap() == engine.readback_image(&resumed).unwrap());
+}
+
+#[test]
+#[ignore = "gpu originals"]
 fn cancellation_failure_and_unfinished_retirement_restore_profile_and_allow_retry() {
     let engine = Engine::new().unwrap();
     let source = fixture();
@@ -867,6 +930,7 @@ fn native_final_matches_ordinary_pixels_geometry_progress_and_reuses_retained_in
             assert_eq!(*observed_progress.borrow(), *expected_progress.borrow());
             assert_eq!(profile.mode, Mode::Wall);
             assert_eq!(profile.host[0].stage, "caller observation");
+            assert_eq!(profile.graphs.last().unwrap().requested_roots.len(), 1);
             let expected_stages = native_cache_stages(&expected_profile);
             assert_eq!(
                 expected_stages,
@@ -1189,8 +1253,6 @@ fn estimates_exist_for_every_family_and_view_and_cover_measured_peaks() {
             let mut settings = Settings::new("Sunlight", "Standard");
             settings.parameters.working_scale = scale;
             settings.parameters.preview_region = region;
-            // Both begin before either runs, so they plan from the same
-            // learned memory and only profiling differs.
             let started: Vec<_> = [Mode::Off, Mode::Wall]
                 .into_iter()
                 .map(|mode| {
@@ -1330,8 +1392,7 @@ fn a_native_render_whose_work_did_not_run_keeps_none_of_its_stages() {
     assert!(photo.checkpoints().entries.is_empty());
 }
 
-/// Once a photo has rendered, rendering it again is planned from what each
-/// node kind took, so each kind's largest run fits its largest plan.
+/// Compare the largest allocation of each operation with its largest estimate.
 #[test]
 #[ignore = "gpu originals"]
 fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
@@ -1344,8 +1405,6 @@ fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
     let mut settings = Settings::new("Sunlight", "Standard");
     settings.parameters.working_scale = Scale::new(2).unwrap();
     settings.reconstruction = Some(Default::default());
-    // Each render starts without spare buffers, so the second gets no
-    // larger reused buffer than the first did.
     let render = || {
         engine.release_reuse_storage();
         let mut working = WorkingSet::new();
@@ -1392,8 +1451,9 @@ fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
         );
         (costs, kinds, report)
     };
-    render();
+    let (first, _, _) = render();
     let (costs, kinds, report) = render();
+    assert_eq!(costs, first, "estimates changed after rendering");
     let mut planned = HashMap::<&str, u64>::new();
     for (cost, kind) in costs.iter().zip(&kinds) {
         if cost.input_extent.is_some() {
@@ -1408,4 +1468,146 @@ fn a_repeat_render_is_planned_at_least_what_each_node_kind_took() {
         .filter(|(_, planned, took)| planned < took)
         .collect();
     assert!(short.is_empty(), "planned below taken: {short:?}");
+}
+
+#[cfg(macos)]
+mod publication {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    enum End {
+        Cancel,
+        CancelFailed,
+        DropFailed,
+        WrongEngine,
+    }
+
+    fn check(end: End) {
+        let engine = Engine::new().unwrap();
+        let settings = settings();
+        let mut working = working(&engine, &fixture(), &settings);
+        let ready = buffers(&working, 1);
+        let mut caller = profile();
+        let mut job = begin(&engine, &mut working, &settings, &mut caller);
+        let failed = !matches!(end, End::Cancel);
+        if failed {
+            engine.gpu.fail_submission(1);
+        }
+
+        // Stop after producing restart inputs but before the final stage.
+        let remaining = std::cell::Cell::new(usize::MAX);
+        while remaining.get() > 1 {
+            let tick = engine.tick();
+            assert!(job.step(&engine, &mut working, &|| false).unwrap());
+            job.complete_tick(tick.complete(None).unwrap(), &|event| {
+                let (done, total) = progress(event);
+                remaining.set(total - done);
+            });
+        }
+        assert!(job.last_submission().is_some());
+        match end {
+            End::DropFailed => {
+                drop(job);
+                // An immediately superseded start has no work of its own to retire.
+                let cancelled = working
+                    .render_reduced(
+                        &engine,
+                        1,
+                        &settings,
+                        Purpose::Edit,
+                        || true,
+                        &mut profile(),
+                    )
+                    .unwrap();
+                assert!(matches!(cancelled, Some(PhotoRender::Superseded)));
+            }
+            End::WrongEngine => {
+                let other = Engine::new().unwrap();
+                assert!(job
+                    .finish(&other, &mut working, Err(Box::new(Superseded)), &mut caller)
+                    .is_err());
+            }
+            End::Cancel | End::CancelFailed => {
+                let result = job.finish(
+                    &engine,
+                    &mut working,
+                    Err(Box::new(Superseded)),
+                    &mut caller,
+                );
+                if failed {
+                    assert!(did_not_run(result));
+                } else {
+                    assert!(matches!(result.unwrap(), PhotoRender::Superseded));
+                }
+            }
+        }
+        assert!(!engine.gpu.has_unfinished_work());
+        assert_eq!(
+            engine.priority().failed_command_buffers(),
+            u64::from(failed)
+        );
+
+        if failed {
+            assert_eq!(buffers(&working, 1), ready);
+        } else {
+            // A later failed edit must leave the cancelled render's valid progress intact.
+            let saved = buffers(&working, 1);
+            assert!(saved.len() > ready.len());
+            let mut edited = settings.clone();
+            edited.exposure += 1.;
+            engine.gpu.fail_submission(1);
+            assert!(did_not_run(working.render_reduced(
+                &engine,
+                1,
+                &edited,
+                Purpose::Edit,
+                || false,
+                &mut profile()
+            )));
+            assert_eq!(buffers(&working, 1), saved);
+        }
+
+        let mut retry = profile();
+        let result = working
+            .render_reduced(&engine, 1, &settings, Purpose::Edit, || false, &mut retry)
+            .unwrap();
+        assert!(matches!(result, Some(PhotoRender::Rendered(_))));
+        // Metal can write correct pixels even on a marked submission. Check actual reuse.
+        let mut hits = retry
+            .nodes
+            .iter()
+            .flat_map(|node| &node.outputs)
+            .filter(|output| output.required && output.cached_available)
+            .map(|output| output.resource.as_ref().unwrap())
+            .peekable();
+        assert!(
+            hits.peek().is_some(),
+            "the prepared photo must supply inputs"
+        );
+        let reused_progress = hits.any(|resource| {
+            !ready
+                .iter()
+                .any(|&(id, _)| id == (resource.allocation_id, resource.generation))
+        });
+        assert_eq!(reused_progress, !failed);
+    }
+
+    #[test]
+    #[ignore = "gpu originals macos"]
+    fn dropping_failed_work_before_a_cancelled_start() {
+        check(End::DropFailed);
+    }
+
+    #[test]
+    #[ignore = "gpu originals macos"]
+    fn finishing_failed_work_with_another_engine() {
+        check(End::WrongEngine);
+    }
+
+    #[test]
+    #[ignore = "gpu originals macos"]
+    fn cancellation_keeps_only_valid_progress() {
+        check(End::Cancel);
+        check(End::CancelFailed);
+    }
 }

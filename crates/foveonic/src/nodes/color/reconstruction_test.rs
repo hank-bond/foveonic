@@ -213,17 +213,17 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
         floats(&gpu, bilateral.buffer()),
         0.08,
     ));
-    let filter_input = ctx
-        .upload_scratch("Global filter fixture", &source)
-        .unwrap();
-    let mut layers = ctx
-        .scratch_plane::<[f32; 3]>("Global filter result", Zeroed)
-        .unwrap()
-        .flatten();
-    let mut edges = ctx.scratch_plane("Global edges", Zeroed).unwrap();
-    filter(ctx, filter_input, p, &mut layers, &mut edges, true).unwrap();
-    outputs.push((["global", "filtered"], floats(&gpu, layers.buffer()), 0.1));
-    outputs.push((["global", "edges"], floats(&gpu, edges.buffer()), 0.005));
+    let global = base(&gpu, &input, p, &mut Profile::default()).unwrap();
+    outputs.push((
+        ["global", "filtered"],
+        floats(&gpu, global.tiles.unwrap().buffer()),
+        0.1,
+    ));
+    outputs.push((
+        ["global", "edges"],
+        floats(&gpu, global.edges.unwrap().buffer()),
+        0.005,
+    ));
     for (key, scale) in [("local", 0.75), ("global_half", 0.5)] {
         let mut p = parameters();
         // Base filtering receives resolved coefficients, including linked limits.
@@ -271,7 +271,11 @@ fn reduced_local_and_global_bases_keep_filters_restore_and_transposed_seed() {
     p.tile = [56, 52, 8, 11];
     let mut copies = vec![];
     let ctx = &mut crate::graph::contract::Run::kernel_test(&gpu, p.atlas_extent(), &mut copies);
-    let copied = global_tiles::<FilteredTiles>(ctx, ReadBinding::new(&input), p).unwrap();
+    let mut copied = ctx
+        .scratch_plane::<[f32; 3]>("Context tiles", Zeroed)
+        .unwrap()
+        .flatten();
+    global_tiles::<FilteredTiles>(ctx, ReadBinding::new(&input), p, copied.write()).unwrap();
     let actual = floats(&gpu, copied.buffer());
     for tile in 0..4 {
         for y in 0..52 {
@@ -901,4 +905,147 @@ fn compact_sensor_storage_preserves_tile_sampling_and_column_correction() {
         assert_eq!(global.required_sensor_bounds(), p.area);
         assert_eq!(global.full_frame().input_bounds, p.area);
     }
+}
+
+#[test]
+fn base_reserves_just_the_requested_filter_passes_and_hidden_outputs() {
+    let mut p = parameters();
+    let uniform = size_of::<Parameters>() as u64;
+    let measure = |p: Parameters, tiles, edges, seed| {
+        let node = NoiseBase(p);
+        let ports = node.handles();
+        let mut needed = [false; 3];
+        needed[ports.tiles.slot()] = tiles;
+        needed[ports.edges.slot()] = edges;
+        needed[ports.seed.slot()] = seed;
+        let extent = if p.uses_global_context() {
+            context_extent(p)
+        } else {
+            p.input_extent()
+        };
+        node.declared_scratch_bytes(
+            extent,
+            &needed,
+            &crate::graph::contract::test_outputs(&node, extent),
+        )
+        .unwrap()
+    };
+    let pixels = 80 * 72;
+    let native = measure(p, true, true, false);
+    assert_eq!(
+        native,
+        pixels * (12 + 12 + 8) + 3 * 3 * 8 + 4096 * 4 + 5 * uniform
+    );
+    assert_eq!(measure(p, true, false, false), native + pixels * 4);
+    assert_eq!(
+        measure(p, false, true, false),
+        native + pixels * 12 - pixels * 8 - 2 * uniform
+    );
+    assert_eq!(
+        measure(p, false, false, true),
+        measure(p, false, true, false) + pixels * 4 + uniform
+    );
+    p.reduction[0] = 0.75;
+    let local = measure(p, true, true, false);
+    let restore = local - measure(p, true, false, false);
+    assert_eq!(
+        local - measure(p, false, true, false),
+        restore + 60 * 54 * 8 + 2 * uniform
+    );
+    assert_eq!(
+        measure(p, false, false, true),
+        measure(p, false, true, false) - restore + uniform
+    );
+    p.reduction[0] = 0.5;
+    assert_eq!(measure(p, false, false, true), uniform);
+    assert_eq!(
+        measure(p, true, false, false) - measure(p, false, true, false),
+        40 * 36 * 8
+    );
+    assert_eq!(
+        measure(p, true, true, false),
+        measure(p, true, false, false) + measure(p, false, true, false)
+    );
+}
+
+#[test]
+#[ignore = "gpu"]
+fn noise_allocations_match_declarations_for_each_output_subset() {
+    fn check<N: PreparedNode>(
+        gpu: &Context,
+        kind: &'static str,
+        node: &N,
+        inputs: &[(&ReadGuard, [u32; 2])],
+    ) -> N::Output {
+        use crate::graph::contract::{run_for_test_outputs, test_outputs};
+
+        assert!(N::DECLARES_SCRATCH);
+        let extent = inputs[0].1;
+        let outputs = test_outputs(node, extent);
+        let run = |required: &[bool]| {
+            let scratch = node
+                .declared_scratch_bytes(extent, required, &outputs)
+                .unwrap();
+            let output_bytes: u64 = outputs
+                .iter()
+                .zip(required)
+                .filter(|(_, needed)| **needed)
+                .map(|(port, _)| port.bytes)
+                .sum();
+            let device = gpu.executor();
+            let before = device.activity();
+            let result = run_for_test_outputs(
+                device,
+                kind,
+                node,
+                extent,
+                inputs,
+                &|slot| required[slot],
+                &mut Profile::default(),
+            )
+            .unwrap();
+            let work = device.activity().since(before);
+            assert_eq!(
+                work.storage_bytes + work.uniform_bytes + work.upload_bytes,
+                output_bytes + scratch,
+                "{kind} {extent:?} outputs {required:?}"
+            );
+            result
+        };
+        let mut required = vec![false; outputs.len()];
+        for mask in 1..(1_usize << outputs.len()) - 1 {
+            for (slot, needed) in required.iter_mut().enumerate() {
+                *needed = mask & (1 << slot) != 0;
+            }
+            run(&required);
+        }
+        required.fill(true);
+        run(&required)
+    }
+
+    let gpu = Context::test();
+    let input = gpu.upload("Synthetic sensor layers", &source()).unwrap();
+    let mut p = parameters();
+    let sensor = [(&input, p.input_extent())];
+    for scale in [1., 0.75] {
+        p.reduction[0] = scale;
+        check(&gpu, "NoiseBase", &NoiseBase(p), &sensor);
+    }
+    p.reduction[0] = 0.5;
+    let (layers, edges) = check(
+        &gpu,
+        "NoiseContext",
+        &NoiseContext::new(p).unwrap(),
+        &sensor,
+    );
+    let reduced = context_extent(p);
+    check(
+        &gpu,
+        "NoiseBase",
+        &NoiseBase(p),
+        &[
+            (layers.unwrap().buffer(), reduced),
+            (edges.unwrap().buffer(), reduced),
+        ],
+    );
 }

@@ -43,6 +43,10 @@ impl<N: NodeParameters + Send + Sync + 'static> NodeIdentity for std::sync::Arc<
 /// The same declaration supplies handles to recipes and execution, and
 /// describes the layout and spatial reads the graph needs before execution.
 pub(crate) trait PreparedNode {
+    /// Until migration is complete, only opt in once every path is covered.
+    /// A declared zero is distinct from an operation still using an estimate.
+    const DECLARES_SCRATCH: bool = false;
+
     fn node_label(&self) -> &'static str;
 
     type Ports;
@@ -50,6 +54,21 @@ pub(crate) trait PreparedNode {
     fn describe_ports(&self, builder: &mut Builder<Self::Ports>) -> Self::Ports;
 
     fn execute(&self, ctx: &mut Run<'_, Self::Ports>, ports: Self::Ports) -> Result<Self::Output>;
+
+    fn declared_scratch_bytes(
+        &self,
+        extent: [u32; 2],
+        required: &[bool],
+        outputs: &[crate::gpu::DeclaredOutput],
+    ) -> Option<u64> {
+        let mut builder = Builder::new(Mode::Size {
+            extent,
+            required,
+            outputs,
+        });
+        self.describe_ports(&mut builder);
+        builder.scratch_bytes
+    }
 
     fn handles(&self) -> Self::Ports {
         self.describe_ports(&mut Builder::new(Mode::Handles))
@@ -59,9 +78,14 @@ pub(crate) trait PreparedNode {
     fn bind(
         &self,
         extent: [u32; 2],
+        required: &dyn Fn(usize) -> bool,
         input: &dyn Fn(usize) -> InputGrid,
     ) -> Result<Bound<Self::Ports>> {
-        let mut builder = Builder::new(Mode::Bind { extent, input });
+        let mut builder = Builder::new(Mode::Bind {
+            extent,
+            input,
+            required,
+        });
         let ports = self.describe_ports(&mut builder);
         if let Some(message) = builder.error {
             return Err(format!("{}: {message}", self.node_label()).into());
@@ -287,8 +311,14 @@ enum Mode<'a> {
     Bind {
         extent: [u32; 2],
         input: &'a dyn Fn(usize) -> InputGrid,
+        required: &'a dyn Fn(usize) -> bool,
     },
     Handles,
+    Size {
+        extent: [u32; 2],
+        required: &'a [bool],
+        outputs: &'a [crate::gpu::DeclaredOutput],
+    },
     Schema,
     Regions,
 }
@@ -298,6 +328,7 @@ pub(crate) struct Builder<'a, P> {
     error: Option<String>,
     inputs: usize,
     output_count: usize,
+    scratch_bytes: Option<u64>,
     rewrite: Option<RewriteSlots>,
     scratch_input: Option<usize>,
     overrides: Vec<(usize, SupportRule)>,
@@ -314,6 +345,7 @@ impl<'a, P> Builder<'a, P> {
             error: None,
             inputs: 0,
             output_count: 0,
+            scratch_bytes: Some(0),
             rewrite: None,
             scratch_input: None,
             overrides: vec![],
@@ -357,7 +389,7 @@ impl<'a, P> Builder<'a, P> {
                 support_rule,
                 window,
             }),
-            Mode::Bind { extent, input } => {
+            Mode::Bind { extent, input, .. } => {
                 if self.error.is_none() {
                     let grid = input(slot);
                     // Fixed tables describe the photo that produced them, even
@@ -378,7 +410,7 @@ impl<'a, P> Builder<'a, P> {
                     }
                 }
             }
-            Mode::Handles => {}
+            Mode::Handles | Mode::Size { .. } => {}
         }
         In(slot, PhantomData)
     }
@@ -610,10 +642,140 @@ impl<T: Kind> RewriteTarget<T> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum InitialContents {
     Zeroed,
     /// Every sample must be written before it is read. Recycled bytes may remain.
     Unspecified,
+}
+
+pub(crate) struct Slot<P, T> {
+    name: &'static str,
+    initial: InitialContents,
+    grid: Option<[u32; 2]>,
+    marker: PhantomData<fn() -> (P, T)>,
+}
+
+pub(crate) struct UniformSlot<P, T> {
+    bound: bool,
+    marker: PhantomData<fn() -> (P, T)>,
+}
+
+pub(crate) struct TableSlot<P, T> {
+    label: &'static str,
+    len: usize,
+    bound: bool,
+    kind: PhantomData<fn() -> (P, T)>,
+}
+impl<P> Builder<'_, P> {
+    /// A kernel can require an output as temporary storage even when the
+    /// graph has no reader for it. Requested outputs are already counted.
+    pub(crate) fn always_written<T>(&mut self, output: &Out<P, T>) {
+        if let Mode::Size {
+            outputs, required, ..
+        } = self.mode
+        {
+            if !required[output.slot()] {
+                self.charge(Some(outputs[output.slot()].bytes));
+            }
+        }
+    }
+
+    pub(crate) fn needed<T>(&self, output: &Out<P, T>) -> bool {
+        match self.mode {
+            Mode::Size { required, .. } => required[output.slot()],
+            Mode::Bind { required, .. } => required(output.slot()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn charge(&mut self, bytes: Option<u64>) {
+        if !matches!(self.mode, Mode::Size { .. }) {
+            return;
+        }
+        self.scratch_bytes = self
+            .scratch_bytes
+            .and_then(|total| total.checked_add(bytes?));
+    }
+
+    pub(crate) fn plane<T: bytemuck::Pod>(
+        &mut self,
+        name: &'static str,
+        initial: InitialContents,
+        geometry: Geometry,
+    ) -> Slot<P, T> {
+        let grid = match self.mode {
+            Mode::Size { extent, .. } => {
+                self.charge(Scratch::<T>::plane_bytes(geometry.resolve(extent)));
+                None
+            }
+            Mode::Bind { extent, .. } => Some(geometry.resolve(extent)),
+            _ => None,
+        };
+        Slot {
+            name,
+            initial,
+            grid,
+            marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn table_slot<T: bytemuck::Pod>(
+        &mut self,
+        label: &'static str,
+        len: usize,
+    ) -> TableSlot<P, T> {
+        self.charge(crate::render::allocation::uploaded_bytes::<T>(len));
+        TableSlot {
+            label,
+            len,
+            bound: matches!(self.mode, Mode::Bind { .. }),
+            kind: PhantomData,
+        }
+    }
+    pub(crate) fn over_grid<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self, [u32; 2]) -> Result<T>,
+    ) -> Option<T> {
+        let grid = match self.mode {
+            Mode::Size { extent: dims, .. } | Mode::Bind { extent: dims, .. } => dims,
+            _ => return None,
+        };
+        match f(self, grid) {
+            Ok(plan) => Some(plan),
+            Err(err) => {
+                self.error = Some(err.to_string());
+                self.scratch_bytes = None;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn uniform<T: bytemuck::Pod>(&mut self) -> UniformSlot<P, T> {
+        self.charge(crate::render::allocation::uploaded_bytes::<T>(1));
+        UniformSlot {
+            bound: matches!(self.mode, Mode::Bind { .. }),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<P> Run<'_, P> {
+    pub(crate) fn acquire<T: bytemuck::Pod>(&self, slot: Slot<P, T>) -> Result<Scratch<T>> {
+        let grid = slot.grid.ok_or("not an invocation slot")?;
+        Scratch::plane(self.gpu, slot.name, slot.initial, grid)
+    }
+
+    pub(crate) fn upload_uniform<T: bytemuck::Pod>(
+        &self,
+        slot: UniformSlot<P, T>,
+        value: &T,
+    ) -> Result<Uniform<T>> {
+        if !slot.bound {
+            return Err("not an invocation slot".into());
+        }
+        self.uniform(value)
+    }
 }
 
 /// A temporary plane can supply shader arguments but has no output slot.
@@ -639,15 +801,17 @@ impl<T: bytemuck::Pod> Scratch<T> {
     pub(crate) fn upload(gpu: &Context, label: &str, values: &[T]) -> Result<Self> {
         Ok(Scratch(gpu.upload(label, values)?, PhantomData))
     }
+    fn plane_bytes([w, h]: [u32; 2]) -> Option<u64> {
+        (u64::from(w) * u64::from(h)).checked_mul(size_of::<T>() as u64)
+    }
+
     pub(crate) fn plane(
         gpu: &Context,
         label: &str,
         initial: InitialContents,
         [w, h]: [u32; 2],
     ) -> Result<Self> {
-        let bytes = (u64::from(w) * u64::from(h))
-            .checked_mul(size_of::<T>() as u64)
-            .ok_or("scratch plane size overflow")?;
+        let bytes = Self::plane_bytes([w, h]).ok_or("scratch plane size overflow")?;
         let buffer = match initial {
             InitialContents::Zeroed => gpu.storage(label, bytes)?,
             InitialContents::Unspecified => gpu.output_storage(label, bytes)?,
@@ -944,6 +1108,21 @@ pub(crate) fn run_for_test_with_clipping<N: PreparedNode>(
 }
 
 #[cfg(test)]
+pub(crate) fn test_outputs(
+    node: &impl super::RenderNode,
+    extent: [u32; 2],
+) -> Vec<crate::gpu::DeclaredOutput> {
+    node.ports()
+        .outputs
+        .into_iter()
+        .map(|port| crate::gpu::DeclaredOutput {
+            name: port.name,
+            bytes: port.data.byte_len(port.geometry.resolve(extent)).unwrap(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn run_test<N: PreparedNode>(
     gpu: &crate::gpu::Gpu,
@@ -955,30 +1134,9 @@ fn run_test<N: PreparedNode>(
     required: &dyn Fn(usize) -> bool,
     clipping: ClippingProvider<'_>,
 ) -> Result<N::Output> {
-    use super::RenderNode;
-
-    let schema = prepared.ports();
-    let declared: Vec<_> = schema
-        .outputs
-        .into_iter()
-        .map(|p| crate::gpu::DeclaredOutput {
-            name: p.name,
-            bytes: p.data.byte_len(p.geometry.resolve(extent)).unwrap(),
-        })
-        .collect();
-    let mut node = gpu
-        .node_context(
-            kind,
-            &declared,
-            declared
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, d)| required(slot).then_some(d.bytes))
-                .sum(),
-            extent,
-        )
-        .timed(profile.mode);
-    let bound = prepared.bind(extent, &|slot| {
+    let declared = test_outputs(prepared, extent);
+    let mut node = gpu.node_context(kind, &declared).timed(profile.mode);
+    let bound = prepared.bind(extent, required, &|slot| {
         let (buffer, grid) = inputs[slot];
         InputGrid {
             planned: grid,
@@ -1202,5 +1360,30 @@ impl<'a, P> Run<'a, P> {
             source: [w, h, 0, 0],
             value,
         })
+    }
+}
+
+impl<P, T: bytemuck::Pod> TableSlot<P, T> {
+    fn check(self, values: &[T]) -> Result<&'static str> {
+        if !self.bound || self.len != values.len() {
+            return Err("upload differs from declaration".into());
+        }
+        Ok(self.label)
+    }
+}
+impl<P> Run<'_, P> {
+    pub(crate) fn upload_declared<T: bytemuck::Pod>(
+        &self,
+        slot: TableSlot<P, T>,
+        values: &[T],
+    ) -> Result<Table<T>> {
+        self.upload_table(slot.check(values)?, values)
+    }
+    pub(crate) fn bind_shared<T: bytemuck::Pod + Send + Sync + 'static>(
+        &self,
+        slot: TableSlot<P, T>,
+        values: &crate::recipe::Shared<T>,
+    ) -> Result<Table<T>> {
+        self.table(slot.check(values)?, values)
     }
 }

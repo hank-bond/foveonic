@@ -591,12 +591,10 @@ fn edited_photos(engine: &Engine, photos: u64) -> WorkingSet {
     working
 }
 
-/// The owner's traces showed trims of 100-700 ms on the render thread: every
-/// step walked everything retained again. A trim walks memory a few times,
-/// however many steps it takes, and still stops at the limit.
+/// A trim should recount once per release and stop at the first fitting inventory.
 #[test]
 #[ignore = "gpu originals"]
-fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
+fn a_trim_recounts_after_each_release() {
     let engine = Engine::new().unwrap();
     let mut working = edited_photos(&engine, 4);
     let empty = MemoryReservation::default();
@@ -604,41 +602,25 @@ fn a_trim_walks_memory_a_few_times_however_many_steps_it_takes() {
     let buffers = working.memory_buffers().count();
     let limit = before / 3;
     let walks = WALKS.with(|walks| walks.get());
-    let trim = engine.trim_memory(&mut working, limit, &empty);
+    let (total, steps) = observed_trim(&engine, &mut working, limit);
     let walked = WALKS.with(|walks| walks.get()) - walks;
     let released = buffers - working.memory_buffers().count();
-    assert!(trim.resources.total_bytes <= limit);
-    assert_eq!(
-        trim.resources,
-        engine.memory_resources(&working, &empty),
-        "the trim reports what is retained"
-    );
-    // Walking after every step took a walk per released buffer and more.
-    // Steps near the limit still walk when their bound exceeds what they
-    // free, as a restart input whose storage is shared does.
+    assert!(total <= limit);
+    assert_eq!(total, engine.memory_resources(&working, &empty).total_bytes);
     assert!(released > 20, "the trim took many steps: {released}");
-    assert!(
-        walked * 2 < released as u64,
-        "{walked} walks for {released} released buffers"
-    );
+    assert_eq!(walked, 1 + steps.len() as u64);
 }
 
-/// Trim to `limit`, recording what each step stated and freed.
-fn observed_trim(engine: &Engine, working: &mut WorkingSet, limit: u64) -> (u64, Vec<super::Step>) {
+fn observed_trim(engine: &Engine, working: &mut WorkingSet, limit: u64) -> (u64, Vec<u64>) {
     super::PER_STEP.with(|steps| *steps.borrow_mut() = Some(Vec::new()));
     let trim = engine.trim_memory(working, limit, &MemoryReservation::default());
     let steps = super::PER_STEP.with(|steps| steps.borrow_mut().take().unwrap());
     (trim.resources.total_bytes, steps)
 }
 
-/// A trim walks memory again only once the bounds its steps state could
-/// have met the limit. A bound below what its step frees lets the trim take
-/// one step more than walking after every step would: a restart input or a
-/// photo that should have stayed.
 #[test]
 #[ignore = "gpu originals"]
-fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walking_each_step_would()
-{
+fn trimming_stops_after_the_first_release_that_meets_the_limit() {
     for share in [3, 2] {
         let engine = Engine::new().unwrap();
         let mut working = edited_photos(&engine, 3);
@@ -648,41 +630,14 @@ fn every_trim_step_states_at_least_what_it_frees_and_the_trim_stops_where_walkin
         let limit = start / share;
         let (total, steps) = observed_trim(&engine, &mut working, limit);
         assert!(steps.len() > 10, "{} steps", steps.len());
-        for step in &steps {
-            assert!(step.bound >= step.freed, "{step:?}");
-        }
         let (last, earlier) = steps.split_last().unwrap();
         assert!(
-            earlier.iter().all(|step| step.after > limit),
+            earlier.iter().all(|&after| after > limit),
             "a step before the last already met the limit"
         );
-        assert_eq!(total, last.after);
+        assert_eq!(total, *last);
         assert!(total <= limit);
     }
-}
-
-/// A cached image's reservation bounds what dropping it frees, which the
-/// scheduler subtracts before walking memory again.
-#[test]
-#[ignore = "gpu"]
-fn a_reservation_bounds_what_releasing_it_frees() {
-    let engine = Engine::test_executor();
-    let working = WorkingSet::new();
-    let mut reservation = MemoryReservation::default();
-    let buffer = engine
-        .gpu
-        .test_context()
-        .upload("cached image", &[1_f32; 64])
-        .unwrap();
-    reservation.add_buffer(&buffer);
-    let empty = MemoryReservation::default();
-    let freed = engine.memory_resources(&working, &reservation).total_bytes
-        - engine.memory_resources(&working, &empty).total_bytes;
-    assert!(
-        reservation.bytes() >= freed,
-        "{} < {freed}",
-        reservation.bytes()
-    );
 }
 
 /// The process's physical footprint and its peak so far. On macOS it counts

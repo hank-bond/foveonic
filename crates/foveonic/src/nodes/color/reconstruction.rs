@@ -4,7 +4,6 @@ mod stitch_shader {
     use super::Parameters as NoiseParams;
     crate::gpu::bindings!(color::noise_stitch);
 }
-use crate::graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, WriteBinding};
 mod base_shader {
     use super::Parameters as NoiseParams;
     crate::gpu::bindings!(color::noise_base);
@@ -14,12 +13,14 @@ use crate::gpu::ReadGuard;
 use crate::graph::{
     contract::{
         Builder, CalibratedLayers, ConditionedTiles, EdgeTiles, FilteredTiles, Image, In,
-        InitialContents, Kind, LuminanceRatio, NodeIdentity, Out, PatternSeedTiles, PreparedNode,
-        RatioTiles, Returned, Run, ScalarField,
+        InitialContents::Zeroed, Kind, LuminanceRatio, NodeIdentity, Out, PatternSeedTiles,
+        PreparedNode, RatioTiles, ReadBinding, Returned, Run, ScalarField, Scratch, Slot,
+        TableSlot, WriteBinding,
     },
     SupportRule::{Fixed, Global},
     Window::{Reads, Whole},
 };
+use crate::render::allocation::uploaded_bytes;
 use foveonic_engine::Geometry;
 
 #[cfg(test)]
@@ -39,16 +40,18 @@ mod luminance {
     crate::gpu::bindings!(color::noise_luminance);
 }
 
-pub(super) const TABLE_ENTRIES: usize = 4096;
+const BILATERAL_ENTRIES: usize = 2048;
+pub(super) const TABLE_ENTRIES: usize = BILATERAL_ENTRIES * 2;
 
 pub(super) fn tables(params: Parameters) -> Vec<f32> {
     let normalization = 1. / (1. - params.filtering[2] as f64);
     (0..TABLE_ENTRIES)
         .map(|i| {
-            if i < 2048 {
+            if i < BILATERAL_ENTRIES {
                 (i as f32 * f32::from_bits(0xbb801002)).exp()
             } else {
-                let value = (((i - 2048) as f32 * f32::from_bits(0xbb001002)).tanh() + 1.)
+                let value = (((i - BILATERAL_ENTRIES) as f32 * f32::from_bits(0xbb001002)).tanh()
+                    + 1.)
                     - params.filtering[2];
                 params.filtering[3] * (normalization * value as f64).max(0.) as f32
             }
@@ -252,7 +255,7 @@ pub(crate) fn project(
     let [w, h] = params.output_extent();
     let mut output = ctx.scratch_plane_over(
         "Projected processing tiles",
-        InitialContents::Unspecified,
+        crate::graph::contract::InitialContents::Unspecified,
         [w * components, h],
     )?;
     project_into(
@@ -283,7 +286,109 @@ pub(super) fn project_into(
 #[derive(Clone, Copy)]
 pub(crate) struct NoiseBase(pub Parameters);
 
+struct LocalFilter<P> {
+    raw: Slot<P, [f32; 3]>,
+    down: Option<(resample::Prepared, Slot<P, [f32; 3]>)>,
+    passes: Filter<P>,
+}
+
+struct Filter<P> {
+    params: Parameters,
+    grid: [u32; 2],
+    block_mean: Slot<P, f32>,
+    radii: Slot<P, u32>,
+    table: TableSlot<P, f32>,
+    horizontal: Slot<P, [f32; 3]>,
+    mean: Option<(Slot<P, f32>, Slot<P, f32>)>,
+}
+
+impl<P> LocalFilter<P> {
+    fn declare(
+        b: &mut Builder<P>,
+        native: Parameters,
+        params: Parameters,
+        need_tiles: bool,
+    ) -> Result<Self> {
+        let extent = Geometry::Fixed(params.atlas_extent());
+        let grid = [
+            params.tile[0].div_ceil(params.sampling[1].max(1)),
+            params.tile[1].div_ceil(params.sampling[1].max(1)) * params.tile_count(),
+        ];
+        let raw = b.plane(
+            "Noise input tiles",
+            Zeroed,
+            Geometry::Fixed(native.atlas_extent()),
+        );
+        let down = if native.reduction[0] == 1. {
+            None
+        } else {
+            let down = resample::Prepared::new(
+                [native.tile[0], native.tile[1]],
+                [params.tile[0], params.tile[1]],
+                native.tile_count(),
+                native.reduction[0],
+            )?;
+            b.charge(down.upload_bytes());
+            Some((down, b.plane("Native polyphase image", Zeroed, extent)))
+        };
+        // Packing, filtering, one bilateral uniform per band, and two directional passes.
+        let bands = params.atlas_extent()[1].div_ceil(BAND_ROWS);
+        b.charge(uploaded_bytes::<Parameters>(
+            (2 + bands + 2 * u32::from(need_tiles)) as usize,
+        ));
+        let passes = Filter {
+            params,
+            grid,
+            block_mean: b.plane("Noise block means", Zeroed, Geometry::Fixed(grid)),
+            radii: b.plane("Adaptive noise radii", Zeroed, Geometry::Fixed(grid)),
+            table: b.table_slot("Reference noise lookup tables", TABLE_ENTRIES),
+            horizontal: b.plane("Cross-median / directional-mean workspace", Zeroed, extent),
+            mean: need_tiles.then(|| {
+                (
+                    b.plane("Directional accumulated weights", Zeroed, extent),
+                    b.plane("Transposed recursive weights", Zeroed, extent),
+                )
+            }),
+        };
+        Ok(Self { raw, down, passes })
+    }
+
+    fn prepare(
+        self,
+        ctx: &mut Run<P>,
+        input: ReadBinding<f32>,
+        native: Parameters,
+    ) -> Result<(Scratch<f32>, Filter<P>)> {
+        native.with_input_bounds(native.input_bounds)?;
+        let mut raw = ctx.acquire(self.raw)?.flatten();
+        pack_tiles(ctx, input, native, raw.write())?;
+        if let Some((down, slot)) = self.down {
+            let mut reduced = ctx.acquire(slot)?.flatten();
+            resample::apply_into(ctx, raw.read(), &down, 3, reduced.write())?;
+            raw = reduced;
+        }
+        Ok((raw, self.passes))
+    }
+}
+
+enum BaseWork {
+    Native(LocalFilter<Ports>),
+    Reduced {
+        filter: LocalFilter<Ports>,
+        tiles: Slot<Ports, [f32; 3]>,
+        edges: Slot<Ports, f32>,
+        up: resample::Prepared,
+    },
+    Global {
+        params: Parameters,
+        tiles: Option<Slot<Ports, [f32; 3]>>,
+        edges: Option<Slot<Ports, f32>>,
+        up: resample::Prepared,
+    },
+}
+
 pub(crate) struct Ports {
+    work: Option<BaseWork>,
     pub input: In<Self, CalibratedLayers>,
     pub context_edges: Option<In<Self, ScalarField>>,
     pub tiles: Out<Self, FilteredTiles>,
@@ -324,6 +429,7 @@ impl NodeIdentity for NoiseBase {
 }
 
 impl PreparedNode for NoiseBase {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit reference noise base"
     }
@@ -347,17 +453,63 @@ impl PreparedNode for NoiseBase {
             )
         };
         let atlas = Geometry::Fixed(p.atlas_extent());
+        let tiles = b.output("noise.tiles", FilteredTiles, atlas);
+        let edges = b.output_with_support_rule("noise.edge-tiles", EdgeTiles, atlas, Global);
+        let seed =
+            b.output_with_support_rule("noise.pattern-seed-tiles", PatternSeedTiles, atlas, Global);
+        let work = b.over_grid(|b, _| {
+            let size = p.reduced_tile_extent()?;
+            let scale = p.reduction[0];
+            let need_tiles = b.needed(&tiles);
+            if b.needed(&seed) {
+                b.charge(uploaded_bytes::<Parameters>(1));
+            }
+            if scale == 1. {
+                // Even the edge map needs bilateral RGB.
+                b.always_written(&tiles);
+                b.always_written(&edges);
+                return Ok(BaseWork::Native(LocalFilter::declare(b, p, p, need_tiles)?));
+            }
+            let mut reduced = p;
+            reduced.tile[..2].copy_from_slice(&size);
+            reduced.tile[2] = (p.tile[2] as f32 * scale) as u32;
+            let up =
+                resample::Prepared::new(size, [p.tile[0], p.tile[1]], p.tile_count(), 1. / scale)?;
+            let need_edges = b.needed(&edges);
+            for _ in 0..usize::from(need_tiles) + usize::from(need_edges) {
+                b.charge(up.upload_bytes());
+                if context_edges.is_some() {
+                    b.charge(uploaded_bytes::<Parameters>(1));
+                }
+            }
+            let grid = Geometry::Fixed(reduced.atlas_extent());
+            if context_edges.is_some() {
+                reduced.source[..2].copy_from_slice(&context_extent(p));
+                reduced.geometry[3] = 1;
+                Ok(BaseWork::Global {
+                    params: reduced,
+                    tiles: need_tiles
+                        .then(|| b.plane("Global reduced context tiles", Zeroed, grid)),
+                    edges: need_edges
+                        .then(|| b.plane("Global reduced context tiles", Zeroed, grid)),
+                    up,
+                })
+            } else {
+                Ok(BaseWork::Reduced {
+                    filter: LocalFilter::declare(b, p, reduced, need_tiles)?,
+                    tiles: b.plane("Bilateral base tiles", Zeroed, grid),
+                    edges: b.plane("Noise edge weights", Zeroed, grid),
+                    up,
+                })
+            }
+        });
         Ports {
             input,
             context_edges,
-            tiles: b.output("noise.tiles", FilteredTiles, atlas),
-            edges: b.output_with_support_rule("noise.edge-tiles", EdgeTiles, atlas, Global),
-            seed: b.output_with_support_rule(
-                "noise.pattern-seed-tiles",
-                PatternSeedTiles,
-                atlas,
-                Global,
-            ),
+            tiles,
+            edges,
+            seed,
+            work,
         }
     }
 
@@ -368,70 +520,62 @@ impl PreparedNode for NoiseBase {
         let need_edges = ctx.needed(&ports.edges);
         let need_seed = ctx.needed(&ports.seed);
         let mut result = Base::default();
-        let scale = p.reduction[0];
-        let size = p.reduced_tile_extent()?;
-        if scale == 1. {
-            let raw = raw_tiles(ctx, input.binding(), p)?;
-            // The edge map reads bilateral RGB even on an edge-only request.
-            let mut tiles = ctx.zeroed(ports.tiles, "Bilateral base tiles")?;
-            let mut edges = ctx.zeroed(ports.edges, "Noise edge weights")?;
-            filter(ctx, raw, p, &mut tiles, &mut edges, need_tiles)?;
-            result.tiles = need_tiles.then_some(tiles);
-            if need_seed {
-                result.seed = Some(seed(ctx, ports.seed, edges.read(), p)?);
+        match ports.work.unwrap() {
+            BaseWork::Native(local) => {
+                let (raw, passes) = local.prepare(ctx, input.binding(), p)?;
+                let mut tiles = ctx.zeroed(ports.tiles, "Bilateral base tiles")?;
+                let mut edges = ctx.zeroed(ports.edges, "Noise edge weights")?;
+                filter(ctx, raw, passes, &mut tiles, &mut edges)?;
+                result.tiles = need_tiles.then_some(tiles);
+                if need_seed {
+                    result.seed = Some(seed(ctx, ports.seed, edges.read(), p)?);
+                }
+                result.edges = need_edges.then_some(edges);
             }
-            result.edges = need_edges.then_some(edges);
-            return Ok(result);
-        }
-
-        let native = [p.tile[0], p.tile[1]];
-        let mut reduced = p;
-        reduced.tile[..2].copy_from_slice(&size);
-        reduced.tile[2] = (p.tile[2] as f32 * scale) as u32;
-        let up = resample::Prepared::new(size, native, p.tile_count(), 1. / scale)?;
-        if let Some(context_edges) = ports.context_edges {
-            let edges = ctx.read(context_edges);
-            let extent = context_extent(p);
-            let context_edges = edges.binding();
-            reduced.source[..2].copy_from_slice(&extent);
-            reduced.geometry[3] = 1;
-            if need_tiles {
-                let tiles = global_tiles::<FilteredTiles>(ctx, input.binding(), reduced)?;
-                result.tiles = Some(restore(ctx, ports.tiles, tiles.read(), &up)?);
+            BaseWork::Global {
+                params,
+                tiles,
+                edges,
+                up,
+            } => {
+                let context = ctx.read(ports.context_edges.unwrap());
+                if let Some(slot) = tiles {
+                    let mut tiles = ctx.acquire(slot)?.flatten();
+                    global_tiles::<FilteredTiles>(ctx, input.binding(), params, tiles.write())?;
+                    result.tiles = Some(restore(ctx, ports.tiles, tiles.read(), &up)?);
+                }
+                if let Some(slot) = edges {
+                    let mut edges = ctx.acquire(slot)?;
+                    global_tiles::<EdgeTiles>(ctx, context.binding(), params, edges.write())?;
+                    result.edges = Some(restore(ctx, ports.edges, edges.read(), &up)?);
+                }
+                if need_seed {
+                    let mut seed_params = p;
+                    seed_params.geometry[3] = 1;
+                    result.seed = Some(seed(ctx, ports.seed, context.binding(), seed_params)?);
+                }
             }
-            if need_edges {
-                let edges = global_tiles::<EdgeTiles>(ctx, context_edges, reduced)?;
-                result.edges = Some(restore(ctx, ports.edges, edges.read(), &up)?);
-            }
-            if need_seed {
-                let mut seed_params = p;
-                seed_params.geometry[3] = 1;
-                result.seed = Some(seed(ctx, ports.seed, context_edges, seed_params)?);
-            }
-        } else {
-            let raw = raw_tiles(ctx, input.binding(), p)?;
-            let down = resample::Prepared::new(native, size, p.tile_count(), scale)?;
-            let raw = resample::apply(ctx, raw, &down, 3)?;
-            let mut tiles = ctx
-                .scratch_plane_over::<[f32; 3]>(
-                    "Bilateral base tiles",
-                    Zeroed,
-                    reduced.atlas_extent(),
-                )?
-                .flatten();
-            let mut edges =
-                ctx.scratch_plane_over("Noise edge weights", Zeroed, reduced.atlas_extent())?;
-            filter(ctx, raw, reduced, &mut tiles, &mut edges, need_tiles)?;
-            let tiles = need_tiles.then_some(tiles);
-            if need_seed {
-                result.seed = Some(seed(ctx, ports.seed, edges.read(), p)?);
-            }
-            let edges = need_edges.then_some(edges);
-            if let Some(tiles) = tiles {
-                result.tiles = Some(restore(ctx, ports.tiles, tiles.read(), &up)?);
-            }
-            if let Some(edges) = edges {
-                result.edges = Some(restore(ctx, ports.edges, edges.read(), &up)?);
+            BaseWork::Reduced {
+                filter: local,
+                tiles,
+                edges,
+                up,
+            } => {
+                let (raw, passes) = local.prepare(ctx, input.binding(), p)?;
+                let mut tiles = ctx.acquire(tiles)?.flatten();
+                let mut edges = ctx.acquire(edges)?;
+                filter(ctx, raw, passes, &mut tiles, &mut edges)?;
+                let tiles = need_tiles.then_some(tiles);
+                if need_seed {
+                    result.seed = Some(seed(ctx, ports.seed, edges.read(), p)?);
+                }
+                let edges = need_edges.then_some(edges);
+                if let Some(tiles) = tiles {
+                    result.tiles = Some(restore(ctx, ports.tiles, tiles.read(), &up)?);
+                }
+                if let Some(edges) = edges {
+                    result.edges = Some(restore(ctx, ports.edges, edges.read(), &up)?);
+                }
             }
         }
         Ok(result)
@@ -459,6 +603,7 @@ fn seed(
     pattern_seed(ctx, edges, p, out.binding())?;
     Ok(out)
 }
+#[cfg(test)]
 pub(crate) fn raw_tiles(
     ctx: &mut Run<impl Sized>,
     input: ReadBinding<f32>,
@@ -489,30 +634,26 @@ fn global_tiles<T: TilePlane>(
     ctx: &mut Run<impl Sized>,
     input_pixels: ReadBinding<f32>,
     p: Parameters,
-) -> Result<Scratch<f32>> {
+    out: WriteBinding<f32>,
+) -> Result<()> {
     let [w, h] = p.atlas_extent();
-    let mut out = ctx.scratch_plane_over(
-        "Global reduced context tiles",
-        Zeroed,
-        [w * T::COMPONENTS, h],
-    )?;
     let params = &ctx.uniform(&p)?;
     if T::COMPONENTS == 1 {
         base_shader::GlobalTileScalar {
             input_pixels,
             params,
-            scalar_work: out.write(),
+            scalar_work: out,
         }
         .dispatch_over(ctx.gpu, [w, h]);
     } else {
         base_shader::GlobalTile {
             input_pixels,
             params,
-            output_pixels: out.write(),
+            output_pixels: out,
         }
         .dispatch_over(ctx.gpu, [w, h]);
     }
-    Ok(out)
+    Ok(())
 }
 pub(crate) fn pattern_seed(
     ctx: &mut Run<impl Sized>,
@@ -544,6 +685,7 @@ impl NoiseContext {
 }
 
 pub(crate) struct ContextPorts {
+    filter: Option<LocalFilter<Self>>,
     pub input: In<Self, CalibratedLayers>,
     pub layers: Out<Self, CalibratedLayers>,
     pub edges: Out<Self, ScalarField>,
@@ -559,6 +701,7 @@ impl NodeIdentity for NoiseContext {
 }
 
 impl PreparedNode for NoiseContext {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ContextPorts;
     type Output = (Option<Image<CalibratedLayers>>, Option<Image<ScalarField>>);
 
@@ -568,29 +711,37 @@ impl PreparedNode for NoiseContext {
 
     fn describe_ports(&self, b: &mut Builder<ContextPorts>) -> ContextPorts {
         b.require_extent([self.0.source[0], self.0.source[1]]);
-        let grid = Geometry::Fixed(context_extent(self.0));
+        let size = context_extent(self.0);
+        let grid = Geometry::Fixed(size);
+        let layers = b.output("noise.global-context", CalibratedLayers, grid);
+        let edges = b.output("noise.global-edges", ScalarField, grid);
+        b.always_written(&layers);
+        b.always_written(&edges);
+        let filter = b.over_grid(|b, _| {
+            let mut whole = self.0;
+            whole.source[..2].copy_from_slice(&size);
+            whole.tile[..2].copy_from_slice(&size);
+            LocalFilter::declare(b, self.0, whole, b.needed(&layers))
+        });
         ContextPorts {
             input: b.input(CalibratedLayers, Global, Whole),
-            layers: b.output("noise.global-context", CalibratedLayers, grid),
-            edges: b.output("noise.global-edges", ScalarField, grid),
+            layers,
+            edges,
+            filter,
         }
     }
 
     fn execute(&self, ctx: &mut Run<ContextPorts>, ports: ContextPorts) -> Result<Self::Output> {
-        let mut whole = self.0;
-        let native = [whole.source[0], whole.source[1]];
-        let size = context_extent(whole);
         let input = ctx.read(ports.input);
-        let raw = raw_tiles(ctx, input.binding(), whole)?;
-        let down = resample::Prepared::new(native, size, 1, whole.reduction[0])?;
-        let raw = resample::apply(ctx, raw, &down, 3)?;
-        whole.source[..2].copy_from_slice(&size);
-        whole.tile[..2].copy_from_slice(&size);
+        let (raw, passes) = ports
+            .filter
+            .unwrap()
+            .prepare(ctx, input.binding(), self.0)?;
         let need_layers = ctx.needed(&ports.layers);
         let need_edges = ctx.needed(&ports.edges);
         let mut layers = ctx.zeroed(ports.layers, "Bilateral base tiles")?;
         let mut edges = ctx.zeroed(ports.edges, "Noise edge weights")?;
-        filter(ctx, raw, whole, &mut layers, &mut edges, need_layers)?;
+        filter(ctx, raw, passes, &mut layers, &mut edges)?;
         Ok((need_layers.then_some(layers), need_edges.then_some(edges)))
     }
 }
@@ -621,22 +772,19 @@ impl<T: Kind<Element = f32>> FilterTarget for Image<T> {
         self.binding()
     }
 }
-fn filter(
-    ctx: &mut Run<impl Sized>,
+fn filter<P>(
+    ctx: &mut Run<P>,
     mut raw: Scratch<f32>,
-    params: Parameters,
+    passes: Filter<P>,
     filtered: &mut impl FilterTarget,
     edges: &mut impl FilterTarget,
-    need_tiles: bool,
 ) -> Result<()> {
+    let params = passes.params;
     let extent = params.atlas_extent();
-    let grid = [
-        params.tile[0].div_ceil(params.sampling[1].max(1)),
-        params.tile[1].div_ceil(params.sampling[1].max(1)) * params.tile_count(),
-    ];
-    let mut block_mean = ctx.scratch_plane_over("Noise block means", Zeroed, grid)?;
-    let mut radii = ctx.scratch_plane_over("Adaptive noise radii", Zeroed, grid)?;
-    let table = ctx.upload_table("Reference noise lookup tables", &tables(params))?;
+    let grid = passes.grid;
+    let mut block_mean = ctx.acquire(passes.block_mean)?;
+    let mut radii = ctx.acquire(passes.radii)?;
+    let table = ctx.upload_declared(passes.table, &tables(params))?;
     let uniform = &ctx.uniform(&params)?;
     if params.geometry[3] == 0 {
         base_shader::BlockMean {
@@ -660,13 +808,7 @@ fn filter(
         table.binding(),
         radii.read(),
     )?;
-    let mut horizontal = ctx
-        .scratch_plane_over::<[f32; 3]>(
-            "Cross-median / directional-mean workspace",
-            Zeroed,
-            extent,
-        )?
-        .flatten();
+    let mut horizontal = ctx.acquire(passes.horizontal)?.flatten();
     base_shader::CrossMedians {
         input_pixels: filtered.read(),
         params: uniform,
@@ -680,12 +822,11 @@ fn filter(
         table: table.binding(),
     }
     .dispatch_over(ctx.gpu, extent);
-    if !need_tiles {
+    let Some((weights, transposed_edges)) = passes.mean else {
         return Ok(());
-    }
-    let mut weights = ctx.scratch_plane_over("Directional accumulated weights", Zeroed, extent)?;
-    let mut transposed_edges =
-        ctx.scratch_plane_over("Transposed recursive weights", Zeroed, extent)?;
+    };
+    let mut weights = ctx.acquire(weights)?;
+    let mut transposed_edges = ctx.acquire(transposed_edges)?;
     base_shader::TransposeMeanInput {
         input_pixels: filtered.read(),
         params: uniform,
@@ -760,13 +901,22 @@ impl NodeIdentity for Column {
     }
 }
 
+struct Correction {
+    table: TableSlot<ColumnPorts, f32>,
+    raw: Slot<ColumnPorts, [f32; 3]>,
+    deltas: Slot<ColumnPorts, [f32; 3]>,
+    block_grid: [u32; 2],
+}
+
 pub(crate) struct ColumnPorts {
+    correction: Option<Correction>,
     pub input: In<Self, CalibratedLayers>,
     pub tiles: Out<Self, ConditionedTiles>,
     pub layers: Out<Self, CalibratedLayers>,
 }
 
 impl PreparedNode for Column {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ColumnPorts;
     type Output = (
         Option<Image<ConditionedTiles>>,
@@ -784,7 +934,33 @@ impl PreparedNode for Column {
     fn describe_ports(&self, b: &mut Builder<ColumnPorts>) -> ColumnPorts {
         b.require_extent(self.params.input_extent());
         let p = self.params;
-        ColumnPorts {
+        let correction = if self.enabled {
+            b.over_grid(|b, _| {
+                let blocks = p.tile[1]
+                    .checked_div(p.column[2] as u32)
+                    .ok_or("invalid column block height")?;
+                if blocks == 0 {
+                    return Err("unsupported column tile height".into());
+                }
+                let grid = [p.tile[0], blocks * p.tile_count()];
+                let bands = p.atlas_extent()[1].div_ceil(BAND_ROWS);
+                b.charge(uploaded_bytes::<Parameters>(bands as usize));
+                Ok(Correction {
+                    table: b.table_slot("Column bilateral lookup", BILATERAL_ENTRIES),
+                    raw: b.plane(
+                        "Immutable column input tiles",
+                        Zeroed,
+                        Geometry::Fixed(p.atlas_extent()),
+                    ),
+                    deltas: b.plane("Column block deltas", Zeroed, Geometry::Fixed(grid)),
+                    block_grid: grid,
+                })
+            })
+        } else {
+            None
+        };
+        let ports = ColumnPorts {
+            correction,
             input: b.input(CalibratedLayers, Fixed(p.required_sensor_bounds()), Reads),
             tiles: b.output(
                 "column.tiles",
@@ -797,7 +973,12 @@ impl PreparedNode for Column {
                 Geometry::Fixed(p.output_extent()),
                 Global,
             ),
-        }
+        };
+        b.always_written(&ports.tiles);
+        b.charge(uploaded_bytes::<Parameters>(
+            1 + usize::from(b.needed(&ports.layers)),
+        ));
+        ports
     }
 
     fn execute(&self, ctx: &mut Run<ColumnPorts>, ports: ColumnPorts) -> Result<Self::Output> {
@@ -805,8 +986,8 @@ impl PreparedNode for Column {
         self.params.with_input_bounds(self.params.input_bounds)?;
         let keep = ctx.needed(&ports.tiles);
         let mut tiles = ctx.zeroed(ports.tiles, "Column tiles")?;
-        if self.enabled {
-            correct_columns(ctx, input.binding(), self.params, &mut tiles)?;
+        if let Some(correction) = ports.correction {
+            correct_columns(ctx, input.binding(), self.params, &mut tiles, correction)?;
         } else {
             pack_tiles(ctx, input.binding(), self.params, tiles.binding())?;
         }
@@ -820,28 +1001,13 @@ fn correct_columns(
     input: crate::graph::contract::ReadBinding<'_, f32>,
     params: Parameters,
     smoothed: &mut Image<ConditionedTiles>,
+    correction: Correction,
 ) -> Result<()> {
-    let mut raw = ctx
-        .scratch_plane_over::<[f32; 3]>(
-            "Immutable column input tiles",
-            InitialContents::Zeroed,
-            params.atlas_extent(),
-        )?
-        .flatten();
-    let block_height = params.column[2] as u32;
-    if block_height == 0 {
-        return Err("invalid column block height".into());
-    }
-    let blocks = params.tile[1] / block_height;
-    if blocks == 0 {
-        return Err("unsupported column tile height".into());
-    }
-    let block_grid = [params.tile[0], blocks * params.tile_count()];
-    let mut deltas = ctx
-        .scratch_plane_over::<[f32; 3]>("Column block deltas", InitialContents::Zeroed, block_grid)?
-        .flatten();
+    let block_grid = correction.block_grid;
+    let mut raw = ctx.acquire(correction.raw)?.flatten();
+    let mut deltas = ctx.acquire(correction.deltas)?.flatten();
     let uniform = &ctx.uniform(&params)?;
-    let table = ctx.upload_table("Column bilateral lookup", &tables(params)[..2048])?;
+    let table = ctx.upload_declared(correction.table, &tables(params)[..BILATERAL_ENTRIES])?;
     base_shader::TileInput {
         input_pixels: input,
         params: uniform,
@@ -898,6 +1064,7 @@ impl NodeIdentity for Ratio {
 }
 
 pub(crate) struct RatioPorts {
+    diffusion: Slot<Self, f32>,
     pub conditioned: In<Self, ConditionedTiles>,
     pub base: In<Self, FilteredTiles>,
     pub tiles: Out<Self, RatioTiles>,
@@ -905,6 +1072,7 @@ pub(crate) struct RatioPorts {
 }
 
 impl PreparedNode for Ratio {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = RatioPorts;
     type Output = (Option<Image<RatioTiles>>, Option<Image<LuminanceRatio>>);
 
@@ -914,7 +1082,12 @@ impl PreparedNode for Ratio {
 
     fn describe_ports(&self, b: &mut Builder<RatioPorts>) -> RatioPorts {
         b.require_extent(self.0.atlas_extent());
-        RatioPorts {
+        let ports = RatioPorts {
+            diffusion: b.plane(
+                "Luminance diffusion",
+                Zeroed,
+                Geometry::Fixed(self.0.atlas_extent()),
+            ),
             conditioned: b.input(ConditionedTiles, Global, Whole),
             base: b.input(FilteredTiles, Global, Whole),
             tiles: b.output(
@@ -927,14 +1100,19 @@ impl PreparedNode for Ratio {
                 LuminanceRatio,
                 Geometry::Fixed(self.0.output_extent()),
             ),
-        }
+        };
+        b.always_written(&ports.tiles);
+        b.charge(uploaded_bytes::<Parameters>(
+            2 + usize::from(b.needed(&ports.ratio)),
+        ));
+        ports
     }
 
     fn execute(&self, ctx: &mut Run<RatioPorts>, ports: RatioPorts) -> Result<Self::Output> {
         let keep = ctx.needed(&ports.tiles);
         let mut tiles = ctx.zeroed(ports.tiles, "Conditioned luminance")?;
         {
-            let mut scratch = ctx.scratch_plane("Luminance diffusion", InitialContents::Zeroed)?;
+            let mut scratch = ctx.acquire(ports.diffusion)?;
             let params = &ctx.uniform(&self.0)?;
             luminance::Luminance {
                 input_values: ctx.read(ports.conditioned).binding(),

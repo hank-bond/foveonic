@@ -169,7 +169,7 @@ mod tests {
             let node = Color { space, amount };
             for swapped in [0, 1] {
                 assert!(node
-                    .bind(extent, &|slot| {
+                    .bind(extent, &|_| true, &|slot| {
                         let grid = if swapped == slot { [3, 5] } else { extent };
                         InputGrid {
                             planned: grid,

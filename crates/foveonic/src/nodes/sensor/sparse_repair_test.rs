@@ -162,7 +162,7 @@ fn blue_must_match_the_prepared_grid_even_when_forwarded() {
         let blue = if low { extent } else { [128, 40] };
         for wrong in [0, 1] {
             assert!(repair
-                .bind(extent, &|slot| {
+                .bind(extent, &|_| true, &|slot| {
                     let planned = if slot == 0 { extent } else { blue };
                     InputGrid {
                         planned,

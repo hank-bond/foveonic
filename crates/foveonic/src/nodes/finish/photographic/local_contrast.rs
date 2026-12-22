@@ -1,11 +1,15 @@
 //! Adjusts six log-brightness texture bands without coupling noise or sharpening.
 
-use super::{luminance, Params, Ports};
+use super::{luminance, spatial, Params};
 use crate::{
     color_space::ColorSpace,
-    graph::contract::{Builder, Image, InitialContents, Linear, PreparedNode, Run},
+    graph::contract::{
+        Builder, Image, In, InitialContents::Unspecified, Linear, Out, PreparedNode, Run, Slot,
+        UniformSlot,
+    },
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use super::Params;
@@ -40,8 +44,19 @@ impl Prepared {
     }
 }
 
+pub(crate) struct Ports {
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Linear>,
+    state: Slot<Self, [f32; 2]>,
+    horizontal: Slot<Self, f32>,
+    extract: UniformSlot<Self, Params>,
+    blurs: [[UniformSlot<Self, Params>; 2]; LEVELS],
+    apply: UniformSlot<Self, Params>,
+}
+
 impl PreparedNode for Prepared {
-    type Ports = Ports<Linear>;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
     type Output = Image<Linear>;
 
     fn node_label(&self) -> &'static str {
@@ -49,7 +64,16 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        Ports::spatial(b, self.node_label(), self.space, self.support())
+        let (input, output) = spatial(b, self.node_label(), self.space, self.support());
+        Ports {
+            input,
+            output,
+            state: b.plane("Local contrast brightness", Unspecified, Inherited),
+            horizontal: b.plane("Local contrast horizontal", Unspecified, Inherited),
+            extract: b.uniform(),
+            blurs: std::array::from_fn(|_| std::array::from_fn(|_| b.uniform())),
+            apply: b.uniform(),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
@@ -62,25 +86,28 @@ impl PreparedNode for Prepared {
             values: [0.; 4],
             luma: self.luma,
         };
-        let mut state = ctx
-            .scratch_plane::<[f32; 2]>("Local contrast brightness", InitialContents::Unspecified)?;
-        let mut horizontal =
-            ctx.scratch_plane::<f32>("Local contrast horizontal", InitialContents::Unspecified)?;
+        let mut state = ctx.acquire(ports.state)?;
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
         shader::LocalExtract {
             source: input.binding(),
-            p: &ctx.uniform(&p)?,
+            p: &ctx.upload_uniform(ports.extract, &p)?,
             state: state.write(),
         }
         .dispatch(ctx);
 
         // The gain table starts with the coarsest band. This filter starts with the finest.
         let gains: [f32; LEVELS] = super::super::wavelet_contrast::photographic_gains();
-        for (stride, gain) in self.strides.into_iter().zip(gains.into_iter().rev()) {
+        for ((stride, gain), passes) in self
+            .strides
+            .into_iter()
+            .zip(gains.into_iter().rev())
+            .zip(ports.blurs)
+        {
             p.values[0] = (gain - 1.) * self.amount;
-            for axis in 0..2 {
-                p.shape = [width, height, stride, axis];
+            for (axis, slot) in passes.into_iter().enumerate() {
+                p.shape = [width, height, stride, axis as u32];
                 shader::LocalBlur {
-                    p: &ctx.uniform(&p)?,
+                    p: &ctx.upload_uniform(slot, &p)?,
                     state: state.write(),
                     horizontal: horizontal.write(),
                 }
@@ -90,7 +117,7 @@ impl PreparedNode for Prepared {
 
         shader::LocalApply {
             source: input.binding(),
-            p: &ctx.uniform(&p)?,
+            p: &ctx.upload_uniform(ports.apply, &p)?,
             output: output.binding(),
             state: state.read(),
         }

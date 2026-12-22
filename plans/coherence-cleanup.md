@@ -12,7 +12,7 @@ The [original decisions and measurements](./archived/coherence-cleanup.md#scope-
 
 ## Tracks
 
-- [ ] **A. Cache and memory.** Reconcile retention changes with the [ledger](./one-memory-ledger.md) and [scheduler protection rules](./archived/render-scheduler.md#slices). Check visible photos, restart inputs and the GPU budget. Take one rule at a time and stop when a slice no longer removes a special case or regresses latency.
+- [ ] **A. Cache and memory.** Use the [memory redesign](./render-memory.md) to revisit the [scheduler protection rules](./archived/render-scheduler.md#slices). Check visible photos, restart inputs and the GPU budget. Take one rule at a time and stop when a slice no longer removes a special case or regresses latency.
 - [ ] **B. Application state.** Check who owns edits, settings writes and import history. Trace readiness and camera family per photo, the two meanings of normalization and any reliance on the selected photo. Check automatic values from one render reply after D settles the Dehaze input.
 - [ ] **C. Export and controls.** The shared conversion and control paths landed. The [Quattro validation follow-up](./one-export-path.md#decisions-for-the-owner-to-check) addresses a second list of supported settings. Keep the manual release checks explicit. Compare camera defaults for an unedited Merrill photo, including noise reduction, in the app, CLI and render cases. Finder integration depends on that path.
 - [ ] **D. Camera and finishing.** Trace shared linear edits, settings read by each camera, sample density, method names and the [whole-photo input](./archived/whole-photo-companion.md). If the boundary requires changing saved recipes, stop and raise [recipe organisation](./general-raw-editor.md#work) with the owner.

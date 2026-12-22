@@ -146,7 +146,7 @@ fn general_checks_both_grids_before_rewriting_either() {
     let repair = Arc::new(General::new(extent, vec![[20, 20, 0x0701]], 0, 1.).unwrap());
     for wrong in [0, 1] {
         assert!(repair
-            .bind(extent, &|slot| InputGrid {
+            .bind(extent, &|_| true, &|slot| InputGrid {
                 planned: extent,
                 stored: if slot == wrong { [48, 32] } else { extent },
                 bytes: if slot == 0 { 32 * 48 * 4 } else { 2 * 48 * 4 }

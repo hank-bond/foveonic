@@ -10,7 +10,7 @@ summary: "Test typed graph ports, spatial reads, output ownership and shader dis
 
 **Review goal** — Check whether the same interface makes both simple and multi-pass nodes easier to author while preserving pixels, patch boundaries, partial cache hits and profiling.
 
-Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory ledger](./one-memory-ledger.md), which admits work against memory learned per node, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
+Implements [render nodes](../docs/specs/render-nodes.md). Related: the [memory redesign](./render-memory.md), which sizes work from declarations, and the [general raw editor](./general-raw-editor.md) item 3, steps with methods. This plan does not authorize implementation.
 
 The [port pilot](./refactor.md#node-ports-and-grid-inheritance) covers declarations and geometry. The [operation match](../crates/foveonic/src/graph/ports.rs) forwards declarations to registered implementations of [PreparedNode](../crates/foveonic/src/graph/contract.rs).
 
@@ -2821,7 +2821,7 @@ See the [scoped-name trials](#module-scoped-kernel-names) and [integrated checks
 
 ## Allocation coverage
 
-The [per-node measurements](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
+The [per-node measurements](./archived/one-memory-ledger.md#learned-per-node-estimates-2026-12-10) cover cache movement, supersession and switching on a Mac and a 6 GB GPU. The [mixed-camera replay](./archived/one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12) exercised driver retries on sensor uploads and phase extraction. Neither identifies the six render-worker tests that [failed in sequence](./one-shutdown-owner.md#open-issues) on the Linux shutdown draft. Recover the test list and order if possible. Check the sequence on the base build before attributing failures to memory or the node contract.
 
 [Tone](../crates/foveonic/src/nodes/finish/tone.rs) requests an RGB output, a shared curve and one uniform. The initial estimate reserves all three. At 409 × 613 and 818 × 1226 the measured temporary peak above returned storage was 262,144 bytes on a fresh upload and 32 on the edit. The node returns its image, and the shared upload cache can reuse the curve while its CPU owner lives. Keep the [eight-photo edit](./refactor.md#node-ports-and-grid-inheritance) in the comparison.
 
@@ -2832,7 +2832,7 @@ All 115 operation variants and every engine site that singles out a variant were
 - **At the time of the survey.** Facts were spread across about a dozen methods in `graph/operation.rs`, `graph/reach.rs`, `render/allocation.rs` and the execution match in `render/execute.rs` (about 1,670 lines of arms in a 3,181-line file, 109 arms for 115 variants). Kernels are registered in one ordered list of about 338 entries in `gpu/kernels.rs`, with shared shader code attached by position. ColorField compiles its own in `gpu/field.rs`.
 - **Fit.** About 18 variants fit the contract as they are and about 15 more need small changes. The rest differ in the ways below.
 - **Modes.** 33 variants switch behaviour on a parameter. 19 split:
-  - 9 into chained stages: Monochrome's 7, DirectionalBanding's Tiles, Window, Measure and Correct, OrderedBlueRepair, ChromaRepair, BlueDespeckle's DarkPairs and General, PackedLab, Fppd, calibrated PhaseExtraction, and Encode's resize and encode (open, see the specification). OrderedBlueRepair and Fppd have since split into one operation per stage or plane, so that memory is learned per signature ([one memory ledger](./one-memory-ledger.md#one-signature-per-node-kind-2026-12-10)).
+  - 9 into chained stages: Monochrome's 7, DirectionalBanding's Tiles, Window, Measure and Correct, OrderedBlueRepair, ChromaRepair, BlueDespeckle's DarkPairs and General, PackedLab, Fppd, calibrated PhaseExtraction, and Encode's resize and encode (open, see the specification). OrderedBlueRepair and Fppd have since split into one operation per stage or plane, so that memory is learned per signature ([one memory ledger](./archived/one-memory-ledger.md#one-signature-per-node-kind-2026-12-10)).
   - 10 into methods of one output: Column, Despeckle, HighlightRestoration by camera and working scale, Multiscale and RowGuard on the native or working grid, NoiseBase, TwoScaleNoise, RawColorBlend and DehazeEstimate.
   - PerceptualGrade's mask becomes its own inspection node.
   - About 12 stay parameters, including RangeReconstruct, Color, Banding, TonalRanges, BlueGuidedReconstruct and Saturation. FixedPointColor, Texture and ColumnGain change only a port type, a layout size or optional inputs and stay single nodes (owner, 2026-12-04).
@@ -2892,7 +2892,7 @@ Each is settled with the owner before the step that needs it.
 - [x] Owner accepted the specification on 2026-12-04.
 - [ ] Resolve the open questions that affect each slice before implementing it.
 - [x] Fix the Quattro blue extents first, with a test, since admission underestimates them today.
-- [x] Attribute each node's allocations to its owner and retag outputs on return. The [learned estimates](./one-memory-ledger.md#learned-per-node-estimates-2026-12-10) include cache, rapid supersession and cached-switch measurements on a 6 GB card.
+- [x] Attribute each node's allocations to its owner and retag outputs on return. The [learned estimates](./archived/one-memory-ledger.md#learned-per-node-estimates-2026-12-10) include cache, rapid supersession and cached-switch measurements on a 6 GB card.
 - [ ] Verify allocation coverage and check whether those runs exercise the original failing render-worker workload. Compare learned and actual peaks for that workload if the evidence is missing.
 - [x] Compare port designs and independently review a combined scratch build with Tone, SharpSignal and Highlight Restoration.
 - [x] Pilot the contract in production. Check both request orders and the eight-photo workload before migrating another domain.

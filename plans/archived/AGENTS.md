@@ -143,6 +143,7 @@ Transfer current work to its [owning plan](../AGENTS.md) and deferred work to th
 - **[multi-edit-latency](./multi-edit-latency.md)** _(archived)._ Reduce multi-edit application latency through work avoidance, reusable preparation, scale-aware execution and coordinated delivery.
 - **[multiscale-working-grid](./multiscale-working-grid.md)** _(archived)._ Moves Merrill Multiscale filtering onto resized calibrated layers with explicit repair evidence and preserved native processing.
 - **[no-predecode](./no-predecode.md)** _(archived)._ Decode photos only when the display or an export needs them: remove decoded samples from the disk cache and all decoding or preparation ahead of use.
+- **[one-memory-ledger](./one-memory-ledger.md)** _(archived)._ Earlier memory and scheduling trials preserve observations, failures and comparison workloads for the render memory redesign.
 - **[one-original-reader](./one-original-reader.md)** _(archived)._ Take everything from an original through one read-through reader that reads each part once, in display order, and hands the same bytes to the disk cache.
 - **[ordered-repair-and-node-audit](./ordered-repair-and-node-audit.md)** _(archived)._ Ordered camera repair fixes the leaf defect; the node audit led to the approved WB-scale fix and identifies remaining camera coverage gaps.
 - **[perceptual-editing](./perceptual-editing.md)** _(archived)._ Evaluate shared colorfulness and an Exposure, spatial HDR and anchored Brightness workflow.

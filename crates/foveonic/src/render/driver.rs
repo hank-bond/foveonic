@@ -71,11 +71,17 @@ impl Engine {
         let outcome = render.run_alone(self, progress, |render| {
             render.step(self, source, execution)
         });
-        render.finish(self, source, outcome, profile)
+        render.finish(
+            self,
+            source,
+            outcome,
+            profile,
+            execution.cache.as_deref_mut(),
+        )
     }
 
-    /// Runs a bare graph, such as preparing preparation inputs, one step per tick.
-    /// Cache commit and finalization remain the input owner's transaction.
+    /// Run a bare graph, such as sensor preparation, one step per tick.
+    /// The caller commits recipe preferences after the graph retires.
     pub(super) fn run_graph(
         &self,
         context: Input<'_>,
@@ -95,11 +101,12 @@ impl Engine {
             graph_id,
             "graph.execute",
         );
+        let report = |error| report_graph_failure(error, context.metadata(), graph, targets);
+        let mut traversal = self
+            .start_graph(context, graph, targets, profile, execution, graph_id)
+            .map_err(report)?;
         let mut own_work = self.gpu.own_work();
         let result = (|| {
-            let mut traversal = own_work.record(&self.gpu, || {
-                self.start_graph(context, graph, targets, profile, execution, graph_id)
-            })?;
             loop {
                 let tick = self.tick();
                 let more = own_work.record(&self.gpu, || {
@@ -113,12 +120,10 @@ impl Engine {
             }
             own_work.record(&self.gpu, || traversal.finish(self, profile))
         })();
-        // Work that did not run fails the graph whatever else ended it, so
-        // the caller keeps nothing it wrote.
-        own_work
-            .retire()
+        traversal
+            .retire(&mut own_work, graph, execution.cache.as_deref_mut())
             .and(result)
-            .map_err(|error| report_graph_failure(error, context.metadata(), graph, targets))
+            .map_err(report)
     }
 }
 
@@ -147,7 +152,7 @@ fn graph_scope(
     })
 }
 
-/// Borrow a working photo.s input and cache only for one call.
+/// Borrow a working photo's input and cache only for one call.
 struct PhotoInput<'a> {
     source: RecipeInput<'a>,
     cache: &'a mut Cache,
@@ -210,7 +215,6 @@ impl<'a> PhotoInput<'a> {
             cache: Some(&mut *self.cache),
             cancel: Some(cancel),
             progress,
-            ..Default::default()
         }
     }
 }
@@ -265,7 +269,7 @@ impl RecipeExecution {
         let graph_id =
             (profile.mode.enabled() || diagnostics::enabled()).then(crate::profile::next_graph_id);
         let started = own_work.record(&engine.gpu, || {
-            let (mut prepared, mut plan) =
+            let (mut prepared, plan) =
                 engine.prepare_recipe(source, settings, recipe, profile, execution)?;
             plan.plan_regions(
                 &prepared.settings,
@@ -302,7 +306,7 @@ impl RecipeExecution {
                 return Err(error);
             }
         };
-        let reservation = estimate(&engine.gpu, &prepared, &traversal, source.context());
+        let reservation = estimate(&prepared, &traversal, source.context());
         if let Some(reservation) = &reservation {
             traversal.log_estimate(|| {
                 super::allocation::GraphEstimate::new(
@@ -429,63 +433,39 @@ impl RecipeExecution {
         source: RecipeInput<'_>,
         outcome: Result<()>,
         profile: &mut Profile,
+        cache: Option<&mut Cache>,
     ) -> Result<Vec<Artifact>> {
         self.check_owner(engine)?;
         let Self {
             prepared,
             plan,
-            traversal,
-            profile: mut own_profile,
+            mut traversal,
+            profile: own_profile,
             context,
             complete,
             mut own_work,
             ..
         } = self;
-        let mut outcome = outcome.and_then(|()| {
-            if complete {
-                Ok(())
-            } else {
-                Err("graph execution has not completed".into())
-            }
-        });
-        // Keep the traversal's storage alive until submitted work has retired.
-        if let Err(error) = own_work.retire() {
-            outcome = Err(error);
-        }
-        // Finishing profiling or packaging can itself submit GPU work. Retain
-        // graph storage across those fallible, consuming operations as well.
-        let retained: Vec<_> = traversal.buffers().cloned().collect();
-        let mut result = own_work.record(&engine.gpu, || {
-            let values = diagnostics::with_context(context, || {
-                outcome?;
-                traversal.finish(engine, &mut own_profile).map_err(|error| {
-                    report_graph_failure(
-                        error,
-                        source.metadata(),
-                        &prepared.built.graph,
-                        &plan.roots,
-                    )
-                })
-            });
+        *profile = own_profile;
+        own_work.retire()?;
+        let graph = &prepared.built.graph;
+        // Packaging and profiling can submit work that still reads the graph.
+        let result = own_work.record(&engine.gpu, || {
             diagnostics::with_context(context, || -> Result<Vec<Artifact>> {
-                let mut artifacts = engine.package_artifacts(
-                    source,
-                    &prepared.settings,
-                    &prepared.built.graph,
-                    plan,
-                    values?,
-                )?;
+                outcome?;
+                if !complete {
+                    return Err("graph execution has not completed".into());
+                }
+                let values = traversal.finish(engine, profile).map_err(|error| {
+                    report_graph_failure(error, source.metadata(), graph, &plan.roots)
+                })?;
+                let mut artifacts =
+                    engine.package_artifacts(source, &prepared.settings, graph, plan, values)?;
                 prepared.compose(&mut artifacts);
                 Ok(artifacts)
             })
         });
-        // Packaging waits for what it reads back, so this finds its work done.
-        if let Err(error) = own_work.retire() {
-            result = Err(error);
-        }
-        drop(retained);
-        *profile = own_profile;
-        result
+        traversal.retire(&mut own_work, graph, cache).and(result)
     }
 
     fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> bool {
@@ -519,12 +499,11 @@ impl RecipeExecution {
 }
 
 fn estimate(
-    gpu: &crate::gpu::Gpu,
     prepared: &PreparedRecipe,
     traversal: &Traversal,
     context: Input<'_>,
 ) -> Option<Reservation> {
-    let costs = traversal.allocation_plan(gpu, &prepared.built.graph, context)?;
+    let costs = traversal.allocation_plan(&prepared.built.graph, context)?;
     // Reserve one full-precision display texture and the two uniforms used by Gpu::view.
     let built = &prepared.built;
     let stored = traversal.output_extent(built.final_id);
@@ -640,10 +619,10 @@ impl Engine {
             match working.execution_mut(&guard) {
                 WorkingPhoto::Native(session) => {
                     profile.measure("finish session cache", || {
-                        settle(&mut session.cache, failed, false, None);
+                        session.cache.finish_render(failed, false, None);
                     });
                 }
-                WorkingPhoto::Reduced(session) => settle(&mut session.cache, failed, false, None),
+                WorkingPhoto::Reduced(session) => session.cache.finish_render(failed, false, None),
             }
         }
         drop(guard);
@@ -725,17 +704,23 @@ impl RenderExecution {
         } = self;
         let result = {
             let session = PhotoInput::new(working.execution_mut(&guard));
-            recipe.finish(engine, session.source, outcome, profile)
+            recipe.finish(
+                engine,
+                session.source,
+                outcome,
+                profile,
+                Some(session.cache),
+            )
         };
         let detail = requested.parameters.preview_region.is_some();
         match working.execution_mut(&guard) {
             WorkingPhoto::Native(session) => {
                 profile.measure("finish session cache", || {
-                    settle(&mut session.cache, &result, detail, edit_use);
+                    session.cache.finish_render(&result, detail, edit_use);
                 });
             }
             WorkingPhoto::Reduced(session) => {
-                settle(&mut session.cache, &result, detail, edit_use);
+                session.cache.finish_render(&result, detail, edit_use);
                 if result.is_ok() {
                     session.scale = requested.parameters.working_scale;
                     session.last_settings = Some(requested);
@@ -762,23 +747,6 @@ impl RenderExecution {
     pub(super) fn delivery_bytes(&self) -> Option<u64> {
         Some(self.recipe.reservation.as_ref()?.delivery_bytes)
     }
-}
-
-/// Keep a finished render's stages. A failed render keeps the stages it
-/// stored for the next render to restart from, unless its GPU work did not
-/// run: those stages hold whatever the storage held before.
-pub(super) fn settle<T>(
-    cache: &mut crate::interactive::Cache,
-    result: &Result<T>,
-    detail: bool,
-    edit_use: Option<u64>,
-) {
-    match result {
-        Ok(_) => cache.commit(detail, edit_use),
-        Err(error) if crate::gpu::work_failed(error.as_ref()) => cache.release_unproduced(),
-        Err(_) => {}
-    }
-    cache.finish();
 }
 
 fn classify(result: Result<Vec<Artifact>>, kind: Resolution) -> Result<PhotoRender> {

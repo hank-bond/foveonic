@@ -16,8 +16,8 @@ fn fixed_point_nodes_keep_table_keys_and_require_the_prepared_grid() {
             stored: extent,
             bytes: 5 * 3 * 12,
         };
-        assert!(node.bind([5, 3], &|_| grid([5, 3])).is_ok());
-        assert!(node.bind([3, 5], &|_| grid([3, 5])).is_err());
+        assert!(node.bind([5, 3], &|_| true, &|_| grid([5, 3])).is_ok());
+        assert!(node.bind([3, 5], &|_| true, &|_| grid([3, 5])).is_err());
     }
     let correction = Arc::new(Correction {
         params: CorrectionParams {

@@ -77,7 +77,7 @@ mod tests {
             space: ColorSpace::Srgb,
         };
         for swapped in 0..3 {
-            let result = node.bind(extent, &|slot| InputGrid {
+            let result = node.bind(extent, &|_| true, &|slot| InputGrid {
                 planned: extent,
                 stored: if slot == swapped { [3, 5] } else { extent },
                 bytes: 180,

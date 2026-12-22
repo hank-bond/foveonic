@@ -106,6 +106,10 @@ impl ReducedPhoto {
     pub(super) fn account_keys(&self, retained: &mut crate::recipe::RetainedBytes) -> usize {
         self.cache.account_keys(retained) + self.preparation.account(retained)
     }
+    pub(super) fn account_memory(&self, retained: &mut crate::recipe::RetainedBytes) -> u64 {
+        retained.owner(self.metadata.clone(), self.metadata_bytes as usize);
+        self.owned_cpu_bytes() - self.metadata_bytes + self.account_keys(retained) as u64
+    }
     pub(super) fn owned_cpu_bytes(&self) -> u64 {
         self.metadata_bytes
             + self.origin.allocated_bytes() as u64
@@ -134,6 +138,52 @@ pub(super) fn unique_buffer_bytes<'a>(
 }
 
 impl Engine {
+    fn prepare_sensor_data(
+        &self,
+        cache: &mut Cache,
+        source: &Source,
+        preparation: &super::source_preparation::SourcePreparation,
+        settings: &Settings,
+        cancel: &dyn Fn() -> bool,
+        profile: &mut Profile,
+    ) -> Result<bool> {
+        cache.bind(&self.owner);
+        cache.bind_source(source.origin());
+        let prepared = cache.prepare_sensor_data(|cache| {
+            let mut execution = Execution {
+                cache: Some(cache),
+                cancel: Some(cancel),
+                ..Execution::default()
+            };
+            execution.check()?;
+            let graph = recipes::sensor_data_graph(
+                self,
+                recipes::RecipeInput::Preparing {
+                    source,
+                    preparation,
+                },
+                settings,
+                profile,
+                &mut execution,
+            )?;
+            let roots = &graph.sensor_data_outputs;
+            if roots.is_empty() {
+                return Err("camera recipe declared no immutable sensor dependencies".into());
+            }
+            execution.plan_sensor_data(&graph, roots)?;
+            self.run_graph(
+                super::Input::Source(source),
+                &graph,
+                roots,
+                profile,
+                &mut execution,
+            )?;
+            Ok(())
+        });
+        self.release_native_preparation(&source.metadata);
+        prepared
+    }
+
     /// Consume native samples after materializing recipe-declared immutable inputs.
     /// Other owners, such as a pending disk-cache write, may temporarily share them.
     pub fn prepare_reduced_photo(
@@ -160,55 +210,21 @@ impl Engine {
             })?;
         let preparation = super::source_preparation::SourcePreparation::default();
         let mut cache = Cache::default();
-        cache.bind(&self.owner);
-        cache.bind_source(source.origin());
-        let mut execution = Execution {
-            cache: Some(&mut cache),
-            cancel: Some(&cancel),
-            ..Execution::default()
-        };
-        let prepared = (|| -> Result<()> {
-            execution.check()?;
-            let graph = recipes::sensor_data_graph(
-                self,
-                recipes::RecipeInput::Preparing {
-                    source: &source,
-                    preparation: &preparation,
-                },
-                settings,
-                profile,
-                &mut execution,
-            )?;
-            let roots = &graph.sensor_data_outputs;
-            if roots.is_empty() {
-                return Err("camera recipe declared no immutable sensor dependencies".into());
-            }
-            execution.plan_sensor_data(&graph, roots)?;
-            self.run_graph(
-                super::Input::Source(&source),
-                &graph,
-                roots,
-                profile,
-                &mut execution,
-            )?;
-            Ok(())
-        })();
-        if prepared
-            .as_ref()
-            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
-        {
-            cache.release_unproduced();
-        }
-        let retained = cache.finish_sensor_data();
-        self.release_native_preparation(&source.metadata);
-        match prepared {
-            Ok(()) if !retained => Err(failure(
+        match self.prepare_sensor_data(
+            &mut cache,
+            &source,
+            &preparation,
+            settings,
+            &cancel,
+            profile,
+        ) {
+            Ok(false) => Err(failure(
                 "required camera dependencies exceed the retained input budget".into(),
                 "retain-camera-dependencies",
                 &source.metadata,
                 settings,
             )),
-            Ok(()) => Ok(ReducedPreparation::Prepared(Box::new(ReducedPhoto {
+            Ok(true) => Ok(ReducedPreparation::Prepared(Box::new(ReducedPhoto {
                 metadata_bytes: source.metadata.retained_bytes(),
                 metadata: source.metadata.clone(),
                 origin: source.origin().clone(),
@@ -260,51 +276,21 @@ impl Engine {
                 settings,
             ));
         }
-        session.cache.bind(&self.owner);
-        session.cache.bind_source(source.origin());
-        let mut execution = Execution {
-            cache: Some(&mut session.cache),
-            cancel: Some(&cancel),
-            ..Execution::default()
-        };
-        let prepared = (|| -> Result<()> {
-            execution.check()?;
-            let graph = recipes::sensor_data_graph(
-                self,
-                recipes::RecipeInput::Preparing {
-                    source,
-                    preparation: &session.preparation,
-                },
-                settings,
-                profile,
-                &mut execution,
-            )?;
-            execution.plan_sensor_data(&graph, &graph.sensor_data_outputs)?;
-            self.run_graph(
-                super::Input::Source(source),
-                &graph,
-                &graph.sensor_data_outputs,
-                profile,
-                &mut execution,
-            )?;
-            Ok(())
-        })();
-        if prepared
-            .as_ref()
-            .is_err_and(|error| crate::gpu::work_failed(error.as_ref()))
-        {
-            session.cache.release_unproduced();
-        }
-        let retained = session.cache.finish_sensor_data();
-        self.release_native_preparation(&source.metadata);
-        match prepared {
-            Ok(()) if !retained => Err(failure(
+        match self.prepare_sensor_data(
+            &mut session.cache,
+            source,
+            &session.preparation,
+            settings,
+            &cancel,
+            profile,
+        ) {
+            Ok(false) => Err(failure(
                 "required camera dependencies exceed the retained input budget".into(),
                 "retain-camera-dependencies",
                 &source.metadata,
                 settings,
             )),
-            Ok(()) => {
+            Ok(true) => {
                 session.metadata_bytes = source.metadata.retained_bytes();
                 session.metadata = source.metadata.clone();
                 session.scale = settings.parameters.working_scale;
@@ -376,7 +362,6 @@ impl Engine {
             cache: Some(&mut session.cache),
             cancel: Some(&cancel),
             progress,
-            ..Execution::default()
         };
         let result = self.run_recipe(
             recipes::RecipeInput::Metadata {
@@ -389,12 +374,9 @@ impl Engine {
             profile,
             &mut execution,
         );
-        super::driver::settle(
-            &mut session.cache,
-            &result,
-            settings.parameters.preview_region.is_some(),
-            None,
-        );
+        session
+            .cache
+            .finish_render(&result, settings.parameters.preview_region.is_some(), None);
         match result {
             Ok(artifacts) => {
                 session.scale = settings.parameters.working_scale;

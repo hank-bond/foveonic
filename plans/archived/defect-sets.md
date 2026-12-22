@@ -7,7 +7,7 @@ status: archived
 
 The sparse representations landed. The flags and masks guidance still needs review. See the [roadmap](../roadmap.md) and [backlog](../backlog.md) for current work.
 
-Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make this a plan: inventory every producer and reader, apply the best-matching structures, then write guidance so future nodes know which pattern to use. The work builds on the split blue repair and phase-correction nodes from the [one memory ledger](../one-memory-ledger.md) work.
+Owner direction, 2026-12-10: defect flags probably don't need a dense map. Make this a plan: inventory every producer and reader, apply the best-matching structures, then write guidance so future nodes know which pattern to use. The work builds on the split blue repair and phase-correction nodes from the [one memory ledger](./one-memory-ledger.md) work.
 
 ## Background
 

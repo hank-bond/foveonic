@@ -28,9 +28,9 @@ Name plans by topic and give them no version targets. Write or update a plan as 
 - **[help-system](./help-system.md)** Rebuild control help as one source per control: a sentence on hover, folded detail, a guide link, generated facts and owner-reviewed text.
 - **[monochrome-patch-latency](./monochrome-patch-latency.md)** Limiting the Merrill monochrome histogram to a zoomed patch makes the first zoom faster; in the app the background full-size image serves later moves, and only loupe moves stay slower.
 - **[one-export-path](./one-export-path.md)** Track C of the coherence cleanup: one core export path for the app and the command line, one batch output naming rule, command-line flags generated from engine control descriptions, and export on the scheduler.
-- **[one-memory-ledger](./one-memory-ledger.md)** Hold derived products in memory stores that share one ledger, so one budget and one trim order replace the fixed splits and per-cache trim rules.
 - **[one-shutdown-owner](./one-shutdown-owner.md)** Give the app one owner of shutdown: one signal every long-lived thread listens to, one way to start such a thread, and one place that stops and waits for them before GPU state drops.
 - **[refactor](./refactor.md)** Compare prototypes and migrate one ownership boundary at a time, with photographic and performance checks for each handoff.
+- **[render-memory](./render-memory.md)** Simplify buffer ownership, reuse and memory estimates under the existing scheduler.
 - **[roadmap](./roadmap.md)** Prepare for new camera architectures and features by reducing how many places have to agree when one behaviour changes.
 - **[self-contained-nodes](./self-contained-nodes.md)** Test typed graph ports, spatial reads, output ownership and shader dispatches on real render nodes.
 - **[width-and-host-performance](./width-and-host-performance.md)** Speed up edits and renders by widening narrow GPU passes and removing repeated host preparation, one measured slice at a time.

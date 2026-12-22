@@ -152,6 +152,7 @@ pub(crate) struct Ports {
 }
 
 impl PreparedNode for Region {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Samples>;
 

@@ -4,7 +4,7 @@ summary: "Speed up edits and renders by widening narrow GPU passes and removing 
 
 # Width and host performance
 
-**Next** — Check the [Quattro results](#quattro-working-memory-and-sparse-repair-2026-12-12) against the [allocation failures](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12). The lower highlight peak came after sensor upload and phase extraction.
+**Next** — Check the [Quattro results](#quattro-working-memory-and-sparse-repair-2026-12-12) against the [allocation failures](./archived/one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12). The lower highlight peak came after sensor upload and phase extraction.
 
 **Review goal** — Retain only demonstrated costs with an affected workflow and a way to measure it. Defer the rest before choosing another optimisation.
 
@@ -351,7 +351,7 @@ On the RTX 3050 one six-run comparison suggested a sparse repair slowdown (13.4 
 
 Across seven Quattro originals, full colour, full monochrome, Fast and Draft matched main on Metal and Vulkan after the highlight change. The five DP originals also matched on Vulkan after both sparse changes, including the native repaired blue plane.
 
-On the M1 Pro, `coordinate.py compare --memory` against main put application latency and peak memory within noise after highlights, after sparse repair and in the combined build. The final comparison used six trials with separate memory runs. Peak footprint changed by +10 MiB on initial selection (8 photos), −5 MiB on cache workflow (2), +7 MiB on warm edit (8) and −24 MiB on memory pressure (8). See the separate [monochrome zoom measurements](./monochrome-patch-latency.md#native-application-check) and [GPU pressure diagnosis](./one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12).
+On the M1 Pro, `coordinate.py compare --memory` against main put application latency and peak memory within noise after highlights, after sparse repair and in the combined build. The final comparison used six trials with separate memory runs. Peak footprint changed by +10 MiB on initial selection (8 photos), −5 MiB on cache workflow (2), +7 MiB on warm edit (8) and −24 MiB on memory pressure (8). See the separate [monochrome zoom measurements](./monochrome-patch-latency.md#native-application-check) and [GPU pressure diagnosis](./archived/one-memory-ledger.md#recheck-after-reducing-quattro-working-memory-2026-12-12).
 
 ## Queue
 

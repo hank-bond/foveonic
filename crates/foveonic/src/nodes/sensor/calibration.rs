@@ -6,7 +6,7 @@ use super::areas::rectangle;
 use crate::graph::{
     contract::{
         BlackLevels, Builder, CalibratedLayers, Histogram, Image, In, Kind, Out, PreparedNode,
-        ReadBinding, Run, SensorLayers, Uniform, WriteBinding,
+        ReadBinding, Run, SensorLayers, TableSlot, Uniform, UniformSlot, WriteBinding,
     },
     SupportRule::{Global, Pointwise},
     Window::Whole,
@@ -307,12 +307,15 @@ impl PreparedNode for CalibrationParams {
 }
 
 pub(crate) struct CalibrationPorts {
+    grid: TableSlot<Self, f32>,
+    params: UniformSlot<Self, CalibrationParams>,
     pub layers: In<Self, SensorLayers>,
     pub black: In<Self, BlackLevels>,
     pub output: Out<Self, CalibratedLayers>,
 }
 
 impl PreparedNode for Calibration {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = CalibrationPorts;
     type Output = Image<CalibratedLayers>;
     fn node_label(&self) -> &'static str {
@@ -322,6 +325,8 @@ impl PreparedNode for Calibration {
     fn describe_ports(&self, b: &mut Builder<CalibrationPorts>) -> CalibrationPorts {
         b.require_extent([self.params.source[0], self.params.source[1]]);
         CalibrationPorts {
+            grid: b.table_slot("Spatial gain grids", self.grid_values.len()),
+            params: b.uniform(),
             layers: b.input(SensorLayers, Pointwise, Whole),
             black: b.input_grid(BlackLevels, BLACK_GRID, Global, Whole),
             output: b.output("calibration.layers", CalibratedLayers, Inherited),
@@ -334,12 +339,12 @@ impl PreparedNode for Calibration {
         p: CalibrationPorts,
     ) -> Result<Self::Output> {
         let mut output = ctx.zeroed(p.output, "Calibrated sensor layers")?;
-        let grid = ctx.upload_table("Spatial gain grids", &self.grid_values)?;
+        let grid = ctx.upload_declared(p.grid, &self.grid_values)?;
         calibrate::Main {
             input_pixels: ctx.read(p.layers).binding(),
             black: ctx.read(p.black).binding(),
             grid_values: grid.binding(),
-            calibration: &ctx.uniform(&self.params)?,
+            calibration: &ctx.upload_uniform(p.params, &self.params)?,
             output_pixels: output.binding(),
         }
         .dispatch(ctx);

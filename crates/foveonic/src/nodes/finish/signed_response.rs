@@ -422,20 +422,35 @@ impl Photographic {
     }
 }
 
+struct Uploads<P> {
+    params: crate::graph::contract::UniformSlot<P, Params>,
+    table: crate::graph::contract::TableSlot<P, i32>,
+}
+impl<P> Uploads<P> {
+    fn declare(b: &mut Builder<P>, len: usize) -> Self {
+        Self {
+            params: b.uniform(),
+            table: b.table_slot("Signed response tables", len),
+        }
+    }
+}
 pub(crate) struct Ports<T> {
+    uploads: Uploads<Self>,
     pub rgb: In<Self, SignedCodeRgb>,
     pub detail: In<Self, Detail>,
     pub output: Out<Self, T>,
 }
 
 pub(crate) struct LinearPorts {
+    uploads: Uploads<Self>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, Mapped>,
 }
 
 impl<T: Kind> Ports<T> {
-    fn new(b: &mut Builder<Self>, name: &'static str, kind: T) -> Self {
+    fn new(b: &mut Builder<Self>, name: &'static str, kind: T, len: usize) -> Self {
         Self {
+            uploads: Uploads::declare(b, len),
             rgb: b.input(SignedCodeRgb, SupportRule::Pointwise, Window::Whole),
             detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
             output: b.output(name, kind, Inherited),
@@ -454,6 +469,7 @@ impl crate::graph::contract::NodeIdentity for Photographic {
 }
 
 impl PreparedNode for Photographic {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit signed photographic response"
     }
@@ -461,7 +477,12 @@ impl PreparedNode for Photographic {
     type Output = Image<Mapped>;
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        Ports::new(b, "tone.rgb", Mapped(ProPhotoRgb))
+        Ports::new(
+            b,
+            "tone.rgb",
+            Mapped(ProPhotoRgb),
+            self.response.tables.len(),
+        )
     }
 
     fn execute(
@@ -478,6 +499,7 @@ impl PreparedNode for Photographic {
         );
         dispatch(
             ctx,
+            ports.uploads,
             ports.output,
             ctx.read(ports.rgb),
             Some(ctx.read(ports.detail)),
@@ -494,6 +516,7 @@ impl crate::recipe::NodeParameters for LinearDetail {
 }
 
 impl PreparedNode for LinearDetail {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit signed linear detail"
     }
@@ -501,7 +524,7 @@ impl PreparedNode for LinearDetail {
     type Output = Image<LinearCodeRgb>;
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        Ports::new(b, "detail.linear-codes", LinearCodeRgb)
+        Ports::new(b, "detail.linear-codes", LinearCodeRgb, LUT_LEN)
     }
 
     fn execute(
@@ -518,6 +541,7 @@ impl PreparedNode for LinearDetail {
         );
         dispatch(
             ctx,
+            ports.uploads,
             ports.output,
             ctx.read(ports.rgb),
             Some(ctx.read(ports.detail)),
@@ -538,6 +562,7 @@ impl crate::graph::contract::NodeIdentity for Arc<Prepared> {
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "linear signed photographic response"
     }
@@ -546,6 +571,7 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<LinearPorts>) -> LinearPorts {
         LinearPorts {
+            uploads: Uploads::declare(b, self.tables.len()),
             input: b.input(Linear(ProPhotoRgb), SupportRule::Pointwise, Window::Whole),
             output: b.output("tone.rgb", Mapped(ProPhotoRgb), Inherited),
         }
@@ -565,6 +591,7 @@ impl PreparedNode for Arc<Prepared> {
         );
         dispatch(
             ctx,
+            ports.uploads,
             ports.output,
             ctx.read(ports.input),
             None,
@@ -595,6 +622,7 @@ impl Params {
 
 fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
     ctx: &mut Run<P>,
+    uploads: Uploads<P>,
     output: Out<P, T>,
     source: Read<K>,
     detail: Option<Read<Detail>>,
@@ -618,11 +646,11 @@ fn dispatch<P, K: Kind<Element = f32>, T: Kind<Element = f32>>(
     }
     let mut output = ctx.output(output)?;
     shader::Main {
-        params: &ctx.uniform(&params)?,
+        params: &ctx.upload_uniform(uploads.params, &params)?,
         source: source.binding(),
         // Linear input already includes detail. The shader still requires a bound buffer.
         detail: detail.map_or_else(|| source.binding(), |p| p.binding()),
-        tables: &ctx.upload_table("Signed response tables", tables)?,
+        tables: &ctx.upload_declared(uploads.table, tables)?,
         output_rgb: output.binding(),
     }
     .dispatch(ctx);

@@ -1,6 +1,7 @@
 //! Checks audited allocation contracts, the generic fallback, arithmetic limits and resolved output selection.
 
 use super::*;
+use crate::graph::contract::test_outputs;
 use crate::{color_space::ColorSpace, noise::Parameters};
 use crate::{
     graph::contract::{EdgeTiles, FilteredTiles},
@@ -14,6 +15,34 @@ fn parameters() -> Parameters {
     params.window = [0, 0, 2, 3];
     params.region = [0, 0, 128, 96];
     params
+}
+
+#[test]
+fn a_neutral_crop_declares_zero_scratch_without_falling_back() {
+    use crate::nodes::finish::tone_equalizer::Ranges;
+    let extent = [5, 3];
+    let (crop, _) = Ranges {
+        sampling: None,
+        window: Default::default(),
+        white: 4095.,
+        controls: Default::default(),
+        pivot: 0.,
+        space: ColorSpace::Srgb,
+    }
+    .prepare_region([1, 1, 4, 3]);
+    let outputs = test_outputs(&crop, extent);
+    let bytes = outputs[0].bytes;
+    assert!(bytes > 0);
+    assert_eq!(
+        node_allocation(
+            &Operation::TonalRanges(crop),
+            &[true],
+            extent,
+            bytes,
+            &outputs
+        ),
+        Some((GpuAllocation::new(bytes, 0).unwrap(), Basis::Audited))
+    );
 }
 
 #[test]
@@ -129,6 +158,53 @@ fn color_conversion_and_colordq_reserve_one_image_and_their_uploads() {
 }
 
 #[test]
+fn packing_tiles_only_needs_the_correction_planes_when_enabled() {
+    use crate::graph::contract::PreparedNode;
+    use crate::nodes::color::reconstruction::Column;
+
+    let mut params = parameters();
+    params.input_bounds = params.region;
+    params.column[2] = 8.;
+    let planes = |enabled| {
+        let node = Column { params, enabled };
+        node.declared_scratch_bytes([128, 96], &[true, false], &test_outputs(&node, [128, 96]))
+    };
+    let uniform = size_of::<Parameters>() as u64;
+    assert_eq!(planes(false), Some(uniform));
+    let atlas = 80 * 48 * 6 * 12;
+    let deltas = 80 * (48 / 8) * 6 * 12;
+    assert_eq!(planes(true), Some(atlas + deltas + 2048 * 4 + 2 * uniform));
+}
+
+#[test]
+fn ratio_tiles_count_once_even_when_only_the_projection_is_requested() {
+    use crate::nodes::color::reconstruction::Ratio;
+
+    let params = parameters();
+    let op = Operation::Ratio(Ratio(params));
+    let tiles = 80 * 48 * 6 * 4;
+    let image = 128 * 96 * 4;
+    let diffusion = tiles;
+    let uniform = size_of::<Parameters>() as u64;
+    for (required, output, scratch) in [
+        ([true, false], tiles, diffusion + 2 * uniform),
+        ([true, true], tiles + image, diffusion + 3 * uniform),
+        ([false, true], image, diffusion + tiles + 3 * uniform),
+    ] {
+        let (allocation, basis) = node_allocation(
+            &op,
+            &required,
+            params.atlas_extent(),
+            output,
+            &test_outputs(&op, params.atlas_extent()),
+        )
+        .unwrap();
+        assert_eq!(basis, Basis::Audited);
+        assert_eq!(allocation, GpuAllocation::new(output, scratch).unwrap());
+    }
+}
+
+#[test]
 fn fitting_only_the_row_table_still_reserves_image_scale_scratch() {
     use crate::nodes::sensor::{areas, banding};
 
@@ -138,11 +214,18 @@ fn fitting_only_the_row_table_still_reserves_image_scale_scratch() {
     requested[rows.image_slot()] = false;
     let node = Operation::Banding(rows);
     let table_bytes = 384 * 16;
-    let (cold, basis) = node_allocation(None, &node, &requested, [512, 384], table_bytes).unwrap();
+    let (allocation, basis) = node_allocation(
+        &node,
+        &requested,
+        [512, 384],
+        table_bytes,
+        &test_outputs(&node, [512, 384]),
+    )
+    .unwrap();
     assert_eq!(basis, Basis::Generic);
-    assert_eq!(cold.output_bytes, table_bytes);
+    assert_eq!(allocation.output_bytes, table_bytes);
     assert_eq!(
-        cold.temporary_bytes,
+        allocation.temporary_bytes,
         generic(512 * 384 * 12).unwrap().temporary_bytes
     );
 }

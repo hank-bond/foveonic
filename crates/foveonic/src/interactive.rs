@@ -418,13 +418,28 @@ impl Cache {
             .map(|version| version.generation)
     }
 
-    pub(crate) fn trace_checkpoints(&self, graph_id: u64) {
+    fn trace_checkpoints(&self, graph_id: u64, cached: &[bool], needed: &[bool]) {
         diagnostics::event(Category::Cache, "cache.checkpoint.snapshot", |fields| {
             self.diagnostic_source(fields);
-            fields.u64("graph_id", graph_id).str(
-                "entries",
-                &serde_json::to_string(&self.checkpoints()).expect("scalar checkpoint inventory"),
-            );
+            fields
+                .u64("graph_id", graph_id)
+                .u64(
+                    "cached_outputs",
+                    cached.iter().filter(|cached| **cached).count() as u64,
+                )
+                .u64(
+                    "reused_outputs",
+                    needed
+                        .iter()
+                        .zip(cached)
+                        .filter(|(needed, cached)| **needed && **cached)
+                        .count() as u64,
+                )
+                .str(
+                    "entries",
+                    &serde_json::to_string(&self.checkpoints())
+                        .expect("scalar checkpoint inventory"),
+                );
         });
     }
 
@@ -764,15 +779,12 @@ impl Cache {
 
     /// Build frontiers from exact changed dependencies. Retained results from another
     /// root, scale or scope may satisfy them only when their complete identity matches.
-    fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<Vec<usize>> {
-        self.plan_for(graph, targets, false)
-    }
     fn plan_for(
         &mut self,
         graph: &Graph,
         targets: &[usize],
         preparing: bool,
-    ) -> crate::source::Result<Vec<usize>> {
+    ) -> crate::source::Result<()> {
         self.frame += 1;
         let required = graph.required(targets)?;
         let initial = self.planned.versions.is_empty();
@@ -895,25 +907,6 @@ impl Cache {
                 .position(|id| graph.outputs[*id].cache_name() == *name)
                 .unwrap_or(usize::MAX)
         });
-        let cached: Vec<_> = graph
-            .outputs
-            .iter()
-            .map(|output| self.get(&output.cache_name()).is_some())
-            .collect();
-        let needed = graph.required_until(targets, &cached)?;
-        for (id, output) in graph.outputs.iter().enumerate() {
-            if !needed[id] || !cached[id] {
-                continue;
-            }
-            let generation = self.planned.versions[&output.cache_name()].generation;
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|entry| entry.version.generation == generation)
-            {
-                entry.used = self.frame;
-            }
-        }
         diagnostics::event(Category::Cache, "cache.checkpoint.plan", |fields| {
             self.diagnostic_source(fields);
             fields
@@ -922,18 +915,6 @@ impl Cache {
                 .bool("preparing", preparing)
                 .u64("outputs", graph.outputs.len() as u64)
                 .u64("targets", targets.len() as u64)
-                .u64(
-                    "cached_outputs",
-                    cached.iter().filter(|cached| **cached).count() as u64,
-                )
-                .u64(
-                    "reused_outputs",
-                    needed
-                        .iter()
-                        .zip(&cached)
-                        .filter(|(needed, cached)| **needed && **cached)
-                        .count() as u64,
-                )
                 .u64("selected_inputs", self.planned.selected.len() as u64)
                 .u64(
                     "missing_selected_inputs",
@@ -964,33 +945,23 @@ impl Cache {
                         .count() as u64,
                 );
         });
-        Ok(graph
-            .outputs
-            .iter()
-            .enumerate()
-            .filter_map(|(id, output)| {
-                (needed[id] && self.planned.selected.contains(&output.cache_name())).then_some(id)
-            })
-            .collect())
+        Ok(())
     }
-    fn get(&self, name: &str) -> Option<Value> {
+
+    fn entry_index(&self, name: &str) -> Option<usize> {
         let generation = self.planned.versions.get(name)?.generation;
         self.entries
             .iter()
-            .find(|entry| entry.version.generation == generation)
-            .map(|entry| entry.value.clone())
+            .position(|entry| entry.version.generation == generation)
     }
+
+    fn get(&self, name: &str) -> Option<&Value> {
+        Some(&self.entries[self.entry_index(name)?].value)
+    }
+
     /// Store a selected output. The working set trims retained outputs against the
     /// memory target after the render, through one ordering for every photo.
-    fn put(&mut self, name: &str, value: &Value) {
-        if !self
-            .planned
-            .selected
-            .iter()
-            .any(|selected| selected == name)
-        {
-            return;
-        }
+    fn put(&mut self, name: &str, value: Value) {
         let version = self.planned.versions[name].clone();
         if let Some(entry) = self
             .entries
@@ -1011,7 +982,7 @@ impl Cache {
         }
         self.entries.push(Entry {
             version,
-            value: value.clone(),
+            value,
             used: self.frame,
         });
         let entry = self.entries.last().unwrap();
@@ -1023,12 +994,35 @@ impl Cache {
             entry.value.buffer.identity(),
         );
     }
+
+    pub(crate) fn retain_outputs(&mut self, siblings: impl Iterator<Item = (String, Value)>) {
+        let first = self.entries.len();
+        for (name, value) in siblings {
+            self.put(&name, value);
+        }
+        // Eviction breaks ties by insertion order. Keep siblings in plan order.
+        self.entries[first..]
+            .sort_unstable_by_key(|entry| self.planned.current_priority(entry.version.generation));
+    }
+
     fn prune_identities(&mut self) {
         self.identities.retain(|_, bucket| {
             bucket.retain(|identity| identity.strong_count() != 0);
             !bucket.is_empty()
         });
     }
+    pub(crate) fn finish_render<T>(
+        &mut self,
+        result: &crate::source::Result<T>,
+        detail: bool,
+        edit_use: Option<u64>,
+    ) {
+        if result.is_ok() {
+            self.commit(detail, edit_use);
+        }
+        self.prune_identities();
+    }
+
     /// Commit the immutable inputs of a completed recipe. An unsuccessful
     /// request must not make the previous valid recipe's inputs expendable.
     /// `detail` is whether the recipe rendered a detail patch. Every version
@@ -1036,7 +1030,7 @@ impl Cache {
     /// a stage in one version and earlier values of a control are never kept.
     /// Only a render that counts as an edit records the stages its image
     /// restarts from, so a Before image cannot displace the current edit's.
-    pub(crate) fn commit(&mut self, detail: bool, edit_use: Option<u64>) {
+    fn commit(&mut self, detail: bool, edit_use: Option<u64>) {
         self.sensor_data.clone_from(&self.planned.sensor_data);
         let planned = self.planned.versions.values();
         let mut produced = Produced {
@@ -1055,8 +1049,7 @@ impl Cache {
         self.release_unproduced();
     }
     /// Release every version no image produced and no sensor data holds.
-    /// After GPU work failed this drops what it wrote, which never ran.
-    pub(crate) fn release_unproduced(&mut self) {
+    fn release_unproduced(&mut self) {
         for index in (0..self.entries.len()).rev() {
             let generation = self.entries[index].version.generation;
             if !self.sensor_data.contains(&generation)
@@ -1068,7 +1061,6 @@ impl Cache {
                 self.remove_entry(index, "superseded-version");
             }
         }
-        self.prune_identities();
     }
     fn optional(&self) -> impl Iterator<Item = (usize, &Entry)> {
         self.entries.iter().enumerate().filter(|(_, entry)| {
@@ -1083,6 +1075,7 @@ impl Cache {
             .map(|(_, entry)| entry.value.buffer.capacity())
             .sum()
     }
+    #[cfg(test)]
     /// What the optional versions other than the finishing input hold.
     pub(crate) fn optional_bytes_besides_finishing_input(&self) -> u64 {
         self.optional()
@@ -1110,8 +1103,8 @@ impl Cache {
     /// useful and least recently used. Sensor data is never removed, so
     /// pressure cannot silently turn a photo into a source miss.
     /// The finishing input goes only when `finishing_input` allows it.
-    /// Returns an upper bound of the bytes it freed, or None when nothing was optional.
-    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<u64> {
+    /// Returns None if no matching version remains.
+    pub(crate) fn trim_optional(&mut self, finishing_input: bool) -> Option<()> {
         let candidate = self
             .optional()
             .filter(|(_, entry)| {
@@ -1127,18 +1120,9 @@ impl Cache {
             })
             .map(|(index, _)| index);
         let index = candidate?;
-        let freed = self.removal_bound(index);
         self.remove_entry(index, "optional-version");
         self.prune_identities();
-        Some(freed)
-    }
-    /// What removing an entry can free: its storage and the storage's own
-    /// bookkeeping, and at most every recipe and bookkeeping byte this cache holds.
-    fn removal_bound(&self, index: usize) -> u64 {
-        let mut retained = crate::recipe::RetainedBytes::default();
-        let keys = self.account_keys(&mut retained);
-        let buffer = &self.entries[index].value.buffer;
-        buffer.capacity() + (buffer.owned_cpu_bytes() + keys + retained.bytes()) as u64
+        Some(())
     }
     fn restart_input(&self) -> Option<usize> {
         self.entries.iter().position(|entry| {
@@ -1150,37 +1134,41 @@ impl Cache {
     pub(crate) fn restart_use(&self) -> Option<u64> {
         self.restart_input().map(|_| self.restart_use)
     }
-    /// Returns an upper bound of the bytes it freed, or None when no restart input is held.
-    pub(crate) fn drop_restart_input(&mut self) -> Option<u64> {
+    /// Returns None if no restart input remains.
+    pub(crate) fn drop_restart_input(&mut self) -> Option<()> {
         let index = self.restart_input()?;
-        let freed = self.removal_bound(index);
         let generation = self.entries[index].version.generation;
         self.remove_entry(index, "shared-restart-recency");
         for image in self.produced.values_mut() {
             image.restart.remove(&generation);
         }
         self.prune_identities();
-        Some(freed)
+        Some(())
     }
-    pub(crate) fn finish(&mut self) {
-        self.prune_identities();
-    }
-    /// Preparation admits only declared sensor data. A refresh preserves older valid optional
-    /// inputs, while the initial empty owner carries no speculative native frames.
-    pub(crate) fn finish_sensor_data(&mut self) -> bool {
-        let required = std::mem::take(&mut self.planned.sensor_data);
-        self.planned = PlannedRecipe::default();
-        self.finish();
-        let retained = required.iter().all(|generation| {
-            self.entries
-                .iter()
-                .any(|entry| entry.version.generation == *generation)
-        });
+    /// Sensor preparation has its own plan. Until it succeeds, the last
+    /// edit still determines which inputs ordinary trimming may evict.
+    pub(crate) fn prepare_sensor_data(
+        &mut self,
+        prepare: impl FnOnce(&mut Self) -> crate::source::Result<()>,
+    ) -> crate::source::Result<bool> {
+        let previous = std::mem::take(&mut self.planned);
+        let result = prepare(self);
+        let required = std::mem::take(&mut self.planned).sensor_data;
+        let retained = result.is_ok()
+            && required.iter().all(|generation| {
+                self.entries
+                    .iter()
+                    .any(|entry| entry.version.generation == *generation)
+            });
         if retained {
             self.sensor_data = required;
             self.produced.clear();
+            drop(previous);
+        } else {
+            self.planned = previous;
         }
-        retained
+        self.prune_identities();
+        result.map(|()| retained)
     }
 }
 
@@ -1194,6 +1182,23 @@ impl std::fmt::Display for Superseded {
 impl std::error::Error for Superseded {}
 #[cfg(test)]
 impl Cache {
+    fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<Vec<usize>> {
+        Ok(self.plan_inputs(graph, targets)?.checkpoints)
+    }
+
+    fn plan_inputs(
+        &mut self,
+        graph: &Graph,
+        targets: &[usize],
+    ) -> crate::source::Result<GraphInputs> {
+        let mut execution = Execution {
+            cache: Some(self),
+            ..Default::default()
+        };
+        execution.plan(graph, targets)?;
+        execution.bind(graph, targets, None)
+    }
+
     /// A cache that holds `values` for these outputs of `graph`, so a test can
     /// run an operation on inputs it chose.
     pub(crate) fn holding(graph: &Graph, values: Vec<(usize, Value)>) -> Self {
@@ -1219,11 +1224,18 @@ impl Cache {
     }
 }
 
+/// One traversal's dependency cut. Only demanded hits own a buffer handle.
+pub(crate) struct GraphInputs {
+    pub values: Vec<Option<Value>>,
+    pub cached: Vec<bool>,
+    pub needed: Vec<bool>,
+    pub checkpoints: Vec<usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct Execution<'a> {
     pub cache: Option<&'a mut Cache>,
     pub cancel: Option<&'a dyn Fn() -> bool>,
-    pub checkpoints: Vec<usize>,
     pub progress: Option<&'a dyn Fn(crate::render::RenderProgress)>,
 }
 impl Execution<'_> {
@@ -1236,7 +1248,7 @@ impl Execution<'_> {
     }
     pub fn plan(&mut self, graph: &Graph, targets: &[usize]) -> crate::source::Result<()> {
         if let Some(cache) = &mut self.cache {
-            self.checkpoints = cache.plan(graph, targets)?;
+            cache.plan_for(graph, targets, false)?;
         }
         Ok(())
     }
@@ -1246,7 +1258,7 @@ impl Execution<'_> {
         targets: &[usize],
     ) -> crate::source::Result<()> {
         if let Some(cache) = &mut self.cache {
-            self.checkpoints = cache.plan_for(graph, targets, true)?;
+            cache.plan_for(graph, targets, true)?;
         }
         Ok(())
     }
@@ -1255,28 +1267,53 @@ impl Execution<'_> {
             .as_ref()
             .is_some_and(|cache| cache.contains_output(graph, output))
     }
-    pub fn seed(&self, name: &str) -> Option<Value> {
+    pub fn cached(&self, name: &str) -> Option<&Value> {
         self.cache.as_ref()?.get(name)
     }
-    pub fn store_checkpoints(
+
+    pub fn bind(
         &mut self,
         graph: &Graph,
-        outputs: &[usize],
-        values: &[Option<Value>],
-    ) {
-        let Some(cache) = &mut self.cache else {
-            return;
-        };
-        let first = cache.entries.len();
-        for &id in outputs {
-            if let Some(value) = &values[id] {
-                cache.put(&graph.outputs[id].cache_name(), value);
+        targets: &[usize],
+        graph_id: Option<u64>,
+    ) -> crate::source::Result<GraphInputs> {
+        let mut cached = vec![false; graph.outputs.len()];
+        let mut hits = Vec::new();
+        let mut checkpoints = Vec::new();
+        if let Some(cache) = self.cache.as_deref() {
+            for (id, output) in graph.outputs.iter().enumerate() {
+                let name = output.cache_name();
+                if cache.planned.selected.contains(&name) {
+                    checkpoints.push(id);
+                }
+                if let Some(index) = cache.entry_index(&name) {
+                    cached[id] = true;
+                    hits.push((id, index));
+                }
             }
         }
-        // Eviction breaks ties by insertion order. Use the plan's order for
-        // siblings admitted together, even if execution resumed on a later tick.
-        cache.entries[first..]
-            .sort_unstable_by_key(|entry| cache.planned.current_priority(entry.version.generation));
+        let needed = graph.required_until(targets, &cached)?;
+        // A preference must never cause work behind an already cached result.
+        checkpoints.retain(|&id| needed[id]);
+        let mut values = vec![None; graph.outputs.len()];
+        if let Some(cache) = self.cache.as_deref_mut() {
+            for (id, index) in hits {
+                if needed[id] {
+                    let entry = &mut cache.entries[index];
+                    entry.used = cache.frame;
+                    values[id] = Some(entry.value.clone());
+                }
+            }
+            if let Some(id) = graph_id {
+                cache.trace_checkpoints(id, &cached, &needed);
+            }
+        }
+        Ok(GraphInputs {
+            values,
+            cached,
+            needed,
+            checkpoints,
+        })
     }
 }
 
@@ -1575,7 +1612,7 @@ mod tests {
             view: None,
         };
         for id in checkpoints {
-            cache.put(&graph.outputs[id].cache_name(), &value);
+            cache.put(&graph.outputs[id].cache_name(), value.clone());
         }
         cache.commit(false, Some(1));
         let identities = cache.planned.versions.len();
@@ -2002,7 +2039,7 @@ mod tests {
         assert!(cache.plan(&graph, &[target]).unwrap().contains(&input));
         cache.put(
             "finish.base",
-            &Value {
+            Value {
                 view_baked: false,
                 buffer: gpu
                     .test_context()

@@ -15,7 +15,7 @@ fn binding_checks_the_prepared_grid_before_visiting_inputs() {
         wait_for_reconstruction: false,
     };
     let error = node
-        .bind(swapped, &|_| {
+        .bind(swapped, &|_| true, &|_| {
             panic!("input read before checking preparation")
         })
         .err()
@@ -24,7 +24,7 @@ fn binding_checks_the_prepared_grid_before_visiting_inputs() {
 
     for (planned, stored) in [(extent, swapped), (swapped, extent), (swapped, swapped)] {
         let error = node
-            .bind(extent, &|slot| {
+            .bind(extent, &|_| true, &|slot| {
                 assert_eq!(slot, 0, "continued past the first error");
                 InputGrid {
                     planned,
@@ -63,7 +63,7 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
     }];
     let run = |input: crate::gpu::ReadGuard| {
         let bound = prepared
-            .bind(extent, &|slot| InputGrid {
+            .bind(extent, &|_| true, &|slot| InputGrid {
                 planned: extent,
                 stored: extent,
                 bytes: if slot == 0 {
@@ -73,9 +73,7 @@ fn residual_rgb_reuses_owned_storage_and_matches_shared_path() {
                 },
             })
             .unwrap();
-        let node = gpu
-            .executor()
-            .node_context("ResidualRgb", &outputs, bytes, extent);
+        let node = gpu.executor().node_context("ResidualRgb", &outputs);
         Invocation {
             import: &|_| Err("no external test input".into()),
             gpu: &node,

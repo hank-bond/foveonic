@@ -118,14 +118,14 @@ use ledger::{Operation, Work};
 mod scheduling;
 pub(crate) use scheduling::Tick;
 mod storage;
+pub(crate) use attribution::RunBytes;
 pub use attribution::{MemoryReport, MemoryWindow, Owner, OwnerBytes};
-pub(crate) use attribution::{NodeMemory, RunBytes};
 pub(crate) use context::{Context, DeclaredOutput};
 pub use device_memory::{DeviceMemory, MemoryPool};
 
 pub use kernels::Kernel;
 pub(crate) use kernels::{bindings, shader};
-pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, WriteGuard};
+pub(crate) use storage::{Binding, ReadGuard, ReuseScope, SpareRelease, TableUpload, WriteGuard};
 
 /// The device's memory now: the engine's GPU limit and what is used.
 #[derive(Clone, Copy, Debug)]
@@ -145,6 +145,7 @@ pub struct GpuMemoryNow {
 /// `retire` waits too, so a job that ends early, by an error or a panic,
 /// releases no storage its submitted work still uses.
 pub(crate) struct OwnWork {
+    uploads: std::sync::Arc<storage::UploadCache>,
     ledger: std::sync::Arc<ledger::Ledger>,
     /// The first submission the unretired work can have made, and its last.
     first: Option<SubmissionId>,
@@ -188,6 +189,14 @@ impl OwnWork {
 
     pub(crate) fn last(&self) -> Option<SubmissionId> {
         self.last
+    }
+
+    pub(crate) fn retire_with_uploads(&mut self, uploads: Vec<TableUpload>) -> Result<()> {
+        self.retire()?;
+        for upload in uploads {
+            self.uploads.insert(upload);
+        }
+        Ok(())
     }
 
     /// Wait for the job's work to finish. Fails if any submission from its
@@ -573,12 +582,6 @@ impl Gpu {
         })
     }
 
-    /// The most GPU memory a node kind took for its size, once one of its
-    /// runs on this device has finished.
-    pub(crate) fn learned(&self, kind: &str) -> Option<attribution::NodeMemory> {
-        self.attribution.learned(kind)
-    }
-
     /// Open a window over which the device's GPU memory is reported by owner.
     pub(crate) fn memory_window(&self) -> MemoryWindow {
         self.attribution.open_window(self.pool)
@@ -737,6 +740,7 @@ impl Gpu {
     /// Record the job's own work: see [`OwnWork`].
     pub(crate) fn own_work(&self) -> OwnWork {
         OwnWork {
+            uploads: self.uploads.clone(),
             ledger: self.ledger.clone(),
             first: None,
             last: None,

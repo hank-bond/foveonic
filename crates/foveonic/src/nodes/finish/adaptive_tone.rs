@@ -10,9 +10,8 @@ use crate::{
     color_space::ColorSpace,
     graph::{
         contract::{
-            AdaptiveToneFit, BrightnessGuide, Builder, Image, In,
-            InitialContents::{Unspecified, Zeroed},
-            Linear, Out, PreparedNode, Run, Scratch, Table,
+            AdaptiveToneFit, BrightnessGuide, Builder, Image, In, InitialContents::Zeroed, Linear,
+            Out, PreparedNode, Run, Scratch, Table,
         },
         StoredRegion,
         SupportRule::{Global, Halo},
@@ -476,6 +475,9 @@ impl Apply {
     }
 }
 pub(crate) struct ApplyPorts {
+    gains: Option<tone_equalizer::Gains<Self>>,
+    curve: crate::graph::contract::TableSlot<Self, f32>,
+    params: crate::graph::contract::UniformSlot<Self, Params>,
     pub rgb: In<Self, Linear>,
     pub guide: In<Self, BrightnessGuide>,
     pub fit: In<Self, AdaptiveToneFit>,
@@ -493,6 +495,7 @@ impl NodeParameters for Apply {
 }
 
 impl PreparedNode for Apply {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ApplyPorts;
     type Output = Image<Linear>;
     fn node_label(&self) -> &'static str {
@@ -505,6 +508,17 @@ impl PreparedNode for Apply {
             alignment: tone_equalizer::GUIDE_SCALE,
         };
         ApplyPorts {
+            gains: b.over_grid(|b, grid| {
+                Ok(tone_equalizer::Gains::declare(
+                    b,
+                    grid,
+                    self.params.sampling[1],
+                    self.window.crop(grid)?,
+                    "adaptive HDR gains",
+                ))
+            }),
+            curve: b.table_slot("adaptive tone parameters", self.curve.len()),
+            params: b.uniform(),
             rgb: b.input(Linear(self.space), support, Whole),
             guide: b.input_grid(
                 BrightnessGuide,
@@ -521,19 +535,19 @@ impl PreparedNode for Apply {
         }
     }
     fn execute(&self, ctx: &mut Run<ApplyPorts>, ports: ApplyPorts) -> Result<Self::Output> {
-        let crop = self.window.crop(ctx.extent)?;
+        let gains = ports.gains.ok_or("missing adaptive gain geometry")?;
         let input = ctx.read(ports.rgb);
         let source_rgb = input.binding();
         let base_mask = ctx.read(ports.guide).binding();
         let fitted = ctx.read(ports.fit).binding();
         let [w, h] = ctx.extent;
-        let curve = ctx.table("adaptive tone parameters", &self.curve)?;
+        let curve = ctx.bind_shared(ports.curve, &self.curve)?;
         let tone_curve = curve.binding();
         let step = self.params.sampling[1];
-        let half = ctx.extent.map(|n| n.div_ceil(step));
-        let mut gain = ctx.scratch_plane_over("adaptive HDR gains", Unspecified, half)?;
+        let half = gains.half;
+        let mut gain = ctx.acquire(gains.plane)?;
         let gains_out = gain.write();
-        let context = &ctx.uniform(&self.params)?;
+        let context = &ctx.upload_uniform(ports.params, &self.params)?;
         if self.params.sampling[3] != 0 {
             same_grid::Main {
                 source_rgb,
@@ -555,13 +569,16 @@ impl PreparedNode for Apply {
             }
             .dispatch_over(ctx.gpu, half);
         }
-        let adjustment = ctx.uniform(&tone_equalizer::Adjustment {
-            shape: [w, h, half[0], half[1]],
-            amounts: [0.; 4],
-            luma: [0.; 4],
-            pivot: [self.params.values[1], step as f32, 0., 0.],
-        })?;
-        tone_equalizer::apply_gain(ctx, input, ports.output, &adjustment, &gain, crop)
+        let adjustment = ctx.upload_uniform(
+            gains.adjustment,
+            &tone_equalizer::Adjustment {
+                shape: [w, h, half[0], half[1]],
+                amounts: [0.; 4],
+                luma: [0.; 4],
+                pivot: [self.params.values[1], step as f32, 0., 0.],
+            },
+        )?;
+        tone_equalizer::apply_gain(ctx, input, ports.output, &adjustment, &gain, gains.crop)
     }
 }
 

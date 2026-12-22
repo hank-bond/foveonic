@@ -1,5 +1,5 @@
 ---
-summary: "Each render node is one self-contained module beside its shaders that declares its ports, outputs, reach, identity and cache key, may run over several ticks, and has its memory learned while the app runs."
+summary: "Each render node lives beside its shaders and declares its ports, spatial requirements, identity and cache key. The executor sizes the work and measures allocations."
 kind: reference
 status: accepted
 implementation: incomplete
@@ -119,9 +119,9 @@ Use the [node memory guide](../architecture/node-memory.md) to check declaration
 - Each scratch plane request **must** explicitly state whether the node requires zeroed contents or accepts unspecified contents. With unspecified contents, the node **must** write each value before reading it. The allocator decides how to meet the requested guarantee.
 - Nodes **must not** reach the GPU device or the low-level creation functions directly, so an unattributed allocation does not compile.
 - Released bytes **must** stay counted against their owner until the GPU work that used them retires.
-- The engine **must** learn each node's memory while the app runs and keep the largest seen. Learning is keyed by node kind. For each kind it keeps, separately, the most one run returned as outputs per byte of the outputs the plan sizes from their declarations, and the most it held beyond them as scratch per pixel of its input, both read from the allocator's attribution. Only a run that finished, and whose outputs were all its own storage, allocated or an input it rewrote in place, is learned: a run that passed an input on teaches nothing about one that writes. The plan sizes a node at the extent it runs at. Each node run **must** be an owner of its own, so runs of one kind in other jobs or on other threads, and their scratch still in flight, do not add to it. Learned memory is kept for the session only. The [memory ledger](../../plans/one-memory-ledger.md) admits work against what is learned.
-- When a node is known to pass an input through, the plan **must** account for the shared storage once. Estimates learned from writing a replacement image do not apply to this case. For a writing run, a node's estimate **must** be what its kind took, with no margin, once the kind has run on the device: its outputs scaled linearly by their declared sizes and its scratch by its input pixels.
-- A node **may** give a starting estimate used until it has run once. Today's audited allocation contracts are starting estimates. Without one, the engine uses a generic estimate. A starting estimate need not be exact. A learned estimate replaces the starting estimate for a writing run.
+- The planner **must** use the resolved output layouts, extents and requested slots after cache hits. Account for a forwarded input once through its last reader. A rewrite may need a copy while another reader holds the input. A shader destination written for an unrequested output costs temporary storage even when the executor publishes no result for that slot.
+- Nodes with declared scratch **must** describe temporary planes, tables and uniforms in the same preparation that binds them for execution. Size the selected branch. A fully declared run can need zero scratch. During migration, other operations use an audited formula where available and otherwise a generic estimate. A generic estimate cannot guarantee fit.
+- Attribute allocations to each node run separately. Measure actual peaks to check the declarations. Repeating a request **must not** change a node’s memory estimate solely because a previous run used a different amount of storage. Cache hits, selected outputs and resolved grids can change the work. GPU timing still informs scheduling.
 
 ### Splitting and merging
 

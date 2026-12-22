@@ -23,7 +23,7 @@ Written 2026-12-13 to close the consolidation round (track C, test markers, GPU 
 ## Recorded directions, waiting on the owner
 
 - **App event stream and undo history.** `plans/app-event-stream.md` (committed `c91cd3d5`; active, not started). One ordered stream with action and observation topics; undo is an action; actions use `controls::apply`. The [session contract](../docs/specs/session-history.md) settles history scope and lifetime. File actions remain open. Known symptom until then: the `zoom-pan`, `loupe-pan`, warm-edit and multi-edit scenarios can read retained memory one trim early (commented at each site).
-- **Second bound on spare GPU memory.** `plans/one-memory-ledger.md`. Punted until the single-pool allocator from the optimization research work merges.
+- **Second bound on spare GPU memory.** [Earlier memory trials](./archived/one-memory-ledger.md). Punted until the single-pool allocator from the optimization research work merges.
 - **Windows device loss.** windows-box (UHD 630) loses the device in about half the original-file GPU tests on main, likely Windows' 2 s per-submission limit on full-size Merrill passes, cascading through each test binary's shared device. Deferred until users on integrated GPUs report it: splitting long passes for slow integrated GPUs, and reacquiring the device without a restart (the engine and window share eframe's device, so both must be recreated). Until then the first device-lost failure in a test binary is real and later ones are knock-on. Do not raise `TdrDelay`.
 - **egui 0.38** after the next release (`explore/egui-038`).
 - **Help system** (`work/help-system`) must rebase and read controls from `render/controls.rs`.

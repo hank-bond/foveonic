@@ -617,12 +617,48 @@ impl NodeIdentity for Ranges {
     }
 }
 
+use crate::graph::contract::{Slot, UniformSlot};
+pub(super) struct Gains<P> {
+    pub half: [u32; 2],
+    pub plane: Slot<P, f32>,
+    pub adjustment: UniformSlot<P, Adjustment>,
+    pub crop: Option<(image_region::Prepared, Slot<P, [f32; 3]>)>,
+}
+
+impl<P> Gains<P> {
+    pub(super) fn declare(
+        b: &mut Builder<P>,
+        extent: [u32; 2],
+        step: u32,
+        crop: Option<image_region::Prepared>,
+        name: &'static str,
+    ) -> Self {
+        let half = extent.map(|n| n.div_ceil(step));
+        Self {
+            half,
+            plane: b.plane(name, Unspecified, Fixed(half)),
+            adjustment: b.uniform(),
+            crop: crop.map(|op| {
+                (
+                    op,
+                    b.plane("Full RGB before crop", Unspecified, Fixed(extent)),
+                )
+            }),
+        }
+    }
+}
+enum Work {
+    Copy(Option<image_region::Prepared>),
+    Adjust(Gains<RangePorts>, UniformSlot<RangePorts, GuideSampling>),
+}
 pub(crate) struct RangePorts {
+    work: Option<Work>,
     pub image: Transform<Self, Linear>,
     pub guide: In<Self, BrightnessGuide>,
 }
 
 impl PreparedNode for Ranges {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = RangePorts;
     type Output = Image<Linear>;
     fn node_label(&self) -> &'static str {
@@ -662,7 +698,18 @@ impl PreparedNode for Ranges {
                 Window::Whole,
             ),
         };
-        RangePorts { image, guide }
+        let work = b.over_grid(|b, extent| {
+            let crop = self.window.crop(extent)?;
+            Ok(if self.controls.is_neutral() {
+                Work::Copy(crop)
+            } else {
+                Work::Adjust(
+                    Gains::declare(b, extent, GUIDE_SCALE, crop, "HDR range gains"),
+                    b.uniform(),
+                )
+            })
+        });
+        RangePorts { image, guide, work }
     }
     fn execute(&self, ctx: &mut Run<RangePorts>, ports: RangePorts) -> Result<Self::Output> {
         self.controls.validate()?;
@@ -674,39 +721,44 @@ impl PreparedNode for Ranges {
         {
             return Err("invalid HDR input geometry or pivot".into());
         }
-        let crop = self.window.crop(ctx.extent)?;
         let (input, output) = match ports.image {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => (ctx.read(input), output),
         };
-        if self.controls.is_neutral() {
-            let mut result = ctx.output(output)?;
-            if let Some(crop) = crop {
-                crop.copy(ctx.gpu, input.buffer(), result.write());
-            } else {
-                ctx.gpu
-                    .copy(input.buffer(), result.write(), input.buffer().size());
+        let (gains, sampling) = match ports.work.ok_or("missing tonal range geometry")? {
+            Work::Adjust(g, s) => (g, s),
+            Work::Copy(crop) => {
+                let mut result = ctx.output(output)?;
+                if let Some(crop) = crop {
+                    crop.copy(ctx.gpu, input.buffer(), result.write());
+                } else {
+                    ctx.gpu
+                        .copy(input.buffer(), result.write(), input.buffer().size());
+                }
+                return Ok(result);
             }
-            return Ok(result);
-        }
+        };
         let [w, h] = ctx.extent;
-        let half = ctx.extent.map(|v| v.div_ceil(GUIDE_SCALE));
-        let adjustment = &ctx.uniform(&Adjustment {
-            shape: [w, h, half[0], half[1]],
-            amounts: self.controls.amounts(),
-            luma: luminance(self.space)?.map(|v| v * NOMINAL_WHITE / self.white),
-            pivot: [self.pivot, GUIDE_SCALE as f32, 0., 0.],
-        })?;
-        let mut gain = ctx.scratch_plane_over("HDR range gains", Unspecified, half)?;
+        let half = gains.half;
+        let adjustment = &ctx.upload_uniform(
+            gains.adjustment,
+            &Adjustment {
+                shape: [w, h, half[0], half[1]],
+                amounts: self.controls.amounts(),
+                luma: luminance(self.space)?.map(|v| v * NOMINAL_WHITE / self.white),
+                pivot: [self.pivot, GUIDE_SCALE as f32, 0., 0.],
+            },
+        )?;
+        let mut gain = ctx.acquire(gains.plane)?;
         shader::CalculateGain {
             rgb: input.binding(),
             brightness_mask: ctx.read(ports.guide).binding(),
             adjustment,
             output_gain: gain.write(),
-            guide_sampling: &ctx.uniform(&self.sampling.unwrap_or_default())?,
+            guide_sampling: &ctx.upload_uniform(sampling, &self.sampling.unwrap_or_default())?,
         }
         .dispatch_over(ctx.gpu, half);
-        apply_gain(ctx, input, output, adjustment, &gain, crop)
+        apply_gain(ctx, input, output, adjustment, &gain, gains.crop)
     }
 }
 
@@ -725,17 +777,15 @@ pub(super) fn apply_gain<P>(
     output: Out<P, Linear>,
     adjustment: &Uniform<Adjustment>,
     gain: &Scratch<f32>,
-    crop: Option<image_region::Prepared>,
+    crop: Option<(image_region::Prepared, Slot<P, [f32; 3]>)>,
 ) -> Result<Image<Linear>> {
-    let mut full = crop
-        .map(|_| {
-            ctx.scratch_plane::<[f32; 3]>("Full RGB before crop", Unspecified)
-                .map(Scratch::flatten)
-        })
-        .transpose()?;
+    let mut full = match crop {
+        Some((region, slot)) => Some((region, ctx.acquire(slot)?.flatten())),
+        None => None,
+    };
     let mut result = ctx.output(output)?;
     let output_rgb = match &mut full {
-        Some(buffer) => buffer.write(),
+        Some((_, buffer)) => buffer.write(),
         None => result.binding(),
     };
     shader::ApplyRanges {
@@ -745,7 +795,7 @@ pub(super) fn apply_gain<P>(
         gains: gain.read(),
     }
     .dispatch(ctx);
-    if let (Some(crop), Some(buffer)) = (crop, full) {
+    if let Some((crop, buffer)) = full {
         crop.copy(ctx.gpu, buffer.buffer(), result.write());
     }
     Ok(result)

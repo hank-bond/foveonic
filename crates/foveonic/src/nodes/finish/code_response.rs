@@ -59,6 +59,8 @@ impl Prepared {
 }
 
 pub(crate) struct Ports<T> {
+    params: crate::graph::contract::UniformSlot<Self, Params>,
+    table: crate::graph::contract::TableSlot<Self, f32>,
     pub input: In<Self, T>,
     pub output: Out<Self, Mapped>,
 }
@@ -126,6 +128,7 @@ impl<T: Codes> NodeIdentity for Response<T> {
 }
 
 impl<T: Codes> PreparedNode for Response<T> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports<T>;
     type Output = Image<Mapped>;
 
@@ -135,6 +138,8 @@ impl<T: Codes> PreparedNode for Response<T> {
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports {
+            params: b.uniform(),
+            table: b.table_slot("linear code response tables", self.prepared.tables.len()),
             input: b.input(
                 T::in_space(self.space),
                 SupportRule::Pointwise,
@@ -150,10 +155,13 @@ impl<T: Codes> PreparedNode for Response<T> {
         if ctx.extent.contains(&0) {
             return Err("code response input does not match its extent".into());
         }
-        let tables = ctx.table("linear code response tables", &self.prepared.tables)?;
-        let params = ctx.uniform(&Params {
-            shape: [w, h, 0, 0],
-        })?;
+        let tables = ctx.bind_shared(ports.table, &self.prepared.tables)?;
+        let params = ctx.upload_uniform(
+            ports.params,
+            &Params {
+                shape: [w, h, 0, 0],
+            },
+        )?;
         let mut output = ctx.output(ports.output)?;
         shader::CodeResponse {
             source: input.binding(),

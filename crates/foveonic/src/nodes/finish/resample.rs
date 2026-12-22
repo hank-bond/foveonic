@@ -4,7 +4,9 @@ mod shader {
     use super::Params;
     crate::gpu::bindings!(finish::resample);
 }
-use crate::graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch, WriteBinding};
+#[cfg(test)]
+use crate::graph::contract::{InitialContents::Zeroed, Scratch};
+use crate::graph::contract::{ReadBinding, Run, WriteBinding};
 // Adapted with owner permission from Foveonic filtering/resample{,-params}.rs at e47af35.
 use crate::source::Result;
 use bytemuck::{Pod, Zeroable};
@@ -24,6 +26,13 @@ pub(crate) struct Prepared {
     starts: Vec<i32>,
 }
 impl Prepared {
+    pub(crate) fn upload_bytes(&self) -> Option<u64> {
+        use crate::render::allocation::uploaded_bytes;
+        uploaded_bytes::<Params>(1)?
+            .checked_add(uploaded_bytes::<f32>(self.weights.len())?)?
+            .checked_add(uploaded_bytes::<i32>(self.starts.len())?)
+    }
+
     pub(crate) fn new(source: [u32; 2], target: [u32; 2], tiles: u32, scale: f32) -> Result<Self> {
         if !(0.375..=3.).contains(&scale)
             || source.contains(&0)
@@ -105,6 +114,7 @@ impl Prepared {
         })
     }
 }
+#[cfg(test)]
 pub(crate) fn apply(
     ctx: &mut Run<impl Sized>,
     input: Scratch<f32>,

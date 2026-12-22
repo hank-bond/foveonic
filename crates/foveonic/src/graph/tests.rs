@@ -1427,7 +1427,7 @@ fn merrill_input_grids_distinguish_images_from_black_levels_and_transposed_stora
     fn check(node: &impl PreparedNode, extent: [u32; 2], black: Option<usize>) {
         let slots = node.ports().inputs.len();
         let bind = |transpose: Option<usize>| {
-            node.bind(extent, &|i| {
+            node.bind(extent, &|_| true, &|i| {
                 let planned = if Some(i) == black { [1, 3] } else { extent };
                 let stored = if Some(i) == transpose {
                     [planned[1], planned[0]]

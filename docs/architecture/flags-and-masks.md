@@ -58,10 +58,10 @@ If a mask exists only to be read once per pixel by one node, compute it in that 
 ## Plan the memory
 
 - Declare every output's real size. Image outputs get it from their image description. [`DataType::byte_len`](../../crates/foveonic/src/graph.rs) uses `defect_set::map_bytes` for `DefectMap` and `byte_mask::bytes` for `HighlightMask`. Clipping evidence holds eight floats per output cell.
-- When declaring a layout, check that the node's first-run estimate still covers its scratch. Without an audited contract it reserves three times its planned outputs, which small masks can bring below a node's work buffers. `HighlightRestoration` has an audited contract for that reason (`Prepared::allocation`), and a GPU test checks that its first estimate equals what its first run takes. After the first run the estimate is learned per operation kind from the largest run so far, so the contract matters most for the first run. A learned estimate can still fall short when a later run of the same kind requires fewer outputs than the node allocates, or runs a mode with more scratch, by those outputs or that scratch.
+- Check each requested output subset against the [node memory contract](../specs/render-nodes.md#memory). A small mask can require a full image of working storage. The generic estimate reserves three times the planned output bytes for scratch and can miss that work. HighlightRestoration has an audited formula and a GPU test comparing it with actual requests.
 - An output's declared extent must match what the node writes.
-- Scratch belongs to the node and is learned after its first run. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
-- Before closing the change, compare the planner's first estimate with the attributed run in a `FOVEONIC_GPU_MEMORY_LOG` log ([memory per step](../profiling.md#memory-per-step)).
+- Scratch belongs to the node. Size it for the mode the node runs in, such as RGB-only or blue not requested, and keep every write inside it.
+- Before closing the change, compare the planner's estimate with the attributed run in a `FOVEONIC_GPU_MEMORY_LOG` log ([memory per step](../profiling.md#memory-per-step)).
 
 ## Check the change
 

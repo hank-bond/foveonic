@@ -107,7 +107,7 @@ impl ArtifactPlan {
     }
 
     pub(super) fn plan_regions(
-        &mut self,
+        &self,
         settings: &Settings,
         source: RecipeInput<'_>,
         built: &mut BuiltRecipe,
@@ -117,7 +117,7 @@ impl ArtifactPlan {
         execution.check()?;
         let graph = &mut built.graph;
         let final_id = built.final_id;
-        let roots = &mut self.roots;
+        let roots = &self.roots;
         profile.measure("resolve graph regions", || {
             let demands: Vec<_> = roots
                 .iter()
@@ -140,13 +140,7 @@ impl ArtifactPlan {
         })?;
         profile.measure("plan interactive checkpoints", || {
             execution.plan(graph, roots)
-        })?;
-        for &id in &execution.checkpoints {
-            if !roots.contains(&id) {
-                roots.push(id);
-            }
-        }
-        Ok(())
+        })
     }
 }
 

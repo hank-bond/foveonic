@@ -6,11 +6,26 @@ use crate::source::Metadata;
 use crate::{
     graph::{Graph, Operation},
     image::{Description, RenderedImage},
-    interactive::Execution,
+    interactive::{Cache, Execution, GraphInputs},
     profile::Profile,
     source::{Result, Source},
 };
 use web_time::Instant;
+
+/// Describe hits without making the profiler a reader of unused buffers.
+fn observed_value<'a>(
+    graph: &Graph,
+    id: usize,
+    values: &'a [Option<Value>],
+    cached: &[bool],
+    execution: &'a Execution<'_>,
+) -> Option<&'a Value> {
+    if cached[id] && values[id].is_none() {
+        execution.cached(&graph.outputs[id].cache_name())
+    } else {
+        values[id].as_ref()
+    }
+}
 
 fn resource_observation(value: &Value) -> crate::profile::ResourceObservation {
     let (allocation_id, generation) = value.buffer.identity();
@@ -111,7 +126,7 @@ fn trace_graph_outputs(
                         fields.u64("cache_version", version);
                     }
                 }
-                if let Some(value) = &values[id] {
+                if let Some(value) = observed_value(graph, id, values, cached, execution) {
                     let (allocation_id, generation) = value.buffer.identity();
                     fields
                         .u64("allocation_id", allocation_id)
@@ -213,18 +228,19 @@ impl std::error::Error for SourceRequired {}
 
 fn copy_reason(
     values: &[Option<Value>],
-    consumers: &[usize],
+    readers: usize,
     targets: &[usize],
     execution: &Execution<'_>,
+    checkpoint: bool,
     id: usize,
     input: &crate::gpu::ReadGuard,
 ) -> crate::profile::CopyReason {
     use crate::profile::CopyReason;
     let target = targets.contains(&id);
     let shares = |held: &crate::gpu::ReadGuard| held.shares_storage(input);
-    if consumers[id] > 1 + usize::from(target) {
+    if readers > 1 + usize::from(target) {
         CopyReason::LaterReader
-    } else if execution.checkpoints.contains(&id) {
+    } else if checkpoint {
         CopyReason::Checkpoint
     } else if target {
         CopyReason::Requested
@@ -320,6 +336,8 @@ pub(super) fn report_graph_failure(
 /// Walks one graph's uncached nodes and owns live storage between steps. Each step
 /// borrows the same graph, input, execution cache and profile. An error is terminal.
 pub(super) struct Traversal {
+    /// Outputs in port order for each node that runs. Skipped nodes have none.
+    declarations: Vec<Vec<crate::gpu::DeclaredOutput>>,
     extents: Vec<[u32; 2]>,
     next_node: usize,
     graph_id: Option<u64>,
@@ -329,11 +347,13 @@ pub(super) struct Traversal {
     reachable: Option<Vec<bool>>,
     consumers: Vec<usize>,
     targets: Vec<usize>,
+    checkpoints: Vec<usize>,
     stage_total: usize,
     stage_completed: usize,
     pending_stages: usize,
     /// Profile index of the node observation from the latest step, completed at its tick.
     pending_observation: Option<usize>,
+    uploads: Vec<crate::gpu::TableUpload>,
     pending_timings: Vec<(usize, Vec<crate::gpu::PendingTimings>)>,
     /// GPU memory by owner while the graph runs, when a profile or the
     /// memory log asks for it.
@@ -419,12 +439,12 @@ impl Engine {
         let preparation =
             (profile.mode.enabled() || crate::diagnostics::enabled()).then(Instant::now);
         let gpu = &self.gpu;
-        let values: Vec<Option<Value>> = graph
-            .outputs
-            .iter()
-            .map(|output| execution.seed(&output.cache_name()))
-            .collect();
-        let cached: Vec<bool> = values.iter().map(Option::is_some).collect();
+        let GraphInputs {
+            values,
+            cached,
+            needed,
+            checkpoints,
+        } = execution.bind(graph, targets, graph_id)?;
         if profile.mode.enabled() {
             profile.graphs.push(crate::profile::GraphObservation {
                 id: graph_id.expect("enabled graph has an identity"),
@@ -446,17 +466,9 @@ impl Engine {
                     .collect(),
             });
         }
-        let required = if cached.iter().any(|cached| *cached) {
-            graph.required_until(targets, &cached)?
-        } else {
-            graph.required(targets)?
-        };
-        if let (Some(graph_id), Some(cache)) = (graph_id, execution.cache.as_deref()) {
-            cache.trace_checkpoints(graph_id);
-        }
         if matches!(context, Input::Metadata(_))
             && graph.outputs.iter().enumerate().any(|(id, output)| {
-                required[id]
+                needed[id]
                     && !cached[id]
                     && matches!(
                         graph.nodes[output.producer].operation,
@@ -467,25 +479,41 @@ impl Engine {
             return Err(Box::new(SourceRequired));
         }
         // Request only what is missing so a partial run cannot replace retained values.
-        let reachable =
-            (profile.mode.enabled() || crate::diagnostics::enabled()).then(|| required.clone());
-        let required: Vec<bool> = required
+        let required: Vec<bool> = needed
             .iter()
             .zip(&cached)
             .map(|(needed, cached)| *needed && !*cached)
             .collect();
+        let reachable = (profile.mode.enabled() || crate::diagnostics::enabled()).then_some(needed);
         let mut consumers = vec![0; graph.outputs.len()];
+        let extents = graph.extents(context.extent());
+        let mut declarations = Vec::with_capacity(graph.nodes.len());
         let mut stage_total = 0;
         for node in &graph.nodes {
+            let mut outputs = Vec::new();
             if node.outputs.iter().any(|&id| required[id]) {
                 stage_total += 1;
                 for input in node.distinct_inputs() {
                     consumers[input] += 1;
                 }
+                outputs.reserve_exact(node.outputs.len());
+                for &id in &node.outputs {
+                    outputs.push(
+                        planned_output(&graph.outputs[id], extents[id])
+                            .ok_or("output size overflow")?,
+                    );
+                }
             }
+            declarations.push(outputs);
         }
         for &target in targets {
             consumers[target] += 1;
+        }
+        // The cache is the last reader of each newly produced checkpoint.
+        for &id in &checkpoints {
+            if required[id] {
+                consumers[id] += 1;
+            }
         }
         let stage_completed = 0;
         if stage_total == 0 {
@@ -496,7 +524,6 @@ impl Engine {
                 });
             }
         }
-        let extents = graph.extents(context.extent());
         if let Some(start) = preparation {
             profile.record("prepare graph execution", start);
         }
@@ -505,6 +532,7 @@ impl Engine {
             (gpu.memory_window(), targets)
         });
         Ok(Traversal {
+            declarations,
             extents,
             next_node: 0,
             graph_id,
@@ -514,10 +542,12 @@ impl Engine {
             reachable,
             consumers,
             targets: targets.to_vec(),
+            checkpoints,
             stage_total,
             stage_completed,
             pending_stages: 0,
             pending_observation: None,
+            uploads: Vec::new(),
             pending_timings: Vec::new(),
             memory,
             log: gpu_memory_log().map(|_| MemoryLogEntry {
@@ -552,13 +582,9 @@ impl Traversal {
         }
     }
 
-    /// Estimated GPU allocations for every remaining node, from what its kind
-    /// took on this device once it has run and from its seed before, with the
-    /// bytes each node releases once it has read its inputs for the last time.
-    /// Profiling and diagnostics do not change it.
+    /// Credit each released allocation to the last reader of its storage.
     pub(super) fn allocation_plan(
         &self,
-        gpu: &crate::gpu::Gpu,
         graph: &Graph,
         context: Input<'_>,
     ) -> Option<Vec<super::allocation::NodeCost>> {
@@ -567,14 +593,15 @@ impl Traversal {
         // the shared storage. Only producers that run can grant release credit.
         let retained = costs.len();
         let mut last_read = vec![0; graph.outputs.len()];
-        for &id in self.targets.iter().chain(&graph.session_outputs) {
+        for &id in self.targets.iter().chain(&self.checkpoints) {
             last_read[id] = retained;
         }
         for (index, node) in graph.nodes.iter().enumerate().skip(self.next_node).rev() {
-            let outputs: Vec<_> = node.outputs.iter().map(|id| self.required[*id]).collect();
-            if !outputs.iter().any(|required| *required) {
+            let declared = &self.declarations[index];
+            if declared.is_empty() {
                 continue;
             }
+            let outputs: Vec<_> = node.outputs.iter().map(|id| self.required[*id]).collect();
             let alias = node
                 .operation
                 .storage_alias()
@@ -588,9 +615,8 @@ impl Traversal {
             }
             let input_extent = node.input_extent(&self.extents, context.extent());
             let mut output_bytes = 0_u64;
-            for (&id, required) in node.outputs.iter().zip(&outputs) {
-                if *required && alias.is_none_or(|(_, out)| out != id) {
-                    let output = planned_output(&graph.outputs[id], self.extents[id])?;
+            for (&id, output) in node.outputs.iter().zip(declared) {
+                if self.required[id] && alias.is_none_or(|(_, out)| out != id) {
                     if last_read[id] != retained {
                         let reader = &mut costs[last_read[id]];
                         reader.released_bytes = reader.released_bytes.checked_add(output.bytes)?;
@@ -599,11 +625,11 @@ impl Traversal {
                 }
             }
             let (allocation, basis) = super::allocation::node_allocation(
-                gpu.learned(node.operation.kind()),
                 &node.operation,
                 &outputs,
                 input_extent,
                 output_bytes,
+                declared,
             )?;
             costs[index] = super::allocation::NodeCost {
                 allocation,
@@ -616,6 +642,12 @@ impl Traversal {
     }
 
     pub(super) fn account(&self, retained: &mut crate::recipe::RetainedBytes) -> Option<()> {
+        retained
+            .add_bytes(self.declarations.capacity() * size_of::<Vec<crate::gpu::DeclaredOutput>>());
+        for outputs in &self.declarations {
+            retained.add_bytes(outputs.capacity() * size_of::<crate::gpu::DeclaredOutput>());
+        }
+        retained.add_bytes(self.uploads.capacity() * size_of::<crate::gpu::TableUpload>());
         retained.add_bytes(self.extents.capacity() * size_of::<[u32; 2]>());
         retained.add_bytes(self.values.capacity() * size_of::<Option<Value>>());
         retained.add_bytes(self.cached.capacity() * size_of::<bool>());
@@ -623,8 +655,10 @@ impl Traversal {
         if let Some(reachable) = &self.reachable {
             retained.add_bytes(reachable.capacity() * size_of::<bool>());
         }
-        retained
-            .add_bytes((self.consumers.capacity() + self.targets.capacity()) * size_of::<usize>());
+        retained.add_bytes(
+            (self.consumers.capacity() + self.targets.capacity() + self.checkpoints.capacity())
+                * size_of::<usize>(),
+        );
         // Asynchronous readbacks have no audited retained-size contract.
         if !self.pending_timings.is_empty() {
             return None;
@@ -641,7 +675,11 @@ impl Traversal {
     }
 
     pub(super) fn buffers(&self) -> impl Iterator<Item = &crate::gpu::ReadGuard> {
-        self.values.iter().flatten().map(|value| &value.buffer)
+        self.values
+            .iter()
+            .flatten()
+            .map(|value| &value.buffer)
+            .chain(self.uploads.iter().map(|upload| &upload.buffer))
     }
 
     /// Run skipped nodes and at most one required node in the current GPU tick.
@@ -657,6 +695,7 @@ impl Traversal {
     ) -> Result<bool> {
         let gpu = &engine.gpu;
         let Self {
+            declarations,
             extents,
             next_node,
             graph_id,
@@ -666,25 +705,27 @@ impl Traversal {
             reachable,
             consumers,
             targets,
+            checkpoints,
             stage_total,
             stage_completed,
             pending_stages,
             pending_observation,
             pending_timings,
+            uploads,
             memory: _,
             log,
         } = self;
         let graph_id = *graph_id;
         while *next_node < graph.nodes.len() {
             let node_index = *next_node;
-            *next_node += 1;
             let node = &graph.nodes[node_index];
             execution.check()?;
             let _node_context = crate::diagnostics::current_context().map(|mut context| {
                 context.node = Some(node_index as u64);
                 crate::diagnostics::enter(context)
             });
-            let run = node.outputs.iter().any(|id| required[*id]);
+            let declared = &declarations[node_index];
+            let run = !declared.is_empty();
             let _node_scope = crate::diagnostics::scope_with(
                 crate::diagnostics::Category::Graph,
                 node.operation.label(),
@@ -725,7 +766,8 @@ impl Traversal {
                             cached_available: cached[id],
                             requested_for_execution: required[id],
                             published: false,
-                            resource: values[id].as_ref().map(resource_observation),
+                            resource: observed_value(graph, id, values, cached, execution)
+                                .map(resource_observation),
                         })
                         .collect(),
                     executed: run,
@@ -766,6 +808,7 @@ impl Traversal {
                     observation.memory_after_retirement = observation.memory_before;
                     profile.nodes.push(observation);
                 }
+                *next_node += 1;
                 continue;
             }
             let index = node.outputs[0];
@@ -901,18 +944,6 @@ impl Traversal {
                     values[id] = Some(output_value(id, buffer));
                 }
             };
-            let mut declared = Vec::with_capacity(node.outputs.len());
-            let mut planned_bytes = 0_u64;
-            for &id in &node.outputs {
-                let output = planned_output(&graph.outputs[id], extents[id])
-                    .ok_or("output size overflow")?;
-                declared.push(output);
-                if required[id] {
-                    planned_bytes = planned_bytes
-                        .checked_add(output.bytes)
-                        .ok_or("output size overflow")?;
-                }
-            }
             crate::gpu::trace_buffers!("BEGIN {}", node.operation.kind());
             #[cfg(test)]
             for &id in &node.inputs {
@@ -929,14 +960,17 @@ impl Traversal {
             }
             let mut node_gpu = engine
                 .gpu
-                .node_context(node.operation.kind(), &declared, planned_bytes, inherited)
+                .node_context(node.operation.kind(), declared)
                 .timed(profile.mode);
             let gpu = &node_gpu;
             let take_for_rewrite = |input: usize, values: &mut [Option<Value>]| {
                 let id = node.inputs[input];
                 let buffer = last_read_or_share(values, consumers, id);
                 let copy = profile.mode.enabled().then(|| {
-                    let reason = copy_reason(values, consumers, targets, execution, id, &buffer);
+                    let checkpoint = checkpoints.contains(&id);
+                    let readers = consumers[id] - usize::from(checkpoint && required[id]);
+                    let reason =
+                        copy_reason(values, readers, targets, execution, checkpoint, id, &buffer);
                     crate::profile::ForcedCopy {
                         stage: node.operation.label(),
                         bytes: buffer.size(),
@@ -949,7 +983,8 @@ impl Traversal {
                 ($prepared:expr) => {{
                     use crate::graph::contract::PreparedNode as _;
                     let prepared = $prepared;
-                    let bound = prepared.bind(inherited, &|slot| {
+                    let needed = &|slot: usize| required[node.outputs[slot]];
+                    let bound = prepared.bind(inherited, needed, &|slot| {
                         let value = input(slot);
                         let planned = extents[node.inputs[slot]];
                         InputGrid {
@@ -980,7 +1015,7 @@ impl Traversal {
                             let value = values[id].as_ref().expect("validated input is live");
                             (&value.buffer, value.description.as_ref())
                         },
-                        required: &|slot| required[node.outputs[slot]],
+                        required: needed,
                         rewrite,
                         scratch_input,
                         copies: &mut profile.copies,
@@ -1033,15 +1068,17 @@ impl Traversal {
                     }
                 }
             }
-            execution.store_checkpoints(graph, &node.outputs, values);
-            let learned = node_gpu.learn();
+            node_gpu.take_uploads(uploads);
+            *next_node += 1;
             crate::gpu::trace_buffers!("END {}", node.operation.kind());
-            if let (Some(bytes), Some(log)) = (learned, log.as_mut()) {
-                log.runs.push(LoggedRun {
-                    node: node_index,
-                    kind: node.operation.kind(),
-                    bytes,
-                });
+            if let Some(log) = log {
+                if let Some(bytes) = node_gpu.run_bytes() {
+                    log.runs.push(LoggedRun {
+                        node: node_index,
+                        kind: node.operation.kind(),
+                        bytes,
+                    });
+                }
             }
             if let Some((observation, _)) = &mut diagnostic {
                 observation.publication_ms =
@@ -1049,7 +1086,8 @@ impl Traversal {
                 let diagnostic_started = Instant::now();
                 for (output, &id) in observation.outputs.iter_mut().zip(&node.outputs) {
                     output.published = !cached[id] && values[id].is_some();
-                    output.resource = values[id].as_ref().map(resource_observation);
+                    output.resource = observed_value(graph, id, values, cached, execution)
+                        .map(resource_observation);
                 }
                 observation.memory_after_publication = boundary_memory(values, execution);
                 observation.diagnostic_overhead_ms +=
@@ -1121,10 +1159,35 @@ impl Traversal {
         }
     }
 
-    pub(super) fn finish(self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
+    /// Cancellation can leave complete nodes whose outputs are safe to reuse.
+    pub(super) fn retire(
+        mut self,
+        work: &mut crate::gpu::OwnWork,
+        graph: &Graph,
+        cache: Option<&mut Cache>,
+    ) -> Result<()> {
+        work.retire_with_uploads(self.uploads)?;
+        let Some(cache) = cache else {
+            return Ok(());
+        };
+        self.checkpoints
+            .retain(|&id| self.required[id] && graph.outputs[id].producer < self.next_node);
+        for siblings in self
+            .checkpoints
+            .chunk_by(|&a, &b| graph.outputs[a].producer == graph.outputs[b].producer)
+        {
+            cache.retain_outputs(siblings.iter().map(|&id| {
+                let value = self.values[id].take().expect("checkpoint output is live");
+                (graph.outputs[id].cache_name(), value)
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, engine: &Engine, profile: &mut Profile) -> Result<Vec<Value>> {
         let Self {
             graph_id,
-            mut values,
+            values,
             pending_timings,
             targets,
             memory,
@@ -1132,7 +1195,8 @@ impl Traversal {
             ..
         } = self;
         let gpu = &engine.gpu;
-        for (index, groups) in pending_timings {
+        let graph_id = *graph_id;
+        for (index, groups) in pending_timings.drain(..) {
             let start = profile.gpu.len();
             for group in groups {
                 group.collect(gpu, profile)?;
@@ -1140,9 +1204,9 @@ impl Traversal {
             profile.nodes[index].gpu_start = start;
             profile.nodes[index].gpu_end = profile.gpu.len();
         }
-        if let Some((window, names)) = memory {
+        if let Some((window, names)) = memory.take() {
             let report = window.report();
-            if let (Some(path), Some(entry)) = (gpu_memory_log(), &log) {
+            if let (Some(path), Some(entry)) = (gpu_memory_log(), log.as_ref()) {
                 // The log is measurement only, so a failed write must not fail the render.
                 if let Err(error) = log_gpu_memory(path, graph_id, &names, &report, entry) {
                     eprintln!("Could not append to {GPU_MEMORY_LOG}: {error}");
@@ -1163,7 +1227,10 @@ impl Traversal {
                 }
             },
         );
-        Ok(targets.iter().filter_map(|id| values[*id].take()).collect())
+        Ok(targets
+            .iter()
+            .map(|&id| values[id].clone().expect("requested output is live"))
+            .collect())
     }
 }
 
@@ -1219,7 +1286,6 @@ mod observation_tests {
     use crate::{
         graph::DataType,
         image::{Description, Space, View},
-        interactive::Cache,
         nodes::finish::root_detail,
         profile::Mode,
         render::{Scale, Settings},
@@ -1539,60 +1605,41 @@ mod observation_tests {
             let [w, h] = grid.output_extent();
             assert_eq!(result[0].buffer.size(), u64::from(w * h) * 12);
         }
-        // A previous run that wrote a buffer must not charge for a forwarded input.
-        let learned = engine.gpu.learned("PoolSignal").unwrap();
+        // Both identity operations forward their input without allocating.
         for op in [
             Operation::from(unit.corrected()),
             Operation::from(unit.layers(DataType::SensorLayers).unwrap()),
         ] {
-            for history in [None, Some(learned)] {
-                let (allocation, _) = crate::render::allocation::node_allocation(
-                    history,
-                    &op,
-                    &[true],
-                    extent,
-                    image.buffer.size(),
-                )
-                .unwrap();
-                assert_eq!(
-                    allocation,
-                    crate::render::allocation::GpuAllocation::default()
-                );
-            }
+            let (allocation, _) = crate::render::allocation::node_allocation(
+                &op,
+                &[true],
+                extent,
+                image.buffer.size(),
+                &crate::graph::contract::test_outputs(&op, extent),
+            )
+            .unwrap();
+            assert_eq!(
+                allocation,
+                crate::render::allocation::GpuAllocation::default()
+            );
         }
     }
 
     #[test]
     #[ignore = "gpu"]
-    fn a_node_is_planned_from_its_seed_until_it_runs_and_then_from_what_it_took() {
-        use super::super::allocation::Basis;
-        // A fresh device, so nothing has been learned.
+    fn generic_estimates_scale_with_the_output_and_stay_stable_after_execution() {
+        use super::super::allocation::{generic, Basis};
         let engine = Engine::new().unwrap();
         let plan = |(image, graph, gain): &(RenderedImage, Graph, usize)| {
-            let traversal = engine
-                .start_graph(
-                    Input::Rendered(image),
-                    graph,
-                    &[*gain],
-                    &mut Profile::default(),
-                    &mut Execution::default(),
-                    None,
-                )
-                .unwrap();
-            traversal
-                .allocation_plan(&engine.gpu, graph, Input::Rendered(image))
-                .unwrap()[*gain]
+            planned_costs(&engine, graph, Input::Rendered(image), &[*gain], None)
+                [graph.outputs[*gain].producer]
         };
-        // Wide enough that the scratch is not mostly rounding.
         let small = fixture_at(&engine, [64, 32]);
         let large = fixture_at(&engine, [128, 64]);
-        let seed = plan(&small);
-        assert_eq!(seed.basis, Basis::Generic);
+        let before = plan(&small);
+        assert_eq!(before.basis, Basis::Generic);
         let output_bytes = small.0.description.byte_len();
-        assert_eq!(
-            seed.allocation,
-            super::super::allocation::generic(output_bytes).unwrap()
-        );
+        assert_eq!(before.allocation, generic(output_bytes).unwrap());
 
         let window = engine.gpu_memory_window();
         let values = engine
@@ -1604,21 +1651,15 @@ mod observation_tests {
                 &mut Execution::default(),
             )
             .unwrap();
-        // The run's peak: its output and the scratch beside it.
+        assert_eq!(values[0].buffer.capacity(), output_bytes);
         let measured = window.report().node("CodeGain").unwrap().peak_bytes;
+        assert!(measured > output_bytes);
+        assert!(measured <= output_bytes + before.allocation.temporary_bytes);
         drop(values);
-        let learned = plan(&small);
-        assert_eq!(learned.basis, Basis::Learned);
-        assert_eq!(learned.allocation.output_bytes, output_bytes);
-        let scratch = measured - output_bytes;
-        assert_eq!(learned.allocation.temporary_bytes, scratch);
-        // Four times the pixels: four times the output and the scratch.
+        assert_eq!(plan(&small), before);
         let scaled = plan(&large);
-        assert_eq!(scaled.basis, Basis::Learned);
-        assert_eq!(
-            scaled.allocation,
-            super::super::allocation::GpuAllocation::new(4 * output_bytes, 4 * scratch).unwrap()
-        );
+        assert_eq!(scaled.basis, Basis::Generic);
+        assert_eq!(scaled.allocation, generic(4 * output_bytes).unwrap());
     }
 
     #[test]
@@ -1665,7 +1706,7 @@ mod observation_tests {
                 None,
             )
             .unwrap()
-            .allocation_plan(&engine.gpu, graph, context)
+            .allocation_plan(graph, context)
             .unwrap()
     }
 
@@ -1711,9 +1752,9 @@ mod observation_tests {
                 )
                 .unwrap();
             let id = graph.add(op, &[source]).unwrap();
-            let seed =
+            let estimate =
                 planned_costs(&engine, &graph, input, &[id], None)[graph.outputs[id].producer];
-            assert_eq!(seed.basis, Basis::Audited);
+            assert_eq!(estimate.basis, Basis::Audited);
             let window = engine.gpu_memory_window();
             let values = engine
                 .run_graph(
@@ -1726,11 +1767,11 @@ mod observation_tests {
                 .unwrap();
             let peak = window.report().node(kind).unwrap().peak_bytes;
             assert_eq!(
-                seed.allocation.output_bytes,
+                estimate.allocation.output_bytes,
                 values[0].buffer.size(),
                 "{kind}"
             );
-            let reserved = seed.allocation.output_bytes + seed.allocation.temporary_bytes;
+            let reserved = estimate.allocation.output_bytes + estimate.allocation.temporary_bytes;
             assert!(
                 reserved >= peak,
                 "{kind} reserved {reserved} for a {peak} byte peak"
@@ -1740,7 +1781,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu originals"]
-    fn black_tables_count_once_and_only_levels_are_released_at_calibration() {
+    fn calibration_releases_only_inputs_without_a_remaining_owner() {
         use crate::{nodes::sensor::calibration, render::allocation::Basis};
 
         let engine = Engine::new().unwrap();
@@ -1796,19 +1837,32 @@ mod observation_tests {
             .unwrap();
         assert_eq!(tables[0].buffer.size(), 49_152);
         assert_eq!(tables[1].buffer.size(), 12);
+        let sensor_bytes = graph.outputs[sensor]
+            .data
+            .byte_len(Input::Source(&source).extent())
+            .unwrap();
         for targets in [&[calibrated][..], &[calibrated, histogram][..]] {
             let costs = plan(targets, None);
-            assert_eq!(costs[black].basis, Basis::Learned);
-            assert_eq!(costs[calibration].released_bytes, tables[1].buffer.size());
+            assert_eq!(costs[black].basis, Basis::Audited);
+            assert_eq!(
+                costs[calibration].released_bytes,
+                sensor_bytes + tables[1].buffer.size()
+            );
+            let mut retained = targets.to_vec();
+            retained.push(sensor);
+            assert_eq!(
+                plan(&retained, None)[calibration].released_bytes,
+                tables[1].buffer.size()
+            );
         }
         assert_eq!(
-            plan(&[calibrated, levels], None)[calibration].released_bytes,
+            plan(&[calibrated, levels, sensor], None)[calibration].released_bytes,
             0
         );
 
         // A previous checkpoint can still supply levels after it leaves the current roots.
         let mut cache = Cache::holding(&graph, vec![(levels, tables.pop().unwrap())]);
-        let partial = plan(&[calibrated, histogram], Some(&mut cache));
+        let partial = plan(&[calibrated, histogram, sensor], Some(&mut cache));
         assert_eq!(partial[black].allocation.output_bytes, 49_152);
         assert_eq!(partial[calibration].released_bytes, 0);
     }
@@ -1830,7 +1884,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn rewrite_charges_owned_capacity_and_copies_only_logical_bytes() {
+    fn rewrite_charges_the_exact_plane_and_copies_only_for_retained_inputs() {
         const MIB: u64 = 1 << 20;
         let engine = Engine::new().unwrap();
         let _reuse = engine.gpu.reuse_scope();
@@ -1885,13 +1939,21 @@ mod observation_tests {
             let copied = engine.gpu_activity().since(before).device_copy_bytes;
             assert_eq!(copied, if keep { output.size() } else { 0 });
             let pixels = engine.gpu.readback(output).unwrap();
-            let learned = engine.gpu.learned("LumaClusters");
+            let owner = if active { repair } else { blue };
+            assert_eq!(output.capacity(), output.size());
+            assert_eq!(
+                output.owner(),
+                crate::gpu_memory::Owner::Output {
+                    node: graph.nodes[graph.outputs[owner].producer].operation.kind(),
+                    output: graph.outputs[owner].name,
+                }
+            );
             if keep {
                 let original = &results[1].buffer;
                 assert_eq!(engine.gpu.readback(original).unwrap(), planes[0]);
                 assert_eq!(pixels, planes[1]);
                 assert_ne!(planes[0], planes[1]);
-                assert_eq!(original.capacity(), 3 * MIB);
+                assert_eq!(original.capacity(), 2 * MIB);
                 assert!(!output.shares_storage(original));
                 assert_eq!(profile.copies.len(), 1);
                 assert_eq!(profile.copies[0].bytes, output.size());
@@ -1902,11 +1964,6 @@ mod observation_tests {
             } else {
                 planes.push(pixels);
                 assert!(profile.copies.is_empty());
-                assert_eq!(output.capacity(), 3 * MIB);
-                assert_eq!(
-                    learned.and_then(|m| m.output.at(output.size())),
-                    active.then_some(output.capacity())
-                );
             }
         }
     }
@@ -1920,7 +1977,7 @@ mod observation_tests {
                 unreachable!()
             };
             let error = node
-                .bind(extent, &|_| InputGrid {
+                .bind(extent, &|_| true, &|_| InputGrid {
                     planned: extent,
                     stored: extent,
                     bytes: (128 * 64 + 1) * 4,
@@ -2027,6 +2084,7 @@ mod observation_tests {
                 &[alias],
             )
             .unwrap();
+        graph.retain_for_session(alias);
         let released = |targets: &[usize], cache: Option<&mut Cache>| {
             let costs = planned_costs(&engine, &graph, context, targets, cache);
             [rgb, alias, detail, tone].map(|id| costs[graph.outputs[id].producer].released_bytes)
@@ -2046,13 +2104,21 @@ mod observation_tests {
             [0, 0, 0, fresh.buffer.size()]
         );
         assert_eq!(released(&[tone, rgb], None), [0; 4]);
+        let mut cache = Cache::default();
+        let mut execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        execution.plan(&graph, &[tone, detail]).unwrap();
+        assert_eq!(released(&[tone, detail], Some(&mut cache)), [0; 4]);
+
         let mut cache = Cache::holding(&graph, vec![(codes, fresh)]);
         assert_eq!(released(&[tone, detail], Some(&mut cache)), [0; 4]);
     }
 
     #[test]
     #[ignore = "gpu"]
-    fn identity_shading_keeps_a_cached_input_after_learning_active_shading() {
+    fn identity_shading_keeps_a_cached_input_after_active_shading() {
         use crate::nodes::color::spatial_color_gain::{Grid, Prepared};
 
         let engine = Engine::test_executor();
@@ -2124,7 +2190,7 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
-    fn zero_sharpen_keeps_its_input_after_learning_a_nonzero_run() {
+    fn zero_sharpen_keeps_its_input_after_a_nonzero_run() {
         use crate::{color_space::ColorSpace, nodes::finish::sharpen::SharpSignal};
 
         let engine = Engine::test_executor();
@@ -2154,7 +2220,7 @@ mod observation_tests {
             )
             .unwrap();
         let id = graph.outputs[sharpened].producer;
-        engine
+        let active = engine
             .run_graph(
                 context,
                 &graph,
@@ -2163,10 +2229,7 @@ mod observation_tests {
                 &mut Execution::default(),
             )
             .unwrap();
-        assert!(engine
-            .gpu
-            .learned(graph.nodes[id].operation.kind())
-            .is_some());
+        assert!(!active[0].buffer.shares_storage(&image.buffer));
         graph.nodes[id].operation =
             Operation::Sharpen(crate::nodes::finish::sharpen::Color { space, amount: 0. });
         let costs = planned_costs(&engine, &graph, context, &[sharpened], None);
@@ -2175,6 +2238,16 @@ mod observation_tests {
             super::super::allocation::GpuAllocation::default()
         );
         assert_eq!(costs[id].released_bytes, 4 * 4 * 4);
+        let identity = engine
+            .run_graph(
+                context,
+                &graph,
+                &[sharpened],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap();
+        assert!(identity[0].buffer.shares_storage(&image.buffer));
     }
 
     #[test]
@@ -2383,27 +2456,20 @@ mod observation_tests {
             .iter()
             .position(|node| node.inputs.contains(&fit))
             .unwrap();
-        let traversal = engine
-            .start_graph(
-                input.context(),
-                &small,
-                &small.nodes[consumer].outputs,
-                &mut Profile::default(),
-                &mut Execution::default(),
-                None,
-            )
-            .unwrap();
-        let plan = |graph: &Graph| {
-            traversal
-                .allocation_plan(&engine.gpu, graph, input.context())
-                .unwrap()
+        let targets = small.nodes[consumer].outputs.clone();
+        let mut with_fit = targets.clone();
+        with_fit.push(fit);
+        let plan = |graph: &Graph, roots: &[usize]| {
+            planned_costs(&engine, graph, input.context(), roots, None)
         };
-        let retained = plan(&small);
+        let retained = plan(&small, &with_fit);
+        let hinted = plan(&small, &targets);
         let cost = retained[small.outputs[fit].producer];
-        assert_eq!(cost.basis, Basis::Learned);
+        assert_eq!(cost.basis, Basis::Audited);
         assert_eq!(cost.allocation.output_bytes, values[0].buffer.capacity());
         small.session_outputs.retain(|id| *id != fit);
-        let released = plan(&small);
+        let released = plan(&small, &targets);
+        assert_eq!(hinted, released);
         assert_eq!(
             released[consumer].released_bytes,
             retained[consumer].released_bytes + bytes
@@ -2530,9 +2596,8 @@ mod observation_tests {
                 )
                 .unwrap();
             assert_eq!(traversal.cached[half], cached);
-            let cost = traversal
-                .allocation_plan(&engine.gpu, &graph, context)
-                .unwrap()[graph.outputs[inspect].producer];
+            let cost = traversal.allocation_plan(&graph, context).unwrap()
+                [graph.outputs[inspect].producer];
             assert_eq!(cost.input_extent, Some([5, 3]));
             assert_eq!(cost.allocation.output_bytes, 60);
             drop(traversal);
@@ -2606,7 +2671,6 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu"]
     fn requesting_only_a_highlight_mask_releases_unrequested_planes() {
-        // Isolate learned rates from earlier renders.
         let engine = Engine::new().unwrap();
         let extent = [96, 64];
         let image = rendered(
@@ -2634,6 +2698,8 @@ mod observation_tests {
                 .unwrap()
         };
         let mask_only = |mask| {
+            let costs = planned_costs(&engine, &graph, Input::Rendered(&image), &[mask], None);
+            let allocation = costs[graph.outputs[mask].producer].allocation;
             let mut profile = Profile::new(Mode::Wall);
             let result = render(&[mask], &mut profile);
             let node = profile
@@ -2651,10 +2717,12 @@ mod observation_tests {
                 .node(node.operation)
                 .unwrap()
                 .peak_bytes;
-            let learned = engine.gpu.learned(node.operation).unwrap();
-            let pixels = u64::from(extent[0]) * u64::from(extent[1]);
-            assert_eq!(learned.output.at(buffer.size()), Some(buffer.capacity()));
-            assert_eq!(learned.scratch.at(pixels), Some(peak - buffer.capacity()));
+            assert_eq!(buffer.capacity(), buffer.size());
+            assert_eq!(
+                allocation.output_bytes,
+                image.buffer.size() + 2 * buffer.size()
+            );
+            assert_eq!(allocation.output_bytes + allocation.temporary_bytes, peak);
             engine.gpu.readback(buffer).unwrap()
         };
         let mask = mask_only(coverage);
@@ -2752,7 +2820,6 @@ mod observation_tests {
         let extent = [96, 64];
         for mode in [None, Some(false), Some(true)] {
             let recovery = mode.is_some();
-            // A fresh device, so nothing has been learned.
             let engine = Engine::new().unwrap();
             let image = rendered(
                 &engine,
@@ -2774,20 +2841,8 @@ mod observation_tests {
                         .unwrap(),
                 );
             }
-            let traversal = engine
-                .start_graph(
-                    Input::Rendered(&image),
-                    &graph,
-                    &targets,
-                    &mut Profile::default(),
-                    &mut Execution::default(),
-                    None,
-                )
-                .unwrap();
-            let seed = traversal
-                .allocation_plan(&engine.gpu, &graph, Input::Rendered(&image))
-                .unwrap()[graph.outputs[restored].producer];
-            drop(traversal);
+            let estimate = planned_costs(&engine, &graph, Input::Rendered(&image), &targets, None)
+                [graph.outputs[restored].producer];
             let window = engine.gpu_memory_window();
             let values = engine
                 .run_graph(
@@ -2804,9 +2859,9 @@ mod observation_tests {
                 .unwrap()
                 .peak_bytes;
             drop(values);
-            assert_eq!(seed.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(estimate.basis, super::super::allocation::Basis::Audited);
             assert_eq!(
-                seed.allocation.output_bytes + seed.allocation.temporary_bytes,
+                estimate.allocation.output_bytes + estimate.allocation.temporary_bytes,
                 measured,
                 "{mode:?}"
             );
@@ -2995,15 +3050,15 @@ mod observation_tests {
         let hold = |id| Cache::holding(&graph, vec![(id, render(&[id], None).remove(0))]);
         let mut cache = hold(source);
         let mut expected = None;
-        for (targets, basis, copies) in [
-            (&[rgb][..], Basis::Generic, 1),
-            (&[lab, filtered, rgb][..], Basis::Learned, 2),
-            (&[rgb][..], Basis::Learned, 1),
+        for (targets, copies) in [
+            (&[rgb][..], 1),
+            (&[lab, filtered, rgb][..], 2),
+            (&[rgb][..], 1),
         ] {
             let costs = planned_costs(&engine, &graph, context, targets, Some(&mut cache));
             for (input, output) in [(source, lab), (lab, filtered), (filtered, rgb)] {
                 let cost = costs[graph.outputs[output].producer];
-                assert_eq!(cost.basis, basis);
+                assert_eq!(cost.basis, Basis::Generic);
                 assert_eq!(cost.allocation.output_bytes, bytes);
                 let retained = input == source || targets.contains(&input);
                 assert_eq!(cost.released_bytes, if retained { 0 } else { bytes });
@@ -3441,6 +3496,69 @@ mod observation_tests {
 
     #[test]
     #[ignore = "gpu"]
+    fn computing_a_missing_output_does_not_refresh_its_unused_sibling() {
+        let engine = Engine::test_executor();
+        let (image, mut graph, [rgb, detail]) = root_pair(&engine);
+        graph.retain_for_session(rgb);
+        graph.retain_for_session(detail);
+        let mut cache = Cache::default();
+        let render = |graph: &Graph, cache: &mut Cache, target, patch| {
+            let mut execution = Execution {
+                cache: Some(cache),
+                ..Default::default()
+            };
+            execution.plan(graph, &[target]).unwrap();
+            let mut profile = Profile::new(Mode::Wall);
+            let results = engine
+                .run_graph(
+                    Input::Rendered(&image),
+                    graph,
+                    &[target],
+                    &mut profile,
+                    &mut execution,
+                )
+                .unwrap();
+            assert_eq!(results.len(), 1);
+            cache.finish_render(&Ok(()), patch, None);
+            profile
+        };
+        render(&graph, &mut cache, rgb, false);
+        let second = render(&graph, &mut cache, detail, false);
+        let sibling = second
+            .nodes
+            .iter()
+            .flat_map(|node| &node.outputs)
+            .find(|output| output.id == rgb)
+            .unwrap();
+        assert!(sibling.cached_available && sibling.resource.is_some());
+        assert!(!sibling.required && !sibling.published);
+
+        // A different image now restarts from the shared input. Both siblings
+        // remain optional with equal priority, so the older read should go first.
+        let input = graph.nodes[graph.outputs[rgb].producer].inputs[0];
+        let other = graph
+            .add(
+                crate::graph::boundary::ImageAlias {
+                    data: DataType::LinearCodeRgb,
+                    output: "test.alias",
+                    dehaze_basis: None,
+                }
+                .into(),
+                &[input],
+            )
+            .unwrap();
+        render(&graph, &mut cache, other, true);
+        cache.trim_optional(true).unwrap();
+        let execution = Execution {
+            cache: Some(&mut cache),
+            ..Default::default()
+        };
+        assert!(!execution.can_reuse(&graph, rgb));
+        assert!(execution.can_reuse(&graph, detail));
+    }
+
+    #[test]
+    #[ignore = "gpu"]
     fn sibling_restart_eviction_follows_consumer_order() {
         let engine = Engine::test_executor();
         let (image, mut graph, targets) = root_pair(&engine);
@@ -3454,6 +3572,14 @@ mod observation_tests {
             ..Default::default()
         };
         execution.plan(&graph, &[end]).unwrap();
+        // These restart inputs are neither requested results nor session hints.
+        let release = |cache| {
+            planned_costs(&engine, &graph, Input::Rendered(&image), &[end], cache)
+                [graph.outputs[end].producer]
+                .released_bytes
+        };
+        assert!(release(None) > 0);
+        assert_eq!(release(Some(&mut cache)), 0);
         // The scheduler creates a fresh execution on each tick.
         let mut execution = Execution {
             cache: Some(&mut cache),
@@ -3468,7 +3594,7 @@ mod observation_tests {
                 &mut execution,
             )
             .unwrap();
-        cache.commit(false, Some(1));
+        cache.finish_render(&Ok(()), false, Some(1));
         cache.drop_restart_input().unwrap();
         let execution = Execution {
             cache: Some(&mut cache),

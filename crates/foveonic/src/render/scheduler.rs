@@ -185,22 +185,6 @@ impl Bounds {
         })
     }
 
-    /// Whether releasing `releasable` could make up `missing`. Only GPU
-    /// memory released lowers the device's usage, while a combined target
-    /// counts either side.
-    fn within_reach(self, missing: Shortfall, releasable: SideBytes) -> bool {
-        let target = missing.target;
-        let target_reached = match self.target {
-            MemoryTarget::Combined(_) => {
-                target.bytes() <= releasable.cpu_bytes.saturating_add(releasable.gpu_bytes)
-            }
-            MemoryTarget::Split { .. } => {
-                target.cpu_bytes <= releasable.cpu_bytes && target.gpu_bytes <= releasable.gpu_bytes
-            }
-        };
-        target_reached && missing.over_gpu_limit_bytes <= releasable.gpu_bytes
-    }
-
     /// What the target and the GPU limit lack with every job at its peak.
     fn missing(self, needed: Needed) -> Shortfall {
         Shortfall {
@@ -228,14 +212,6 @@ struct Shortfall {
 }
 
 impl Shortfall {
-    /// What must be released to meet the target and the GPU limit.
-    fn to_release(self) -> SideBytes {
-        SideBytes {
-            gpu_bytes: self.target.gpu_bytes.max(self.over_gpu_limit_bytes),
-            ..self.target
-        }
-    }
-
     /// Neither the target nor the GPU limit lacks anything. A job without
     /// an estimate may still not fit beside others.
     fn lacks_nothing(&self) -> bool {
@@ -393,17 +369,6 @@ impl<J: Job> Scheduler<J> {
         self.engine.memory_resources(&self.working, &held)
     }
 
-    /// An upper estimate of what releasing could free on each side: cached
-    /// images, counted on both, and the working set's releasable entries.
-    fn releasable_bytes(&self) -> SideBytes {
-        let images = self.image_cache.reservation().bytes();
-        let working = self.engine.releasable_bytes(&self.working);
-        SideBytes {
-            cpu_bytes: working.cpu_bytes + images,
-            gpu_bytes: working.gpu_bytes + images,
-        }
-    }
-
     /// Both starting and stepping a render can fail. Return true if requeued.
     fn retry_or_finish(
         &mut self,
@@ -474,22 +439,12 @@ impl<J: Job> Scheduler<J> {
         target: MemoryTarget,
         reason: SpareRelease,
     ) -> (MemoryReservation, MemoryTrim) {
-        let walk = |scheduler: &Self| {
-            let held = scheduler.with_cached_images(retained.clone());
-            let resources = scheduler.engine.memory_resources(&scheduler.working, &held);
-            (held, resources)
-        };
-        let mut walked = (self.with_cached_images(retained.clone()), resources);
-        // Cached images are GPU memory.
-        super::memory::bounded_trim(
-            self,
-            &mut walked,
-            0,
-            |(_, resources)| limit.over(resources, Side::Gpu),
-            walk,
-            |scheduler| scheduler.image_cache.drop_oldest(),
-        );
-        let (held, resources) = walked;
+        let mut held = self.with_cached_images(retained.clone());
+        let mut resources = resources;
+        while limit.over(&resources, Side::Gpu) > 0 && self.image_cache.drop_oldest() {
+            held = self.with_cached_images(retained.clone());
+            resources = self.engine.memory_resources(&self.working, &held);
+        }
         // Dropped image storage returns as spare, which the trim counts.
         let trim =
             self.engine
@@ -750,7 +705,7 @@ impl<J: Job> Scheduler<J> {
         let retained = host.retained();
         let speculative = priority == Priority::Speculative;
         let fits = if !self.admitted.is_empty() {
-            self.group_fits(priority, &retained, Some(&execution), self.bounds(true))
+            self.group_fits(&retained, Some(&execution), self.bounds(true))
         } else if speculative {
             // A first speculative job runs only when its result fits in free
             // memory, so it never forces an eviction. The target describes
@@ -811,55 +766,16 @@ impl<J: Job> Scheduler<J> {
         true
     }
 
-    /// Whether admitted jobs and the candidate fit `bounds`. Viewport jobs
-    /// release cache down to the room they leave: cache has room only beside
-    /// one render of every editing target together, so a group that still
-    /// cannot fit leaves it none, and takes turns. Each side releases only
-    /// what it lacks. Other work runs wider only in free memory.
+    /// Extra concurrency is useful only when the current holdings already leave room.
     fn group_fits(
-        &mut self,
-        priority: Priority,
-        retained: &MemoryReservation,
-        candidate: Option<&RenderExecution>,
-        bounds: Bounds,
-    ) -> std::result::Result<(), Shortfall> {
-        let held = self.with_cached_images(retained.clone());
-        if priority != Priority::Viewport {
-            return self.fits(&held, candidate, bounds);
-        }
-        let Some(needed) = self.needed(&held, candidate) else {
-            return Err(Shortfall::default());
-        };
-        let missing = bounds.missing(needed);
-        let shortfall = missing.to_release();
-        if shortfall == SideBytes::default() {
-            return Ok(());
-        }
-        // Cache that could not make the room stays: releasing it would cost
-        // its next use and the group would take turns all the same.
-        if !bounds.within_reach(missing, self.releasable_bytes()) {
-            return Err(missing);
-        }
-        self.release_cache(retained, bounds.target, Release::Shortfall(shortfall));
-        // Released memory shows in the device's usage once it is freed.
-        let bounds = Bounds {
-            gpu: bounds.gpu.and(self.bounds(true).gpu),
-            ..bounds
-        };
-        let held = self.with_cached_images(retained.clone());
-        self.fits(&held, candidate, bounds)
-    }
-
-    /// Whether every admitted execution, and the candidate, fit `bounds`
-    /// alongside retained memory without evicting anything, and if not, why.
-    fn fits(
         &self,
         retained: &MemoryReservation,
         candidate: Option<&RenderExecution>,
         bounds: Bounds,
     ) -> std::result::Result<(), Shortfall> {
+        let held = self.with_cached_images(retained.clone());
         let shortfall = self
-            .needed(retained, candidate)
+            .needed(&held, candidate)
             .map_or_else(Shortfall::default, |needed| bounds.missing(needed));
         if shortfall.future_bytes.is_some() && shortfall.lacks_nothing() {
             Ok(())
@@ -943,7 +859,7 @@ impl<J: Job> Scheduler<J> {
     }
 
     /// Return the latest-submitted jobs to the queue while the admitted set no
-    /// longer fits even after releasing cache.
+    /// longer fits.
     fn retire_overflow(&mut self, host: &mut impl Host<J>) {
         if self.admitted.len() <= 1 {
             return;
@@ -951,13 +867,7 @@ impl<J: Job> Scheduler<J> {
         let retained = host.retained();
         let bounds = self.bounds(false);
         while self.admitted.len() > 1 {
-            let priority = self
-                .admitted
-                .iter()
-                .map(|admitted| admitted.job.purpose().priority())
-                .min()
-                .unwrap();
-            let Err(shortfall) = self.group_fits(priority, &retained, None, bounds) else {
+            let Err(shortfall) = self.group_fits(&retained, None, bounds) else {
                 break;
             };
             let newest = self

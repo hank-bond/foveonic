@@ -13,7 +13,7 @@ read_when: "Read first when entering the repository."
 - Keep changes within approved scope. Do not commit, publish, install, or make generated output the default without explicit approval. Work is reviewed before commit.
 - Before closing every slice, get an independent review from a subagent that did not design or implement it. Start reviewers and stress testers in a clean conversation without inherited implementation discussion (use `fork_turns="none"` where available).
 - Give them the agreed goal in observable terms, applicable specifications and guidance, the changes and the evidence, including failures and gaps. Leave out your preferred solution, rationale and expected verdict. Ask reviewers to challenge assumptions in both the change and the existing code, and assess correctness, ownership, simplicity, cleanliness and idiomatic Rust.
-- Address review findings before closing the slice. Reproduce suspected problems with behavioural tests before adding defensive production logic. Make each functional change available for owner testing before proceeding to the next slice.
+- Address review findings before closing the slice. [Trace how the problem can arise and prevent it at its source](./docs/architecture/principles.md#prevent-invalid-states-at-the-source). Reproduce reachable failures with behavioural tests before adding defensive production logic. Make each functional change available for owner testing before proceeding to the next slice.
 - Keep responses concise. Use plain language and include contrasts only when needed to prevent significant confusion.
 - Reserve "Reference" and "reference implementation" for each camera architecture's original processing approach in repository prose, source summaries, and filenames. Label other approaches by their function.
 
@@ -44,6 +44,8 @@ read_when: "Read first when entering the repository."
 - When replacing a choice, migrate existing callers and documents to the selected approach. Add compatibility paths only when requested.
 
 ## Tick and tock
+
+During a migration, preserve the agreed behaviour. [Redesign the code being migrated](./docs/architecture/principles.md#test-an-abstraction-by-simplifying-its-callers) when that lets it use the new contract directly. Before adding an exception to the contract, show what requirement a simpler implementation cannot meet.
 
 For routine node migrations, follow an established pattern directly, then simplify and check the integrated result. Use competing prototypes for a new decision or recurring friction. Give parallel migrations separate copies and one integration owner. Run focused checks in each group. Review the combined change independently before the longer integrated checks.
 

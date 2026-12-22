@@ -1,4 +1,4 @@
-//! Estimates GPU allocations for resolved operations from what each node kind took on this device, seeded before its first run by audited contracts and a generic factor.
+//! Estimates GPU allocations from resolved node declarations, audited formulas and a generic fallback.
 
 use crate::{
     graph::Operation,
@@ -33,11 +33,9 @@ impl GpuAllocation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Basis {
-    /// What the node's kind took at most on this device.
-    Learned,
-    /// The seed for a kind not yet run, from an audited contract.
+    /// A node declaration or audited formula.
     Audited,
-    /// The seed for a kind not yet run without an audited contract.
+    /// The fallback for operations without a contract.
     #[default]
     Generic,
 }
@@ -158,43 +156,37 @@ pub(crate) fn image_bytes(extent: [u32; 2], components: u32) -> Option<u64> {
         .checked_mul(size_of::<f32>() as u64)
 }
 
-/// Use the largest observed output capacity per declared byte and scratch
-/// per input pixel for this kind. Until its first run, use an audited
-/// contract where one exists and the generic factor otherwise.
+/// Size the outputs still required after cache hits and the scratch used to produce them.
 pub(super) fn node_allocation(
-    learned: Option<crate::gpu::NodeMemory>,
     operation: &Operation,
     required_outputs: &[bool],
     input_extent: [u32; 2],
     output_bytes: u64,
+    outputs: &[crate::gpu::DeclaredOutput],
 ) -> Option<(GpuAllocation, Basis)> {
-    // A run that wrote a new image cannot predict a pass-through.
-    let returns_input = operation
-        .storage_alias()
-        .is_some_and(|pair| required_outputs[pair.output]);
-    if let Some(learned) = learned.filter(|_| !returns_input) {
-        let pixels = u64::from(input_extent[0]) * u64::from(input_extent[1]);
-        let allocation = GpuAllocation::new(
-            learned.output.at(output_bytes)?,
-            learned.scratch.at(pixels)?,
-        )?;
-        return Some((allocation, Basis::Learned));
+    use crate::graph::contract::PreparedNode;
+    fn declares_scratch<N: PreparedNode>(_: &N) -> bool {
+        N::DECLARES_SCRATCH
     }
-    // Fitting the rows still processes the image when only the offsets are returned.
-    if let Operation::Banding(node) = operation {
-        let slot = node.image_slot();
-        if !required_outputs[slot] && required_outputs.contains(&true) {
-            use crate::graph::RenderNode;
-            let image = &node.ports().outputs[slot];
-            let image_bytes = image.data.byte_len(image.geometry.resolve(input_extent))?;
+
+    crate::graph::on_nodes!(operation, |node, _kind| {
+        if declares_scratch(node) {
+            let scratch = node.declared_scratch_bytes(input_extent, required_outputs, outputs)?;
+            return Some((GpuAllocation::new(output_bytes, scratch)?, Basis::Audited));
+        }
+    });
+    match operation {
+        // Fitting the rows still processes the image when only the offsets are returned.
+        Operation::Banding(node) if !required_outputs[node.image_slot()] => {
+            let image_bytes = outputs[node.image_slot()].bytes;
             let allocation =
                 GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
-            return Some((allocation, Basis::Generic));
+            Some((allocation, Basis::Generic))
         }
-    }
-    match estimate(operation, required_outputs, output_bytes) {
-        Some(audited) => Some((audited, Basis::Audited)),
-        None => Some((generic(output_bytes)?, Basis::Generic)),
+        _ => match estimate(operation, required_outputs, output_bytes) {
+            Some(audited) => Some((audited, Basis::Audited)),
+            None => Some((generic(output_bytes)?, Basis::Generic)),
+        },
     }
 }
 
@@ -209,7 +201,7 @@ pub(super) fn generic(output_bytes: u64) -> Option<GpuAllocation> {
 /// Audited contracts for specific operations. `required_outputs` follows this
 /// node's output order, after cache cuts and region resolution. The caller
 /// supplies the bytes of the required outputs at their resolved extents.
-pub(super) fn estimate(
+fn estimate(
     operation: &Operation,
     required_outputs: &[bool],
     output_bytes: u64,

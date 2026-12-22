@@ -870,7 +870,7 @@ fn a_patch_reads_an_independent_guide_grid_and_a_fixed_fit() {
         space,
     };
     let bind = |guide, fit_bytes| {
-        node.bind(patch, &|slot| {
+        node.bind(patch, &|_| true, &|slot| {
             let (planned, bytes) = match slot {
                 0 => (patch, 180),
                 1 => (guide, 5 * 4 * 4),

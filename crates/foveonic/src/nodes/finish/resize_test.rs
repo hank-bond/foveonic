@@ -9,7 +9,9 @@ fn apply(
     input: &ReadGuard,
     params: &EncodeParams,
 ) -> Result<(ReadGuard, EncodeParams)> {
-    let (resized, params) = resize(gpu, ReadBinding::new(input), params)?;
+    let (resized, params) = gpu
+        .executor()
+        .test_table_upload(|node| resize(node, ReadBinding::new(input), params))?;
     Ok((
         resized.as_ref().map_or(input, Scratch::buffer).clone(),
         params,
@@ -393,7 +395,7 @@ fn encoded_storage_follows_the_output_grid_after_rebasing() {
     assert_eq!(output.data.byte_len(extent), Some(3 * 5 * 8));
     assert_eq!(node.params.crop, [2, 1, 7, 4]);
     let bind = |grid| {
-        node.bind(grid, &|_| InputGrid {
+        node.bind(grid, &|_| true, &|_| InputGrid {
             planned: grid,
             stored: grid,
             bytes: 840,

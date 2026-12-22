@@ -1,11 +1,15 @@
 //! Sharpens square-root brightness with independent threshold and halo restraint.
 
-use super::{luminance, Params, Ports};
+use super::{luminance, spatial, Params};
 use crate::{
     color_space::ColorSpace,
-    graph::contract::{Builder, Image, InitialContents, Linear, PreparedNode, Run},
+    graph::contract::{
+        Builder, Image, In, InitialContents::Unspecified, Linear, Out, PreparedNode, Run, Slot,
+        UniformSlot,
+    },
     source::Result,
 };
+use foveonic_engine::Geometry::Inherited;
 
 mod shader {
     use super::Params;
@@ -51,8 +55,18 @@ impl Prepared {
     }
 }
 
+pub(crate) struct Ports {
+    pub input: In<Self, Linear>,
+    pub output: Out<Self, Linear>,
+    signal: Slot<Self, f32>,
+    horizontal: Slot<Self, f32>,
+    params: [UniformSlot<Self, Params>; 4],
+    base: Slot<Self, f32>,
+}
+
 impl PreparedNode for Prepared {
-    type Ports = Ports<Linear>;
+    const DECLARES_SCRATCH: bool = true;
+    type Ports = Ports;
     type Output = Image<Linear>;
 
     fn node_label(&self) -> &'static str {
@@ -60,7 +74,15 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        Ports::spatial(b, self.node_label(), self.space, self.support())
+        let (input, output) = spatial(b, self.node_label(), self.space, self.support());
+        Ports {
+            input,
+            output,
+            signal: b.plane("Sharpen brightness", Unspecified, Inherited),
+            horizontal: b.plane("Sharpen horizontal base", Unspecified, Inherited),
+            params: std::array::from_fn(|_| b.uniform()),
+            base: b.plane("Sharpen base", Unspecified, Inherited),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
@@ -78,30 +100,29 @@ impl PreparedNode for Prepared {
             ],
             luma: self.luma,
         };
-        let mut signal =
-            ctx.scratch_plane::<f32>("Sharpen brightness", InitialContents::Unspecified)?;
+        let [extract, blur_x, blur_y, apply] = ports.params;
+        let mut signal = ctx.acquire(ports.signal)?;
         shader::SharpExtract {
             source: input.binding(),
-            p: &ctx.uniform(&p)?,
+            p: &ctx.upload_uniform(extract, &p)?,
             scalar_output: signal.write(),
         }
         .dispatch(ctx);
 
-        let mut horizontal =
-            ctx.scratch_plane::<f32>("Sharpen horizontal base", InitialContents::Unspecified)?;
-        let mut base = ctx.scratch_plane::<f32>("Sharpen base", InitialContents::Unspecified)?;
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
+        let mut base = ctx.acquire(ports.base)?;
         let mut blur = p;
         blur.shape[2] = self.blur_radius();
         blur.values[0] = self.sigma;
         shader::SharpBlur {
-            p: &ctx.uniform(&blur)?,
+            p: &ctx.upload_uniform(blur_x, &blur)?,
             scalar: signal.read(),
             scalar_output: horizontal.write(),
         }
         .dispatch(ctx);
         blur.shape[3] = 1;
         shader::SharpBlur {
-            p: &ctx.uniform(&blur)?,
+            p: &ctx.upload_uniform(blur_y, &blur)?,
             scalar: horizontal.read(),
             scalar_output: base.write(),
         }
@@ -109,7 +130,7 @@ impl PreparedNode for Prepared {
 
         shader::UniversalSharpen {
             source: input.binding(),
-            p: &ctx.uniform(&p)?,
+            p: &ctx.upload_uniform(apply, &p)?,
             output: output.binding(),
             scalar: base.read(),
         }

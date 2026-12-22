@@ -285,9 +285,7 @@ fn retained_cells_and_rgb_keep_the_color_grid_after_source_release() {
                 None,
             )
             .unwrap();
-        let plan = traversal
-            .allocation_plan(&engine.gpu, &graph, context)
-            .unwrap();
+        let plan = traversal.allocation_plan(&graph, context).unwrap();
         assert_eq!(
             plan[graph.outputs[alias].producer].input_extent,
             Some([3, 2])
@@ -330,7 +328,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
     let mut rendered = Vec::new();
     for name in names {
         let (mut profile, mut execution) = (Profile::default(), Default::default());
-        let (mut prepared, mut plan) = engine
+        let (mut prepared, plan) = engine
             .prepare_recipe(
                 input,
                 &settings,
@@ -358,9 +356,7 @@ fn blue_plane_outputs_are_planned_at_their_rendered_size() {
                 None,
             )
             .unwrap();
-        let costs = traversal
-            .allocation_plan(&engine.gpu, graph, input.context())
-            .unwrap();
+        let costs = traversal.allocation_plan(graph, input.context()).unwrap();
         let producer = graph.outputs[plan.roots[0]].producer;
         if name == "sensor.blue" {
             assert_eq!(

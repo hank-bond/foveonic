@@ -30,6 +30,8 @@ For mixed parameters that affect every output, derive [`NodeParameters`](../reci
 
 Use `ctx.read(port)` for the input and its image description when the algorithm needs information such as nominal white. Declare an input that becomes an output with `rewrite`. If an input becomes private working storage, use `scratch_input` and `ctx.scratch_from` as in [general blue repair](./sensor/ordered_blue_repair.rs). Check each input with and without another reader.
 
+When migrating scratch, follow the [node memory guide](../../../../docs/architecture/node-memory.md). Use the same typed slots for sizing and binding. Check the requested subsets against actual allocation activity before marking the declaration complete.
+
 For private data that starts with CPU values and changes on the GPU, use `upload_scratch` as in [chroma clusters](./sensor/chroma_clusters.rs). Shared uploads must stay immutable. Use `scratch_plane` on the invocation grid and `scratch_plane_over` for another grid, as in [recursive chroma smoothing](./color/chroma.rs). Choose the required initial contents for each plane. Use `InitialContents::Zeroed` when the algorithm relies on zeros. Use `InitialContents::Unspecified` only when every value is written before use. Exercise actual reuse with dirty planes as in the [photographic tests](./finish/photographic_test.rs). Compare submissions as well as dispatches because a clear adds a submission.
 
 Pass private planes by value into their last consumer. When a helper accepts flattened elements, check the expected dimensions with `ReadBinding::check_size` before dispatch. A [scalar plane](./finish/resample_test.rs) and RGB samples both bind as floats. A byte count cannot detect swapped axes. Keep logical grids at the graph boundary.

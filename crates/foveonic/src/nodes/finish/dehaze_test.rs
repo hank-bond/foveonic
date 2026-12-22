@@ -1705,7 +1705,7 @@ fn correction_checks_the_rgb_shape_and_whole_photo_result_length() {
         params: Params::new(extent, Basis::monochrome(), 1., false, Controls::default()),
     };
     let bind = |stored, bytes| {
-        node.bind(extent, &|slot| {
+        node.bind(extent, &|_| true, &|slot| {
             if slot == 0 {
                 InputGrid {
                     planned: extent,

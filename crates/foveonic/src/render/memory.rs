@@ -28,26 +28,6 @@ impl MemoryReservation {
             self.buffers.push(buffer.clone());
         }
     }
-    /// An upper estimate of the memory described: storage shared with other
-    /// owners is counted in full.
-    pub(super) fn bytes(&self) -> u64 {
-        let buffers: u64 = self
-            .buffers
-            .iter()
-            .map(|buffer| buffer.capacity() + buffer.owned_cpu_bytes() as u64)
-            .sum();
-        let metadata: u64 = self
-            .metadata
-            .iter()
-            .map(|metadata| metadata.retained_bytes())
-            .sum();
-        let sources: u64 = self
-            .sources
-            .iter()
-            .map(|source| source.retained_source_bytes() + source.metadata.retained_bytes())
-            .sum();
-        buffers + metadata + sources + self.exclusive_bytes()
-    }
     pub fn exclusive_bytes(&self) -> u64 {
         self.exclusive_cpu_bytes
             .saturating_add(self.exclusive_gpu_bytes)
@@ -357,17 +337,6 @@ impl Engine {
         }
     }
 
-    /// An upper estimate of what `trim_memory` could release from each
-    /// side, to within bookkeeping bytes. Storage with several owners is
-    /// counted for each.
-    pub(super) fn releasable_bytes(&self, working: &WorkingSet) -> SideBytes {
-        let working = working.releasable_bytes();
-        SideBytes {
-            cpu_bytes: working.cpu_bytes + self.cached_preparation_bytes() as u64,
-            ..working
-        }
-    }
-
     /// Trim optional checkpoints on unprotected photos, then preparation no
     /// retained photo owns, then whatever unprotected item was used longest ago
     /// (one edit's restart inputs or a whole working photo). Optional checkpoints
@@ -394,12 +363,8 @@ impl Engine {
         )
     }
 
-    /// Trim as `trim_memory` does, down to `limit`, which admission sets
-    /// below the target to make room for running photos together. An
-    /// eviction-protected photo's finishing input goes only to meet the
-    /// target: its next finishing edit restarts there, which is worth more
-    /// than running wider. `resources` is the caller's walk of `working` and
-    /// `reservation` now. `reason` names why for the spare this frees.
+    /// A lone job can require more room than steady trimming would leave.
+    /// Only pressure against the target can release protected finishing inputs.
     pub(crate) fn release_memory(
         &self,
         working: &mut WorkingSet,
@@ -436,11 +401,9 @@ impl Engine {
                 &mut resources,
                 |engine, working| {
                     let (retained, origins): (Vec<_>, Vec<_>) = working.retained_inputs().unzip();
-                    // Cold preparation frees at most all the preparation held.
-                    let preparation = engine.cached_preparation_bytes() as u64;
                     engine
                         .trim_cold_preparation(&retained, &origins)
-                        .then_some(preparation)
+                        .then_some(())
                 },
             );
         }
@@ -455,7 +418,7 @@ impl Engine {
                 side,
                 &mut resources,
                 |_, working| {
-                    let (trimmed, freed) = working.trim_least_recent(restart_inputs)?;
+                    let trimmed = working.trim_least_recent(restart_inputs)?;
                     if let Trimmed::Photo(key) = trimmed {
                         crate::diagnostics::event(
                             crate::diagnostics::Category::Cache,
@@ -468,7 +431,7 @@ impl Engine {
                         );
                         evicted_photos.push(key);
                     }
-                    Some(freed)
+                    Some(())
                 },
             );
         }
@@ -526,8 +489,8 @@ impl Engine {
         }
     }
 
-    /// Trim with `step` while memory exceeds `limit` on `side`, as
-    /// [`bounded_trim`] does. `resources` is the last walk, current again on return.
+    /// Another owner may still hold a released buffer. Stop as soon as the
+    /// observed inventory fits, even when a step released only a guard.
     fn trim_while(
         &self,
         working: &mut WorkingSet,
@@ -535,67 +498,17 @@ impl Engine {
         limit: MemoryTarget,
         side: Side,
         resources: &mut MemoryResources,
-        mut step: impl FnMut(&Self, &mut WorkingSet) -> Option<u64>,
+        mut step: impl FnMut(&Self, &mut WorkingSet) -> Option<()>,
     ) {
-        #[cfg(test)]
-        let start = resources.total_bytes;
-        bounded_trim(
-            working,
-            resources,
-            0,
-            |resources| limit.over(resources, side),
-            |working| self.memory_resources(working, reservation),
-            |working| {
-                let freed = step(self, working)?;
-                #[cfg(test)]
-                PER_STEP.with(|steps| {
-                    if let Some(steps) = steps.borrow_mut().as_mut() {
-                        let before = steps.last().map_or(start, |step| step.after);
-                        let after = self.memory_resources(working, reservation).total_bytes;
-                        steps.push(Step {
-                            bound: freed,
-                            freed: before.saturating_sub(after),
-                            after,
-                        });
-                    }
-                });
-                Some(freed)
-            },
-        );
-    }
-}
-
-/// Take `step` while what `state` retains exceeds `limit`. A walk over
-/// everything retained costs far more than one step, so each step states an
-/// upper bound of what it freed and memory is walked again only once that
-/// bound could have met the limit, and when the steps run out. The trim stops
-/// where walking after every step would. `walked` is the last walk, whose
-/// total `total` reads; it is current again on return.
-pub(super) fn bounded_trim<S, W>(
-    state: &mut S,
-    walked: &mut W,
-    limit: u64,
-    total: impl Fn(&W) -> u64,
-    walk: impl Fn(&S) -> W,
-    mut step: impl FnMut(&mut S) -> Option<u64>,
-) {
-    // The least that can still be retained after the steps since the last walk.
-    let mut at_least = total(walked);
-    let mut stale = false;
-    while at_least > limit {
-        let Some(freed) = step(state) else {
-            break;
-        };
-        at_least = at_least.saturating_sub(freed);
-        stale = true;
-        if at_least <= limit {
-            *walked = walk(state);
-            at_least = total(walked);
-            stale = false;
+        while limit.over(resources, side) > 0 && step(self, working).is_some() {
+            *resources = self.memory_resources(working, reservation);
+            #[cfg(test)]
+            PER_STEP.with(|steps| {
+                if let Some(steps) = steps.borrow_mut().as_mut() {
+                    steps.push(resources.total_bytes);
+                }
+            });
         }
-    }
-    if stale {
-        *walked = walk(state);
     }
 }
 
@@ -603,19 +516,7 @@ pub(super) fn bounded_trim<S, W>(
 thread_local! {
     /// Memory walks on this thread, for tests that bound their cost.
     pub(super) static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// When set, trimming also walks after every step to record it, without
-    /// changing what it decides, so tests can check bounds and the stop point.
-    static PER_STEP: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// One trimming step: the bound it stated, what a walk shows it freed, and
-/// the total retained after it.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug)]
-struct Step {
-    bound: u64,
-    freed: u64,
-    after: u64,
+    static PER_STEP: std::cell::RefCell<Option<Vec<u64>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ fn extreme_graph_probe(
     let mut retained = Vec::new();
     for (id, output) in recipe.graph.outputs.iter().enumerate() {
         let name = output.cache_name();
-        if let Some(value) = execution.seed(&name) {
+        if let Some(value) = execution.cached(&name) {
             if value.buffer.size() <= 4 * 1024 * 1024 {
                 targets.push(id);
                 retained.push(Some((
@@ -304,7 +304,7 @@ fn interchangeable_native_phase_correction_precedes_reduced_reconstruction() {
         );
         let mut artifacts = {
             let input = crate::render::recipes::RecipeInput::Original(&source);
-            let mut plan = crate::render::artifacts::ArtifactPlan::resolve(
+            let plan = crate::render::artifacts::ArtifactPlan::resolve(
                 input.context().extent(),
                 &mut recipe,
                 &["phase-detection.blue", "extraction.blue"],

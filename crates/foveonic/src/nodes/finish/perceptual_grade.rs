@@ -152,6 +152,7 @@ impl NodeParameters for Mask {
 }
 
 pub(crate) struct Ports<T> {
+    params: crate::graph::contract::UniformSlot<Self, Params>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, T>,
 }
@@ -159,6 +160,7 @@ pub(crate) struct Ports<T> {
 const LABEL: &str = "submit perceptual grading";
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports<Linear>;
     type Output = Image<Linear>;
 
@@ -169,6 +171,7 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         let rgb = Linear(self.weights.space);
         Ports {
+            params: b.uniform(),
             input: b.input(rgb, Pointwise, Keeps),
             output: b.output("perceptual.rgb", rgb, Inherited),
         }
@@ -190,6 +193,7 @@ impl PreparedNode for Prepared {
 }
 
 impl PreparedNode for Mask {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports<ScalarField>;
     type Output = Image<ScalarField>;
 
@@ -199,6 +203,7 @@ impl PreparedNode for Mask {
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports {
+            params: b.uniform(),
             input: b.input(Linear(self.weights.space), Pointwise, Keeps),
             output: b.output(self.name(), ScalarField, Inherited),
         }
@@ -231,7 +236,7 @@ fn dispatch<T: Kind<Element = f32>>(
     let mut output = ctx.output(ports.output)?;
     shader::PerceptualGrade {
         src: input.binding(),
-        p: &ctx.uniform(params)?,
+        p: &ctx.upload_uniform(ports.params, params)?,
         dst: output.binding(),
     }
     .dispatch(ctx);

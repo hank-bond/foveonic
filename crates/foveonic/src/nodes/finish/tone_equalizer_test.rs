@@ -991,7 +991,7 @@ fn neutral_ranges_keep_only_an_unchanged_window_and_check_the_guide_grid() {
     };
     let extent = [5, 3];
     let bind = |grid| {
-        node.bind(extent, &|slot| InputGrid {
+        node.bind(extent, &|_| true, &|slot| InputGrid {
             planned: extent,
             stored: if slot == 0 { extent } else { grid },
             bytes: if slot == 0 { 180 } else { 24 },
@@ -1002,6 +1002,14 @@ fn neutral_ranges_keep_only_an_unchanged_window_and_check_the_guide_grid() {
     let bounds = [1, 1, 4, 3];
     let (mut compact, _) = node.prepare_region(bounds);
     assert!(!compact.passes_through());
+    assert_eq!(
+        compact.declared_scratch_bytes(
+            extent,
+            &[true],
+            &crate::graph::contract::test_outputs(&compact, extent)
+        ),
+        Some(0)
+    );
     compact.set_input_bounds(bounds);
     assert!(compact.passes_through());
 }

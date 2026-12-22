@@ -116,7 +116,7 @@ fn both_log_inputs_require_the_prepared_grid() {
     let extent = [13, 9];
     let p = Prepared::new(extent, [1.; 10]).unwrap();
     for slot in 0..2 {
-        let bound = p.bind(extent, &|i| InputGrid {
+        let bound = p.bind(extent, &|_| true, &|i| InputGrid {
             planned: extent,
             stored: if i == slot { [9, 13] } else { extent },
             bytes: 13 * 9 * 12,

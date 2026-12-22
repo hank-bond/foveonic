@@ -647,7 +647,6 @@ impl Engine {
         let mut execution = Execution {
             cache: Some(&mut session.cache),
             cancel: Some(&cancel),
-            checkpoints: Vec::new(),
             progress,
         };
         if let Some(start) = preparation {
@@ -662,7 +661,7 @@ impl Engine {
         );
         profile.measure("finish session cache", || {
             let detail = settings.parameters.preview_region.is_some();
-            driver::settle(&mut session.cache, &result, detail, None);
+            session.cache.finish_render(&result, detail, None);
         });
         match result {
             Ok(artifacts) => Ok(Some(artifacts)),

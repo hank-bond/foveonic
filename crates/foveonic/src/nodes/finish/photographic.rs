@@ -114,21 +114,21 @@ pub(crate) struct Ports<T> {
     pub output: Out<Self, T>,
 }
 
-impl Ports<Linear> {
-    fn spatial(b: &mut Builder<Self>, label: &'static str, space: ColorSpace, radius: u32) -> Self {
-        let rgb = Linear(space);
-        Self {
-            input: b.input(
-                rgb,
-                SupportRule::Halo {
-                    radius,
-                    alignment: 1,
-                },
-                Window::Whole,
-            ),
-            output: b.output(label, rgb, Inherited),
-        }
-    }
+fn spatial<P>(
+    b: &mut Builder<P>,
+    label: &'static str,
+    space: ColorSpace,
+    radius: u32,
+) -> (In<P, Linear>, Out<P, Linear>) {
+    let rgb = Linear(space);
+    let halo = SupportRule::Halo {
+        radius,
+        alignment: 1,
+    };
+    (
+        b.input(rgb, halo, Window::Whole),
+        b.output(label, rgb, Inherited),
+    )
 }
 
 pub(crate) fn luminance(space: ColorSpace) -> [f32; 4] {
