@@ -1,6 +1,6 @@
 //! Checks odd-phase run repairs, including a run that starts on the first scanned row.
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 #[test]
 fn rejects_missing_halo() {
@@ -15,15 +15,14 @@ fn repair(gpu: &Context, rows: &[usize]) -> (Vec<f32>, Vec<f32>) {
         input[y * 20 + 5] = 400.;
     }
     let buffer = gpu.upload("Blue mismatch runs", &input).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "BlueMismatch",
         &prepared,
         [20, 20],
-        &[&buffer],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&buffer, [20, 20])],
+        &[true],
+    );
     let repaired =
         bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec();
     (input, repaired)

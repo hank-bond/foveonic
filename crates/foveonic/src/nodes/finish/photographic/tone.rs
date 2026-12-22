@@ -1,10 +1,10 @@
 //! Applies anchored linear brightness and post-appearance contrast.
 
-use super::{luminance, Params, Ports};
+use super::{luminance, Params};
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, Linear, Mapped, PreparedNode, Run},
+        contract::{Builder, Image, In, Linear, Mapped, Out, PreparedNode, Run, UniformSlot},
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -58,9 +58,16 @@ impl<T> NodeParameters for Curve<T> {
     }
 }
 
+pub(crate) struct Ports<T> {
+    pub input: In<Self, T>,
+    pub output: Out<Self, T>,
+    params: UniformSlot<Self, Params>,
+}
+
 macro_rules! curve_node {
     ($rgb:ident, $name:literal, $kernel:ident) => {
         impl PreparedNode for Curve<$rgb> {
+            const DECLARES_SCRATCH: bool = true;
             type Ports = Ports<$rgb>;
             type Output = Image<$rgb>;
 
@@ -70,6 +77,7 @@ macro_rules! curve_node {
 
             fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
                 Ports {
+                    params: b.uniform(),
                     input: b.input(self.rgb, SupportRule::Pointwise, Window::Keeps),
                     output: b.output($name, self.rgb, Inherited),
                 }
@@ -90,7 +98,7 @@ macro_rules! curve_node {
                 };
                 shader::$kernel {
                     source: input.binding(),
-                    p: &ctx.uniform(&params)?,
+                    p: &ctx.upload_uniform(ports.params, &params)?,
                     output: output.binding(),
                 }
                 .dispatch(ctx);

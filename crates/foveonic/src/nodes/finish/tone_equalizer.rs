@@ -9,7 +9,8 @@ use crate::{
     graph::{
         contract::{
             BrightnessGuide, Builder, Image, In, InitialContents::Unspecified, Linear,
-            NodeIdentity, Out, PreparedNode, Read, Run, ScalarField, Scratch, Transform, Uniform,
+            NodeIdentity, Out, PreparedNode, Read, Run, ScalarField, Scratch, Slot, Transform,
+            Uniform, UniformSlot,
         },
         StoredRegion,
         SupportRule::{Global, Halo, Pointwise},
@@ -469,6 +470,7 @@ pub(crate) struct Expand {
     pub output: &'static str,
 }
 pub(crate) struct ExpandPorts {
+    guide: UniformSlot<Self, Guide>,
     pub input: In<Self, BrightnessGuide>,
     pub output: Out<Self, ScalarField>,
 }
@@ -478,6 +480,7 @@ impl NodeParameters for Expand {
     }
 }
 impl PreparedNode for Expand {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = ExpandPorts;
     type Output = Image<ScalarField>;
     fn node_label(&self) -> &'static str {
@@ -486,6 +489,7 @@ impl PreparedNode for Expand {
     fn describe_ports(&self, b: &mut Builder<ExpandPorts>) -> ExpandPorts {
         b.require_extent(self.guide.extent());
         ExpandPorts {
+            guide: b.uniform(),
             input: b.input(
                 BrightnessGuide,
                 Halo {
@@ -500,7 +504,7 @@ impl PreparedNode for Expand {
     fn execute(&self, ctx: &mut Run<ExpandPorts>, ports: ExpandPorts) -> Result<Self::Output> {
         let mut output = ctx.output(ports.output)?;
         shader::ExpandMask {
-            guide: &ctx.uniform(&self.guide)?,
+            guide: &ctx.upload_uniform(ports.guide, &self.guide)?,
             brightness_mask: ctx.read(ports.input).binding(),
             output_mask: output.binding(),
         }
@@ -617,7 +621,6 @@ impl NodeIdentity for Ranges {
     }
 }
 
-use crate::graph::contract::{Slot, UniformSlot};
 pub(super) struct Gains<P> {
     pub half: [u32; 2],
     pub plane: Slot<P, f32>,

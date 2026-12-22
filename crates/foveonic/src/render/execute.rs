@@ -1521,15 +1521,30 @@ mod observation_tests {
                 &[balance],
             )
             .unwrap();
+        let targets = [balance, basis];
+        let input = Input::Rendered(&image);
+        let costs = planned_costs(&engine, &graph, input, &targets, None);
+        let mut profile = Profile::new(Mode::Wall);
         let values = engine
             .run_graph(
-                Input::Rendered(&image),
+                input,
                 &graph,
-                &[balance, basis],
-                &mut Profile::default(),
+                &targets,
+                &mut profile,
                 &mut Execution::default(),
             )
             .unwrap();
+        for target in targets {
+            let producer = graph.outputs[target].producer;
+            let estimate = costs[producer];
+            let work = profile.nodes[producer].activity.unwrap();
+            assert_eq!(estimate.basis, super::super::allocation::Basis::Audited);
+            assert_eq!(estimate.allocation.output_bytes, work.storage_bytes);
+            assert_eq!(
+                estimate.allocation.temporary_bytes,
+                work.uniform_bytes + work.upload_bytes
+            );
+        }
         assert_eq!(values[0].description, Some(image.description));
         assert_eq!(values[1].description.unwrap().space, Space::LinearCodeRgb);
         for (value, pixel) in values
@@ -1595,6 +1610,7 @@ mod observation_tests {
                 .unwrap();
             let delta = engine.gpu.activity().since(before);
             assert_eq!(delta.dispatches, dispatches);
+            assert_eq!(delta.uniform_bytes == 0, dispatches == 0);
             assert_eq!(
                 result[0].buffer.identity() == image.buffer.identity(),
                 dispatches == 0
@@ -1605,30 +1621,39 @@ mod observation_tests {
             let [w, h] = grid.output_extent();
             assert_eq!(result[0].buffer.size(), u64::from(w * h) * 12);
         }
-        // Both identity operations forward their input without allocating.
-        for op in [
-            Operation::from(unit.corrected()),
-            Operation::from(unit.layers(DataType::SensorLayers).unwrap()),
+        let layers = rendered(&engine, extent, Space::SensorLayers, &[1., 2., 3.]);
+        for (op, data, source) in [
+            (
+                Operation::from(unit.corrected()),
+                DataType::CorrectedSensorRgb,
+                &image,
+            ),
+            (
+                Operation::from(unit.layers(DataType::SensorLayers).unwrap()),
+                DataType::SensorLayers,
+                &layers,
+            ),
         ] {
-            let (allocation, _) = crate::render::allocation::node_allocation(
-                &op,
-                &[true],
-                extent,
-                image.buffer.size(),
-                &crate::graph::contract::test_outputs(&op, extent),
-            )
-            .unwrap();
+            let mut graph = Graph::default();
+            let input = graph
+                .add(crate::graph::boundary::RenderedInput { data }.into(), &[])
+                .unwrap();
+            graph.retain_for_session(input);
+            let output = graph.add(op, &[input]).unwrap();
+            let costs = planned_costs(&engine, &graph, Input::Rendered(source), &[output], None);
+            let cost = costs[graph.outputs[output].producer];
+            assert_eq!(cost.basis, super::super::allocation::Basis::Audited);
             assert_eq!(
-                allocation,
-                crate::render::allocation::GpuAllocation::default()
+                cost.allocation,
+                super::super::allocation::GpuAllocation::default()
             );
         }
     }
 
     #[test]
     #[ignore = "gpu"]
-    fn generic_estimates_scale_with_the_output_and_stay_stable_after_execution() {
-        use super::super::allocation::{generic, Basis};
+    fn code_gain_scales_only_the_output_and_keeps_its_plan_after_execution() {
+        use super::super::allocation::Basis;
         let engine = Engine::new().unwrap();
         let plan = |(image, graph, gain): &(RenderedImage, Graph, usize)| {
             planned_costs(&engine, graph, Input::Rendered(image), &[*gain], None)
@@ -1637,9 +1662,9 @@ mod observation_tests {
         let small = fixture_at(&engine, [64, 32]);
         let large = fixture_at(&engine, [128, 64]);
         let before = plan(&small);
-        assert_eq!(before.basis, Basis::Generic);
+        assert_eq!(before.basis, Basis::Audited);
         let output_bytes = small.0.description.byte_len();
-        assert_eq!(before.allocation, generic(output_bytes).unwrap());
+        assert_eq!(before.allocation.output_bytes, output_bytes);
 
         let window = engine.gpu_memory_window();
         let values = engine
@@ -1654,12 +1679,16 @@ mod observation_tests {
         assert_eq!(values[0].buffer.capacity(), output_bytes);
         let measured = window.report().node("CodeGain").unwrap().peak_bytes;
         assert!(measured > output_bytes);
-        assert!(measured <= output_bytes + before.allocation.temporary_bytes);
+        assert_eq!(measured, output_bytes + before.allocation.temporary_bytes);
         drop(values);
         assert_eq!(plan(&small), before);
         let scaled = plan(&large);
-        assert_eq!(scaled.basis, Basis::Generic);
-        assert_eq!(scaled.allocation, generic(4 * output_bytes).unwrap());
+        assert_eq!(scaled.basis, Basis::Audited);
+        assert_eq!(scaled.allocation.output_bytes, 4 * output_bytes);
+        assert_eq!(
+            scaled.allocation.temporary_bytes,
+            before.allocation.temporary_bytes
+        );
     }
 
     #[test]

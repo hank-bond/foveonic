@@ -881,6 +881,15 @@ pub(crate) struct ScalarParams {
     pub(crate) value: [f32; 4],
 }
 
+impl ScalarParams {
+    pub(crate) fn new([w, h]: [u32; 2], value: [f32; 4]) -> Self {
+        Self {
+            source: [w, h, 0, 0],
+            value,
+        }
+    }
+}
+
 pub(crate) struct Table<T>(ReadGuard, PhantomData<T>);
 
 impl<T: bytemuck::Pod> Table<T> {
@@ -1407,14 +1416,6 @@ impl<'a, P> Run<'a, P> {
 
     pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> Result<Uniform<T>> {
         Uniform::new(self.gpu, value)
-    }
-
-    pub(crate) fn params(&self, value: [f32; 4]) -> Result<Uniform<ScalarParams>> {
-        let [w, h] = self.extent;
-        self.uniform(&ScalarParams {
-            source: [w, h, 0, 0],
-            value,
-        })
     }
 }
 

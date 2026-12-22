@@ -37,7 +37,14 @@ fn refresh_uses_the_doubled_grid_and_preserves_red_and_green() {
     assert!(refresh(&rgb, params.extent(), [2, 4]).is_err());
     assert!(refresh(&rgb, [1, 2], [4, 2]).is_err());
     assert!(refresh(&blue, params.extent(), [4, 2]).is_err());
-    let output = refresh(&rgb, params.extent(), [4, 2]).unwrap();
+    let output = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "BlueRefresh",
+        &params,
+        params.extent(),
+        &[(&rgb, params.extent()), (&blue, [4, 2])],
+        &[true],
+    );
     assert_eq!(
         gpu.readback(output.buffer()).unwrap(),
         bytemuck::cast_slice::<f32, u8>(&[1., 2., 35., 4., 5., 55.])

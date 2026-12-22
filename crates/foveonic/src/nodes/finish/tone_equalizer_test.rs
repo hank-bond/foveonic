@@ -36,19 +36,20 @@ fn apply_with_white(
     )?;
     Ok(image.buffer().clone())
 }
-fn expand_mask(gpu: &Context, input: &ReadGuard, guide: Guide) -> Result<ReadGuard> {
-    let image = crate::graph::contract::run_for_test(
+fn expand_mask(gpu: &Context, input: &ReadGuard, guide: Guide) -> ReadGuard {
+    let extent = guide.extent();
+    let image = crate::graph::contract::check_allocation(
         gpu.executor(),
         "ExpandBrightnessGuide",
         &Expand {
             guide,
             output: "test.mask",
         },
-        guide.extent(),
-        &[input],
-        &mut Default::default(),
-    )?;
-    Ok(image.buffer().clone())
+        extent,
+        &[(input, extent)],
+        &[true],
+    );
+    image.buffer().clone()
 }
 
 fn apply(
@@ -453,7 +454,7 @@ fn gpu_compact_guide_expands_exactly_over_odd_edges() {
         let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
         let compact = build_guide(&gpu, &input, guide).unwrap();
         assert_eq!(Some(compact.size()), guide_storage_bytes(extent, 2));
-        let expanded = expand_mask(&gpu, &compact, guide).unwrap();
+        let expanded = expand_mask(&gpu, &compact, guide);
         assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
         let compact = gpu.readback(&compact).unwrap();
         let expanded = gpu.readback(&expanded).unwrap();
@@ -733,7 +734,7 @@ fn gpu_half_grid_guide_matches_direct_two_dimensional_moments() {
             );
         }
     }
-    let expanded = expand_mask(&gpu, &result, guide).unwrap();
+    let expanded = expand_mask(&gpu, &result, guide);
     let expanded = gpu.readback(&expanded).unwrap();
     let expanded: &[f32] = bytemuck::cast_slice(&expanded);
     for y in 0..5 {

@@ -20,15 +20,14 @@ fn sharp_signal(gpu: &Gpu, input: &ReadGuard, extent: [u32; 2], scale: f32) -> V
         space: crate::color_space::ColorSpace::Srgb,
         scale,
     };
-    let signal = crate::graph::contract::run_for_test(
+    let signal = crate::graph::contract::check_allocation(
         gpu,
         "SharpSignal",
         &node,
         extent,
-        &[input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(input, extent)],
+        &[true],
+    );
     floats(gpu, signal.buffer())
 }
 
@@ -65,10 +64,10 @@ fn high_pass_and_final_sharpen_keep_limits_and_quarter_code_packing() {
             let amount = output["amount"].as_f64().unwrap() as f32;
             let p = gpu
                 .test_context()
-                .uniform(&crate::graph::contract::ScalarParams {
-                    source: [24, 20, 0, 0],
-                    value: [amount, 0., 0., 0.],
-                })
+                .uniform(&crate::graph::contract::ScalarParams::new(
+                    [24, 20],
+                    [amount, 0., 0., 0.],
+                ))
                 .unwrap();
             let mut target = gpu
                 .test_context()

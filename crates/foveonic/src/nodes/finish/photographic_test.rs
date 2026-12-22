@@ -1,6 +1,6 @@
 //! Checks shared finishing contracts and independently evaluated GPU samples.
 use super::*;
-use crate::graph::contract::{run_for_test, Image, PreparedNode};
+use crate::graph::contract::{check_allocation, run_for_test, Image, PreparedNode};
 
 fn adjust<T>(
     gpu: &crate::gpu::Context,
@@ -8,15 +8,14 @@ fn adjust<T>(
     node: &impl PreparedNode<Output = Image<T>>,
     extent: [u32; 2],
 ) -> crate::gpu::ReadGuard {
-    run_for_test(
+    check_allocation(
         gpu.executor(),
         node.node_label(),
         node,
         extent,
-        &[input],
-        &mut crate::profile::Profile::default(),
+        &[(input, extent)],
+        &[true],
     )
-    .unwrap()
     .buffer()
     .clone()
 }

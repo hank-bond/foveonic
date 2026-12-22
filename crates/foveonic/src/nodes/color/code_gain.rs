@@ -2,7 +2,10 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, LinearCodeRgb, NormalizedCodeRgb, Out, PreparedNode, Run},
+        contract::{
+            Builder, Image, In, LinearCodeRgb, NormalizedCodeRgb, Out, PreparedNode, Run,
+            UniformSlot,
+        },
         SupportRule, Window,
     },
     source::Result,
@@ -37,6 +40,7 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Prepared>,
     pub input: In<Self, NormalizedCodeRgb>,
     pub output: Out<Self, LinearCodeRgb>,
 }
@@ -48,6 +52,7 @@ impl crate::recipe::NodeParameters for Prepared {
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit signed code gain"
     }
@@ -57,6 +62,7 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.shape[0], self.shape[1]]);
         Ports {
+            params: b.uniform(),
             input: b.input(NormalizedCodeRgb, SupportRule::Pointwise, Window::Whole),
             output: b.output("color.gained-codes", LinearCodeRgb, Inherited),
         }
@@ -67,7 +73,7 @@ impl PreparedNode for Prepared {
         let mut gained = ctx.zeroed(ports.output, "Gained signed RGB codes")?;
         shader::Main {
             source: input.binding(),
-            params: &ctx.uniform(self)?,
+            params: &ctx.upload_uniform(ports.params, self)?,
             destination: gained.binding(),
         }
         .dispatch(ctx);

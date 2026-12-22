@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Mask, Out, PreparedNode, Run, SensorMask},
+        contract::{Builder, Image, In, Mask, Out, PreparedNode, Run, SensorMask, UniformSlot},
         SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -48,11 +48,13 @@ impl NodeParameters for Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub input: In<Self, Mask>,
     pub output: Out<Self, SensorMask>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<SensorMask>;
 
@@ -63,6 +65,7 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.params.shape[0], self.params.shape[1]]);
         Ports {
+            params: b.uniform(),
             input: b.input(Mask, SupportRule::Pointwise, Window::Whole),
             output: b.output(self.output, SensorMask, Inherited),
         }
@@ -70,7 +73,7 @@ impl PreparedNode for Prepared {
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let params = ctx.uniform(&self.params)?;
+        let params = ctx.upload_uniform(ports.params, &self.params)?;
         let mut output = ctx.output(ports.output)?;
         shader::MaskImage {
             source: input.binding(),
@@ -87,7 +90,7 @@ mod tests {
     use super::*;
     use crate::{
         gpu::Context,
-        graph::{contract::run_for_test, Operation, RenderNode},
+        graph::{contract::check_allocation, Operation, RenderNode},
         nodes::sensor::byte_mask,
         recipe::Key,
     };
@@ -118,15 +121,14 @@ mod tests {
         let input = gpu
             .upload("Byte mask", &byte_mask::pack(&values, extent))
             .unwrap();
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "MaskImage",
             &Prepared::new(extent, "inspection").unwrap(),
             extent,
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, extent)],
+            &[true],
+        );
         let expected: Vec<f32> = values.iter().map(|v| f32::from(*v != 0)).collect();
         assert_eq!(
             gpu.readback(output.buffer()).unwrap(),

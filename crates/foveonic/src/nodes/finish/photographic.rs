@@ -109,11 +109,6 @@ pub struct Params {
     pub luma: [f32; 4],
 }
 
-pub(crate) struct Ports<T> {
-    pub input: In<Self, T>,
-    pub output: Out<Self, T>,
-}
-
 fn spatial<P>(
     b: &mut Builder<P>,
     label: &'static str,

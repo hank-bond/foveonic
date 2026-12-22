@@ -7,7 +7,7 @@ use crate::{
 };
 use crate::{
     graph::{
-        contract::{Builder, Image, Kind, PreparedNode, Run, Transform, Unary},
+        contract::{Builder, Image, In, Kind, Out, PreparedNode, Run, Transform, UniformSlot},
         DataType, SupportRule, Window,
     },
     recipe::Key,
@@ -266,7 +266,20 @@ impl Kind for Samples {
     }
 }
 
-type Ports = Unary<Samples>;
+pub(crate) struct Ports {
+    image: Transform<Self, Samples>,
+    params: Option<UniformSlot<Self, Prepared>>,
+}
+
+impl Ports {
+    pub(crate) fn input(&self) -> &In<Self, Samples> {
+        self.image.input()
+    }
+
+    pub(crate) fn output(&self) -> &Out<Self, Samples> {
+        self.image.output()
+    }
+}
 
 impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
     fn node_label(&self) -> &'static str {
@@ -276,6 +289,7 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
             "pool corrected preview signals"
         }
     }
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Samples>;
 
@@ -287,15 +301,17 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
             "preview.corrected"
         };
         let geometry = foveonic_engine::Geometry::Fixed(self.grid.output_extent());
-        Unary {
+        let passes_through = self.grid.passes_through();
+        Ports {
             image: b.transform(
                 name,
                 self.samples,
                 geometry,
                 SupportRule::Global,
                 Window::Whole,
-                self.grid.passes_through(),
+                passes_through,
             ),
+            params: (!passes_through).then(|| b.uniform()),
         }
     }
 
@@ -308,7 +324,8 @@ impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {
         if !grid.valid_output_geometry() {
             return Err("corrected-signal pooling input or origin geometry mismatch".into());
         }
-        let uniform = ctx.uniform(grid)?;
+        let params = ports.params.ok_or("missing pooling uniform")?;
+        let uniform = ctx.upload_uniform(params, grid)?;
         let mut output = ctx.zeroed(output, "Pooled working signal")?;
         // Each edge cell fills its halo, so dispatch over logical cells.
         let extent = grid.logical_extent();

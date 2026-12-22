@@ -5,6 +5,7 @@ use crate::{
     graph::{
         contract::{
             Builder, Image, In, InitialContents, Linear, Out, PreparedNode, Run, ShadowColorGuide,
+            UniformSlot,
         },
         SupportRule, Window,
     },
@@ -205,12 +206,14 @@ impl NodeParameters for Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub rgb: In<Self, Linear>,
     pub guide: In<Self, ShadowColorGuide>,
     pub output: Out<Self, Linear>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "neutralize green and magenta shadows"
     }
@@ -220,6 +223,7 @@ impl PreparedNode for Prepared {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let rgb = Linear(self.guide.space);
         Ports {
+            params: b.uniform(),
             rgb: b.input(rgb, SupportRule::Pointwise, Window::Whole),
             guide: b.input(ShadowColorGuide, SupportRule::Pointwise, Window::Whole),
             output: b.output("shadow-neutralize.rgb", rgb, Inherited),
@@ -232,7 +236,7 @@ impl PreparedNode for Prepared {
         let mut output = ctx.output(ports.output)?;
         shader::Neutralize {
             input_pixels: input.binding(),
-            p: &ctx.uniform(&self.params(ctx.extent))?,
+            p: &ctx.upload_uniform(ports.params, &self.params(ctx.extent))?,
             output_pixels: output.binding(),
             guide_pixels: guide.binding(),
         }

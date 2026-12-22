@@ -1,7 +1,7 @@
 //! Checks signed gain quantization, clipping, and overflow limits against wide integer arithmetic.
 
 use super::*;
-use crate::graph::contract::run_for_test;
+use crate::graph::contract::check_allocation;
 
 #[test]
 fn rejects_invalid_parameters() {
@@ -25,15 +25,14 @@ fn signed_ramps_match_wide_integer_gain() {
     let input = gpu.upload("Signed gain ramp", &samples).unwrap();
     for gain in [1., 1.675, 2.5, 63.999, 64.] {
         let prepared = Prepared::new(extent, gain).unwrap();
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "CodeGain",
             &prepared,
             extent,
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, extent)],
+            &[true],
+        );
         let bytes = gpu.readback(output.buffer()).unwrap();
         let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
         let q12 = (gain * 4096.) as i64;

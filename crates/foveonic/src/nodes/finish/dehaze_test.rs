@@ -13,20 +13,20 @@ fn apply(
     analysis: &ReadGuard,
     params: Params,
     extent: [u32; 2],
-) -> Result<ReadGuard> {
+) -> ReadGuard {
     let node = Correction {
         params,
         space: ColorSpace::Srgb,
     };
-    let image = crate::graph::contract::run_for_test(
+    let image = crate::graph::contract::check_allocation(
         gpu.executor(),
         "Dehaze",
         &node,
         extent,
-        &[input, analysis],
-        &mut Default::default(),
-    )?;
-    Ok(image.buffer().clone())
+        &[(input, extent), (analysis, extent)],
+        &[true],
+    );
+    image.buffer().clone()
 }
 
 // These arithmetic fixtures explicitly use sRGB coordinates and brightness weights.
@@ -172,8 +172,7 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
                     },
                 ),
                 extent,
-            )
-            .unwrap();
+            );
             let actual = floats(&gpu, &output);
             assert!(actual.iter().all(|v| v.is_finite()));
             if amount == 0. || stats[3] == 0. {
@@ -212,8 +211,7 @@ fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
                 },
             ),
             [4, 1],
-        )
-        .unwrap();
+        );
         let actual = floats(&gpu, &result);
         assert!(actual.iter().all(|v| v.is_finite()));
         let expected = if amount > 0. {
@@ -267,8 +265,7 @@ fn dehaze_removes_or_adds_haze_preserves_headroom_and_monochrome() {
             },
         ),
         [4, 1],
-    )
-    .unwrap();
+    );
     for pixel in floats(&gpu, &mono).as_chunks::<3>().0 {
         assert_eq!(pixel[0], pixel[1]);
         assert_eq!(pixel[1], pixel[2]);
@@ -399,8 +396,7 @@ fn dehaze_tiny_chromatic_gates_preserve_saturated_colors() {
                 },
             ),
             [3, 1],
-        )
-        .unwrap();
+        );
         for (actual, expected) in floats(&gpu, &result).iter().zip(expected) {
             assert!(
                 (actual - expected).abs() < 0.00002,
@@ -442,8 +438,7 @@ fn dehaze_tiny_chromatic_gates_preserve_saturated_colors() {
                     },
                 ),
                 [1, 1],
-            )
-            .unwrap();
+            );
             let actual = floats(&gpu, &result);
             let rgb = transform(
                 [actual[0] / white, actual[1] / white, actual[2] / white],
@@ -534,8 +529,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
                 },
             ),
             [128, 96],
-        )
-        .unwrap();
+        );
         let pixels = floats(&gpu, &output);
         assert!(pixels.iter().all(|v| v.is_finite()));
         if shadow.is_none() {
@@ -555,8 +549,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
                     },
                 ),
                 [128, 96],
-            )
-            .unwrap();
+            );
             assert_eq!(pixels, floats(&gpu, &manual));
         }
     }
@@ -640,8 +633,7 @@ fn camera_coordinate_response_matches_measured_points_and_retains_signed_samples
                 },
             ),
             [5, 1],
-        )
-        .unwrap();
+        );
         let expected = protected_samples(&values, &expected, 1.);
         for (actual, expected) in floats(&gpu, &output).iter().zip(expected) {
             assert!(
@@ -785,8 +777,7 @@ fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasse
                 &analysis,
                 Params::new([6, 1], test_basis(ColorSpace::Srgb), white, false, controls),
                 [6, 1],
-            )
-            .unwrap();
+            );
             let guarded = floats(&gpu, &guarded);
             if amount <= 0. {
                 for (a, b) in raw.iter().zip(&guarded) {
@@ -829,8 +820,7 @@ fn shadow_protector_eases_channel_loss_with_one_rgb_weight_and_preserves_bypasse
                 },
             ),
             [6, 1],
-        )
-        .unwrap();
+        );
         for pixel in floats(&gpu, &mono).as_chunks::<3>().0 {
             assert_eq!(pixel[0], pixel[1]);
             assert_eq!(pixel[1], pixel[2]);
@@ -869,8 +859,7 @@ fn shadow_protector_stays_continuous_when_an_input_channel_crosses_zero() {
         &analysis,
         Params::new([3, 1], basis, 1., false, controls),
         [3, 1],
-    )
-    .unwrap();
+    );
     let protected = floats(&gpu, &protected);
     // This camera basis previously proposed blue below -0.0019 at zero input.
     assert!(protected[5].abs() < 0.000002);
@@ -1685,8 +1674,8 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
                 shadow: None,
             };
             let params = Params::new(extent, basis, 1., mono, controls);
-            let baseline = apply(&gpu, &input, &baseline, params, extent).unwrap();
-            let candidate = apply(&gpu, &input, &candidate, params, extent).unwrap();
+            let baseline = apply(&gpu, &input, &baseline, params, extent);
+            let candidate = apply(&gpu, &input, &candidate, params, extent);
             assert_eq!(
                 gpu.readback(&baseline).unwrap(),
                 gpu.readback(&candidate).unwrap()

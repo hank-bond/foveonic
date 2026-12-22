@@ -4,7 +4,7 @@ use super::linear_basis::DngSamples;
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run},
+        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run, UniformSlot},
         SupportRule, Window,
     },
     source::Result,
@@ -26,6 +26,7 @@ pub(crate) struct Ports {
     pub before: In<Self, Linear>,
     pub after: In<Self, Linear>,
     pub output: Out<Self, DngSamples>,
+    shape: UniformSlot<Self, [u32; 4]>,
 }
 
 impl crate::recipe::NodeParameters for Prepared {
@@ -33,6 +34,7 @@ impl crate::recipe::NodeParameters for Prepared {
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<DngSamples>;
 
@@ -42,6 +44,7 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         Ports {
+            shape: b.uniform(),
             source: b.input(self.samples, SupportRule::Pointwise, Window::Whole),
             before: b.input(Linear(self.space), SupportRule::Pointwise, Window::Whole),
             after: b.input(Linear(self.space), SupportRule::Pointwise, Window::Whole),
@@ -56,7 +59,7 @@ impl PreparedNode for Prepared {
             source: ctx.read(ports.source).binding(),
             before: ctx.read(ports.before).binding(),
             after: ctx.read(ports.after).binding(),
-            shape: &ctx.uniform(&[w, h, 0, 0])?,
+            shape: &ctx.upload_uniform(ports.shape, &[w, h, 0, 0])?,
             output: output.binding(),
         }
         .dispatch(ctx);
@@ -67,7 +70,10 @@ impl PreparedNode for Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{contract::InputGrid, DataType};
+    use crate::graph::{
+        contract::{check_allocation, run_for_test, InputGrid},
+        DataType,
+    };
 
     #[test]
     fn gain_transfer_requires_three_matching_grids() {
@@ -117,17 +123,16 @@ mod tests {
             samples: DngSamples::new(DataType::LinearCodeRgb).unwrap(),
             space: ColorSpace::Srgb,
         };
-        let run = |extent| {
-            crate::graph::contract::run_for_test(
-                gpu.executor(),
-                "TransferLinearGain",
-                &node,
-                extent,
-                &[&input, &reference, &edited],
-                &mut Default::default(),
-            )
-        };
-        let result = run([5, 1]).unwrap();
+        let extent = [5, 1];
+        let inputs = [&input, &reference, &edited];
+        let result = check_allocation(
+            gpu.executor(),
+            "TransferLinearGain",
+            &node,
+            extent,
+            &inputs.map(|input| (input, extent)),
+            &[true],
+        );
         let bytes = gpu.readback(result.buffer()).unwrap();
         let values: &[[f32; 3]] = bytemuck::cast_slice(&bytes);
         for i in 0..5 {
@@ -140,6 +145,14 @@ mod tests {
             gpu.readback(&input).unwrap(),
             bytemuck::cast_slice::<[f32; 3], u8>(&source)
         );
-        assert!(run([4, 1]).is_err());
+        assert!(run_for_test(
+            gpu.executor(),
+            "TransferLinearGain",
+            &node,
+            [4, 1],
+            &inputs,
+            &mut Default::default(),
+        )
+        .is_err());
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Kind, Linear, Out, PreparedNode, Read, Run},
+        contract::{Builder, Image, In, Kind, Linear, Out, PreparedNode, Read, Run, UniformSlot},
         DataType, SupportRule, Window,
     },
     recipe::{NodeParameters, ParameterVisitor},
@@ -61,6 +61,7 @@ pub(crate) struct Basis {
 pub(crate) struct Ports<T> {
     pub input: In<Self, Linear>,
     pub output: Out<Self, T>,
+    params: UniformSlot<Self, Params>,
 }
 
 impl NodeParameters for Basis {
@@ -70,6 +71,7 @@ impl NodeParameters for Basis {
 }
 
 impl PreparedNode for Basis {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports<DngSamples>;
     type Output = Image<DngSamples>;
 
@@ -79,6 +81,7 @@ impl PreparedNode for Basis {
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports {
+            params: b.uniform(),
             input: b.input(Linear(self.space), SupportRule::Pointwise, Window::Whole),
             output: b.output("dng.linear-color-edits", self.samples, Inherited),
         }
@@ -90,7 +93,7 @@ impl PreparedNode for Basis {
             .description
             .ok_or("missing linear RGB description")?
             .linear_white;
-        apply(ctx, source, ports.output, self.rows, white)
+        apply(ctx, source, ports.output, ports.params, self.rows, white)
     }
 }
 
@@ -106,6 +109,7 @@ impl NodeParameters for WhiteBalance {
 }
 
 impl PreparedNode for WhiteBalance {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports<Linear>;
     type Output = Image<Linear>;
 
@@ -115,13 +119,15 @@ impl PreparedNode for WhiteBalance {
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         Ports {
+            params: b.uniform(),
             input: b.input(Linear(self.space), SupportRule::Pointwise, Window::Keeps),
             output: b.output("white-balance.rgb", Linear(self.space), Inherited),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        apply(ctx, ctx.read(ports.input), ports.output, self.rows, 1)
+        let source = ctx.read(ports.input);
+        apply(ctx, source, ports.output, ports.params, self.rows, 1)
     }
 }
 
@@ -129,6 +135,7 @@ fn apply<T: Kind<Element = f32>>(
     ctx: &mut Run<Ports<T>>,
     input: Read<Linear>,
     output: Out<Ports<T>, T>,
+    slot: UniformSlot<Ports<T>, Params>,
     rows: Rows,
     white: u32,
 ) -> Result<Image<T>> {
@@ -136,11 +143,14 @@ fn apply<T: Kind<Element = f32>>(
         return Err("linear basis mapping needs finite coefficients and nonzero white".into());
     }
     let [w, h] = ctx.extent;
-    let params = ctx.uniform(&Params {
-        shape: [w, h, 0, 0],
-        rows,
-        scale: [1. / white as f32, 0., 0., 0.],
-    })?;
+    let params = ctx.upload_uniform(
+        slot,
+        &Params {
+            shape: [w, h, 0, 0],
+            rows,
+            scale: [1. / white as f32, 0., 0., 0.],
+        },
+    )?;
     let mut output = ctx.output(output)?;
     shader::LinearBasis {
         src: input.binding(),

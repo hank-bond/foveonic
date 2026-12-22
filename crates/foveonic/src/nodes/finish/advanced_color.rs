@@ -4,7 +4,7 @@ use super::color_editor::Adjustment;
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
     graph::{
-        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run},
+        contract::{Builder, Image, In, Linear, Out, PreparedNode, Run, UniformSlot},
         SupportRule::Pointwise,
         Window::Whole,
     },
@@ -223,12 +223,14 @@ impl Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub image: In<Self, Linear>,
     pub guide: In<Self, Linear>,
     pub output: Out<Self, Linear>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Linear>;
 
@@ -239,6 +241,7 @@ impl PreparedNode for Arc<Prepared> {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let rgb = Linear(self.space);
         Ports {
+            params: b.uniform(),
             image: b.input(rgb, Pointwise, Whole),
             guide: b.input(rgb, Pointwise, Whole),
             output: b.output("advanced-color.rgb", rgb, Inherited),
@@ -262,7 +265,7 @@ impl PreparedNode for Arc<Prepared> {
         let mut output = ctx.zeroed(ports.output, self.node_label())?;
         shader::AdvancedColor {
             src: image.binding(),
-            p: &ctx.uniform(&params)?,
+            p: &ctx.upload_uniform(ports.params, &params)?,
             dst: output.binding(),
             guide: guide.binding(),
         }

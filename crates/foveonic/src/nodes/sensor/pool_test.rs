@@ -1,6 +1,6 @@
 //! Checks pooled signal extents, exact block means and immutable clipping coverage.
 use super::*;
-use crate::graph::Operation;
+use crate::graph::{contract::check_allocation, Operation};
 use crate::nodes::sensor::byte_mask;
 
 /// Masks and flags travel as byte masks, means as float words.
@@ -104,9 +104,16 @@ fn pooling_preserves_means_coverage_and_source() {
                 })
                 .collect();
             let input = upload(&gpu, &values, signal, [16, 16]);
-            let output = apply(&gpu, &input, &p, &mut Profile::default()).unwrap();
+            let output = check_allocation(
+                gpu.executor(),
+                "PoolSignal",
+                &p.corrected(),
+                p.extent(),
+                &[(&input, p.extent())],
+                &[true],
+            );
             let [w, h] = p.output_extent();
-            let actual = read(&gpu, &output, signal, [w, h]);
+            let actual = read(&gpu, output.buffer(), signal, [w, h]);
             for y in 0..h {
                 for x in 0..w {
                     for c in 0..components {
@@ -365,8 +372,15 @@ fn signed_area_means_round_once_without_negative_bias() {
         let prepared = Prepared::new(extent, 2, Scale::new(2).unwrap(), Signal::Rgb)
             .unwrap()
             .with_signed_codes();
-        let output = apply(&gpu, &input, &prepared, &mut Profile::default()).unwrap();
-        let bytes = gpu.readback(&output).unwrap();
+        let output = check_allocation(
+            gpu.executor(),
+            "ReduceLayers",
+            &prepared.layers(DataType::CalibratedLayers).unwrap(),
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+        let bytes = gpu.readback(output.buffer()).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&bytes);
         let [w, h] = prepared.output_extent();
         for y in 0..h {

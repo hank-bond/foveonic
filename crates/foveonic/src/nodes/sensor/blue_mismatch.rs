@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run},
+        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, UniformSlot},
         SupportRule, Window,
     },
     recipe::NodeParameters,
@@ -65,11 +65,13 @@ impl Params {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub input: In<Self, CorrectedSensorBlue>,
     pub output: Out<Self, CorrectedSensorBlue>,
 }
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
 
@@ -84,6 +86,7 @@ impl PreparedNode for Params {
             alignment: PHASE,
         };
         Ports {
+            params: b.uniform(),
             input: b.input(CorrectedSensorBlue, support, Window::Whole),
             output: b.output("blue-mismatch.blue", CorrectedSensorBlue, Inherited),
         }
@@ -94,7 +97,7 @@ impl PreparedNode for Params {
         let mut output = ctx.output(ports.output)?;
         ctx.gpu
             .copy(input.buffer(), output.write(), input.buffer().size());
-        let params = ctx.uniform(self)?;
+        let params = ctx.upload_uniform(ports.params, self)?;
         // Each invocation scans an entire odd-phase column of the rectangle.
         let columns = (self.rectangle[2] - self.rectangle[0]).div_ceil(PHASE);
         shader::BlueMismatch {

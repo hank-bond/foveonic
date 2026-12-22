@@ -3,7 +3,7 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Image, In, Mapped, Out, PreparedNode, Run},
+        contract::{Builder, Image, In, Mapped, Out, PreparedNode, Run, UniformSlot},
         SupportRule, Window,
     },
     nodes::sensor::calibration::ColorParams,
@@ -69,11 +69,13 @@ impl NodeParameters for Prepared {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, ColorParams>,
     pub input: In<Self, Mapped>,
     pub output: Out<Self, Mapped>,
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Mapped>;
 
@@ -83,6 +85,7 @@ impl PreparedNode for Prepared {
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         Ports {
+            params: builder.uniform(),
             input: builder.input(Mapped(self.space), SupportRule::Pointwise, Window::Keeps),
             output: builder.output("saturation.rgb", Mapped(self.space), Inherited),
         }
@@ -97,7 +100,7 @@ impl PreparedNode for Prepared {
         };
         shader::Main {
             input_pixels: ctx.read(ports.input).binding(),
-            params: &ctx.uniform(&params)?,
+            params: &ctx.upload_uniform(ports.params, &params)?,
             output_pixels: output.binding(),
         }
         .dispatch(ctx);
@@ -108,6 +111,26 @@ impl PreparedNode for Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "gpu"]
+    fn protected_saturation_preserves_gray() {
+        let gpu = crate::gpu::Context::test();
+        let extent = [5, 3];
+        let input = gpu.upload("Gray", &[0.5_f32; 45]).unwrap();
+        let output = crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "Saturation",
+            &Prepared::new(ColorSpace::Srgb, 2., true),
+            extent,
+            &[(&input, extent)],
+            &[true],
+        );
+        let pixels = gpu.readback(output.buffer()).unwrap();
+        assert!(bytemuck::cast_slice::<_, f32>(&pixels)
+            .iter()
+            .all(|v| (v - 0.5).abs() < 1e-6));
+    }
 
     #[test]
     fn saturation_matrices_preserve_gray() {

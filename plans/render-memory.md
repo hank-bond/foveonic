@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. Next examine Despeckle, Highlights and RangeReconstruct. Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. Next finish the filter and table groups, including Despeckle, Highlights and RangeReconstruct. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -1087,6 +1087,18 @@ Use the requested ports to decide which work to run and which storage to declare
 **Later cache review.** A cached sibling stays intact but does not become an input to the missing operation. With ratio tiles cached, producing the projected ratio still took seven dispatches and a 4.48 MiB device copy on the quarter-scale Merrill parking sign. Producing a missing mask took two dispatches and no copy. Banding still fits the rows when only the corrected image is missing. Keep reuse decisions separate from this migration.
 
 **Remaining coverage.** Of 117 variants, 34 declare scratch, 14 use separate formulas, 63 use generic estimates and six are inputs or aliases. Three generic estimates appeared in the mixed edits. Compare Despeckle’s compact and record paths, Highlights’ neighborhood and donor paths, and RangeReconstruct’s floating and reduced filters before choosing declarations.
+
+### Uniform-only operations
+
+**Inventory correction.** Of 1,045 operation runs in the four- and eight-photo traces at `271868f0`, 942 matched entries in the recorded estimates. Those included 666 runs with declarations, 239 with separate formulas and 37 with generic estimates. The three generic operations above refer to the matched set. Another 17 generic variants executed outside it. Check the full operation list alongside the traces.
+
+**Migration.** Twenty variants needed only a typed uniform on the active path. This brings the total to 54 with declarations, 14 with formulas, 43 with generic estimates and six inputs or aliases. The fresh output size already comes from the ports. A [uniform slot](../crates/foveonic/src/graph/contract.rs) adds the aligned byte count of the Rust type. [CodeGain](../crates/foveonic/src/nodes/color/code_gain.rs) adds 16 bytes even when image area quadruples. Forwarding through [pooling](../crates/foveonic/src/nodes/sensor/pool.rs) or [sharpening](../crates/foveonic/src/nodes/finish/sharpen.rs) needs no upload. The planner already excludes the forwarded output from new storage. Test this through the graph so a caller cannot accidentally include it in a fabricated total.
+
+The other active paths cover channel extraction, blue refresh and mismatch correction, camera saturation, masks, color editing, dehaze correction, shadow neutralization, guide expansion, brightness, contrast, linear basis conversion, white balance and gain transfer. The [input white test](../crates/foveonic/src/render/execute.rs) compares both DNG operations with their plan in the graph where descriptions are available. As the remaining single-input transforms move, check how much repeated wiring is needed to associate work with the compute branch.
+
+**Checks.** Independent review strengthened the forwarding and high-pass tests. The first focused run caught a test that required CodeGain to use the old fallback. Its replacement checks actual GPU bytes and scaling at two sizes. The fallback arithmetic has its own unit test. On the M1 Pro, 894 unit tests and 100 focused GPU and original-file checks passed. No shader, allocator or scheduler policy changed.
+
+Six trials per workflow against main on the same Mac found no flagged regression in latency or process peak. One-photo warm edits took 16.7 → 16.8 ms, eight-photo edits 32.9 → 25.2 ms and eight under pressure 66.6 → 41.6 ms. Watch one-photo opening (258.3 → 290.3 ms) and two-photo 200% zoom (323.5 → 338.1 ms). This comparison includes earlier branch work. The GUI checks for Quattro monochrome, inspection and scopes passed together after the first inspection attempt deferred during compilation.
 
 ## Later cycle for execution scheduling
 

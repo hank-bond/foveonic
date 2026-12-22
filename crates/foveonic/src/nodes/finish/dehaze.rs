@@ -6,7 +6,7 @@ use crate::{
     graph::{
         contract::{
             Builder, DehazeAnalysis, Image, In, InitialContents::Zeroed, Linear, Out, PreparedNode,
-            ReadBinding, Run, Scratch, Uniform, WriteBinding,
+            ReadBinding, Run, Scratch, Uniform, UniformSlot, WriteBinding,
         },
         SupportRule::{Global, Pointwise},
         Window::Whole,
@@ -553,11 +553,13 @@ impl NodeParameters for Correction {
     }
 }
 pub(crate) struct CorrectionPorts {
+    params: UniformSlot<Self, Params>,
     pub rgb: In<Self, Linear>,
     pub analysis: In<Self, DehazeAnalysis>,
     pub output: Out<Self, Linear>,
 }
 impl PreparedNode for Correction {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = CorrectionPorts;
     type Output = Image<Linear>;
     fn node_label(&self) -> &'static str {
@@ -567,6 +569,7 @@ impl PreparedNode for Correction {
         let [w, h, ..] = self.params.shape;
         b.require_extent([w, h]);
         CorrectionPorts {
+            params: b.uniform(),
             rgb: b.input(Linear(self.space), Pointwise, Whole),
             analysis: b.input(DehazeAnalysis, Global, Whole),
             output: b.output("dehaze.rgb", Linear(self.space), Inherited),
@@ -577,7 +580,7 @@ impl PreparedNode for Correction {
         ctx: &mut Run<CorrectionPorts>,
         ports: CorrectionPorts,
     ) -> Result<Self::Output> {
-        let p = &ctx.uniform(&self.params)?;
+        let p = &ctx.upload_uniform(ports.params, &self.params)?;
         let mut output = ctx.output(ports.output)?;
         correction::DehazeApply {
             src: ctx.read(ports.rgb).binding(),

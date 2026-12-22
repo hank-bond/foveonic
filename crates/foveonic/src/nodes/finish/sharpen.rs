@@ -3,7 +3,10 @@
 use crate::{
     color_space::ColorSpace,
     graph::{
-        contract::{Builder, Detail, Image, In, Linear, Out, PreparedNode, Run, Transform},
+        contract::{
+            Builder, Detail, Image, In, Linear, Out, PreparedNode, Run, ScalarParams, Transform,
+            UniformSlot,
+        },
         SupportRule, Window,
     },
     source::Result,
@@ -11,7 +14,7 @@ use crate::{
 use foveonic_engine::Geometry::Inherited;
 
 mod shader {
-    use crate::graph::contract::ScalarParams;
+    use super::ScalarParams;
     crate::gpu::bindings!(finish::sharp_signal);
     crate::gpu::bindings!(finish::sharpen);
 }
@@ -30,6 +33,7 @@ pub(crate) struct SharpSignal {
 }
 
 pub(crate) struct SignalPorts {
+    params: UniformSlot<Self, ScalarParams>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, Detail>,
 }
@@ -41,6 +45,7 @@ impl crate::recipe::NodeParameters for SharpSignal {
 }
 
 impl PreparedNode for SharpSignal {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit native high-pass"
     }
@@ -53,6 +58,7 @@ impl PreparedNode for SharpSignal {
             alignment: 1,
         };
         SignalPorts {
+            params: builder.uniform(),
             input: builder.input(Linear(self.space), halo, Window::Whole),
             output: builder.output("detail.signal", Detail, Inherited),
         }
@@ -64,10 +70,13 @@ impl PreparedNode for SharpSignal {
         }
         let source = ctx.read(ports.input);
         let mut detail = ctx.output(ports.output)?;
-        let params = ctx.params([self.scale, signal_margin(self.scale) as f32, 0., 0.])?;
+        let params = ScalarParams::new(
+            ctx.extent,
+            [self.scale, signal_margin(self.scale) as f32, 0., 0.],
+        );
         shader::Signal {
             rgb: source.binding(),
-            params: &params,
+            params: &ctx.upload_uniform(ports.params, &params)?,
             output_pixels: detail.binding(),
         }
         .dispatch(ctx);
@@ -97,11 +106,13 @@ impl<const MONO: bool> crate::recipe::NodeParameters for Sharpen<MONO> {
 }
 
 pub(crate) struct Ports {
+    params: Option<UniformSlot<Self, ScalarParams>>,
     pub rgb: Transform<Self, Linear>,
     pub detail: In<Self, Detail>,
 }
 
 impl<const MONO: bool> PreparedNode for Sharpen<MONO> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Linear>;
 
@@ -114,14 +125,16 @@ impl<const MONO: bool> PreparedNode for Sharpen<MONO> {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
+        let pass = self.is_identity();
         Ports {
+            params: (!pass).then(|| b.uniform()),
             rgb: b.transform(
                 "sharpen.rgb",
                 Linear(self.space),
                 Inherited,
                 SupportRule::Pointwise,
                 Window::Whole,
-                self.is_identity(),
+                pass,
             ),
             detail: b.input(Detail, SupportRule::Pointwise, Window::Whole),
         }
@@ -134,7 +147,10 @@ impl<const MONO: bool> PreparedNode for Sharpen<MONO> {
         };
         let detail = ctx.read(ports.detail);
         let mut output = ctx.output(output)?;
-        let params = ctx.params([self.amount, 0., 0., 0.])?;
+        let params = ctx.upload_uniform(
+            ports.params.ok_or("missing sharpening parameters")?,
+            &ScalarParams::new(ctx.extent, [self.amount, 0., 0., 0.]),
+        )?;
         if MONO {
             shader::Monochrome {
                 rgb: rgb.binding(),
@@ -159,7 +175,7 @@ impl<const MONO: bool> PreparedNode for Sharpen<MONO> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::contract::{run_for_test, InputGrid};
+    use crate::graph::contract::{check_allocation, InputGrid};
 
     #[test]
     fn sharpening_checks_both_grids_even_when_forwarding() {
@@ -192,22 +208,21 @@ mod tests {
         fn check(
             gpu: &crate::gpu::Context,
             node: impl PreparedNode<Output = Image<Linear>>,
-            inputs: &[&crate::gpu::ReadGuard],
+            inputs: &[(&crate::gpu::ReadGuard, [u32; 2])],
             expected: f32,
         ) {
-            let result = run_for_test(
+            let result = check_allocation(
                 gpu.executor(),
                 node.node_label(),
                 &node,
                 [5, 3],
                 inputs,
-                &mut Default::default(),
-            )
-            .unwrap();
+                &[true],
+            );
             let bytes = gpu.readback(result.buffer()).unwrap();
             assert_eq!(bytemuck::cast_slice::<u8, f32>(&bytes), [expected; 45]);
         }
-        let inputs = [&rgb, &detail];
+        let inputs = [(&rgb, [5, 3]), (&detail, [5, 3])];
         check(&gpu, Color { space, amount: 1. }, &inputs, 11.);
         check(&gpu, Monochrome { space, amount: 1. }, &inputs, 13.);
     }

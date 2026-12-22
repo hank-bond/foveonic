@@ -367,7 +367,7 @@ impl PreparedNode for Tone {
         let source = ctx.read(ports.input);
         let mut output = ctx.output(ports.output)?;
         let curve = ctx.table("Color-mode tone curve", &self.curve)?;
-        let params = ctx.params([self.exposure, 0., 0., 0.])?;
+        let params = ctx.uniform(&ScalarParams::new(ctx.extent, [self.exposure, 0., 0., 0.]))?;
         shader::Main {
             input_pixels: source.binding(),
             curve: &curve,

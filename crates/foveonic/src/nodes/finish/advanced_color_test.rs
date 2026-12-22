@@ -1,8 +1,7 @@
 //! Verifies bounded saved ranges, transient preview policy and guide-selected GPU effects.
 
 use super::*;
-use crate::graph::contract::run_for_test;
-use crate::{gpu::Context, profile::Profile};
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 #[test]
 fn stored_ranges_are_compact_bounded_and_validated() {
@@ -93,15 +92,14 @@ fn run(
     }
     let mut params = Prepared::new(controls, ColorSpace::Srgb, 1., 1., 0., mono, preview);
     params.guide_matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "AdvancedColor",
         &Arc::new(params),
         extent,
-        &[&input, &guide],
-        &mut Profile::default(),
-    )
-    .unwrap();
+        &[(&input, extent), (&guide, extent)],
+        &[true],
+    );
     assert_eq!(
         gpu.readback(&input).unwrap(),
         bytemuck::cast_slice::<f32, u8>(source)
@@ -230,15 +228,15 @@ fn advanced_color_lightness_retains_chromatic_components_in_working_spaces() {
                 .map(|v| v * params.normalization[1]);
             let input = gpu.upload("Colored lightness", &values).unwrap();
             let guide = gpu.upload("Blue selection", &[0_f32, 0., 1.]).unwrap();
-            let output = run_for_test(
+            let extent = [1, 1];
+            let output = check_allocation(
                 gpu.executor(),
                 "AdvancedColor",
                 &params,
-                [1, 1],
-                &[&input, &guide],
-                &mut Profile::default(),
-            )
-            .unwrap();
+                extent,
+                &[(&input, extent), (&guide, extent)],
+                &[true],
+            );
             let bytes = gpu.readback(output.buffer()).unwrap();
             let pixels: &[f32; 3] = bytemuck::from_bytes(&bytes);
             let after = lab(transform(

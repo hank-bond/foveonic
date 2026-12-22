@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     gpu::Context,
     graph::{
-        contract::{run_for_test, run_for_test_with_grids},
+        contract::{check_allocation, run_for_test, run_for_test_with_grids},
         RenderNode,
     },
 };
@@ -135,18 +135,24 @@ fn shadow_neutralization_preserves_brightness_and_protects_lights_and_strong_col
         &mut Default::default(),
     )
     .unwrap();
-    let apply = |grid| {
-        run_for_test_with_grids(
-            gpu.executor(),
-            "ShadowNeutralize",
-            &p,
-            extent,
-            &[(&input, extent), (guide.buffer(), grid)],
-            &mut Default::default(),
-        )
-    };
-    assert!(apply([64, 128]).is_err());
-    let image = apply(extent).unwrap();
+    let inputs = |grid| [(&input, extent), (guide.buffer(), grid)];
+    assert!(run_for_test_with_grids(
+        gpu.executor(),
+        "ShadowNeutralize",
+        &p,
+        extent,
+        &inputs([64, 128]),
+        &mut Default::default(),
+    )
+    .is_err());
+    let image = check_allocation(
+        gpu.executor(),
+        "ShadowNeutralize",
+        &p,
+        extent,
+        &inputs(extent),
+        &[true],
+    );
     let bytes = gpu.readback(image.buffer()).unwrap();
     let result: &[f32] = bytemuck::cast_slice(&bytes);
     for (old, new) in values

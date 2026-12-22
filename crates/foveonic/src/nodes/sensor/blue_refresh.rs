@@ -5,7 +5,9 @@
 
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, In, Out, PreparedNode, Run, Sensor, UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::NodeParameters,
@@ -52,12 +54,14 @@ impl Params {
 }
 
 pub(crate) struct Ports {
+    params: UniformSlot<Self, Params>,
     pub rgb: In<Self, Sensor>,
     pub blue: In<Self, CorrectedSensorBlue>,
     pub output: Out<Self, Sensor>,
 }
 
 impl PreparedNode for Params {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
     fn node_label(&self) -> &'static str {
@@ -67,6 +71,7 @@ impl PreparedNode for Params {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
         Ports {
+            params: b.uniform(),
             rgb: b.input(Sensor, SupportRule::Pointwise, Window::Whole),
             blue: b.input_grid(
                 CorrectedSensorBlue,
@@ -85,7 +90,7 @@ impl PreparedNode for Params {
         shader::BlueRefresh {
             rgb: rgb.binding(),
             blue: blue.binding(),
-            params: &ctx.uniform(self)?,
+            params: &ctx.upload_uniform(ports.params, self)?,
             destination: output.binding(),
         }
         .dispatch(ctx);
