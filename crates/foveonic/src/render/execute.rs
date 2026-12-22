@@ -3799,6 +3799,57 @@ mod observation_tests {
         );
     }
 
+    #[test]
+    #[ignore = "gpu originals"]
+    fn quattro_noise_plans_the_peak_for_each_inspection_request() {
+        use crate::render::recipes;
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.reconstruction = Some(Default::default());
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        for names in [
+            &["noise.rgb"][..],
+            &["noise.source-after"],
+            &["noise.rgb", "noise.source-after"],
+        ] {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                names,
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets: Vec<_> = names
+                .iter()
+                .map(|name| graph.outputs.iter().position(|o| o.name == *name).unwrap())
+                .collect();
+            let node = graph.outputs[targets[0]].producer;
+            let cost =
+                planned_costs(&engine, &graph, input.context(), &targets, None)[node].allocation;
+            let window = engine.gpu_memory_window();
+            engine
+                .run_graph(
+                    input.context(),
+                    &graph,
+                    &targets,
+                    &mut Profile::default(),
+                    &mut Execution::default(),
+                )
+                .unwrap();
+            let peak = window.report().node("TwoScaleNoise").unwrap().peak_bytes;
+            assert!(
+                cost.output_bytes + cost.temporary_bytes >= peak,
+                "{names:?} planned {cost:?}, reached {peak} bytes"
+            );
+        }
+    }
+
     fn check_camera_partial_hits(filename: &str, scale: Scale, pairs: &[[&str; 2]]) {
         use crate::render::recipes;
 

@@ -185,8 +185,27 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     gpu.executor().drop_spare();
     let mut copies = Vec::new();
     let ctx = &mut Run::kernel_test(&gpu, extent, &mut copies);
-    let fresh = apply(ctx, ReadBinding::new(&input), &prepared).unwrap();
-    let fresh_rgb = gpu.readback(fresh.rgb.buffer()).unwrap();
+    let run = |ctx: &mut Run<()>| {
+        let mut b = Builder::kernel_test(extent);
+        let balanced = prepared
+            .balance(&mut b)
+            .apply(ctx, ReadBinding::new(&input), &prepared)
+            .unwrap();
+        let mut plane = ctx
+            .acquire(b.plane::<[f32; 3]>(
+                "Test conversion",
+                Unspecified,
+                foveonic_engine::Geometry::Inherited,
+            ))
+            .unwrap()
+            .flatten();
+        prepared
+            .filter(&mut b)
+            .apply(ctx, balanced.read(), &mut plane, &prepared)
+            .unwrap()
+    };
+    let fresh = run(ctx);
+    let fresh_rgb = gpu.readback(fresh.buffer()).unwrap();
 
     let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 12;
     let poison = gpu
@@ -199,8 +218,8 @@ fn tiled_and_fallback_rgb_range_match_scalar_oracle_and_overwrite_recycled_spare
     gpu.copy(&poison, seed.write(), bytes);
     drop(seed);
 
-    let recycled = apply(ctx, ReadBinding::new(&input), &prepared).unwrap();
-    let recycled_rgb = gpu.readback(recycled.rgb.buffer()).unwrap();
+    let recycled = run(ctx);
+    let recycled_rgb = gpu.readback(recycled.buffer()).unwrap();
     assert_eq!(
         recycled_rgb, fresh_rgb,
         "output_storage reuse must be bit-identical to a fresh run"

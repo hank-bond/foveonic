@@ -1,5 +1,7 @@
 //! Owns color noise preparation, reconstruction, and camera color conditioning.
 
+use crate::graph::contract::{Image, Kind, ReadBinding, Scratch, WriteBinding};
+
 pub(crate) mod sector_color;
 
 pub(crate) mod color_dq;
@@ -48,3 +50,25 @@ pub(crate) mod neighborhood_decorrelate;
 pub(crate) mod channel_noise;
 
 pub(crate) mod extract_blue;
+
+/// A filter can work directly in an output image or in a private plane.
+trait FilterTarget {
+    fn read(&self) -> ReadBinding<'_, f32>;
+    fn write(&mut self) -> WriteBinding<'_, f32>;
+}
+impl FilterTarget for Scratch<f32> {
+    fn read(&self) -> ReadBinding<'_, f32> {
+        self.read()
+    }
+    fn write(&mut self) -> WriteBinding<'_, f32> {
+        self.write()
+    }
+}
+impl<T: Kind<Element = f32>> FilterTarget for Image<T> {
+    fn read(&self) -> ReadBinding<'_, f32> {
+        self.read()
+    }
+    fn write(&mut self) -> WriteBinding<'_, f32> {
+        self.binding()
+    }
+}

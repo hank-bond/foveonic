@@ -126,6 +126,7 @@ fn source_keeps_the_first_gain_round_trip_on_the_prepared_grid() {
     };
     assert!(run([8, 16]).is_err());
     let (rgb, source) = run(extent).unwrap();
+    let rgb = rgb.unwrap();
     let bytes = bytemuck::cast_slice::<f32, u8>(&expected);
     assert_eq!(gpu.readback(source.buffer()).unwrap(), bytes);
     assert_eq!(rgb.buffer().size(), bytes.len() as u64);
@@ -167,16 +168,17 @@ fn residual_half_integer_lut_decisions_match_native_power_rounding() {
             )
             .unwrap()
             .flatten();
-        residual_blend(
+        let adaptive = Adaptive {
+            models: Default::default(),
+            lookup: lookup.into(),
+            minimum: 0.,
+        };
+        blend_residual(
             ctx,
+            adaptive.residual(&mut Builder::kernel_test([3, 1])),
             ReadBinding::new(&current_buffer),
             ReadBinding::new(&candidate_buffer),
             [3, 1],
-            &Adaptive {
-                models: Default::default(),
-                lookup: lookup.into(),
-                minimum: 0.,
-            },
             output.write(),
         )
         .unwrap();
@@ -201,5 +203,65 @@ fn scale_filter_requires_explicitly_padded_working_dimensions() {
             [1.; 3]
         )
         .is_err());
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn noise_work_matches_requested_outputs_on_both_filter_paths() {
+    use crate::graph::contract::check_allocation;
+    let gpu = Context::test();
+    let extent = [68, 44];
+    // Flat patches with a step exercise both nonzero and reduced guide weights.
+    let pixels: Vec<f32> = (0..extent[0] * extent[1])
+        .flat_map(|i| {
+            let x = i % extent[0];
+            let y = i / extent[0];
+            let step = if x >= extent[0] / 2 && y >= extent[1] / 3 {
+                220.
+            } else {
+                0.
+            };
+            let value = 440. + step + (x + y) as f32 * 0.125;
+            [value, value + 90., value + 180.]
+        })
+        .collect();
+    let input = gpu.upload("Two-scale input", &pixels).unwrap();
+    let inputs = [(&input, extent)];
+    let make = || {
+        Prepared::new(
+            iteration(extent),
+            iteration(extent.map(|v| v / 2)),
+            vec![0.5; 14344],
+            [1.; 3],
+        )
+        .unwrap()
+    };
+    // A constant variance keeps the threshold above the ramp and below the step.
+    let model = [100., 100., 100., 0., 0., 0., 0., 0., 0.];
+    let adaptive = make()
+        .with_adaptive([model; 2], vec![-0.5; 1024], 0.2)
+        .unwrap();
+    for node in [make(), adaptive].map(Arc::new) {
+        let run = |needed: &[bool]| {
+            check_allocation(
+                gpu.executor(),
+                "TwoScaleNoise",
+                &node,
+                extent,
+                &inputs,
+                needed,
+            )
+        };
+        let (rgb, source) = run(&[true, true]);
+        let expected_rgb = gpu.readback(rgb.unwrap().buffer()).unwrap();
+        let expected_source = gpu.readback(source.buffer()).unwrap();
+        let (rgb, _) = run(&[true, false]);
+        assert_eq!(gpu.readback(rgb.unwrap().buffer()).unwrap(), expected_rgb);
+        let before = gpu.executor().activity();
+        let (rgb, source) = run(&[false, true]);
+        assert!(rgb.is_none());
+        assert_eq!(gpu.executor().activity().since(before).dispatches, 2);
+        assert_eq!(gpu.readback(source.buffer()).unwrap(), expected_source);
     }
 }

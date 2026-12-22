@@ -230,3 +230,13 @@ fn tiled_uv_classify_and_convert_match_oracle_and_overwrite_recycled_spare() {
     assert_eq!(gpu.readback(recycled.guide.buffer()).unwrap(), fresh_out.1);
     assert_eq!(gpu.readback(recycled.mask.buffer()).unwrap(), fresh_out.2);
 }
+
+fn apply(
+    ctx: &mut Run<()>,
+    rgb: ReadBinding<f32>,
+    yuv: ReadBinding<f32>,
+    prepared: &Prepared,
+) -> Result<Classification> {
+    let work = prepared.declare(&mut Builder::kernel_test(prepared.extent()));
+    classify(ctx, work, rgb, yuv, prepared)
+}

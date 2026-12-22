@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. Check the other six generic estimates seen in mixed edits next. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -906,9 +906,7 @@ Count variants in [Operation](../crates/foveonic/src/graph/operation.rs), includ
 | Other operations without declarations or a formula | 60 | Exercise preparation, monochrome, inspection and optional controls with focused inputs. Include operations seen only in runs without estimates. |
 | Separate formulas | 14 | Replace each as its node moves. Check partial outputs and stage-dependent formulas such as DirectionalBanding before removing them. |
 
-TwoScaleNoise estimated 186.05 MiB and reached 135.71 MiB. It processes full and half grids in stages. Compare a direct declaration with a version that reuses storage inside the operation. Check that summing both stages would still make sensible admission decisions. Defer any general machinery for expressing stages until the behaviour warrants it.
-
-TwoScaleNoise set the estimate in all eleven sampled graphs. At 2,032,128 cells the ordinary path would request 213.47 MiB in a direct migration. Test using its output and consumed half-scale input for conversion, then using the balanced RGB plane for the upsampled candidate. The calculated sum falls to 161.14 MiB. Check the gain reversal, both branches, actual live peak and admissions before deciding. These are calculations. The traces did not label which branch ran.
+The [TwoScaleNoise tick](#twoscalenoise-tick) tested direct declarations and workspace reuse on both grids and both filter paths. See the [tock](#twoscalenoise-tock) for the updated counts.
 
 **Alias follow-up.** A second inspection name can refer to the same pixels. The [earlier trial](./self-contained-nodes.md#peer-outputs-and-inspection-roles) removed 30 of 41 ImageAlias executions with matching views on twelve inspection requests. Folding unlike views changed the visible crop. Revisit name-only operations separately from changes to framing, color interpretation and picker context. Keep the underlying allocation live through its last reader in either case.
 
@@ -949,6 +947,78 @@ Two independent reviews found no blocker. For later optimization, try unspecifie
 **Validation.** The production test build passed 894 unit tests and 164 focused GPU and original-file checks. Formatting, workspace Clippy, document generation and 12 index tests passed. The Mac change gate passed 62 of 63 jobs on snapshot `74ffe49d`. Background `smoke-scopes` timed out at 600 seconds again. The foreground rerun passed with the same binary (SHA-256 prefix `fb59ab8886`). The background failure remains open.
 
 **Application comparison.** Six trials per build against main (`9c8c8e90`) on the same Mac with separate memory measurements. Four of five workflows reused the coordinator's cached baseline. Under memory pressure, eight-photo warm edits took 66.7 ms on main and 41.8 ms here, the same time as the previous tranche. The other four workflows and all five peak memory results were within the comparison's noise thresholds. Opening one photo took 20.6 ms longer and zooming the first of two photos took 27.2 ms longer than main. Both differences were also present in the previous comparison. Discrete GPU and release checks remain outstanding.
+
+### TwoScaleNoise tick
+
+Investigated at `98c59079` on M1 Pro. The prototypes were disposable. The scheduling policy stayed fixed.
+
+**What must survive?** The Quattro filter returns denoised RGB and a second RGB image after applying and reversing white balance. Rounding changes some samples in that second image. It has a real reader in the camera pipeline and can also be inspected separately. Only the denoised output needs the full and half-scale filters. Below ISO 400 the node blends using brightness protection. At ISO 400 and above it runs two-axis guided means on both grids before blending. Long exposure also affects the parameters.
+
+**What did the declarations expose?** Compare three approaches on 1,728 × 1,176 cells. MiB below cover the requested outputs and all temporary destinations. The existing input is already live. The direct and reuse estimates are the sums of actual requests. Early releases and recycling reduce the simultaneous charge. In-flight work can delay the transfer of a charge even after a guard drops.
+
+| Path | Current estimate | Direct declaration | Reused workspace | Observed peak across trials |
+|---|---:|---:|---:|---:|
+| Brightness protection | 186.05 | 213.47 | 161.14 | 118–138 |
+| Adaptive | 186.05 | 370.45 | 211.54 | 134–140 |
+| Source alone, either path | 93.02 | Same as both outputs | 46.51 with filtering skipped | 46.51 with filtering skipped |
+
+- Directly naming the existing allocations matched the total bytes requested. It charged every stage independently, including storage already released before a later stage began.
+- After applying gain, use the eventual source output at full scale and the consumed input at half scale for color conversion. Reverse gain into those destinations once their conversion results have had their last read. Use the full balanced plane again for the upsampled candidate. This removes 27 bytes per full-grid cell from the sum.
+- In the adaptive passes, write horizontal RGB into the balanced plane, then vertical RGB back into the input. Use one forward workspace for both axes and write the second guide transpose back into the original guide. This removes another 55 bytes per full-grid cell across both scales. The warm adaptive probe fell from 45 to 36 submissions at the same 27 dispatches.
+- Make filtering conditional on the RGB port. A source-only request needs just the two gain dispatches. The other prototypes ran all 21 or 27. When only RGB is requested, the filter still needs the source plane internally. Count it once.
+
+**A reachable underestimate.** Run a first-use plan and measure the node with a GPU memory window for each output subset of `dp2-quattro.x3f` at quarter scale, Sunlight, Standard, default reconstruction. The same test failed twice on the branch and passed with reuse and conditional filtering. These are node figures before graph headroom. All four delivered images matched exactly.
+
+| Request | Branch plan / peak, MiB | Prototype plan / peak, MiB | Dispatches |
+|---|---:|---:|---:|
+| `noise.rgb` | 93.02 / 118.27 | 161.14 / 118.27 | 21 to 21 |
+| `noise.source-after` | 93.02 / 135.71 | 46.51 / 46.51 | 21 to 2 |
+| Both | 186.05 / 135.71 | 161.14 / 129.90 | 21 to 21 |
+
+The generic allowance tracks requested output bytes. Asking for one output halved the estimate while the branch still ran the entire filter. The [inspection and sibling cache tests](../crates/foveonic/src/render/execute.rs) now cover these requests. In future groups, compare the actual plan with the peak on each reachable subset that changes demand. A full render alone missed both failures.
+
+**Does the estimate change admission?** Both original Quattro photos exercised ISO 100. In all 13 measured runs of the node across the initial four workloads, it set the graph estimate. With headroom, that estimate was 204.65 MiB on the branch, 234.82 MiB with direct declarations and 177.26 MiB with reuse. Each graph also had 18.70 MiB of delivery storage.
+
+| App target | Photos admitted together on opening, current | Direct | Reuse |
+|---|---:|---:|---:|
+| 576 or 640 MiB | 1 | 1 | 1 |
+| 704 MiB | 1 | 1 | 2 |
+| 768 MiB | 2 | 1 | 2 |
+| 832 or 896 MiB | 2 | 2 | 2 |
+
+**Latency.** Opening two photos at 704 MiB took 21 scheduler ticks with one admitted and 11 with two. The first three runs per build gave 163.5 ms on the branch and 190.2 ms with reuse. A second four-run comparison gave 170.7 ms on the branch, 163.2 ms with reuse and conditional filtering, and 167.4 ms with that same prototype limited to one active photo. At 768 MiB those medians were 167.1, 169.2 and 157.9 ms. Wider admission did not reliably improve latency. Keep scheduling separate.
+
+The one-, four- and eight-photo screens used two pairs each. The 13 edits after opening took 173, 900 and 2,343 ms on the branch and 181, 901 and 2,463 ms with reuse. Separate GPU coverage for those edits went from 47% to 48%, 37% to 34% and 48% to 48%. The repeat at eight photos with conditional filtering took 2,426 ms on the branch and 2,397 ms on the prototype. These are short screens with substantial variation. Repeat against the clean implementation.
+
+**Checks.** Each prototype matched all 224 photo digests in the initial four workloads. The direct and reuse trials matched a further 112 each in the budget sweep. The existing partial-cache check passed with either sibling retained and in either order. In 24 isolated probes per trial the declarations matched all requested storage, uniform and upload bytes. Check total charge in these probes because output publication happens later. Adaptive tests used generated input with the camera's own parameter preparation. Independent review identified little variation in the guide weights on the random input. Repeat with a low-contrast ramp and a step at 68 × 44 and 1,728 × 1,176. The 24 additional comparisons matched on requested pixels and declared bytes for ISO 100, 400 and 800, the last with long exposure.
+
+**Review and proposed synthesis.** Independent review found no blocker. Share one gain and undo path, and make only the filter work optional. The prototype duplicated the gain calls and created a local trait to write either output or scratch. [Merrill reconstruction](../crates/foveonic/src/nodes/color/reconstruction.rs) already uses the same read and write interface in `FilterTarget`. Test sharing that small interface. Keep the ordering inside the node. No new scheduler or lifetime description was needed. Check the result against the existing partial-output and gain tests, the memory and pixel probes and matched timing before landing.
+
+### TwoScaleNoise tock
+
+[TwoScaleNoise](../crates/foveonic/src/nodes/color/two_scale_noise.rs) declares the gain round trip once. Only the RGB request adds the two-scale filter. The restored source is always written because the RGB path reads it too. Merrill and Quattro share [FilterTarget](../crates/foveonic/src/nodes/color/mod.rs) so the filter can borrow either a temporary plane or an eventual output. No scheduler, estimator, shader or cache change.
+
+**What carried over?** The 24 isolated probes matched the requested pixels on `98c59079` and the declared byte totals matched the requests. Source alone took two dispatches and peaked at 46.51 MiB at 1,728 × 1,176. With RGB, the declarations totalled 161.14 MiB for brightness protection and 211.54 MiB for adaptive filtering. The [original-photo test](../crates/foveonic/src/render/execute.rs) checks that the plan covers the measured peak for each output combination. Both Quattro inputs in the mixed runs were ISO 100. Independent review found that the initial [generated test](../crates/foveonic/src/nodes/color/two_scale_noise_test.rs) let the noise threshold grow above the step. A constant variance now places the threshold between the ramp and the step. The corrected test passed on Metal.
+
+**Photographs.** All 280 photo digests matched `98c59079` in the four original workloads and two additional budgets. A separate local trial used `dp3-quattro-iso800.x3f` (SHA-256 `5fb148e76631d7dea8a6de678dd1ef0de3168838dc20d4eb6ca0753000f424ed`) as the single Quattro input at quarter scale and 896 MiB. The trace confirmed adaptive filtering. All 14 digests matched. Both builds peaked at 133.72 MiB in the node. The estimate rose from 186.05 to 211.54 MiB. This local original lacks a reproducible public source. Keep it out of maintained acceptance.
+
+**Mac timing against `98c59079`.** Medians in ms for opening and for the total of the next 13 changes. Rotate build order and measure GPU coverage for the changes separately. The three slower groups in the first four pairs got six further pairs.
+
+| Photos | Target in MiB | Pairs | Opening before → after | Changes before → after | GPU coverage |
+|---|---:|---:|---:|---:|---:|
+| 1 | 576 | 4 | 80.7 → 79.9 | 178.8 → 181.6 | 47% → 50% |
+| 2 | 704 | 10 | 168.4 → 203.8 | 325.1 → 342.6 | 50% → 47% |
+| 2 | 768 | 4 | 163.1 → 154.5 | 316.5 → 302.9 | 50% → 49% |
+| 4 | 448 | 10 | 317.1 → 325.9 | 894.7 → 918.8 | 36% → 38% |
+| 8 | 576 | 10 | 580.9 → 588.8 | 2,390.0 → 2,366.2 | 49% → 49% |
+
+Opening at 704 MiB changed from one photo at a time to two together, 21 ticks to 11. Eight of ten pairs were slower. Both builds executed the same 618 dispatches over 123 ticks for the subsequent changes. TwoScaleNoise only ran during opening. A second session tested all six orderings of three configurations to isolate width. Opening took 116.0 ms before, 109.3 ms after and 110.0 ms after with just one active photo. The next 13 changes took 206.7, 188.4 and 189.9 ms. Absolute timings shifted substantially between sessions. The slowdown did not repeat and the one-photo cap made little difference within the second session. Retain the 704 MiB case for scheduling work. Four-photo edits also ran slower in eight pairs, with unchanged ticks and dispatch counts. Keep watching that case.
+
+**App comparison.** Six trials against main (`9c8c8e90`) on M1 Pro with separate memory trials. All five memory comparisons were within noise. Under pressure, eight-photo warm edits took 66.5 ms on main and 41.7 ms here. The initial comparison flagged zooming the first of two photos at 313.8 → 341.7 ms. The preceding tranche measured 341.0 ms. Eight fresh trials per build gave 314.7 → 335.8 ms, within the suite threshold. Keep this recurring branch gap open alongside the 21 ms difference opening a single photo.
+
+**Validation.** Independent review found no production blocker. The library passed 894 unit tests and 88 focused GPU and original-file checks, including the local ISO 800 portrait check outside the maintained gate. The first GUI invocation omitted the dedicated Quattro argument and left that job unverified. With the argument supplied, the foreground Quattro monochrome, inspection and scopes checks passed on snapshot `b867a77b`. The full change gate, discrete GPUs and release checks were outside this focused pass.
+
+**Remaining work.** Of 117 variants, 31 declare scratch, 14 use separate formulas, 66 use generic estimates and six are inputs or aliases. The six generic estimates still seen in the mixed edit sequences are Banding, Despeckle, Highlights, Pattern, RangeReconstruct and RootDetail. In each case check whether an output subset can remove work before declaring storage.
 
 ## Later cycle for execution scheduling
 

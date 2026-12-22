@@ -5,7 +5,9 @@ use super::{
     rgb_prefilter, uv_repair,
 };
 use crate::{
-    graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, WriteBinding},
+    graph::contract::{
+        InitialContents::Zeroed, ReadBinding, Scratch, Slot, TableSlot, UniformSlot, WriteBinding,
+    },
     graph::{
         contract::{Builder, Image, In, NodeIdentity, Out, PreparedNode, Run, Sensor},
         SupportRule::{Global, Pointwise},
@@ -14,7 +16,7 @@ use crate::{
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 use std::sync::Arc;
 
 #[repr(C)]
@@ -157,11 +159,79 @@ pub(crate) struct Ports {
     pub rgb: Out<Self, Sensor>,
     /// The source after its first Float32 white balance round trip.
     pub source_after: Out<Self, Sensor>,
+    balance: rgb_prefilter::Balance<Self>,
+    undo: UniformSlot<Self, rgb_prefilter::Params>,
+    filter: Option<(rgb_prefilter::Filter<Self>, Pyramid)>,
+}
+
+struct Pyramid {
+    half: pyramid_resample::Work<Ports>,
+    coarse: Slot<Ports, [f32; 3]>,
+    balance: rgb_prefilter::Balance<Ports>,
+    second: rgb_prefilter::Filter<Ports>,
+    double: pyramid_resample::Work<Ports>,
+    full_guide: Option<Guide>,
+    half_guide: Option<(Guide, UniformSlot<Ports, rgb_prefilter::Params>)>,
+    blend: Blend,
+}
+
+enum Blend {
+    Protected(Protection),
+    Adaptive(Residual<Ports>),
+}
+
+struct Protection {
+    params: UniformSlot<Ports, Params>,
+    weights: Slot<Ports, f32>,
+    brightness: TableSlot<Ports, f32>,
+}
+struct Guide {
+    params: UniformSlot<Ports, AdaptiveParams>,
+    model: Shared<[f32; 2]>,
+    coefficients: TableSlot<Ports, [f32; 2]>,
+    guide: Slot<Ports, f32>,
+    vertical: UniformSlot<Ports, AdaptiveParams>,
+    transposed: Slot<Ports, f32>,
+    scratch: Slot<Ports, [f32; 4]>,
+}
+struct Residual<P> {
+    params: UniformSlot<P, AdaptiveParams>,
+    table: TableSlot<P, f32>,
+    lookup: Shared<f32>,
+    minimum: f32,
+}
+impl Adaptive {
+    fn residual<P>(&self, b: &mut Builder<P>) -> Residual<P> {
+        Residual {
+            params: b.uniform(),
+            minimum: self.minimum,
+            lookup: self.lookup.clone(),
+            table: b.table_slot("Residual brightness and damping", self.lookup.len()),
+        }
+    }
+}
+impl Guide {
+    fn declare(b: &mut Builder<Ports>, extent: [u32; 2], model: &Shared<[f32; 2]>) -> Self {
+        Self {
+            params: b.uniform(),
+            model: model.clone(),
+            coefficients: b.table_slot("Edge-guide variance model", model.len()),
+            guide: b.plane("Edge-guide weights", Zeroed, Fixed(extent)),
+            vertical: b.uniform(),
+            transposed: b.plane(
+                "Transposed edge guide",
+                Zeroed,
+                Fixed([extent[1], extent[0]]),
+            ),
+            scratch: b.plane("Recursive forward RGB and weight", Zeroed, Fixed(extent)),
+        }
+    }
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
-    type Output = (Image<Sensor>, Image<Sensor>);
+    type Output = (Option<Image<Sensor>>, Image<Sensor>);
 
     fn node_label(&self) -> &'static str {
         "filter RGB at two scales"
@@ -169,60 +239,142 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
+        let input = b.input(Sensor, Global, Whole);
+        let rgb = b.output("noise.rgb", Sensor, Inherited);
+        let source_after =
+            b.output_with_support_rule("noise.source-after", Sensor, Inherited, Pointwise);
+        // The filter reads the restored source even for an RGB-only request.
+        b.always_written(&source_after);
+        let filter = b
+            .needed(&rgb)
+            .then(|| (self.first.filter(b), self.pyramid(b)));
         Ports {
-            input: b.input(Sensor, Global, Whole),
-            rgb: b.output("noise.rgb", Sensor, Inherited),
-            source_after: b.output_with_support_rule(
-                "noise.source-after",
-                Sensor,
-                Inherited,
-                Pointwise,
-            ),
+            input,
+            rgb,
+            source_after,
+            balance: self.first.balance(b),
+            undo: b.uniform(),
+            filter,
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let first = rgb_prefilter::apply(ctx, input.binding(), &self.first)?;
+        let balanced = ports.balance.apply(ctx, input.binding(), &self.first)?;
         let mut source = ctx.output(ports.source_after)?;
-        rgb_prefilter::undo_gain(ctx, first.balanced, source.binding(), &self.first)?;
-        let current = if let Some(adaptive) = &self.adaptive {
-            guided_mean(
-                ctx,
-                first.rgb,
-                source.read(),
-                self.extent(),
-                &adaptive.models[0],
-            )?
+
+        // The first gain round trip changes some samples. The source output
+        // can hold the color conversions until we restore those samples.
+        let filtered = if let Some((full, pyramid)) = ports.filter {
+            let current = full.apply(ctx, balanced.read(), &mut source, &self.first)?;
+            Some((current, pyramid))
         } else {
-            first.rgb
+            None
         };
-        let half = pyramid_resample::apply(ctx, source.read(), &self.half)?;
-        let second = self.coarse(ctx, half)?;
-        let candidate = pyramid_resample::apply(ctx, second.read(), &self.double)?;
-        drop(second);
-        let mut rgb = ctx.output(ports.rgb)?;
-        if let Some(adaptive) = &self.adaptive {
-            residual_blend(
+        rgb_prefilter::undo_gain(
+            ctx,
+            ports.undo,
+            balanced.read(),
+            source.binding(),
+            &self.first,
+        )?;
+        let Some((mut current, work)) = filtered else {
+            return Ok((None, source));
+        };
+        // The balance plane holds the horizontal mean, then the upsampled candidate.
+        let mut candidate = balanced;
+        if let Some(guide) = work.full_guide {
+            guide.apply(
                 ctx,
-                current.read(),
-                candidate.read(),
-                self.extent(),
-                adaptive,
-                rgb.binding(),
-            )?;
-        } else {
-            self.protect(
-                ctx,
-                current.read(),
-                candidate.read(),
+                &mut current,
+                &mut candidate,
                 source.read(),
-                rgb.binding(),
+                self.extent(),
             )?;
         }
-        Ok((rgb, source))
+        let mut coarse = ctx.acquire(work.coarse)?.flatten();
+        work.half
+            .resample(ctx, source.read(), &self.half, &mut coarse)?;
+        let mut balanced = work.balance.apply(ctx, coarse.read(), &self.second)?;
+        let mut filtered = work
+            .second
+            .apply(ctx, balanced.read(), &mut coarse, &self.second)?;
+        if let Some((guide, undo)) = work.half_guide {
+            rgb_prefilter::undo_gain(ctx, undo, balanced.read(), coarse.write(), &self.second)?;
+            guide.apply(
+                ctx,
+                &mut filtered,
+                &mut balanced,
+                coarse.read(),
+                self.second.extent(),
+            )?;
+        }
+        drop((coarse, balanced));
+        work.double
+            .resample(ctx, filtered.read(), &self.double, &mut candidate)?;
+        drop(filtered);
+        let mut rgb = ctx.output(ports.rgb)?;
+        match work.blend {
+            Blend::Adaptive(work) => blend_residual(
+                ctx,
+                work,
+                current.read(),
+                candidate.read(),
+                self.extent(),
+                rgb.binding(),
+            )?,
+            Blend::Protected(work) => self.protect(
+                ctx,
+                work,
+                current.read(),
+                candidate.read(),
+                source.read(),
+                rgb.binding(),
+            )?,
+        }
+        Ok((Some(rgb), source))
     }
 }
+
+impl Prepared {
+    fn pyramid(&self, b: &mut Builder<Ports>) -> Pyramid {
+        let (full_guide, half_guide, blend) = if let Some(adaptive) = &self.adaptive {
+            (
+                Some(Guide::declare(b, self.first.extent(), &adaptive.models[0])),
+                Some((
+                    Guide::declare(b, self.second.extent(), &adaptive.models[1]),
+                    b.uniform(),
+                )),
+                Blend::Adaptive(adaptive.residual(b)),
+            )
+        } else {
+            (
+                None,
+                None,
+                Blend::Protected(Protection {
+                    params: b.uniform(),
+                    weights: b.plane("RGB filter protection weights", Zeroed, Inherited),
+                    brightness: b.table_slot("Filter brightness protection", self.brightness.len()),
+                }),
+            )
+        };
+        Pyramid {
+            half: self.half.declare(b),
+            coarse: b.plane(
+                "Resampled RGB pyramid",
+                Zeroed,
+                Fixed(self.half.output_extent()),
+            ),
+            balance: self.second.balance(b),
+            second: self.second.filter(b),
+            double: self.double.declare(b),
+            full_guide,
+            half_guide,
+            blend,
+        }
+    }
+}
+
 mod shader {
     use super::Params;
     crate::gpu::bindings!(color::two_scale_noise_blend);
@@ -235,23 +387,10 @@ mod adaptive {
     crate::gpu::bindings!(color::two_scale_noise_residual);
 }
 impl Prepared {
-    fn coarse(&self, ctx: &mut Run<Ports>, mut half: Scratch<f32>) -> Result<Scratch<f32>> {
-        let second = rgb_prefilter::apply(ctx, half.read(), &self.second)?;
-        let Some(adaptive) = &self.adaptive else {
-            return Ok(second.rgb);
-        };
-        rgb_prefilter::undo_gain(ctx, second.balanced, half.write(), &self.second)?;
-        guided_mean(
-            ctx,
-            second.rgb,
-            half.read(),
-            self.second.extent(),
-            &adaptive.models[1],
-        )
-    }
     fn protect(
         &self,
         ctx: &mut Run<Ports>,
+        work: Protection,
         current: ReadBinding<f32>,
         candidate: ReadBinding<f32>,
         original: ReadBinding<f32>,
@@ -261,9 +400,9 @@ impl Prepared {
         current.check_size([width, height, 3])?;
         candidate.check_size([width, height, 3])?;
         original.check_size([width, height, 3])?;
-        let params = &ctx.uniform(&self.params)?;
-        let mut weights = ctx.scratch_plane("RGB filter protection weights", Zeroed)?;
-        let brightness = ctx.upload_table("Filter brightness protection", &self.brightness)?;
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        let mut weights = ctx.acquire(work.weights)?;
+        let brightness = ctx.upload_declared(work.brightness, &self.brightness)?;
         shader::NoiseProtectionMap {
             source: current,
             params,
@@ -283,80 +422,79 @@ impl Prepared {
         Ok(())
     }
 }
-fn guided_mean(
-    ctx: &mut Run<Ports>,
-    input: Scratch<f32>,
-    original: ReadBinding<f32>,
-    extent: [u32; 2],
-    model: &[[f32; 2]],
-) -> Result<Scratch<f32>> {
-    let params = AdaptiveParams {
-        shape: [extent[0], extent[1], 0, 0],
-        controls: [0.9, 0., 0., 0.],
-    };
-    let guide = {
-        let params = &ctx.uniform(&params)?;
-        let model = ctx.upload_table("Edge-guide variance model", model)?;
-        let mut guide = ctx.scratch_plane_over("Edge-guide weights", Zeroed, extent)?;
-        adaptive::NoiseEdgeGuide {
-            original,
-            params,
-            model: model.binding(),
-            guide: guide.write(),
+impl Guide {
+    fn apply(
+        self,
+        ctx: &mut Run<Ports>,
+        filtered: &mut Scratch<f32>,
+        horizontal: &mut Scratch<f32>,
+        original: ReadBinding<f32>,
+        extent: [u32; 2],
+    ) -> Result<()> {
+        let params = AdaptiveParams {
+            shape: [extent[0], extent[1], 0, 0],
+            controls: [0.9, 0., 0., 0.],
+        };
+        let horizontal_params = ctx.upload_uniform(self.params, &params)?;
+        let mut guide = {
+            let model = ctx.upload_declared(self.coefficients, &self.model)?;
+            let mut guide = ctx.acquire(self.guide)?;
+            adaptive::NoiseEdgeGuide {
+                original,
+                params: &horizontal_params,
+                model: model.binding(),
+                guide: guide.write(),
+            }
+            .dispatch_over(ctx.gpu, extent);
+            guide
+        };
+        let mut transposed = ctx.acquire(self.transposed)?;
+        let mut scratch = ctx.acquire(self.scratch)?;
+        adaptive::NoiseRecursiveMean {
+            source: filtered.read(),
+            guide: guide.read(),
+            params: &horizontal_params,
+            destination: horizontal.write(),
+            transposed_guide: transposed.write(),
+            scratch: scratch.write(),
         }
-        .dispatch_over(ctx.gpu, extent);
-        guide
-    };
-    let (horizontal, transposed_guide) = recursive_mean(ctx, input.read(), guide.read(), extent)?;
-    drop(input);
-    drop(guide);
-    let (result, _) = recursive_mean(
-        ctx,
-        horizontal.read(),
-        transposed_guide.read(),
-        [extent[1], extent[0]],
-    )?;
-    Ok(result)
-}
-fn recursive_mean(
-    ctx: &mut Run<Ports>,
-    source: ReadBinding<f32>,
-    guide: ReadBinding<f32>,
-    extent: [u32; 2],
-) -> Result<(Scratch<f32>, Scratch<f32>)> {
-    let params = &ctx.uniform(&AdaptiveParams {
-        shape: [extent[0], extent[1], 0, 0],
-        controls: [0.9, 0., 0., 0.],
-    })?;
-    let mut output = ctx
-        .scratch_plane_over::<[f32; 3]>("Transposed recursive RGB mean", Zeroed, extent)?
-        .flatten();
-    let mut transposed = ctx.scratch_plane_over("Transposed edge guide", Zeroed, extent)?;
-    let mut scratch = ctx.scratch_plane_over("Recursive forward RGB and weight", Zeroed, extent)?;
-    adaptive::NoiseRecursiveMean {
-        source,
-        guide,
-        params,
-        destination: output.write(),
-        transposed_guide: transposed.write(),
-        scratch: scratch.write(),
+        .dispatch_over(ctx.gpu, [extent[1], 1]);
+        let vertical_params = ctx.upload_uniform(
+            self.vertical,
+            &AdaptiveParams {
+                shape: [extent[1], extent[0], 0, 0],
+                ..params
+            },
+        )?;
+        adaptive::NoiseRecursiveMean {
+            source: horizontal.read(),
+            guide: transposed.read(),
+            params: &vertical_params,
+            destination: filtered.write(),
+            transposed_guide: guide.write(),
+            scratch: scratch.write(),
+        }
+        .dispatch_over(ctx.gpu, [extent[0], 1]);
+        Ok(())
     }
-    .dispatch_over(ctx.gpu, [extent[1], 1]);
-    Ok((output, transposed))
 }
-fn residual_blend(
-    ctx: &mut Run<impl Sized>,
+
+fn blend_residual<P>(
+    ctx: &mut Run<P>,
+    work: Residual<P>,
     current: ReadBinding<f32>,
     candidate: ReadBinding<f32>,
     extent: [u32; 2],
-    adaptive: &Adaptive,
     destination: WriteBinding<f32>,
 ) -> Result<()> {
-    let params = &ctx.uniform(&AdaptiveParams {
-        shape: [extent[0], extent[1], 0, 0],
-        controls: [0., adaptive.minimum, 0., 0.],
-    })?;
-    let lookup = ctx.upload_table("Residual brightness and damping", &adaptive.lookup)?;
+    let params = &ctx.upload_uniform(
+        work.params,
+        &AdaptiveParams {
+            shape: [extent[0], extent[1], 0, 0],
+            controls: [0., work.minimum, 0., 0.],
+        },
+    )?;
+    let lookup = ctx.upload_declared(work.table, &work.lookup)?;
     adaptive::NoiseResidualBlend {
         current,
         candidate,

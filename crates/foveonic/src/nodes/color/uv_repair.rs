@@ -4,7 +4,10 @@
 //! XDoRGB2YUV, XDoYUV2RGB and XDoUV_Filter callbacks.
 
 use crate::{
-    graph::contract::{InitialContents::Unspecified, ReadBinding, Run, Scratch},
+    graph::contract::{
+        Builder, InitialContents::Unspecified, ReadBinding, Run, Scratch, Slot, TableSlot,
+        UniformSlot, WriteBinding,
+    },
     recipe::{Key, RetainedBytes, Shared},
     source::Result,
 };
@@ -116,39 +119,87 @@ pub(super) fn conversion_params(extent: [u32; 2]) -> Result<Params> {
     })
 }
 
+pub(super) struct Conversion<P> {
+    matrix: TableSlot<P, [f32; 2]>,
+    params: UniformSlot<P, Params>,
+}
+impl<P> Conversion<P> {
+    pub(super) fn declare(b: &mut Builder<P>) -> Self {
+        Self {
+            matrix: b.table_slot("RGB/YUV double coefficients", RGB_TO_YUV.len()),
+            params: b.uniform(),
+        }
+    }
+}
+pub(super) struct Work<P> {
+    params: UniformSlot<P, Params>,
+    model: TableSlot<P, [f32; 2]>,
+    intensity: TableSlot<P, f32>,
+    yuv: Slot<P, [f32; 3]>,
+    guide: Slot<P, i32>,
+    mask: Slot<P, f32>,
+}
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        let grid = foveonic_engine::Geometry::Fixed(self.extent());
+        Work {
+            params: b.uniform(),
+            model: b.table_slot("UV quadratic model", self.model.len()),
+            intensity: b.table_slot("UV intensity conditioning", self.intensity.len()),
+            yuv: b.plane("Classified YUV", Unspecified, grid),
+            guide: b.plane("UV signed guide", Unspecified, grid),
+            mask: b.plane("UV classes", Unspecified, grid),
+        }
+    }
+}
+#[cfg(test)]
 pub(crate) fn convert(
-    ctx: &mut Run<impl Sized>,
+    ctx: &mut Run<()>,
     input: ReadBinding<f32>,
     extent: [u32; 2],
     matrix: [f64; 9],
 ) -> Result<Scratch<f32>> {
-    let output = ctx
-        .scratch_plane_over::<[f32; 3]>("RGB/YUV conversion", Unspecified, extent)?
+    let b = &mut Builder::kernel_test(extent);
+    let mut output = ctx
+        .acquire(b.plane::<[f32; 3]>(
+            "RGB/YUV conversion",
+            Unspecified,
+            foveonic_engine::Geometry::Fixed(extent),
+        ))?
         .flatten();
-    convert_into(ctx, input, output, extent, matrix)
-}
-pub(super) fn convert_into(
-    ctx: &mut Run<impl Sized>,
-    source: ReadBinding<f32>,
-    mut output: Scratch<f32>,
-    extent: [u32; 2],
-    matrix: [f64; 9],
-) -> Result<Scratch<f32>> {
-    let [width, height] = extent;
-    source.check_size([width, height, 3])?;
-    output.read().check_size([width, height, 3])?;
-    let matrix = ctx.upload_table("RGB/YUV double coefficients", &matrix.map(pair))?;
-    UvConvert {
-        source,
-        params: &ctx.uniform(&conversion_params(extent)?)?,
-        matrix: matrix.binding(),
-        destination: output.write(),
-    }
-    .dispatch_over(ctx.gpu, extent);
+    convert_into(
+        ctx,
+        Conversion::declare(b),
+        input,
+        output.write(),
+        extent,
+        matrix,
+    )?;
     Ok(output)
 }
-pub(crate) fn apply(
-    ctx: &mut Run<impl Sized>,
+pub(super) fn convert_into<P>(
+    ctx: &mut Run<P>,
+    work: Conversion<P>,
+    source: ReadBinding<f32>,
+    output: WriteBinding<f32>,
+    extent: [u32; 2],
+    matrix: [f64; 9],
+) -> Result<()> {
+    let [width, height] = extent;
+    source.check_size([width, height, 3])?;
+    let matrix = ctx.upload_declared(work.matrix, &matrix.map(pair))?;
+    UvConvert {
+        source,
+        params: &ctx.upload_uniform(work.params, &conversion_params(extent)?)?,
+        matrix: matrix.binding(),
+        destination: output,
+    }
+    .dispatch_over(ctx.gpu, extent);
+    Ok(())
+}
+pub(super) fn classify<P>(
+    ctx: &mut Run<P>,
+    work: Work<P>,
     rgb: ReadBinding<f32>,
     yuv: ReadBinding<f32>,
     prepared: &Prepared,
@@ -157,15 +208,13 @@ pub(crate) fn apply(
     rgb.check_size([width, height, 3])?;
     yuv.check_size([width, height, 3])?;
     let extent = prepared.extent();
-    let params = &ctx.uniform(&prepared.params)?;
-    let model = ctx.upload_table("UV quadratic model", &prepared.model)?;
-    let intensity = ctx.upload_table("UV intensity conditioning", &prepared.intensity)?;
+    let params = &ctx.upload_uniform(work.params, &prepared.params)?;
+    let model = ctx.upload_declared(work.model, &prepared.model)?;
+    let intensity = ctx.upload_declared(work.intensity, &prepared.intensity)?;
     let mut result = Classification {
-        yuv: ctx
-            .scratch_plane_over::<[f32; 3]>("Classified YUV", Unspecified, extent)?
-            .flatten(),
-        guide: ctx.scratch_plane_over("UV signed guide", Unspecified, extent)?,
-        mask: ctx.scratch_plane_over("UV classes", Unspecified, extent)?,
+        yuv: ctx.acquire(work.yuv)?.flatten(),
+        guide: ctx.acquire(work.guide)?,
+        mask: ctx.acquire(work.mask)?,
     };
     UvClassify {
         rgb,

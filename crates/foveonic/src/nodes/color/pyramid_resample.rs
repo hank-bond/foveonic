@@ -1,7 +1,9 @@
 //! Resamples RGB by one half or two using the reference triangular pyramid kernels.
 
 use crate::{
-    graph::contract::{InitialContents::Zeroed, ReadBinding, Run, Scratch},
+    graph::contract::{
+        Builder, InitialContents::Zeroed, ReadBinding, Run, Scratch, Slot, UniformSlot,
+    },
     recipe::Key,
     source::Result,
 };
@@ -76,38 +78,56 @@ mod shader {
     use super::Prepared as Params;
     crate::gpu::bindings!(color::pyramid_resample);
 }
-pub(crate) fn apply(
-    ctx: &mut Run<impl Sized>,
-    source: ReadBinding<f32>,
-    prepared: &Prepared,
-) -> Result<Scratch<f32>> {
-    let [width, height] = prepared.extent();
-    source.check_size([width, height, 3])?;
-    let extent = prepared.output_extent();
-    let intermediate = [extent[0], prepared.extent()[1]];
-    let mut horizontal = ctx
-        .scratch_plane_over::<[f32; 3]>("Horizontal RGB pyramid", Zeroed, intermediate)?
-        .flatten();
-    let mut output = ctx
-        .scratch_plane_over::<[f32; 3]>("Resampled RGB pyramid", Zeroed, extent)?
-        .flatten();
-    let mut vertical = *prepared;
-    vertical.controls[1] = 1;
-    let horizontal_params = ctx.uniform(prepared)?;
-    let vertical_params = ctx.uniform(&vertical)?;
-    shader::PyramidResample {
-        source,
-        params: &horizontal_params,
-        destination: horizontal.write(),
+pub(super) struct Work<P> {
+    horizontal: Slot<P, [f32; 3]>,
+    horizontal_params: UniformSlot<P, Prepared>,
+    vertical_params: UniformSlot<P, Prepared>,
+}
+impl Prepared {
+    pub(super) fn declare<P>(&self, b: &mut Builder<P>) -> Work<P> {
+        use foveonic_engine::Geometry::Fixed;
+        Work {
+            horizontal: b.plane("Horizontal RGB pyramid", Zeroed, Fixed(self.intermediate())),
+            horizontal_params: b.uniform(),
+            vertical_params: b.uniform(),
+        }
     }
-    .dispatch_over(ctx.gpu, intermediate);
-    shader::PyramidResample {
-        source: horizontal.read(),
-        params: &vertical_params,
-        destination: output.write(),
+    fn intermediate(&self) -> [u32; 2] {
+        [self.output_extent()[0], self.extent()[1]]
     }
-    .dispatch_over(ctx.gpu, extent);
-    Ok(output)
+}
+impl<P> Work<P> {
+    pub(super) fn resample(
+        self,
+        ctx: &mut Run<P>,
+        source: ReadBinding<f32>,
+        prepared: &Prepared,
+        output: &mut Scratch<f32>,
+    ) -> Result<()> {
+        let [width, height] = prepared.extent();
+        source.check_size([width, height, 3])?;
+        let extent = prepared.output_extent();
+        let intermediate = prepared.intermediate();
+        let mut horizontal = ctx.acquire(self.horizontal)?.flatten();
+        output.read().check_size([extent[0], extent[1], 3])?;
+        let mut vertical = *prepared;
+        vertical.controls[1] = 1;
+        let horizontal_params = ctx.upload_uniform(self.horizontal_params, prepared)?;
+        let vertical_params = ctx.upload_uniform(self.vertical_params, &vertical)?;
+        shader::PyramidResample {
+            source,
+            params: &horizontal_params,
+            destination: horizontal.write(),
+        }
+        .dispatch_over(ctx.gpu, intermediate);
+        shader::PyramidResample {
+            source: horizontal.read(),
+            params: &vertical_params,
+            destination: output.write(),
+        }
+        .dispatch_over(ctx.gpu, extent);
+        Ok(())
+    }
 }
 #[cfg(test)]
 #[path = "pyramid_resample_test.rs"]

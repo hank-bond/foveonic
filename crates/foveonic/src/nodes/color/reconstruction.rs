@@ -8,6 +8,7 @@ mod base_shader {
     use super::Parameters as NoiseParams;
     crate::gpu::bindings!(color::noise_base);
 }
+use super::FilterTarget;
 #[cfg(test)]
 use crate::gpu::ReadGuard;
 use crate::graph::{
@@ -750,28 +751,6 @@ fn context_extent(p: Parameters) -> [u32; 2] {
     [p.source[0], p.source[1]].map(|v| (v as f32 * p.reduction[0]) as u32)
 }
 
-// Full-size filtering updates the declared output directly. Reduced filtering
-// uses the same passes on temporary tiles before restoring the native grid.
-trait FilterTarget {
-    fn read(&self) -> ReadBinding<'_, f32>;
-    fn write(&mut self) -> WriteBinding<'_, f32>;
-}
-impl FilterTarget for Scratch<f32> {
-    fn read(&self) -> ReadBinding<'_, f32> {
-        self.read()
-    }
-    fn write(&mut self) -> WriteBinding<'_, f32> {
-        self.write()
-    }
-}
-impl<T: Kind<Element = f32>> FilterTarget for Image<T> {
-    fn read(&self) -> ReadBinding<'_, f32> {
-        self.read()
-    }
-    fn write(&mut self) -> WriteBinding<'_, f32> {
-        self.binding()
-    }
-}
 fn filter<P>(
     ctx: &mut Run<P>,
     mut raw: Scratch<f32>,
