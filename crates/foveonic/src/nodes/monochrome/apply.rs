@@ -6,7 +6,7 @@ use crate::{
     graph::{
         contract::{
             Builder, Image, In, InitialContents, Kind, Monochrome, NodeIdentity, Out, PreparedNode,
-            Run,
+            Run, Slot, TableSlot, UniformSlot,
         },
         DataType,
         SupportRule::{self, Global, Pointwise},
@@ -57,9 +57,18 @@ pub(crate) struct Ports {
     pub input: In<Self, Samples>,
     pub neighbors: Option<In<Self, Monochrome>>,
     pub output: Out<Self, Samples>,
+    params: UniformSlot<Self, Parameters>,
+    filter: Option<Filter>,
+}
+
+struct Filter {
+    rows: TableSlot<Ports, [u32; 3]>,
+    coefficients: TableSlot<Ports, f32>,
+    bins: Option<Slot<Ports, HistogramBin>>,
 }
 
 impl PreparedNode for Pass {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Samples>;
     fn node_label(&self) -> &'static str {
@@ -89,14 +98,33 @@ impl PreparedNode for Pass {
             Stage::Signal => (Mono, halo(super::SIGNAL_REACH), None, SignedDetail),
             Stage::Expand => (Mono, Pointwise, None, LinearRgb(self.space)),
         };
+        let geometry = self.stage.geometry();
+        let filter = match self.stage {
+            Stage::Directional | Stage::Histogram(_) => b.over_grid(|b, extent| {
+                let directional = matches!(self.stage, Stage::Directional);
+                let (rows, coefficients) = self.prepared.table_lengths(directional);
+                Ok(Filter {
+                    rows: b.table_slot("Mono range rows", rows),
+                    coefficients: b.table_slot("Mono range coefficients", coefficients),
+                    bins: (!directional).then(|| {
+                        let [columns, _] = geometry.resolve(extent);
+                        // Each strip initializes one column of bins per lane.
+                        b.plane(
+                            "Mono histogram bins",
+                            InitialContents::Unspecified,
+                            foveonic_engine::Geometry::Fixed([columns, rows as u32]),
+                        )
+                    }),
+                })
+            }),
+            _ => None,
+        };
         Ports {
+            params: b.uniform(),
+            filter,
             input: b.input(Samples(source), read, Whole),
             neighbors: neighbors.map(|rule| b.input(Monochrome, rule, Whole)),
-            output: b.output(
-                self.stage.output_name(),
-                Samples(output),
-                self.stage.geometry(),
-            ),
+            output: b.output(self.stage.output_name(), Samples(output), geometry),
         }
     }
 
@@ -106,8 +134,7 @@ impl PreparedNode for Pass {
         if let Stage::Histogram(bounds) = self.stage {
             p.area = bounds.unwrap_or([0, 0, width, height]);
         }
-        let uniform = ctx.uniform(&p)?;
-        let params = &uniform;
+        let params = &ctx.upload_uniform(ports.params, &p)?;
         let input_pixels = ctx.read(ports.input).binding();
         let neighbors = || ports.neighbors.ok_or("missing monochrome neighbor input");
         let mut output = ctx.output(ports.output)?;
@@ -149,30 +176,15 @@ impl PreparedNode for Pass {
                 .dispatch_over(ctx.gpu, [width, blocks]);
             }
             Stage::Directional | Stage::Histogram(_) => {
-                let directional = matches!(self.stage, Stage::Directional);
-                let (indexes, weights) = self.prepared.table(directional);
-                let rows = ctx.upload_table("Mono range rows", &indexes)?;
-                let coefficients = ctx.upload_table("Mono range coefficients", &weights)?;
-                let indexes = rows.binding();
+                let filter = ports.filter.ok_or("missing monochrome filter bindings")?;
+                let (indexes, weights) = self.prepared.table(filter.bins.is_none());
+                let rows = ctx.upload_declared(filter.rows, &indexes)?;
+                let coefficients = ctx.upload_declared(filter.coefficients, &weights)?;
+                let indexes = rows.binding().flatten();
                 let weights = coefficients.binding();
-                if directional {
-                    shader::Directional {
-                        input_pixels,
-                        params,
-                        output_pixels,
-                        indexes,
-                        weights,
-                    }
-                    .dispatch(ctx);
-                } else {
-                    const BINS: u32 = 1024;
+                if let Some(bins) = filter.bins {
                     let columns = p.area[2] - p.area[0];
-                    // One column of bins is reused across all strips. Each strip initializes it.
-                    let mut bins = ctx.scratch_plane_over::<HistogramBin>(
-                        "Mono histogram bins",
-                        InitialContents::Unspecified,
-                        [columns, BINS],
-                    )?;
+                    let mut bins = ctx.acquire(bins)?;
                     shader::Histogram {
                         input_pixels,
                         neighbor_pixels: ctx.read(neighbors()?).binding(),
@@ -183,6 +195,15 @@ impl PreparedNode for Pass {
                         histogram_bins: bins.write(),
                     }
                     .dispatch_over(ctx.gpu, [columns, 1]);
+                } else {
+                    shader::Directional {
+                        input_pixels,
+                        params,
+                        output_pixels,
+                        indexes,
+                        weights,
+                    }
+                    .dispatch(ctx);
                 }
             }
         }

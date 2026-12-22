@@ -7,7 +7,7 @@ use crate::{
 };
 use crate::{
     graph::{
-        contract::{Builder, Image, In, Kind, Out, PreparedNode, Run, Transform, UniformSlot},
+        contract::{Builder, Image, Kind, PreparedNode, Run, Transform, UniformSlot},
         DataType, SupportRule, Window,
     },
     recipe::Key,
@@ -267,18 +267,8 @@ impl Kind for Samples {
 }
 
 pub(crate) struct Ports {
-    image: Transform<Self, Samples>,
+    pub image: Transform<Self, Samples>,
     params: Option<UniformSlot<Self, Prepared>>,
-}
-
-impl Ports {
-    pub(crate) fn input(&self) -> &In<Self, Samples> {
-        self.image.input()
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, Samples> {
-        self.image.output()
-    }
 }
 
 impl<const LAYERS: bool> PreparedNode for Pool<LAYERS> {

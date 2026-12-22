@@ -37,7 +37,6 @@ const PIVOT_OUTPUT: f32 = 0.25;
 const NOMINAL_WHITE: f32 = 4095.;
 const EDGE_SIGMA_EV: f32 = 0.45;
 const BROAD_EDGE_SIGMA_EV: f32 = 0.9;
-const UNIFORMS_PER_SCALE: u64 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -201,25 +200,15 @@ impl Guide {
     pub(crate) fn cell_step(self) -> u32 {
         self.smoothing[3] as u32
     }
-    fn stages(self) -> Vec<(u32, u32)> {
+    fn stages(self) -> impl ExactSizeIterator<Item = (u32, u32)> {
         let maximum = self.smoothing[0] as u32;
         let radius = (maximum as f32 / GUIDE_SCALE as f32).round().max(1.) as u32;
-        (0..=radius.ilog2())
-            .rev()
-            .map(|level| {
-                let r = radius >> level;
-                (r * GUIDE_SCALE, (r / 2) * GUIDE_SCALE)
-            })
-            .collect()
+        (0..(radius.ilog2() + 1) as usize).rev().map(move |level| {
+            let r = radius >> level;
+            (r * GUIDE_SCALE, (r / 2) * GUIDE_SCALE)
+        })
     }
-    fn at_scale(
-        mut self,
-        coarse: bool,
-        radius: u32,
-        residual: u32,
-        phase: u32,
-        largest: bool,
-    ) -> Self {
+    fn at_scale(mut self, coarse: bool, radius: u32, residual: u32, largest: bool) -> Self {
         let step = self.cell_step();
         let sample = step * if coarse { COARSE_SCALE } else { 1 };
         let radius = radius / sample;
@@ -232,7 +221,7 @@ impl Guide {
             self.shape[0].div_ceil(sample),
             self.shape[1].div_ceil(sample),
             sample,
-            phase,
+            0,
         ];
         // Native sigma codes are 0.9 and 0.45 stops. Use EV² directly rather
         // than quantizing moments into the original unsigned fixed-point grid.
@@ -256,39 +245,39 @@ pub(crate) fn guide_storage_bytes(extent: [u32; 2], step: u32) -> Option<u64> {
     (w * h).checked_mul(size_of::<f32>() as u64)
 }
 
-/// The scalar base is initialized by fine reduction, updated in place, and
-/// finally encoded in the same buffer. Only moment filters need vec4 storage.
-struct GuideStorage {
-    stages: Vec<(u32, u32)>,
-    fine: [u32; 2],
-    coarse: Option<[u32; 2]>,
-}
-impl GuideStorage {
-    fn new(guide: Guide) -> Self {
-        let stages = guide.stages();
-        let coarse = stages
-            .iter()
-            .any(|&(radius, _)| radius / GUIDE_SCALE > COARSE_THRESHOLD)
-            .then(|| {
-                guide
-                    .extent()
-                    .map(|n| n.div_ceil(guide.cell_step() * COARSE_SCALE))
-            });
-        Self {
-            stages,
-            fine: guide.storage_extent(),
-            coarse,
-        }
-    }
+struct GuideStage {
+    guide: Guide,
+    phases: [UniformSlot<GuidePorts, Guide>; 3],
+    reduce: Option<Slot<GuidePorts, [f32; 4]>>,
 }
 
 impl Guide {
-    pub(crate) fn scratch_bytes(self) -> u64 {
-        let s = GuideStorage::new(self);
-        let uniforms =
-            2 + u64::from(s.coarse.is_some()) + UNIFORMS_PER_SCALE * s.stages.len() as u64;
-        let bytes = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h) * size_of::<[f32; 4]>() as u64;
-        3 * bytes(s.fine) + s.coarse.map_or(0, bytes) + uniforms * size_of::<Guide>() as u64
+    fn with_phase(mut self, phase: u32) -> Self {
+        self.sampling[3] = phase;
+        self
+    }
+
+    fn declare_stages(self, b: &mut Builder<GuidePorts>) -> Vec<GuideStage> {
+        let stages = self.stages();
+        let count = stages.len();
+        let mut coarse = false;
+        let mut work = Vec::with_capacity(count);
+        for (index, (radius, residual)) in stages.enumerate() {
+            let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
+            let guide = self.at_scale(reduced, radius, residual, index + 1 == count);
+            // Radii increase, so the first coarse stage prepares the signal for all wider stages.
+            let reduce = (reduced && !coarse).then(|| {
+                let [w, h, ..] = guide.sampling;
+                b.plane("HDR original coarse guide", Unspecified, Fixed([w, h]))
+            });
+            coarse = reduced;
+            work.push(GuideStage {
+                guide,
+                phases: std::array::from_fn(|_| b.uniform()),
+                reduce,
+            });
+        }
+        work
     }
 
     fn ports(
@@ -299,7 +288,15 @@ impl Guide {
         window: Window,
     ) -> GuidePorts {
         b.require_extent(self.extent());
+        let fine = Fixed(self.storage_extent());
         GuidePorts {
+            guide: b.uniform(),
+            fine: b.plane("HDR original fine guide", Unspecified, fine),
+            statistics: b.plane("HDR statistics and coefficients", Unspecified, fine),
+            horizontal: b.plane("HDR horizontal means", Unspecified, fine),
+            stages: b
+                .over_grid(|b, _| Ok(self.declare_stages(b)))
+                .unwrap_or_default(),
             input: b.input(
                 Linear(space),
                 Halo {
@@ -314,94 +311,93 @@ impl Guide {
 
     fn build(self, ctx: &mut Run<GuidePorts>, ports: GuidePorts) -> Result<Image<BrightnessGuide>> {
         let rgb = ctx.read(ports.input).binding();
-        let storage = GuideStorage::new(self);
         let mut output = ctx.output(ports.output)?;
-        let mut fine =
-            ctx.scratch_plane_over("HDR original fine guide", Unspecified, storage.fine)?;
-        let mut coarse = storage
-            .coarse
-            .map(|extent| ctx.scratch_plane_over("HDR original coarse guide", Unspecified, extent))
-            .transpose()?;
-        let coarse_guide = self.at_scale(true, 8, 0, 0, false);
-        for (parameters, target) in [(self, Some(&mut fine)), (coarse_guide, coarse.as_mut())] {
-            let Some(target) = target else { continue };
-            shader::ReduceGuide {
-                rgb,
-                guide: &ctx.uniform(&parameters)?,
-                filtered: target.write(),
-                output_mask: output.binding(),
-            }
-            .dispatch_over(ctx.gpu, [parameters.sampling[0], parameters.sampling[1]]);
+        let guide = &ctx.upload_uniform(ports.guide, &self)?;
+        let mut signal = ctx.acquire(ports.fine)?;
+        shader::ReduceGuide {
+            rgb,
+            guide,
+            filtered: signal.write(),
+            output_mask: output.binding(),
         }
-        let mut a =
-            ctx.scratch_plane_over("HDR statistics and coefficients", Unspecified, storage.fine)?;
-        let mut b = ctx.scratch_plane_over("HDR horizontal means", Unspecified, storage.fine)?;
-        for (index, &(radius, residual)) in storage.stages.iter().enumerate() {
-            let largest = index + 1 == storage.stages.len();
-            let reduced = radius / GUIDE_SCALE > COARSE_THRESHOLD;
-            let parameters = |phase| self.at_scale(reduced, radius, residual, phase, largest);
-            let signal = if reduced {
-                coarse.as_ref().expect("broad-scale coarse guide")
-            } else {
-                &fine
-            };
-            let [w, h, ..] = parameters(0).sampling;
+        .dispatch_over(ctx.gpu, self.storage_extent());
 
+        let mut statistics = ctx.acquire(ports.statistics)?;
+        let mut horizontal = ctx.acquire(ports.horizontal)?;
+        for stage in ports.stages {
+            let [base, residual, coefficients] = stage.phases;
+            let params = &ctx.upload_uniform(base, &stage.guide)?;
+            let [w, h, ..] = stage.guide.sampling;
+            if let Some(coarse) = stage.reduce {
+                signal = ctx.acquire(coarse)?;
+                shader::ReduceGuide {
+                    rgb,
+                    guide: params,
+                    filtered: signal.write(),
+                    output_mask: output.binding(),
+                }
+                .dispatch_over(ctx.gpu, [w, h]);
+            }
             // Coarse stages overwrite only the cells within their own grid.
             shader::MeanHorizontal {
-                guide: &ctx.uniform(&parameters(0))?,
+                guide: params,
                 moments: signal.read(),
-                filtered: b.write(),
+                filtered: horizontal.write(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::Statistics {
-                guide: &ctx.uniform(&parameters(0))?,
-                moments: b.read(),
-                filtered: a.write(),
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
                 original: signal.read(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanHorizontal {
-                guide: &ctx.uniform(&parameters(1))?,
-                moments: a.read(),
-                filtered: b.write(),
+                guide: &ctx.upload_uniform(residual, &stage.guide.with_phase(1))?,
+                moments: statistics.read(),
+                filtered: horizontal.write(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::Coefficients {
-                guide: &ctx.uniform(&parameters(0))?,
-                moments: b.read(),
-                filtered: a.write(),
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanHorizontal {
-                guide: &ctx.uniform(&parameters(2))?,
-                moments: a.read(),
-                filtered: b.write(),
+                guide: &ctx.upload_uniform(coefficients, &stage.guide.with_phase(2))?,
+                moments: statistics.read(),
+                filtered: horizontal.write(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::MeanVertical {
-                guide: &ctx.uniform(&parameters(0))?,
-                moments: b.read(),
-                filtered: a.write(),
+                guide: params,
+                moments: horizontal.read(),
+                filtered: statistics.write(),
             }
             .dispatch_over(ctx.gpu, [w, h]);
             shader::UpdateBase {
-                guide: &ctx.uniform(&parameters(0))?,
-                moments: a.read(),
+                guide: params,
+                moments: statistics.read(),
                 output_mask: output.binding(),
             }
-            .dispatch_over(ctx.gpu, storage.fine);
+            .dispatch_over(ctx.gpu, self.storage_extent());
         }
         shader::FinishMask {
-            guide: &ctx.uniform(&self)?,
+            guide,
             output_mask: output.binding(),
         }
-        .dispatch_over(ctx.gpu, storage.fine);
+        .dispatch_over(ctx.gpu, self.storage_extent());
         Ok(output)
     }
 }
 
 pub(crate) struct GuidePorts {
+    guide: UniformSlot<Self, Guide>,
+    fine: Slot<Self, [f32; 4]>,
+    statistics: Slot<Self, [f32; 4]>,
+    horizontal: Slot<Self, [f32; 4]>,
+    stages: Vec<GuideStage>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, BrightnessGuide>,
 }
@@ -418,6 +414,7 @@ impl NodeParameters for AdaptiveGuide {
     }
 }
 impl PreparedNode for AdaptiveGuide {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = GuidePorts;
     type Output = Image<BrightnessGuide>;
     fn node_label(&self) -> &'static str {
@@ -449,6 +446,7 @@ impl NodeParameters for ToneMask {
     }
 }
 impl PreparedNode for ToneMask {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = GuidePorts;
     type Output = Image<BrightnessGuide>;
     fn node_label(&self) -> &'static str {
@@ -810,7 +808,7 @@ pub(crate) fn build_guide(
     input: &crate::gpu::ReadGuard,
     guide: Guide,
 ) -> Result<crate::gpu::ReadGuard> {
-    let image = crate::graph::contract::run_for_test(
+    let image = crate::graph::contract::check_allocation(
         gpu.executor(),
         "ToneMask",
         &ToneMask {
@@ -818,9 +816,9 @@ pub(crate) fn build_guide(
             space: ColorSpace::Srgb,
         },
         guide.extent(),
-        &[input],
-        &mut Default::default(),
-    )?;
+        &[(input, guide.extent())],
+        &[true],
+    );
     Ok(image.buffer().clone())
 }
 

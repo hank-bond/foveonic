@@ -1,14 +1,21 @@
 //! Checks metadata-derived cluster support and ordered template matching.
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test, profile::Profile};
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, test_outputs},
+};
 use std::sync::Arc;
 
 #[test]
-fn empty_catalogue_is_valid() {
-    assert!(Prepared::new([64, 64], vec![], 0, 25)
-        .unwrap()
-        .regions
-        .is_empty());
+fn empty_catalogue_requires_no_scratch() {
+    let extent = [64, 64];
+    let repair = Arc::new(Prepared::new(extent, vec![], 0, 25).unwrap());
+    assert!(repair.regions.is_empty());
+    let outputs = test_outputs(&repair, extent);
+    assert_eq!(
+        repair.declared_scratch_bytes(extent, &[true], &outputs),
+        Some(0)
+    );
 }
 
 #[test]
@@ -78,15 +85,14 @@ fn parallel_cluster_regions_match_serial_order_exactly() {
     let input = gpu.upload("Cluster dependency input", &values).unwrap();
     let run = |prepared: Prepared| {
         let before = gpu.executor().activity();
-        let output = run_for_test(
+        let output = check_allocation(
             gpu.executor(),
             "ChromaClusters",
             &Arc::new(prepared),
             [64, 64],
-            &[&input],
-            &mut Profile::default(),
-        )
-        .unwrap();
+            &[(&input, [64, 64])],
+            &[true],
+        );
         assert_eq!(
             gpu.executor().activity().since(before).device_copy_bytes,
             input.size()
@@ -116,15 +122,14 @@ fn cluster_without_a_valid_candidate_uses_the_kernel_fallback() {
     let gpu = Context::test();
     let mut pixels = [1_f32; 5 * 5 * 3];
     let input = gpu.upload("Cluster with no template", &pixels).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "ChromaClusters",
         &Arc::new(prepared),
         extent,
-        &[&input],
-        &mut Profile::default(),
-    )
-    .unwrap();
+        &[(&input, extent)],
+        &[true],
+    );
     let target = (5 + 1) * 3;
     pixels[target..target + 3].fill(0.);
     assert_eq!(

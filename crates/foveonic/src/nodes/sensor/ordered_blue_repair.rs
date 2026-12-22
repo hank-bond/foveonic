@@ -1,11 +1,11 @@
 //! Groups ordered mono defect records into independent GPU batches without changing their dependencies.
 
-use super::defect_set::{DefectSet, Expansion};
+use super::defect_set::{map_bytes, DefectSet, Expansion};
 use crate::{
     graph::{
         contract::{
             Builder, CorrectedSensorBlue, DefectMap, Image, NodeIdentity, Out, PreparedNode,
-            Rewrite, Run, Scratch, ScratchInput, WriteBinding,
+            Rewrite, Run, Scratch, ScratchInput, TableSlot, UniformSlot, WriteBinding,
         },
         SupportRule, Window,
     },
@@ -197,6 +197,11 @@ impl<const STAGE: u32> NodeIdentity for Arc<Prepared<STAGE>> {
     }
 }
 
+struct Repair<P> {
+    jobs: TableSlot<P, [u32; 4]>,
+    batches: Vec<([u32; 2], UniformSlot<P, Params>)>,
+}
+
 impl<const STAGE: u32> Prepared<STAGE> {
     fn blue<P>(
         &self,
@@ -213,23 +218,40 @@ impl<const STAGE: u32> Prepared<STAGE> {
         )
     }
 
+    fn declare_repair<P>(&self, b: &mut Builder<P>) -> Option<Repair<P>> {
+        if self.is_identity() {
+            return None;
+        }
+        b.over_grid(|b, _| {
+            Ok(Repair {
+                jobs: b.table_slot("Ordered blue repair jobs", self.jobs.len()),
+                batches: self
+                    .batches
+                    .iter()
+                    .map(|&batch| (batch, b.uniform()))
+                    .collect(),
+            })
+        })
+    }
+
     // Directional repair publishes the map. General repair continues it as scratch.
     fn repair<P, M>(
         &self,
         ctx: &mut Run<P>,
+        repair: Repair<P>,
         blue: &mut Image<CorrectedSensorBlue>,
         map: &mut M,
         write: impl Fn(&mut M) -> WriteBinding<'_, u32>,
     ) -> Result<()> {
-        let jobs = ctx.upload_table("Ordered blue repair jobs", &self.jobs)?;
+        let jobs = ctx.upload_declared(repair.jobs, &self.jobs)?;
         let maximum = ctx.gpu.limits().max_compute_workgroups_per_dimension;
-        for &[start, count] in self.batches.iter() {
+        for ([start, count], slot) in repair.batches {
             let width = count.min(maximum);
             let mut params = self.params;
             params.controls = [start, count, 0, 0];
             params.counts[2] = width;
             shader::OrderedBlueRepair {
-                params: &ctx.uniform(&params)?,
+                params: &ctx.upload_uniform(slot, &params)?,
                 jobs: jobs.binding(),
                 blue: blue.binding(),
                 defects: write(map),
@@ -243,35 +265,47 @@ impl<const STAGE: u32> Prepared<STAGE> {
 pub(crate) struct DirectionalPorts {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
     pub map: Out<Self, DefectMap>,
-    expansion: Option<Expansion<Self>>,
+    work: Option<DirectionalWork>,
+}
+
+struct DirectionalWork {
+    expansion: Option<Expansion<DirectionalPorts>>,
+    repair: Option<Repair<DirectionalPorts>>,
 }
 
 impl PreparedNode for Arc<Directional> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = DirectionalPorts;
     type Output = (Image<CorrectedSensorBlue>, Option<Image<DefectMap>>);
     fn node_label(&self) -> &'static str {
         "repair directional blue defects"
     }
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
-        DirectionalPorts {
-            blue: self.blue(b, "luma-repair.directional"),
-            expansion: self.marks.expansion(b),
-            map: b.output("luma-repair.defects", DefectMap, Fixed(self.extent())),
+        let blue = self.blue(b, "luma-repair.directional");
+        let map = b.output("luma-repair.defects", DefectMap, Fixed(self.extent()));
+        let repair = self.declare_repair(b);
+        if repair.is_some() {
+            b.always_written(blue.output());
+            b.always_written(&map);
         }
+        let work = (repair.is_some() || b.needed(&map)).then(|| DirectionalWork {
+            expansion: self.marks.expansion(b),
+            repair,
+        });
+        DirectionalPorts { blue, map, work }
     }
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        if self.is_identity() && !ctx.needed(&ports.map) {
+        let Some(work) = ports.work else {
             return Ok((ctx.forward(ports.blue)?, None));
-        }
+        };
         let mut map = ctx.zeroed(ports.map, "Packed defect map")?;
-        self.marks
-            .expand_into(ctx, ports.expansion, map.binding())?;
-        let blue = if self.is_identity() {
-            ctx.forward(ports.blue)?
-        } else {
+        self.marks.expand_into(ctx, work.expansion, map.binding())?;
+        let blue = if let Some(repair) = work.repair {
             let mut blue = ctx.rewrite(ports.blue)?;
-            self.repair(ctx, &mut blue, &mut map, Image::binding)?;
+            self.repair(ctx, repair, &mut blue, &mut map, Image::binding)?;
             blue
+        } else {
+            ctx.forward(ports.blue)?
         };
         Ok((blue, Some(map)))
     }
@@ -279,9 +313,16 @@ impl PreparedNode for Arc<Directional> {
 
 pub(crate) struct DarkPorts {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
+    work: Option<DarkWork>,
+}
+
+struct DarkWork {
+    repair: Repair<DarkPorts>,
+    marks: TableSlot<DarkPorts, [u32; 2]>,
 }
 
 impl PreparedNode for Arc<DarkOffsets> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = DarkPorts;
     type Output = Image<CorrectedSensorBlue>;
     fn node_label(&self) -> &'static str {
@@ -290,24 +331,28 @@ impl PreparedNode for Arc<DarkOffsets> {
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         DarkPorts {
             blue: self.blue(b, "luma-repair.dark-offsets"),
+            work: self.declare_repair(b).map(|repair| DarkWork {
+                repair,
+                marks: b.table_slot("Defect set", self.marks.upload_entries().len()),
+            }),
         }
     }
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        if self.is_identity() {
+        let Some(DarkWork { repair, marks }) = ports.work else {
             return ctx.forward(ports.blue);
-        }
+        };
         let mut blue = ctx.rewrite(ports.blue)?;
-        let jobs = ctx.upload_table("Ordered blue repair jobs", &self.jobs)?;
-        let marks = ctx.upload_table("Defect set", self.marks.upload_entries())?;
+        let jobs = ctx.upload_declared(repair.jobs, &self.jobs)?;
+        let marks = ctx.upload_declared(marks, self.marks.upload_entries())?;
         let maximum = ctx.gpu.limits().max_compute_workgroups_per_dimension;
-        for &[start, count] in self.batches.iter() {
-            let lanes = shader::DarkOffsets::WORKGROUP[0];
+        let lanes = shader::DarkOffsets::WORKGROUP[0];
+        for ([start, count], slot) in repair.batches {
             let width = count.div_ceil(lanes).min(maximum) * lanes;
             let mut params = self.params;
             params.controls = [start, count, 0, 0];
             params.counts[2] = width;
             shader::DarkOffsets {
-                params: &ctx.uniform(&params)?,
+                params: &ctx.upload_uniform(slot, &params)?,
                 jobs: jobs.binding(),
                 blue: blue.binding(),
                 defect_entries: marks.binding(),
@@ -321,27 +366,35 @@ impl PreparedNode for Arc<DarkOffsets> {
 pub(crate) struct GeneralPorts {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
     pub map: ScratchInput<Self, DefectMap>,
+    repair: Option<Repair<Self>>,
 }
 
 impl PreparedNode for Arc<General> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = GeneralPorts;
     type Output = Image<CorrectedSensorBlue>;
     fn node_label(&self) -> &'static str {
         "repair general blue defects"
     }
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
+        let repair = self.declare_repair(b);
+        if repair.is_some() {
+            // A retained directional map needs a private copy for repair.
+            b.charge(Some(map_bytes(self.extent())));
+        }
         GeneralPorts {
             blue: self.blue(b, "luma-repair.blue"),
             map: b.scratch_input(DefectMap, SupportRule::Global, Window::Whole),
+            repair,
         }
     }
     fn execute(&self, ctx: &mut Run<Self::Ports>, ports: Self::Ports) -> Result<Self::Output> {
-        if self.is_identity() {
+        let Some(repair) = ports.repair else {
             return ctx.forward(ports.blue);
-        }
+        };
         let mut blue = ctx.rewrite(ports.blue)?;
         let mut map = ctx.scratch_from(ports.map, "Packed defect map")?;
-        self.repair(ctx, &mut blue, &mut map, Scratch::write)?;
+        self.repair(ctx, repair, &mut blue, &mut map, Scratch::write)?;
         Ok(blue)
     }
 }

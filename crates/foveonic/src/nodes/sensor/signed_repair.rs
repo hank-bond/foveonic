@@ -62,18 +62,8 @@ impl NodeIdentity for Defects {
 }
 
 pub(crate) struct Ports<W> {
-    image: Transform<Self, CalibratedLayers>,
+    pub image: Transform<Self, CalibratedLayers>,
     work: Option<W>,
-}
-
-impl<W> Ports<W> {
-    pub(crate) fn input(&self) -> &In<Self, CalibratedLayers> {
-        self.image.input()
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, CalibratedLayers> {
-        self.image.output()
-    }
 }
 
 impl Params {

@@ -4,7 +4,8 @@ use super::spatial_color_gain::Grid;
 use crate::{
     graph::{
         contract::{
-            Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, Transform, Unary,
+            Builder, CorrectedSensorBlue, Image, NodeIdentity, PreparedNode, Run, TableSlot,
+            Transform, UniformSlot,
         },
         SupportRule::Pointwise,
         Window::Whole,
@@ -132,9 +133,20 @@ impl NodeIdentity for Arc<Prepared> {
     }
 }
 
-type Ports = Unary<CorrectedSensorBlue>;
+pub(crate) struct Ports {
+    pub image: Transform<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    grid: TableSlot<Ports, f32>,
+    rows: TableSlot<Ports, [u32; 4]>,
+    segments: TableSlot<Ports, [u32; 4]>,
+}
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<CorrectedSensorBlue>;
 
@@ -144,15 +156,22 @@ impl PreparedNode for Arc<Prepared> {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent);
-        Unary {
+        let passes_through = self.passes_through();
+        Ports {
             image: b.transform(
                 "shading.blue",
                 CorrectedSensorBlue,
                 Inherited,
                 Pointwise,
                 Whole,
-                self.passes_through(),
+                passes_through,
             ),
+            work: (!passes_through).then(|| Work {
+                params: b.uniform(),
+                grid: b.table_slot("Cell gain knots", self.grid.len()),
+                rows: b.table_slot("Cell gain vertical interpolation", self.rows.len()),
+                segments: b.table_slot("Cell gain horizontal segments", self.segments.len()),
+            }),
         }
     }
 
@@ -161,14 +180,17 @@ impl PreparedNode for Arc<Prepared> {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => (ctx.read(input), output),
         };
-
-        let uniform = ctx.uniform(&Params {
-            shape: self.shape,
-            spacing: [self.spacing.to_bits(), self.scale, 0, 0],
-        })?;
-        let grid = ctx.upload_table("Cell gain knots", &self.grid)?;
-        let rows = ctx.upload_table("Cell gain vertical interpolation", &self.rows)?;
-        let segments = ctx.upload_table("Cell gain horizontal segments", &self.segments)?;
+        let work = ports.work.ok_or("missing cell gain bindings")?;
+        let uniform = ctx.upload_uniform(
+            work.params,
+            &Params {
+                shape: self.shape,
+                spacing: [self.spacing.to_bits(), self.scale, 0, 0],
+            },
+        )?;
+        let grid = ctx.upload_declared(work.grid, &self.grid)?;
+        let rows = ctx.upload_declared(work.rows, &self.rows)?;
+        let segments = ctx.upload_declared(work.segments, &self.segments)?;
         let mut output = ctx.output(output)?;
         // Each invocation walks a horizontal knot interval on one row of cells.
         shader::CellGain {

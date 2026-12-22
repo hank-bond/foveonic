@@ -7,7 +7,6 @@ mod shader {
 
 use crate::{
     color_space::{ColorSpace, TiffColorSpace},
-    graph::contract::{InitialContents::Zeroed, Scratch},
     noise::{Controls, Parameters},
     recipe::Key,
     source::Result,
@@ -97,41 +96,6 @@ pub(crate) struct Prepared {
     identity: bool,
 }
 impl Prepared {
-    /// The neutral spatial controls skip the pyramid. Uniforms are still
-    /// allocated when the identity branch returns the input unchanged.
-    pub(crate) fn allocation(
-        self,
-        params: Parameters,
-        requested: Requested,
-    ) -> Option<crate::render::allocation::GpuAllocation> {
-        use crate::render::allocation::{image_bytes, uploaded_bytes, GpuAllocation};
-        if self.blur_step_count != 0 || !requested.layers {
-            return None;
-        }
-        let params_bytes = uploaded_bytes::<Parameters>(1)?;
-        let uniforms = params_bytes.checked_add(uploaded_bytes::<Uniforms>(1)?)?;
-        if self.returns_raw_layers() {
-            let extent = super::reconstruction::checked_atlas_extent(params)?;
-            // Input-size validation runs before the identity return in apply.
-            image_bytes(extent, 3)?;
-            if !requested.change {
-                return GpuAllocation::new(0, uniforms);
-            }
-            // Inspection projects a one-channel atlas with a second params upload.
-            return GpuAllocation::new(
-                image_bytes(params.output_extent(), 1)?,
-                uniforms
-                    .checked_add(image_bytes(extent, 1)?)?
-                    .checked_add(params_bytes)?,
-            );
-        }
-        if requested.change {
-            return None;
-        }
-        let extent = super::reconstruction::whole_atlas_extent(params)?;
-        GpuAllocation::new(image_bytes(extent, 3)?, uniforms)
-    }
-
     pub(crate) fn returns_raw_layers(self) -> bool {
         self.identity
     }
@@ -181,13 +145,14 @@ impl Prepared {
 
 use crate::graph::{
     contract::{
-        Builder, ConditionedTiles, FilteredTiles, Image, In, LuminanceRatio, NodeIdentity, Out,
-        PreparedNode, RatioTiles, Run,
+        Builder, ConditionedTiles, FilteredTiles, Image, In, InitialContents::Unspecified,
+        LuminanceRatio, NodeIdentity, Out, PreparedNode, RatioTiles, Run, Scratch, Slot,
+        UniformSlot,
     },
     SupportRule::Global,
     Window::Whole,
 };
-use foveonic_engine::Geometry::Fixed;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 pub struct Restore {
     pub(crate) params: Parameters,
@@ -217,9 +182,30 @@ pub(crate) struct Ports {
     pub ratio: Option<In<Self, RatioTiles>>,
     pub layers: Out<Self, FilteredTiles>,
     pub change: Out<Self, LuminanceRatio>,
+    work: Option<Restoration>,
+}
+
+struct Restoration {
+    params: UniformSlot<Ports, Parameters>,
+    controls: UniformSlot<Ports, Uniforms>,
+    pyramid: Option<Pyramid>,
+    change: Option<Slot<Ports, f32>>,
+}
+
+struct Pyramid {
+    fine: Slot<Ports, f32>,
+    horizontal: Slot<Ports, f32>,
+    steps: Vec<Blur>,
+}
+
+struct Blur {
+    step: f32,
+    axes: [UniformSlot<Ports, Uniforms>; 2],
+    start_coarse: Option<Slot<Ports, f32>>,
 }
 
 impl PreparedNode for Restore {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = (Option<Image<FilteredTiles>>, Option<Image<LuminanceRatio>>);
     fn node_label(&self) -> &'static str {
@@ -228,6 +214,39 @@ impl PreparedNode for Restore {
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         let tiles = self.params.atlas_extent();
         b.require_extent(tiles);
+        let layers = b.output("texture.layers-tiles", FilteredTiles, Fixed(tiles));
+        let change = b.output(
+            CHANGE_NAME,
+            LuminanceRatio,
+            Fixed(self.params.output_extent()),
+        );
+        let inspect = b.needed(&change);
+        let restore = b.needed(&layers) && !self.prepared.returns_raw_layers();
+        let work = (inspect || restore).then(|| {
+            let steps = &self.prepared.uniforms.steps[..self.prepared.blur_step_count];
+            Restoration {
+                params: b.uniform(),
+                controls: b.uniform(),
+                pyramid: (!steps.is_empty()).then(|| Pyramid {
+                    fine: b.plane("Texture luminance residual", Unspecified, Inherited),
+                    horizontal: b.plane("Texture horizontal blur", Unspecified, Inherited),
+                    steps: steps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &step)| Blur {
+                            step,
+                            axes: [b.uniform(), b.uniform()],
+                            start_coarse: (index == FINE_BOUNDARY_STEP + 1)
+                                .then(|| b.plane("Texture coarse blur", Unspecified, Inherited)),
+                        })
+                        .collect(),
+                }),
+                change: inspect.then(|| {
+                    b.charge(crate::render::allocation::uploaded_bytes::<Parameters>(1));
+                    b.plane("Texture luminance change", Unspecified, Inherited)
+                }),
+            }
+        });
         Ports {
             raw: b.input(ConditionedTiles, Global, Whole),
             base: self
@@ -238,36 +257,28 @@ impl PreparedNode for Restore {
                 .prepared
                 .needs_ratio()
                 .then(|| b.input(RatioTiles, Global, Whole)),
-            layers: b.output("texture.layers-tiles", FilteredTiles, Fixed(tiles)),
-            change: b.output(
-                CHANGE_NAME,
-                LuminanceRatio,
-                Fixed(self.params.output_extent()),
-            ),
+            layers,
+            change,
+            work,
         }
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let raw = ctx.read(ports.raw);
         let input_values = raw.binding();
         let need_layers = ctx.needed(&ports.layers);
-        let need_change = ctx.needed(&ports.change);
-        if !need_layers && !need_change {
+        if !need_layers && !ctx.needed(&ports.change) {
             return Err("no texture output requested".into());
         }
-        let params = &ctx.uniform(&self.params)?;
-        let controls = &ctx.uniform(&self.prepared.uniforms)?;
-        let identity = self.prepared.returns_raw_layers();
-        if identity && !need_change {
+        let Some(work) = ports.work else {
             return Ok((Some(ctx.publish(ports.layers, raw.buffer().clone())?), None));
-        }
+        };
+        let params = &ctx.upload_uniform(work.params, &self.params)?;
+        let controls = &ctx.upload_uniform(work.controls, &self.prepared.uniforms)?;
         // Inactive branches still need valid shader bindings.
         let base = ports.base.map_or(input_values, |p| ctx.read(p).binding());
         let ratios = ports.ratio.map_or(input_values, |p| ctx.read(p).binding());
-        let steps = &self.prepared.uniforms.steps[..self.prepared.blur_step_count];
-        let (fine, coarse) = if steps.is_empty() {
-            (None, None)
-        } else {
-            let mut fine = ctx.scratch_plane("Texture luminance residual", Zeroed)?;
+        let (fine, coarse) = if let Some(pyramid) = work.pyramid {
+            let mut fine = ctx.acquire(pyramid.fine)?;
             shader::Extract {
                 input_values,
                 params,
@@ -277,37 +288,44 @@ impl PreparedNode for Restore {
                 controls,
             }
             .dispatch(ctx);
+            let mut horizontal = ctx.acquire(pyramid.horizontal)?;
             let mut coarse = None;
-            for (index, &step) in steps.iter().enumerate() {
-                for axis in 0..2 {
-                    let mut output = ctx.scratch_plane("Texture binomial scale", Zeroed)?;
-                    shader::Blur {
-                        input_values: coarse.as_ref().unwrap_or(&fine).read(),
-                        params,
-                        output_values: output.write(),
-                        controls: &ctx.uniform(&Uniforms {
-                            steps: [step, axis as f32, 0., 0.],
-                            ..self.prepared.uniforms
-                        })?,
-                    }
-                    .dispatch(ctx);
-                    if index <= FINE_BOUNDARY_STEP {
-                        fine = output;
-                    } else {
-                        coarse = Some(output);
-                    }
+            for blur in pyramid.steps {
+                let [x, y] = blur.axes;
+                let settings = |axis| Uniforms {
+                    steps: [blur.step, axis, 0., 0.],
+                    ..self.prepared.uniforms
+                };
+                shader::Blur {
+                    input_values: coarse.as_ref().unwrap_or(&fine).read(),
+                    params,
+                    output_values: horizontal.write(),
+                    controls: &ctx.upload_uniform(x, &settings(0.))?,
                 }
+                .dispatch(ctx);
+                if let Some(slot) = blur.start_coarse {
+                    coarse = Some(ctx.acquire(slot)?);
+                }
+                shader::Blur {
+                    input_values: horizontal.read(),
+                    params,
+                    output_values: coarse.as_mut().unwrap_or(&mut fine).write(),
+                    controls: &ctx.upload_uniform(y, &settings(1.))?,
+                }
+                .dispatch(ctx);
             }
             (Some(fine), coarse)
+        } else {
+            (None, None)
         };
         let fine_low = fine.as_ref().map_or(ratios, Scratch::read);
         let coarse_low = coarse.as_ref().map_or(fine_low, Scratch::read);
         let layers_result = if !need_layers {
             None
-        } else if identity {
+        } else if self.prepared.returns_raw_layers() {
             Some(ctx.publish(ports.layers, raw.buffer().clone())?)
         } else {
-            let mut layers = ctx.zeroed(ports.layers, "Restored sensor texture")?;
+            let mut layers = ctx.output(ports.layers)?;
             shader::MixTexture {
                 input_values,
                 params,
@@ -321,8 +339,8 @@ impl PreparedNode for Restore {
             .dispatch(ctx);
             Some(layers)
         };
-        let change_result = if need_change {
-            let mut change = ctx.scratch_plane("Texture luminance change", Zeroed)?;
+        let change_result = if let Some(slot) = work.change {
+            let mut change = ctx.acquire(slot)?;
             shader::InspectTexture {
                 input_values,
                 params,
@@ -358,6 +376,7 @@ pub(crate) struct Inputs<'a> {
     pub base: Option<&'a ReadGuard>,
     pub ratio: Option<&'a ReadGuard>,
 }
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Requested {
     pub layers: bool,

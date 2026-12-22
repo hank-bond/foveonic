@@ -30,6 +30,23 @@ fn pixel_gains_are_distinct_and_cell_gains_keep_the_established_key() {
 }
 
 #[test]
+fn identity_gains_need_no_scratch_on_either_grid() {
+    let extent = [34, 26];
+    for prepare in [Prepared::new, Prepared::pixels] {
+        let grid = Grid {
+            extent: [4, 2],
+            values: vec![1.; 8],
+        };
+        let node = Arc::new(prepare(extent, grid).unwrap());
+        let outputs = crate::graph::contract::test_outputs(&node, extent);
+        assert_eq!(
+            node.declared_scratch_bytes(extent, &[true], &outputs),
+            Some(0)
+        );
+    }
+}
+
+#[test]
 #[ignore = "gpu"]
 fn uneven_knot_intervals_write_every_cell_and_pixel() {
     let gpu = crate::gpu::Context::test();
@@ -44,15 +61,14 @@ fn uneven_knot_intervals_write_every_cell_and_pixel() {
         let [w, h] = prepared.extent;
         let samples: Vec<_> = (1..=w * h).map(|v| v as f32).collect();
         let input = gpu.upload("Blue samples", &samples).unwrap();
-        let output = crate::graph::contract::run_for_test(
+        let output = crate::graph::contract::check_allocation(
             gpu.executor(),
             "CellGain",
             &Arc::new(prepared),
             [w, h],
-            &[&input],
-            &mut Default::default(),
-        )
-        .unwrap();
+            &[(&input, [w, h])],
+            &[true],
+        );
         let expected: Vec<_> = samples.iter().map(|v| v * 2.).collect();
         assert_eq!(
             gpu.readback(output.buffer()).unwrap(),

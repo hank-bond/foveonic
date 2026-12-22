@@ -2,7 +2,10 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, NodeIdentity, PreparedNode, Run, Sensor, Transform, Unary},
+        contract::{
+            Builder, Image, NodeIdentity, PreparedNode, Run, Sensor, TableSlot, Transform,
+            UniformSlot,
+        },
         SupportRule::Pointwise,
         Window::Whole,
     },
@@ -157,9 +160,19 @@ impl NodeIdentity for Named {
     }
 }
 
-type Ports = Unary<Sensor>;
+pub(crate) struct Ports {
+    pub image: Transform<Self, Sensor>,
+    work: Option<Work>,
+}
+
+struct Work {
+    params: UniformSlot<Ports, Params>,
+    tables: TableSlot<Ports, f32>,
+    axes: TableSlot<Ports, Axis>,
+}
 
 impl PreparedNode for Named {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -169,15 +182,21 @@ impl PreparedNode for Named {
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent([self.gain.shape[0], self.gain.shape[1]]);
-        Unary {
+        let passes_through = self.passes_through();
+        Ports {
             image: b.transform(
                 self.output,
                 Sensor,
                 Inherited,
                 Pointwise,
                 Whole,
-                self.passes_through(),
+                passes_through,
             ),
+            work: (!passes_through).then(|| Work {
+                params: b.uniform(),
+                tables: b.table_slot("Spatial color gain knots", self.gain.tables.len()),
+                axes: b.table_slot("Spatial color gain axes", self.gain.axes.len()),
+            }),
         }
     }
 
@@ -187,13 +206,17 @@ impl PreparedNode for Named {
             Transform::Pass(pair) => return ctx.forward(pair),
             Transform::Compute { input, output } => (ctx.read(input), output),
         };
+        let work = ports.work.ok_or("missing spatial gain bindings")?;
         let [hi, lo] = gain.inverse_spacing;
-        let params = ctx.uniform(&Params {
-            shape: gain.shape,
-            spacing: [hi.to_bits(), lo.to_bits(), 0, 0],
-        })?;
-        let tables = ctx.upload_table("Spatial color gain knots", &gain.tables)?;
-        let axes = ctx.upload_table("Spatial color gain axes", &gain.axes)?;
+        let params = ctx.upload_uniform(
+            work.params,
+            &Params {
+                shape: gain.shape,
+                spacing: [hi.to_bits(), lo.to_bits(), 0, 0],
+            },
+        )?;
+        let tables = ctx.upload_declared(work.tables, &gain.tables)?;
+        let axes = ctx.upload_declared(work.axes, &gain.axes)?;
         let mut output = ctx.output(output)?;
         shader::SpatialColorGain {
             source: input.binding(),

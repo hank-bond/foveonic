@@ -1,6 +1,6 @@
 //! Checks stable cluster priorities, dependency batches and support validation.
 use super::*;
-use crate::{graph::contract::run_for_test, profile::Profile};
+use crate::graph::contract::{check_allocation, test_outputs};
 
 fn test_clusters() -> Vec<Cluster> {
     [([16, 16], 5), ([16, 25], 8), ([48, 48], 5), ([16, 34], 5)]
@@ -11,6 +11,17 @@ fn test_clusters() -> Vec<Cluster> {
             points: vec![[0, 0]],
         })
         .into()
+}
+
+#[test]
+fn empty_catalogue_requires_no_scratch() {
+    let extent = [64, 64];
+    let repair = std::sync::Arc::new(Prepared::new(extent, vec![], 8).unwrap());
+    let outputs = test_outputs(&repair, extent);
+    assert_eq!(
+        repair.declared_scratch_bytes(extent, &[true], &outputs),
+        Some(0)
+    );
 }
 
 #[test]
@@ -31,15 +42,14 @@ fn batched_repair_matches_catalogue_order() {
     let input = gpu.upload("Luma cluster input", &samples).unwrap();
     let repair = |p: Prepared, source: &crate::gpu::ReadGuard| {
         let p = std::sync::Arc::new(p);
-        run_for_test(
+        check_allocation(
             gpu.executor(),
             "LumaClusters",
             &p,
             p.extent(),
-            &[source],
-            &mut Profile::default(),
+            &[(source, p.extent())],
+            &[true],
         )
-        .unwrap()
     };
     let p = Prepared::new([64, 64], test_clusters(), 8).unwrap();
     let batched = repair(p, &input);

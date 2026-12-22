@@ -1,7 +1,10 @@
 //! Checks ordered chroma repair parameters, dependency batches and serial-order equivalence.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test, profile::Profile};
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, test_outputs},
+};
 use std::sync::Arc;
 
 #[test]
@@ -17,6 +20,15 @@ fn empty_chroma_stages_keep_no_repair_records() {
     )
     .unwrap();
     assert!(prepared.records.is_empty());
+    let prepared = Arc::new(prepared);
+    for stage in [Stage::Single, Stage::General] {
+        let repair = prepared.stage(stage);
+        let outputs = test_outputs(&repair, [12, 12]);
+        assert_eq!(
+            repair.declared_scratch_bytes([12, 12], &[true], &outputs),
+            Some(0)
+        );
+    }
 }
 
 #[test]
@@ -99,15 +111,14 @@ fn directional_contrast_reduces_channels_after_neighbor_terms() {
     .unwrap();
     let gpu = Context::test();
     let input = gpu.upload("Directional tie patch", &values).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "ChromaRepair",
         &Arc::new(prepared).stage(Stage::Single),
         [12, 12],
-        &[&input],
-        &mut Profile::default(),
-    )
-    .unwrap();
+        &[(&input, [12, 12])],
+        &[true],
+    );
     let bytes = gpu.readback(output.buffer()).unwrap();
     let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
     assert!((actual[(6 * 12 + 6) * 3 + 2] - 251.39392).abs() < 0.0001);
@@ -176,15 +187,14 @@ fn parallel_batches_match_serial_record_order_exactly() {
             .collect::<Vec<_>>()
             .into();
         let run = |prepared: Prepared| {
-            let output = run_for_test(
+            let output = check_allocation(
                 gpu.executor(),
                 "ChromaRepair",
                 &Arc::new(prepared).stage(stage),
                 extent,
-                &[&input],
-                &mut Profile::default(),
-            )
-            .unwrap();
+                &[(&input, extent)],
+                &[true],
+            );
             gpu.readback(output.buffer()).unwrap()
         };
         let result = run(parallel);

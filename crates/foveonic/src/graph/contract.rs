@@ -273,20 +273,6 @@ impl<P> Builder<'_, P> {
     }
 }
 
-pub(crate) struct Unary<T> {
-    pub image: Transform<Self, T>,
-}
-
-impl<T> Unary<T> {
-    pub(crate) fn input(&self) -> &In<Self, T> {
-        self.image.input()
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, T> {
-        self.image.output()
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RewriteSlots {
     pub input: usize,
@@ -748,6 +734,13 @@ impl<P> Builder<'_, P> {
                 self.scratch_bytes = None;
                 None
             }
+        }
+    }
+
+    pub(crate) fn uniforms<T: bytemuck::Pod>(&mut self, count: usize) -> Vec<UniformSlot<P, T>> {
+        match self.mode {
+            Mode::Bind { .. } | Mode::Size { .. } => (0..count).map(|_| self.uniform()).collect(),
+            Mode::Handles | Mode::Schema | Mode::Regions => Vec::new(),
         }
     }
 
@@ -1354,15 +1347,7 @@ impl<'a, P> Run<'a, P> {
         })
     }
 
-    pub(crate) fn table<T: bytemuck::Pod + Send + Sync + 'static>(
-        &self,
-        label: &str,
-        values: &crate::recipe::Shared<T>,
-    ) -> Result<Table<T>> {
-        let buffer = self.gpu.upload_shared(label, values)?;
-        Ok(Table(buffer, PhantomData))
-    }
-
+    #[cfg(test)]
     pub(crate) fn scratch_plane<T: bytemuck::Pod>(
         &self,
         label: &str,
@@ -1371,6 +1356,7 @@ impl<'a, P> Run<'a, P> {
         self.scratch_plane_over(label, initial, self.extent)
     }
 
+    #[cfg(test)]
     pub(crate) fn scratch_plane_over<T: bytemuck::Pod>(
         &self,
         label: &str,
@@ -1382,10 +1368,10 @@ impl<'a, P> Run<'a, P> {
 
     pub(crate) fn upload_scratch<T: bytemuck::Pod>(
         &self,
-        label: &str,
+        slot: TableSlot<P, T>,
         values: &[T],
     ) -> Result<Scratch<T>> {
-        Scratch::upload(self.gpu, label, values)
+        Scratch::upload(self.gpu, slot.check(values)?, values)
     }
 
     pub(crate) fn upload_table<T: bytemuck::Pod>(
@@ -1437,6 +1423,7 @@ impl<P> Run<'_, P> {
         slot: TableSlot<P, T>,
         values: &crate::recipe::Shared<T>,
     ) -> Result<Table<T>> {
-        self.table(slot.check(values)?, values)
+        let buffer = self.gpu.upload_shared(slot.check(values)?, values)?;
+        Ok(Table(buffer, PhantomData))
     }
 }

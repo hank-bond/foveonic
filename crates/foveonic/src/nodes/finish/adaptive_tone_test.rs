@@ -47,7 +47,22 @@ fn apply_with_analysis(
     analysis_params: Params,
 ) -> Result<Output> {
     let curve = crate::recipe::Shared::from(curve.to_vec());
-    let fit = fit_scene(gpu, analysis, &curve, analysis_params)?;
+    let fit = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "AdaptiveToneFit",
+        &Fit {
+            analysis: analysis_params,
+            curve: curve.clone(),
+            space: ColorSpace::Srgb,
+        },
+        analysis_params.extent(),
+        &[
+            (analysis.rgb, analysis_params.extent()),
+            (analysis.mask, analysis_params.guide_extent()),
+        ],
+        &[true],
+    );
+    let fit = fit.buffer().clone();
     let rgb = apply_response(gpu, input, &fit, &curve, params)?;
     Ok(Output { rgb, fit })
 }

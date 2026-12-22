@@ -57,9 +57,9 @@ pub(super) fn build(
     let pooled = graph.connect(
         pool(pool::Signal::Rgb)?.corrected(),
         "sensor-rgb-grid",
-        |p| Ok([p.input().from(repaired.index())]),
+        |p| Ok([p.image.input().from(repaired.index())]),
     )?;
-    let unfiltered = pooled.id(pooled.ports.output())?;
+    let unfiltered = pooled.id(pooled.ports.image.output())?;
     let unfiltered = graph.output_id(unfiltered.index(), Sensor)?;
     let restoration = native.restoration;
     let node = graph.connect(
@@ -92,7 +92,7 @@ pub(super) fn build(
     })?;
     let restored = node.id(&node.ports.rgb)?;
     let highlight_mask = node.id(&node.ports.mask)?;
-    let recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
+    let recovery_mask = node.ports.flags().map(|h| node.id(h)).transpose()?;
     let rgb = if let Some(prepared) = stage2::prepare_shading(metadata, white_balance)? {
         stage2::shade_rgb(
             graph,

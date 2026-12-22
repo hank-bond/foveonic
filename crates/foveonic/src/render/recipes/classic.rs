@@ -205,14 +205,14 @@ fn compose(
     finish!(layers.index());
     if route.repair {
         let repair = prepare::prepare_signed_repair(metadata)?;
-        let node = graph.connect(repair, "", |p| Ok([p.input().bind(layers)]))?;
-        layers = node.id(node.ports.output())?;
+        let node = graph.connect(repair, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
         finish!(layers.index());
     }
     if let Some(strength) = route.red_detail_strength()? {
         let red = prepare::prepare_red_detail(metadata, strength)?;
-        let node = graph.connect(red, "", |p| Ok([p.input().bind(layers)]))?;
-        layers = node.id(node.ports.output())?;
+        let node = graph.connect(red, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
         finish!(layers.index());
     }
     if route.highlights()? {
@@ -223,8 +223,8 @@ fn compose(
     }
     if route.despeckle {
         let despeckle = prepare::prepare_despeckle(metadata)?;
-        let node = graph.connect(despeckle, "", |p| Ok([p.input().bind(layers)]))?;
-        layers = node.id(node.ports.output())?;
+        let node = graph.connect(despeckle, "", |p| Ok([p.image.input().bind(layers)]))?;
+        layers = node.id(node.ports.image.output())?;
         finish!(layers.index());
     }
     let range_controls = route

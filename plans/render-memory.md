@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. Next finish the remaining formulas and the repair and monochrome nodes. Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. The [uniform migration](#uniform-only-operations) covers the small uploads. The [filter and table migration](#filters-tables-and-resize) covers all the generic estimates seen in the mixed edit replay. The [remaining static declarations](#repair-monochrome-tone-and-reconstruction) bring coverage to 110 of 111 processing variants. Next evaluate [ColorField sizing](#colorfield-sizing-study) and [which estimates change admission](#what-changes-the-graph-estimate). Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -1122,6 +1122,70 @@ All 112 deliveries matched across eight mixed photos at 576 MiB, opening then 13
 **Mac comparison.** Six trials per workflow against main found no flagged regressions. One-photo warm edits took 16.7 ms in both builds. Eight-photo edits took 32.9 → 24.9 ms and 66.6 → 41.7 ms under pressure. Peak process memory in the two-photo cache workflow fell from 1,632 to 1,575 MiB. Keep watching opening one photo (258.3 → 278.5 ms) and foreground 200% zoom (322.9 → 341.6 ms). These comparisons include earlier branch changes. Quattro monochrome, inspection and scopes passed in the native app.
 
 **Follow-up.** Measure dirty-plane reuse in ChannelNoise before removing three possible clears. BluePattern and Multiscale still charge successive allocations together. Compare that sum with measured live storage on active inputs before changing admission.
+
+### Repair, monochrome, tone and reconstruction
+
+**Coverage.** This group adds 23 processing variants. Of 111 processing variants, 110 now size scratch in their node declarations. The three named views declare zero scratch. Three imports and ColorField still use the generic estimate. No standalone per-operation formulas remain in the planner. The calculation of output bytes, input release and graph admission is unchanged.
+
+**What simplified?** Recipes connect transforms directly. This removed the unary wrapper and six pairs of forwarding methods. Only tests still have access to the untyped scratch-plane requests on Run. Mutable uploads consume a declared table slot. A sequence of repair batches requests one uniform per batch. Schema, handle and spatial queries skip the vector of batch slots. Active repair can require a private copy of a held map. Empty repair still validates the grid.
+
+**Memory.** Both texture paths reuse planes across passes. Monochrome blur uses its output for intermediate values. HighlightRestoration now charges fixed shader destinations as temporary when the graph asks only for a mask. Asking for a mask still runs the RGB work. Check whether a separate dispatch is worthwhile in the later optimization pass.
+
+**Review.** Added partial-hit coverage for both cache orders of the active texture and directional banding pairs. Match the producer by graph index because the same operation can appear many times. For later cleanup, trace shared Merrill packing, stitching and polyphase uploads. The helpers still issue uploads that callers charge separately.
+
+
+**Readbacks.** On M1 Pro all 112 mixed deliveries at 576 MiB matched the preceding tranche byte for byte. A separate varying monochrome signal at 529 × 501 pixels matched byte for byte at full, half, quarter and eighth scale. It kept ten dispatches and cut total storage and uniform requests from 10,601,480 to 4,240,752 bytes. Simultaneous usage can be lower.
+
+**Mac checks.** The release build passed 898 unit tests and 361 focused GPU and original-file checks. Workspace formatting, Clippy, the scoped node lint, the test inventory and the documentation checks passed.
+
+Quattro monochrome, inspection and scopes passed in the native app. The coordinator ran six trials per workflow against main (`9c8c8e90`), with separate memory sampling and cached baseline results where available. None of five workflows flagged a regression. One-photo warm edits held at 16.7 ms. Eight-photo edits took 32.9 → 25.0 ms and 66.5 → 41.7 ms under pressure. Peak process memory in the two-photo cache workflow fell from 1,632 to 1,573 MiB. Initial single selection (+17.8 ms) and foreground 200% zoom (+16.2 ms) remained below the 20 ms reporting threshold. This comparison includes previous branch changes.
+
+### What changes the graph estimate?
+
+Replaying the [planner](../crates/foveonic/src/render/allocation.rs) offline reproduced all 112 forecasts from the eight-photo run. All 695 paired executions used declarations. None exceeded the estimated node total. Replace each scratch estimate with the observed node peak less planned output bytes, floored at zero. Keep fresh output bytes, release credit and 10% headroom unchanged. This lowers 26 graph estimates, 20 by at least 1 MiB.
+
+| Substitute one operation at a time | Graphs saving at least 1 MiB | Largest forecast reduction |
+|---|---:|---:|
+| TwoScaleNoise | 8 | 47.16 MiB |
+| LogReconstruct | 8 | 6.51 MiB |
+| NoiseBase | 4 | 14.80 MiB |
+
+Changing Highlights, Despeckle, RangeReconstruct, Banding or Texture alone left every forecast unchanged. Check whether a different forecast actually changes admission before making declarations more precise. This replay cannot establish a change in latency or device residency.
+
+### Repeated edit timings after the static declarations
+
+M1 Pro, quarter scale, comparing with `762b0fb9`. The harness prepared the inputs before opening. Take the median opening time and the median sum of last-photo delivery times for 13 changes. Rotate build order across four pairs per size. GPU coverage comes from one separate timestamp run per size and build.
+
+| Photos | Target MiB | Opening ms | 13 edits ms | GPU coverage during edits |
+|---:|---:|---:|---:|---:|
+| 1 | 576 | 96.7 → 93.8 | 142.0 → 139.5 | 47% → 46% |
+| 2 | 704 | 182.0 → 188.0 | 313.6 → 295.2 | 50% → 48% |
+| 4 | 448 | 324.1 → 314.0 | 691.8 → 722.1 | 44% → 43% |
+| 8 | 576 | 615.8 → 577.2 | 2,335.9 → 2,352.0 | 49% → 50% |
+
+The four-photo row includes six extra pairs after the first four gave 669.7 → 720.1 ms. Eight of ten pairs ran slower. Differences ranged from −121.5 to +149.2 ms. The median totals differed by 30.3 ms, about 2.3 ms per edit. Keep this case in the next timing pass. Both builds issued 1,275 dispatches in 350 ticks and 1,281 submissions. Dispatches, ticks, starts, maximum width and tracked working and sensor bytes matched at all four sizes.
+
+**Where to probe next.** After opening, four and eight photos advanced one at a time. The scheduler counted 130 starts for 52 deliveries and 456 for 104 respectively in each build. Two photos advanced together with 26 starts for 26 deliveries. A start counts an attempt. Time candidate preparation and deferral directly in the [scheduling trial](#later-cycle-for-execution-scheduling) before attributing a cost to repeated attempts.
+
+**Which runs have no paired estimate?** All 63 unpaired executions in the mixed replay belonged to the eight [reduced sensor preparations](../crates/foveonic/src/render/reduced.rs). Six target preview layers and two target Quattro's four prepared inputs. The harness prepares them before the timed edits. The direct [graph driver](../crates/foveonic/src/render/driver.rs) executes those graphs without the reservation log used by scheduled renders. Verify the preparation budget separately before drawing conclusions about first-open memory. A missing estimate here says nothing about whether the node declared its scratch.
+
+Separately repeat the [Camera Before trial](#what-if-the-next-request-ends-the-graph-earlier) with other photos waiting. Compare the most recent plan and the last completed edit as the basis for retention. Check cancellation, trimming during display handoff and switching controls. Verify the returned pixels against a fresh render.
+
+### ColorField sizing study
+
+The [solver](../crates/foveonic/src/nodes/sensor/color_field.rs) reads GPU counts before allocating equations and solutions. Both the count of affected pixels and the count of affected color cells depend on actual samples. A zero first count returns the input. The second count can be zero even when the first is positive. Keep the existing compact allocations. Resolving the solver over multiple ticks remains deferred.
+
+A disposable Metal probe on M1 Pro sampled a memory window around recovery and counted requested storage, uniforms and uploads separately. For standalone fixtures subtract the starting test allocation from that owner's peak. For the original use the node's own peak. The generic allowance is 48 bytes per pixel including output.
+
+| Fixture | Active pixels | Active cells | Generic bytes | Peak bytes | Requested bytes |
+|---|---:|---:|---:|---:|---:|
+| 48 × 32, no recovery | 0 | 0 | 73,728 | 24,800 | 24,800 |
+| 48 × 32, repaired site | 1 | 0 | 73,728 | 45,440 | 45,652 |
+| 48 × 32, fully clipped | 1,536 | 24 | 73,728 | 129,424 | 153,200 |
+| Sunlit red flower, native, global | 366,942 | 7,376 | 772,079,616 | 473,441,652 | 499,243,468 |
+| Same original, local | 366,942 | 7,376 | 772,079,616 | 473,441,652 | 494,817,188 |
+
+The generic estimate undershot for dense recovery and overshot on the Merrill original (736 MiB estimated against 452 MiB measured). The dense case above is synthetic. The probe did not exhaust device memory. A maximum based on the crop and entire grid would cover both cases but could push well over a GiB on Merrill. Before adopting any bound, compare its impact on admission and retention for sparse and dense originals. Test how the zero-count forward affects release credit. Keep this separate from scheduler design and from device supply.
 
 ## Later cycle for execution scheduling
 

@@ -128,6 +128,7 @@ macro_rules! view {
             }
         }
         impl PreparedNode for $ty {
+            const DECLARES_SCRATCH: bool = true;
             type Ports = ViewPorts;
             type Output = Image<Storage>;
             fn node_label(&self) -> &'static str {

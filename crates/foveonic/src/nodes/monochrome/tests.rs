@@ -76,13 +76,15 @@ fn monochrome_range_tables_use_pooled_variance_in_native_code_units() {
         let (native_indices, native_weights) = native.table(directional);
         let (indices, weights) = reduced.table(directional);
         assert!(weights.len() < native_weights.len());
+        assert_eq!(
+            reduced.table_lengths(directional),
+            (indices.len(), weights.len())
+        );
         // Directional tables start at delta0; histogram tables are centered
         // around each bin. Compare an equal nonzero native-code separation.
         let bin = 512;
-        let selected_weight = |indices: &[u32], weights: &[f32]| {
-            let [offset, first, _] = indices[bin * 3..bin * 3 + 3] else {
-                unreachable!()
-            };
+        let selected_weight = |indices: &[[u32; 3]], weights: &[f32]| {
+            let [offset, first, _] = indices[bin];
             let neighbor = if directional { 1 } else { bin as u32 + 1 };
             weights[(offset + neighbor - first) as usize]
         };
@@ -151,17 +153,16 @@ fn dedicated_filters_keep_their_fixture_output() {
     let mut prepared = prepared(48, 48);
     prepared.params.filter_values[3] = (1_f32 / 32.).powi(3);
     let raw = gpu.upload("Mono fixture input", &values("input")).unwrap();
-    let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared).unwrap();
-    let column = apply(&gpu, Stage::Column, &[&raw, &directional], &prepared).unwrap();
+    let directional = apply(&gpu, Stage::Directional, &[&raw], &prepared);
+    let column = apply(&gpu, Stage::Column, &[&raw, &directional], &prepared);
     let histogram = apply(
         &gpu,
         Stage::Histogram(None),
         &[&column, &directional],
         &prepared,
-    )
-    .unwrap();
-    let despeckle = apply(&gpu, Stage::Despeckle, &[&histogram, &histogram], &prepared).unwrap();
-    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared).unwrap();
+    );
+    let despeckle = apply(&gpu, Stage::Despeckle, &[&histogram, &histogram], &prepared);
+    let signal = apply(&gpu, Stage::Signal, &[&despeckle], &prepared);
     let mut outputs = [
         ("directional", &directional),
         ("column", &column),
@@ -174,7 +175,7 @@ fn dedicated_filters_keep_their_fixture_output() {
         (name, actual)
     })
     .to_vec();
-    let expanded = apply(&gpu, Stage::Expand, &[&despeckle], &prepared).unwrap();
+    let expanded = apply(&gpu, Stage::Expand, &[&despeckle], &prepared);
     #[repr(C)]
     #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
     struct SharpenParams {
@@ -245,9 +246,7 @@ fn rolling_histogram(source: &[f32], borders: &[f32], prepared: &Prepared) -> Ve
             }
             loop {
                 let center = sample_bin(source[y * width + x]);
-                let offset = indexes[center * 3] as usize;
-                let first_bin = indexes[center * 3 + 1] as usize;
-                let count = indexes[center * 3 + 2] as usize;
+                let [offset, first_bin, count] = indexes[center].map(|v| v as usize);
                 let mut sum = 0_f32;
                 let mut total = 0_f32;
                 for k in 0..count {
@@ -315,8 +314,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 Stage::Histogram(None),
                 &[&input, &neighbors],
                 &prepared,
-            )
-            .unwrap();
+            );
             let bytes = gpu.readback(&output).unwrap();
             let actual = bytemuck::cast_slice::<u8, f32>(&bytes);
             let max = actual
@@ -355,8 +353,7 @@ fn histogram_reuses_bins_across_strips_with_partial_groups_and_immutable_inputs(
                 Stage::Histogram(Some(bounds)),
                 &[&input, &neighbors],
                 &prepared,
-            )
-            .unwrap();
+            );
             let bytes = gpu.readback(&patch).unwrap();
             let actual: &[f32] = bytemuck::cast_slice(&bytes);
             let expected: Vec<_> = (top..bottom)
@@ -388,7 +385,7 @@ fn pure_layer_mixing_precedes_noise_and_color_conversion() {
     for c in 0..3 {
         prepared.params.mix[..3].fill(0.);
         prepared.params.mix[c] = 1.;
-        let result = apply(&gpu, Stage::Mix, &[&input], &prepared).unwrap();
+        let result = apply(&gpu, Stage::Mix, &[&input], &prepared);
         let result = gpu.readback(&result).unwrap();
         let values = bytemuck::cast_slice::<u8, f32>(&result);
         for (p, value) in values.iter().enumerate() {
@@ -416,7 +413,7 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
     let input = gpu
         .upload("Highlight ramp crossing histogram ceiling", &samples)
         .unwrap();
-    let filtered = apply(&gpu, Stage::Histogram(None), &[&input, &input], &prepared).unwrap();
+    let filtered = apply(&gpu, Stage::Histogram(None), &[&input, &input], &prepared);
     let bytes = gpu.readback(&filtered).unwrap();
     let actual: &[f32] = bytemuck::cast_slice(&bytes);
     let (indexes, weights) = prepared.table(false);
@@ -425,9 +422,7 @@ fn histogram_preserves_highlight_headroom_and_matches_bounded_neighborhood_means
         for x in 9..55 {
             let center = samples[y * 64 + x];
             let center_bin = bin(center);
-            let offset = indexes[center_bin * 3] as usize;
-            let first = indexes[center_bin * 3 + 1] as usize;
-            let count = indexes[center_bin * 3 + 2] as usize;
+            let [offset, first, count] = indexes[center_bin].map(|v| v as usize);
             let mut total = 0_f64;
             let mut weight_sum = 0_f64;
             for yy in y - 9..=y + 9 {
@@ -477,8 +472,7 @@ fn apply(
     stage: Stage,
     inputs: &[&crate::gpu::ReadGuard],
     prepared: &Prepared,
-) -> crate::source::Result<crate::gpu::ReadGuard> {
-    use crate::graph::contract::{run_for_test, Returned};
+) -> crate::gpu::ReadGuard {
     let pass = Pass {
         stage,
         prepared: std::sync::Arc::new(Prepared {
@@ -487,15 +481,19 @@ fn apply(
         space: crate::color_space::ColorSpace::Srgb,
     };
     let [w, h, ..] = prepared.params.source;
-    let mut result = None;
-    run_for_test(
+    let extent = [w, h];
+    let inputs = inputs
+        .iter()
+        .map(|&input| (input, extent))
+        .collect::<Vec<_>>();
+    crate::graph::contract::check_allocation(
         gpu.executor(),
         "Monochrome",
         &pass,
-        [w, h],
-        inputs,
-        &mut Default::default(),
-    )?
-    .visit(|image| result = Some(image.parts().1));
-    Ok(result.unwrap())
+        extent,
+        &inputs,
+        &[true],
+    )
+    .buffer()
+    .clone()
 }

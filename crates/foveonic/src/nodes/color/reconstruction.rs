@@ -9,8 +9,6 @@ mod base_shader {
     crate::gpu::bindings!(color::noise_base);
 }
 use super::FilterTarget;
-#[cfg(test)]
-use crate::gpu::ReadGuard;
 use crate::graph::{
     contract::{
         Builder, CalibratedLayers, ConditionedTiles, EdgeTiles, FilteredTiles, Image, In,
@@ -28,8 +26,6 @@ use foveonic_engine::Geometry;
 #[path = "reconstruction_test.rs"]
 mod tests;
 
-#[cfg(test)]
-use crate::gpu::Context;
 use crate::{nodes::finish::resample, noise::Parameters, source::Result};
 
 mod column_shader {
@@ -106,33 +102,6 @@ fn filter_bilateral(
     })
 }
 
-pub(crate) fn whole_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
-    if params.window != [0, 0, params.source[2], params.source[3]] {
-        return None;
-    }
-    checked_atlas_extent(params)
-}
-
-/// The ordinary atlas helpers assume validated camera parameters.
-pub(super) fn checked_atlas_extent(params: Parameters) -> Option<[u32; 2]> {
-    let [x, y, width, height] = params.window;
-    if params.source.contains(&0)
-        || params.tile[..2].contains(&0)
-        || width == 0
-        || height == 0
-        || x.checked_add(width)? > params.source[2]
-        || y.checked_add(height)? > params.source[3]
-        || params.region[0] >= params.region[2]
-        || params.region[1] >= params.region[3]
-        || params.region[2] > params.source[0]
-        || params.region[3] > params.source[1]
-    {
-        return None;
-    }
-    let count = width.checked_mul(height)?;
-    Some([params.tile[0], params.tile[1].checked_mul(count)?])
-}
-
 pub(crate) trait TilePlane: Kind<Element = f32> + Copy {
     type Projected: Kind<Element = f32>;
     const IMAGE: Self::Projected;
@@ -183,15 +152,6 @@ impl<T: TilePlane> Stitch<T> {
             name,
         }
     }
-
-    pub(crate) fn allocation(
-        &self,
-        output_bytes: u64,
-    ) -> Option<crate::render::allocation::GpuAllocation> {
-        use crate::render::allocation::{uploaded_bytes, GpuAllocation};
-        whole_atlas_extent(self.params)?;
-        GpuAllocation::new(output_bytes, uploaded_bytes::<Parameters>(1)?)
-    }
 }
 
 pub(crate) struct StitchPorts<T: TilePlane> {
@@ -212,6 +172,7 @@ impl<T> NodeIdentity for Stitch<T> {
 }
 
 impl<T: TilePlane> PreparedNode for Stitch<T> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = StitchPorts<T>;
     type Output = Image<T::Projected>;
 
@@ -221,6 +182,7 @@ impl<T: TilePlane> PreparedNode for Stitch<T> {
 
     fn describe_ports(&self, b: &mut Builder<Self::Ports>) -> Self::Ports {
         b.require_extent(self.params.atlas_extent());
+        b.charge(uploaded_bytes::<Parameters>(1));
         StitchPorts {
             input: b.input(self.tiles, Global, Whole),
             output: b.output(
@@ -244,30 +206,6 @@ impl<T: TilePlane> PreparedNode for Stitch<T> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn project(
-    gpu: &Context,
-    tiles: &crate::gpu::ReadGuard,
-    params: Parameters,
-    components: u32,
-) -> Result<crate::gpu::ReadGuard> {
-    let mut copies = vec![];
-    let ctx = &mut Run::kernel(gpu, params.output_extent(), &mut copies);
-    let [w, h] = params.output_extent();
-    let mut output = ctx.scratch_plane_over(
-        "Projected processing tiles",
-        crate::graph::contract::InitialContents::Unspecified,
-        [w * components, h],
-    )?;
-    project_into(
-        ctx,
-        ReadBinding::new(tiles),
-        params,
-        components,
-        output.write(),
-    )?;
-    Ok(output.buffer().clone())
-}
 pub(super) fn project_into(
     ctx: &mut Run<impl Sized>,
     tiles: ReadBinding<f32>,

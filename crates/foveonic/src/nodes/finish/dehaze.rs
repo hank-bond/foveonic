@@ -6,7 +6,7 @@ use crate::{
     graph::{
         contract::{
             Builder, DehazeAnalysis, Image, In, InitialContents::Zeroed, Linear, Out, PreparedNode,
-            ReadBinding, Run, Scratch, Uniform, UniformSlot, WriteBinding,
+            ReadBinding, Run, Scratch, Slot, Uniform, UniformSlot, WriteBinding,
         },
         SupportRule::{Global, Pointwise},
         Window::Whole,
@@ -15,7 +15,7 @@ use crate::{
     render::ProcessingQuality,
     source::Result,
 };
-use foveonic_engine::Geometry::Inherited;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 use serde::{Deserialize, Serialize};
 
 mod correction {
@@ -32,7 +32,6 @@ const RESULT_ROWS: u32 = 2;
 pub(crate) const ANALYSIS_BYTES: u64 = RESULT_ROWS as u64 * size_of::<[f32; 4]>() as u64;
 const ESTIMATE_PARTITIONS: u32 = 16;
 const HISTOGRAM_BINS: u32 = 256;
-const BRIGHTNESS_BYTES: u64 = HISTOGRAM_BINS as u64 * 3 * 4;
 // Each histogram workgroup lane clears and flushes one bin and reads one column,
 // so a workgroup covers HISTOGRAM_BINS columns and HISTOGRAM_ROWS rows.
 const HISTOGRAM_ROWS: u32 = 16;
@@ -260,30 +259,6 @@ impl Estimate {
         }
     }
 
-    fn partition_bytes(self) -> u64 {
-        let [w, h] = self.heap_extent();
-        let heaps = u64::from(w) * u64::from(h) * 16;
-        heaps + u64::from(self.partitions[0]) * (u64::from(HISTOGRAM_BINS) * 16 + 4)
-    }
-
-    fn offsets(self) -> Option<Vec<u32>> {
-        let radius = self.selection[0];
-        (radius > EXPANDED_MINIMUM_RADIUS).then(|| minimum_offsets(radius))
-    }
-
-    pub(crate) fn scratch_bytes(self) -> Option<u64> {
-        let params = size_of::<Self>() as u64;
-        if !self.estimates_color() {
-            return Some(params + BRIGHTNESS_BYTES);
-        }
-        // One RGBA image and two scalar minima can still be in flight at selection.
-        let images = crate::render::allocation::image_bytes(self.analysis_extent(), 6)?;
-        let steps = self
-            .offsets()
-            .map_or(0, |v| v.len() * size_of::<[u32; 4]>());
-        images.checked_add(params + steps as u64 + self.partition_bytes())
-    }
-
     pub fn estimates_color(self) -> bool {
         self.normalization[1] == 0.
     }
@@ -333,10 +308,13 @@ impl NodeParameters for Analysis {
     }
 }
 pub(crate) struct AnalysisPorts {
+    params: UniformSlot<Self, Estimate>,
+    work: EstimateWork<Self>,
     pub input: In<Self, Linear>,
     pub output: Out<Self, DehazeAnalysis>,
 }
 impl PreparedNode for Analysis {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = AnalysisPorts;
     type Output = Image<DehazeAnalysis>;
     fn node_label(&self) -> &'static str {
@@ -346,200 +324,268 @@ impl PreparedNode for Analysis {
         let [w, h, ..] = self.params.shape;
         b.require_extent([w, h]);
         AnalysisPorts {
+            params: b.uniform(),
+            work: EstimateWork::declare(b, self.params),
             input: b.input(Linear(self.space), Global, Whole),
             output: b.output("dehaze.analysis", DehazeAnalysis, Inherited),
         }
     }
     fn execute(&self, ctx: &mut Run<AnalysisPorts>, ports: AnalysisPorts) -> Result<Self::Output> {
         let mut output = ctx.zeroed(ports.output, "Dehaze estimate")?;
-        estimate_into(
-            ctx.gpu,
-            ctx.read(ports.input).binding(),
-            self.params,
-            output.binding(),
-        )?;
+        let src = ctx.read(ports.input).binding();
+        let p = ctx.upload_uniform(ports.params, &self.params)?;
+        ports
+            .work
+            .estimate(ctx, src, self.params, &p, output.binding())?;
         Ok(output)
     }
 }
 
 /// The picker runs the same analysis directly on a held image.
 pub(crate) fn pick(gpu: &Context, input: ReadBinding<f32>, p: Estimate) -> Result<ReadGuard> {
-    let mut output = Scratch::plane(gpu, "Dehaze estimate", Zeroed, [RESULT_ROWS, 1])?;
-    estimate_into(gpu, input, p, output.write())?;
-    Ok(output.buffer().clone())
+    let extent = p.analysis_extent();
+    let mut b = Builder::kernel(extent);
+    let work = EstimateWork::declare(&mut b, p);
+    let mut copies = Vec::new();
+    let ctx = Run::kernel(gpu, extent, &mut copies);
+    let mut output = ctx.acquire(b.plane("Dehaze estimate", Zeroed, Fixed([RESULT_ROWS, 1])))?;
+    work.estimate(
+        &ctx,
+        input,
+        p,
+        &ctx.upload_uniform(b.uniform(), &p)?,
+        output.write(),
+    )?;
+    Ok(output.into_buffer())
 }
 
-fn estimate_into(
-    gpu: &Context,
-    src: ReadBinding<f32>,
-    params: Estimate,
-    result: WriteBinding<[f32; 4]>,
-) -> Result<()> {
-    if params.estimates_color() {
-        return estimate_color(gpu, src, params, params.offsets().as_deref(), result);
+enum EstimateWork<P> {
+    Brightness(Slot<P, u32>),
+    Color(ColorWork<P>),
+}
+
+impl<P> EstimateWork<P> {
+    fn declare(b: &mut Builder<P>, params: Estimate) -> Self {
+        if params.estimates_color() {
+            let radius = params.selection[0];
+            let expanded = (radius > EXPANDED_MINIMUM_RADIUS).then_some(radius);
+            Self::Color(ColorWork::declare(b, params, expanded))
+        } else {
+            Self::Brightness(b.plane(
+                "Dehaze brightness histogram",
+                Zeroed,
+                Fixed([HISTOGRAM_BINS, 3]),
+            ))
+        }
     }
-    let p = &Uniform::new(gpu, &params)?;
-    let mut histogram = Scratch::plane(
-        gpu,
-        "Dehaze brightness histogram",
-        Zeroed,
-        [HISTOGRAM_BINS, 3],
-    )?;
-    let [w, h] = params.analysis_extent();
-    analysis::DehazeBrightnessHistogram {
-        src,
-        p,
-        brightness_counts: histogram.write(),
+
+    fn estimate(
+        self,
+        ctx: &Run<P>,
+        src: ReadBinding<f32>,
+        params: Estimate,
+        p: &Uniform<Estimate>,
+        result: WriteBinding<[f32; 4]>,
+    ) -> Result<()> {
+        let mut histogram = match self {
+            Self::Color(work) => return work.estimate(ctx, src, params, p, result),
+            Self::Brightness(slot) => ctx.acquire(slot)?,
+        };
+        let gpu = ctx.gpu;
+        let [w, h] = params.analysis_extent();
+        analysis::DehazeBrightnessHistogram {
+            src,
+            p,
+            brightness_counts: histogram.write(),
+        }
+        .dispatch_over(gpu, [w, h.div_ceil(HISTOGRAM_ROWS)]);
+        analysis::DehazeBrightnessEstimate {
+            p,
+            result,
+            brightness_counts: histogram.read(),
+        }
+        .dispatch_groups(gpu, [1, 1]);
+        Ok(())
     }
-    .dispatch_over(gpu, [w, h.div_ceil(HISTOGRAM_ROWS)]);
-    analysis::DehazeBrightnessEstimate {
-        p,
-        result,
-        brightness_counts: histogram.read(),
+}
+
+struct ColorWork<P> {
+    pixels: Slot<P, [u32; 4]>,
+    minimum: Minimum<P>,
+    heaps: Slot<P, [u32; 4]>,
+    histograms: Slot<P, [u32; 4]>,
+    counts: Option<Slot<P, u32>>,
+}
+
+impl<P> ColorWork<P> {
+    fn declare(b: &mut Builder<P>, params: Estimate, expanded_radius: Option<u32>) -> Self {
+        let partitions = params.partitions[0];
+        let extent = params.analysis_extent();
+        Self {
+            pixels: b.plane("Dehaze analysis pixels", Zeroed, Fixed(extent)),
+            minimum: Minimum::declare(b, extent, expanded_radius),
+            heaps: b.plane(
+                "haze candidate selection",
+                Zeroed,
+                Fixed(params.heap_extent()),
+            ),
+            histograms: b.plane(
+                "haze partial histograms",
+                Zeroed,
+                Fixed([HISTOGRAM_BINS, partitions]),
+            ),
+            counts: (params.partitions[1] == 0)
+                .then(|| b.plane("haze candidate counts", Zeroed, Fixed([partitions, 1]))),
+        }
     }
-    .dispatch_groups(gpu, [1, 1]);
-    Ok(())
+
+    fn estimate(
+        self,
+        ctx: &Run<P>,
+        src: ReadBinding<f32>,
+        params: Estimate,
+        p: &Uniform<Estimate>,
+        result: WriteBinding<[f32; 4]>,
+    ) -> Result<()> {
+        let gpu = ctx.gpu;
+        let extent = params.analysis_extent();
+        let pixels = prepare_analysis_pixels(gpu, src, extent, p, ctx.acquire(self.pixels)?);
+        let pixels = pixels.read();
+        let dark = self.minimum.run(ctx, pixels, extent, p)?;
+        let partitions = params.partitions[0];
+        let mut heaps = ctx.acquire(self.heaps)?;
+        let mut histograms = ctx.acquire(self.histograms)?;
+        if let Some(counts) = self.counts {
+            let mut counts = ctx.acquire(counts)?;
+            analysis::DehazePartition {
+                p,
+                pixels,
+                dark: dark.read(),
+                partial_heap: heaps.write(),
+                partial_hist: histograms.write(),
+                partial_count: counts.write(),
+            }
+            .dispatch_groups(gpu, [partitions, 1]);
+            analysis::DehazeMerge {
+                p,
+                pixels,
+                result,
+                partial_heap: heaps.write(),
+                partial_hist: histograms.read(),
+                partial_count: counts.read(),
+            }
+            .dispatch_groups(gpu, [1, 1]);
+        } else {
+            analysis::DehazeTailPartition {
+                p,
+                pixels,
+                dark: dark.read(),
+                partial_heap: heaps.write(),
+                partial_hist: histograms.write(),
+            }
+            .dispatch_groups(gpu, [partitions, 1]);
+            analysis::DehazeTailMerge {
+                p,
+                result,
+                partial_heap: heaps.read(),
+                partial_hist: histograms.read(),
+            }
+            .dispatch_groups(gpu, [1, 1]);
+        }
+        Ok(())
+    }
 }
 
 fn prepare_analysis_pixels(
     gpu: &Context,
     src: ReadBinding<f32>,
-    params: Estimate,
+    extent: [u32; 2],
     p: &Uniform<Estimate>,
-) -> Result<Scratch<[u32; 4]>> {
-    let extent = params.analysis_extent();
-    let mut pixels = Scratch::plane(gpu, "Dehaze analysis pixels", Zeroed, extent)?;
+    mut pixels: Scratch<[u32; 4]>,
+) -> Scratch<[u32; 4]> {
     analysis::DehazePrepare {
         src,
         p,
         pixels: pixels.write(),
     }
     .dispatch_over(gpu, extent);
-    Ok(pixels)
+    pixels
 }
 
-fn estimate_color(
-    gpu: &Context,
-    src: ReadBinding<f32>,
-    params: Estimate,
-    offsets: Option<&[u32]>,
-    result: WriteBinding<[f32; 4]>,
-) -> Result<()> {
-    let p = &Uniform::new(gpu, &params)?;
-    let pixels = prepare_analysis_pixels(gpu, src, params, p)?;
-    let pixels = pixels.read();
-    let dark = neighborhood_minimum(gpu, pixels, params, p, offsets)?;
-    let partitions = params.partitions[0];
-    let mut heaps = Scratch::plane(
-        gpu,
-        "haze candidate selection",
-        Zeroed,
-        params.heap_extent(),
-    )?;
-    let mut histograms = Scratch::plane(
-        gpu,
-        "haze partial histograms",
-        Zeroed,
-        [HISTOGRAM_BINS, partitions],
-    )?;
-    let mut counts = Scratch::plane(gpu, "haze candidate counts", Zeroed, [partitions, 1])?;
-    if params.partitions[1] != 0 {
-        analysis::DehazeTailPartition {
-            p,
-            pixels,
-            dark: dark.read(),
-            partial_heap: heaps.write(),
-            partial_hist: histograms.write(),
+struct Minimum<P> {
+    dark: Slot<P, u32>,
+    horizontal: Slot<P, u32>,
+    steps: Vec<(u32, UniformSlot<P, [u32; 4]>)>,
+}
+
+impl<P> Minimum<P> {
+    fn declare(b: &mut Builder<P>, extent: [u32; 2], expanded_radius: Option<u32>) -> Self {
+        let mut steps = Vec::new();
+        if let Some(radius) = expanded_radius {
+            let mut covered = radius.min(1);
+            steps.push((covered, b.uniform()));
+            // Expanding by d <= 2r+1 covers every sample through r+d without gaps.
+            while covered < radius {
+                let offset = covered
+                    .saturating_mul(2)
+                    .saturating_add(1)
+                    .min(radius - covered);
+                steps.push((offset, b.uniform()));
+                covered += offset;
+            }
         }
-        .dispatch_groups(gpu, [partitions, 1]);
-        analysis::DehazeTailMerge {
-            p,
-            result,
-            partial_heap: heaps.read(),
-            partial_hist: histograms.read(),
+        Self {
+            dark: b.plane("Dehaze neighborhood minimum", Zeroed, Fixed(extent)),
+            horizontal: b.plane("Dehaze horizontal minimum", Zeroed, Fixed(extent)),
+            steps,
         }
-        .dispatch_groups(gpu, [1, 1]);
-    } else {
-        analysis::DehazePartition {
-            p,
-            pixels,
-            dark: dark.read(),
-            partial_heap: heaps.write(),
-            partial_hist: histograms.write(),
-            partial_count: counts.write(),
-        }
-        .dispatch_groups(gpu, [partitions, 1]);
-        analysis::DehazeMerge {
-            p,
-            pixels,
-            result,
-            partial_heap: heaps.write(),
-            partial_hist: histograms.read(),
-            partial_count: counts.read(),
-        }
-        .dispatch_groups(gpu, [1, 1]);
     }
-    Ok(())
-}
-
-// A radius-r minimum expanded at offsets {-d, 0, d} covers every sample
-// through radius r+d when d <= 2*r+1. The final step overlaps as needed.
-fn minimum_offsets(radius: u32) -> Vec<u32> {
-    let mut covered = radius.min(1);
-    let mut offsets = vec![covered];
-    while covered < radius {
-        let offset = covered
-            .saturating_mul(2)
-            .saturating_add(1)
-            .min(radius - covered);
-        offsets.push(offset);
-        covered += offset;
-    }
-    offsets
-}
-
-fn neighborhood_minimum(
-    gpu: &Context,
-    pixels: ReadBinding<[u32; 4]>,
-    params: Estimate,
-    p: &Uniform<Estimate>,
-    offsets: Option<&[u32]>,
-) -> Result<Scratch<u32>> {
-    let extent = params.analysis_extent();
-    let mut dark = Scratch::plane(gpu, "Dehaze neighborhood minimum", Zeroed, extent)?;
-    let mut horizontal = Scratch::plane(gpu, "Dehaze horizontal minimum", Zeroed, extent)?;
-    if let Some(offsets) = offsets {
-        let step = |offset| Uniform::new(gpu, &[extent[0], extent[1], offset, 0]);
-        analysis::DehazeMinimumPrepare {
-            p: &step(offsets[0])?,
-            pixels,
-            output: dark.write(),
-        }
-        .dispatch_over(gpu, extent);
-        for &offset in &offsets[1..] {
-            analysis::DehazeMinimumExpand {
-                p: &step(offset)?,
-                previous: dark.read(),
-                output: horizontal.write(),
+    fn run(
+        self,
+        ctx: &Run<P>,
+        pixels: ReadBinding<[u32; 4]>,
+        extent: [u32; 2],
+        p: &Uniform<Estimate>,
+    ) -> Result<Scratch<u32>> {
+        let gpu = ctx.gpu;
+        let mut dark = ctx.acquire(self.dark)?;
+        let mut horizontal = ctx.acquire(self.horizontal)?;
+        let mut steps = self
+            .steps
+            .into_iter()
+            .map(|(offset, slot)| ctx.upload_uniform(slot, &[extent[0], extent[1], offset, 0]));
+        if let Some(first) = steps.next() {
+            analysis::DehazeMinimumPrepare {
+                p: &first?,
+                pixels,
+                output: dark.write(),
             }
             .dispatch_over(gpu, extent);
-            std::mem::swap(&mut dark, &mut horizontal);
+            for step in steps {
+                analysis::DehazeMinimumExpand {
+                    p: &step?,
+                    previous: dark.read(),
+                    output: horizontal.write(),
+                }
+                .dispatch_over(gpu, extent);
+                std::mem::swap(&mut dark, &mut horizontal);
+            }
+        } else {
+            analysis::DehazeHorizontal {
+                p,
+                pixels,
+                horizontal: horizontal.write(),
+            }
+            .dispatch_over(gpu, extent);
+            analysis::DehazeVertical {
+                p,
+                horizontal: horizontal.read(),
+                dark: dark.write(),
+            }
+            .dispatch_over(gpu, extent);
         }
-    } else {
-        analysis::DehazeHorizontal {
-            p,
-            pixels,
-            horizontal: horizontal.write(),
-        }
-        .dispatch_over(gpu, extent);
-        analysis::DehazeVertical {
-            p,
-            horizontal: horizontal.read(),
-            dark: dark.write(),
-        }
-        .dispatch_over(gpu, extent);
+        Ok(dark)
     }
-    Ok(dark)
 }
 
 #[derive(Clone, Copy)]

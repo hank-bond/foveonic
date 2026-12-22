@@ -5,7 +5,7 @@ use crate::graph::contract::test_outputs;
 use crate::{color_space::ColorSpace, noise::Parameters};
 use crate::{
     graph::contract::{EdgeTiles, FilteredTiles},
-    nodes::color::reconstruction::{NoiseBase, Stitch},
+    nodes::color::reconstruction::Stitch,
 };
 
 fn parameters() -> Parameters {
@@ -46,7 +46,7 @@ fn a_neutral_crop_declares_zero_scratch_without_falling_back() {
 }
 
 #[test]
-fn only_audited_output_combinations_have_an_allocation_contract() {
+fn tone_declares_the_curve_and_parameters() {
     let tone = Operation::Tone(crate::nodes::finish::tone::Tone {
         curve: vec![0_f32; 4096].into(),
         exposure: 1.,
@@ -58,36 +58,24 @@ fn only_audited_output_combinations_have_an_allocation_contract() {
         bound.temporary_bytes,
         4096 * 4 + size_of::<crate::graph::contract::ScalarParams>() as u64
     );
-    assert!(estimate(&Operation::NoiseBase(NoiseBase(parameters())), &[true], 0).is_none());
-    assert_eq!(
-        estimate(
-            &Operation::LinearCodeBase(crate::graph::boundary::LinearCodeBase),
-            &[true],
-            0
-        ),
-        Some(GpuAllocation::default()),
-    );
+}
 
-    let stitch = |params| {
-        Operation::StitchLayers(Stitch::new(params, FilteredTiles, "reconstruction.layers"))
-    };
-    assert!(estimate(&stitch(parameters()), &[true], 0).is_some());
-    assert!(estimate(&stitch(parameters()), &[false], 0).is_none());
-    // A patch keeps only some tiles, which these contracts do not cover.
-    let mut patch = parameters();
-    patch.window = [0, 0, 1, 1];
-    assert!(estimate(&stitch(patch), &[true], 0).is_none());
-    // A whole render's image frame keeps every tile and is covered.
-    let mut frame = parameters();
-    frame.region = [2, 1, 126, 95];
-    assert!(estimate(&stitch(frame), &[true], 0).is_some());
-    let mut outside = parameters();
-    outside.region[2] += 1;
-    assert!(estimate(&stitch(outside), &[true], 0).is_none());
+#[test]
+fn named_views_do_not_need_scratch() {
+    let op = Operation::LinearCodeBase(crate::graph::boundary::LinearCodeBase);
+    let extent = [128, 96];
+    let outputs = test_outputs(&op, extent);
+    assert_eq!(
+        node_allocation(&op, &[true], extent, 0, &outputs),
+        Some((GpuAllocation::default(), Basis::Audited))
+    );
 }
 
 fn single_output(op: &Operation) -> GpuAllocation {
-    let extent = [128, 96];
+    single_at(op, [128, 96])
+}
+
+fn single_at(op: &Operation, extent: [u32; 2]) -> GpuAllocation {
     let outputs = test_outputs(op, extent);
     let (allocation, basis) =
         node_allocation(op, &[true], extent, outputs[0].bytes, &outputs).unwrap();
@@ -107,10 +95,16 @@ fn a_stitch_writes_only_the_rectangle_asked_of_it() {
             124 * 94,
         ),
     ] {
+        let grid = params.atlas_extent();
         let layers = Stitch::new(params, FilteredTiles, "noise.layers");
         let edges = Stitch::new(params, EdgeTiles, "noise.edges");
-        assert_eq!(single_output(&layers.into()).output_bytes, pixels * 12);
-        assert_eq!(single_output(&edges.into()).output_bytes, pixels * 4);
+        let uniform = size_of::<Parameters>() as u64;
+        for (op, bytes) in [(layers.into(), pixels * 12), (edges.into(), pixels * 4)] {
+            assert_eq!(
+                Some(single_at(&op, grid)),
+                GpuAllocation::new(bytes, uniform)
+            );
+        }
     }
 }
 
@@ -122,12 +116,6 @@ fn overflow_and_upload_padding_fail_closed() {
     assert_eq!(uploaded_bytes::<u64>(usize::MAX), None);
     assert_eq!(image_bytes([u32::MAX; 2], 3), None);
     assert_eq!(GpuAllocation::new(u64::MAX, 1), None);
-    let mut p = parameters();
-    p.source[2..].fill(u32::MAX);
-    p.window[2..].fill(u32::MAX);
-    assert!(Stitch::new(p, FilteredTiles, "noise.layers")
-        .allocation(0)
-        .is_none());
 }
 
 #[test]

@@ -1,7 +1,10 @@
 //! Checks sparse repair context validation and requested-output selection.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test_outputs};
+use crate::{
+    gpu::Context,
+    graph::contract::{check_allocation, run_for_test_outputs, test_outputs},
+};
 
 #[test]
 fn validates_sparse_context_and_finite_controls() {
@@ -70,16 +73,39 @@ fn requested_outputs_preserve_complete_repairs_and_avoid_unused_blue_work() {
             };
             let prepared = std::sync::Arc::new(prepared);
             let run = |required: [bool; 2]| {
-                run_for_test_outputs(
+                let inputs = [(&input_rgb, extent), (&input_blue, blue_extent)];
+                if !rgb_only || !required[1] {
+                    return check_allocation(
+                        gpu.executor(),
+                        "SparseRepair",
+                        &prepared,
+                        extent,
+                        &inputs,
+                        &required,
+                    );
+                }
+                // Native LOW forwards blue without allocating a destination.
+                let outputs = test_outputs(&prepared, extent);
+                let scratch = prepared
+                    .declared_scratch_bytes(extent, &required, &outputs)
+                    .unwrap();
+                let before = gpu.executor().activity();
+                let result = run_for_test_outputs(
                     gpu.executor(),
                     "SparseRepair",
                     &prepared,
                     extent,
-                    &[(&input_rgb, extent), (&input_blue, blue_extent)],
+                    &inputs,
                     &|slot| required[slot],
                     &mut Default::default(),
                 )
-                .unwrap()
+                .unwrap();
+                let work = gpu.executor().activity().since(before);
+                assert_eq!(
+                    work.storage_bytes + work.uniform_bytes + work.upload_bytes,
+                    scratch + if required[0] { outputs[0].bytes } else { 0 }
+                );
+                result
             };
             let start = gpu.executor().activity();
             let complete = run([true, true]);

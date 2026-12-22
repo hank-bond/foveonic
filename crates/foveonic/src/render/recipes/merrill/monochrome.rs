@@ -127,9 +127,9 @@ pub(super) fn build(
                 scale: settings.parameters.working_scale.factor(),
             },
             "",
-            |p| Ok([p.input().from(corrected)]),
+            |p| Ok([p.image.input().from(corrected)]),
         )?;
-        corrected = node.id(node.ports.output())?.index();
+        corrected = node.id(node.ports.image.output())?.index();
         execution.check()?;
         if requested(&recipe.graph, names) {
             return Ok(Prepared::Requested(recipe));

@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::gpu::shader::color::{noise_base, noise_luminance, noise_stitch};
-use crate::gpu::Binding::{Read, Write};
+use crate::gpu::{
+    Binding::{Read, Write},
+    Context, ReadGuard,
+};
 use crate::profile::Profile;
 use crate::test_fixtures::{self, fixture};
 use serde_json::Value;
@@ -657,8 +660,40 @@ fn processing_tile_projection_keeps_overlap_ramps() {
             }
         }
     }
-    let tiles = gpu.upload("Projection fixture", &values).unwrap();
-    let output = floats(&gpu, &project(&gpu, &tiles, p, 3).unwrap());
+    let project = |params: Parameters| {
+        use crate::graph::contract::check_allocation;
+        let grid = params.atlas_extent();
+        let values = &values[..params.atlas_pixels() as usize * 3];
+        let tiles = gpu.upload("Projection fixture", values).unwrap();
+        let red = |rgb: &[f32]| rgb.iter().step_by(3).copied().collect::<Vec<_>>();
+        let edges = gpu.upload("Edge projection fixture", &red(values)).unwrap();
+        let layers = check_allocation(
+            gpu.executor(),
+            "StitchLayers",
+            &Stitch::new(params, FilteredTiles, "noise.layers"),
+            grid,
+            &[(&tiles, grid)],
+            &[true],
+        );
+        let projected = check_allocation(
+            gpu.executor(),
+            "StitchEdges",
+            &Stitch::new(params, EdgeTiles, "noise.edges"),
+            grid,
+            &[(&edges, grid)],
+            &[true],
+        );
+        let rgb = floats(&gpu, layers.buffer());
+        assert_eq!(floats(&gpu, projected.buffer()), red(&rgb));
+        rgb
+    };
+    let output = project(p);
+    let region = project(p.for_region([2, 1, 9, 6]).unwrap());
+    assert_eq!(region.len(), 7 * 5 * 3);
+    for (y, row) in region.as_chunks::<{ 7 * 3 }>().0.iter().enumerate() {
+        let start = ((y + 1) * 32 + 2) * 3;
+        assert_eq!(row, &output[start..start + row.len()]);
+    }
     if test_fixtures::updating() {
         return test_fixtures::update("noise-filters.json", |f| {
             f["projection"] = serde_json::json!(output);
@@ -736,9 +771,17 @@ fn compact_native_tiles_match_full_filters_and_projection_at_edges_and_seams() {
             },
         )
         .unwrap();
-        let output = project(&gpu, restored.layers.as_ref().unwrap(), p, 3).unwrap();
+        let grid = p.atlas_extent();
+        let output = crate::graph::contract::check_allocation(
+            gpu.executor(),
+            "StitchLayers",
+            &Stitch::new(p, FilteredTiles, "noise.layers"),
+            grid,
+            &[(restored.layers.as_ref().unwrap(), grid)],
+            &[true],
+        );
         (
-            floats(&gpu, &output),
+            floats(&gpu, output.buffer()),
             floats(&gpu, restored.change.as_ref().unwrap()),
         )
     };

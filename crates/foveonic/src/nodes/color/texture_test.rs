@@ -561,6 +561,20 @@ fn texture_change_tracks_sizes_without_changing_layers() {
         luminance: 0,
         ..Default::default()
     };
+    let before = gpu.executor().activity();
+    let raw_only = render(
+        c,
+        Requested {
+            layers: true,
+            change: false,
+        },
+    );
+    let work = gpu.executor().activity().since(before);
+    assert!(raw_only.layers.unwrap().shares_storage(&raw));
+    assert_eq!(
+        work.storage_bytes + work.upload_bytes + work.uniform_bytes,
+        0
+    );
     let neutral = render(
         c,
         Requested {
@@ -670,84 +684,100 @@ fn disabled_and_neutral_detail_share_one_effective_recipe() {
 }
 
 #[test]
-fn allocation_contract_distinguishes_identity_cleanup_and_spatial_work() {
-    let params = parameters();
-    let layers = || Requested {
-        layers: true,
-        change: false,
-    };
-    let identity = Prepared::new(
-        Controls {
-            noise_enabled: false,
-            ..Default::default()
-        },
-        1.,
-        Color::default(),
-    )
-    .unwrap();
-    let identity_bound = identity.allocation(params, layers()).unwrap();
-    assert_eq!(identity_bound.output_bytes, 0);
-    assert!(identity_bound.temporary_bytes > 0);
-    let mut patch = params;
-    patch.source = [512, 80, 2, 1];
-    patch.window = [1, 0, 1, 1];
-    patch.region = [300, 0, 400, 80];
-    assert_eq!(identity.allocation(patch, layers()), Some(identity_bound));
-    let joint = identity
-        .allocation(
-            patch,
-            Requested {
-                layers: true,
-                change: true,
+fn neutral_texture_only_reserves_work_for_the_change_map() {
+    use crate::graph::contract::test_outputs;
+    let mut params = parameters();
+    params.source = [512, 80, 2, 1];
+    params.window = [1, 0, 1, 1];
+    params.region = [300, 0, 400, 80];
+    let node = Restore {
+        params,
+        prepared: Prepared::new(
+            Controls {
+                noise_enabled: false,
+                ..Default::default()
             },
+            1.,
+            Color::default(),
         )
-        .unwrap();
-    assert_eq!(joint.output_bytes, 100 * 80 * 4);
+        .unwrap(),
+    };
+    let grid = params.atlas_extent();
+    let outputs = test_outputs(&node, grid);
+    assert_eq!(outputs[0].bytes, params.atlas_pixels() * 12);
+    assert_eq!(outputs[1].bytes, 100 * 80 * 4);
     assert_eq!(
-        joint.temporary_bytes,
-        identity_bound.temporary_bytes + params.atlas_pixels() * 4 + size_of::<Parameters>() as u64
+        node.declared_scratch_bytes(grid, &[true, false], &outputs),
+        Some(0)
     );
-    let mut oversized = params;
-    oversized.source = [u32::MAX, u32::MAX, 1, 1];
-    oversized.tile[..2].fill(u32::MAX);
-    oversized.region = [0, 0, u32::MAX, u32::MAX];
-    assert!(identity.allocation(oversized, layers()).is_none());
-    let cleanup = Prepared::new(Controls::default(), 1., Color::default()).unwrap();
-    let cleanup_bound = cleanup.allocation(params, layers()).unwrap();
-    assert_eq!(cleanup_bound.output_bytes, params.atlas_pixels() * 12);
-    assert_eq!(
-        cleanup_bound.temporary_bytes,
-        identity_bound.temporary_bytes
-    );
-    assert!(cleanup
-        .allocation(
-            params,
-            Requested {
-                layers: true,
-                change: true
-            }
-        )
-        .is_none());
-    assert!(cleanup
-        .allocation(
-            params,
-            Requested {
-                layers: false,
-                change: true
-            }
-        )
-        .is_none());
-    let spatial = Prepared::new(
-        Controls {
+    for layers in [true, false] {
+        assert_eq!(
+            node.declared_scratch_bytes(grid, &[layers, true], &outputs),
+            Some(
+                params.atlas_pixels() * 4
+                    + (2 * size_of::<Parameters>() + size_of::<Uniforms>()) as u64
+            )
+        );
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn texture_allocations_cover_each_pyramid_and_output_subset() {
+    use crate::graph::contract::check_allocation;
+    let gpu = Context::test();
+    let _reuse = gpu.executor().reuse_scope();
+    let mut params = parameters();
+    params.source = [512, 512, 1, 1];
+    params.tile = [512, 512, 0, 11];
+    params.region = [0, 0, 512, 512];
+    let grid = params.atlas_extent();
+    let n = params.atlas_pixels() as usize;
+    let raw = gpu.upload("Conditioned", &vec![100_f32; n * 3]).unwrap();
+    let base = gpu.upload("Filtered", &vec![95_f32; n * 3]).unwrap();
+    let ratio = gpu.upload("Ratio", &vec![1_f32; n]).unwrap();
+    for (noise_enabled, fine, coarse) in [
+        (false, 1., 1.),
+        (true, 1., 1.),
+        (true, 1.5, 1.),
+        (true, 1., 1.5),
+    ] {
+        let controls = Controls {
+            noise_enabled,
             texture: TextureControls {
-                fine: 1.5,
+                fine,
+                coarse,
                 ..Default::default()
             },
             ..Default::default()
-        },
-        1.,
-        Color::default(),
-    )
-    .unwrap();
-    assert!(spatial.allocation(params, layers()).is_none());
+        };
+        let prepared = Prepared::new(controls, 1., Color::default()).unwrap();
+        let node = Restore { params, prepared };
+        let mut inputs = vec![(&raw, grid)];
+        if prepared.needs_base() {
+            inputs.push((&base, grid));
+        }
+        if prepared.needs_ratio() {
+            inputs.push((&ratio, grid));
+        }
+        for required in [[true, false], [true, true], [false, true]] {
+            if prepared.returns_raw_layers() && required[0] {
+                continue;
+            }
+            let before = gpu.executor().activity();
+            let (_, change) =
+                check_allocation(gpu.executor(), "Texture", &node, grid, &inputs, &required);
+            let work = gpu.executor().activity().since(before);
+            assert_eq!(work.dispatches, work.submissions);
+            if coarse != 1. {
+                assert!(work.reused_bytes > 0);
+            }
+            if let Some(change) = change {
+                let values = gpu.readback(change.buffer()).unwrap();
+                assert!(bytemuck::cast_slice::<u8, f32>(&values)
+                    .iter()
+                    .all(|v| (*v - 1.).abs() < 1e-5));
+            }
+        }
+    }
 }

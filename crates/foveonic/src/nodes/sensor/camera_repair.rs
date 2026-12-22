@@ -3,7 +3,6 @@
 //!
 //! Adapted with owner permission from Foveonic repair_setup.rs, bad_reds.rs,
 //! and clusters.rs at e47af35. Original sensor data and metadata remain immutable.
-use crate::graph::contract::{InitialContents::Zeroed, ReadBinding, Scratch, Uniform};
 mod camera {
     use super::Params;
     crate::gpu::bindings!(sensor::camera_repair);
@@ -18,16 +17,18 @@ mod cluster {
     crate::gpu::bindings!(sensor::cluster_repair);
 }
 use crate::{
-    gpu::Context,
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, In, PreparedNode, Rewrite, Run, SensorLayers,
+            Builder, CalibratedLayers, Image, In, InitialContents::Zeroed, PreparedNode,
+            ReadBinding, Rewrite, Run, Scratch, SensorLayers, Slot, TableSlot, Uniform,
+            UniformSlot,
         },
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
     source::Result,
 };
+use foveonic_engine::Geometry::Fixed;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -291,90 +292,103 @@ impl PackedClusters {
     }
 }
 
-fn select_bad_reds(
-    gpu: &Context,
-    original: ReadBinding<'_, f32>,
-    records: &mut Scratch<[u32; 2]>,
-    params: &Uniform<Params>,
-    p: Params,
-) -> Result<()> {
-    if p.selection[2] == 0 {
-        return Ok(());
-    }
-    let extent = [p.selection[2], 1];
-    let mut detections =
-        Scratch::plane(gpu, "Original-signal bad-red record masks", Zeroed, extent)?;
-    let mut prefixes = Scratch::plane(gpu, "Stable local bad-red record prefixes", Zeroed, extent)?;
-    let groups = camera::DetectionPrefix::groups(extent);
-    let mut blocks = Scratch::plane(gpu, "Stable capped bad-red block prefixes", Zeroed, groups)?;
-    camera::DetectRecords {
-        original,
-        records: records.read(),
-        params,
-        detections: detections.write(),
-    }
-    .dispatch_over(gpu, extent);
-    camera::DetectionPrefix {
-        params,
-        detections: detections.read(),
-        prefixes: prefixes.write(),
-        block_counts: blocks.write(),
-    }
-    .dispatch_groups(gpu, groups);
-    camera::DetectionBlockPrefix {
-        records: records.write(),
-        params,
-        block_counts: blocks.write(),
-    }
-    .dispatch_groups(gpu, [1, 1]);
-    camera::ScatterDetections {
-        records: records.write(),
-        params,
-        detections: detections.read(),
-        prefixes: prefixes.read(),
-        block_counts: blocks.read(),
-    }
-    .dispatch_over(gpu, extent);
-    Ok(())
+struct Detection<P> {
+    records: TableSlot<P, [u32; 2]>,
+    params: UniformSlot<P, Params>,
+    detections: Slot<P, u32>,
+    prefixes: Slot<P, u32>,
+    blocks: Slot<P, u32>,
 }
 
-fn correct_lists(
-    ctx: &mut Run<Ports>,
-    records: ReadBinding<'_, [u32; 2]>,
-    output: &mut Image<CalibratedLayers>,
-    params: &Uniform<Params>,
-    p: &Prepared,
-) -> Result<()> {
-    if !p.repair_order.is_empty() {
-        let order = ctx.upload_table("Dependency-safe camera repair phases", &p.repair_order)?;
-        for phase in p.phases.iter() {
-            let batch = ctx.uniform(&[phase[0], phase[1], 0, 0])?;
-            camera::Main {
-                records,
-                params,
-                pixels: output.binding(),
-                repair_order: order.binding(),
-                phase: &batch,
-            }
-            .dispatch_over(ctx.gpu, [phase[1], 1]);
+impl<P> Detection<P> {
+    fn declare(b: &mut Builder<P>, p: &Prepared) -> Option<Self> {
+        let extent = [p.params.selection[2], 1];
+        (extent[0] != 0).then(|| Self {
+            records: b.table_slot("Main JPEG and detected repair records", p.records.len()),
+            params: b.uniform(),
+            detections: b.plane(
+                "Original-signal bad-red record masks",
+                Zeroed,
+                Fixed(extent),
+            ),
+            prefixes: b.plane(
+                "Stable local bad-red record prefixes",
+                Zeroed,
+                Fixed(extent),
+            ),
+            blocks: b.plane(
+                "Stable capped bad-red block prefixes",
+                Zeroed,
+                Fixed(camera::DetectionPrefix::groups(extent)),
+            ),
+        })
+    }
+
+    fn select_bad_reds(
+        self,
+        ctx: &Run<P>,
+        original: ReadBinding<'_, f32>,
+        p: &Prepared,
+    ) -> Result<(Scratch<[u32; 2]>, Uniform<Params>)> {
+        let gpu = ctx.gpu;
+        let extent = [p.params.selection[2], 1];
+        let groups = camera::DetectionPrefix::groups(extent);
+        let mut records = ctx.upload_scratch(self.records, &p.records)?;
+        let uniform = ctx.upload_uniform(self.params, &p.params)?;
+        let params = &uniform;
+        let mut detections = ctx.acquire(self.detections)?;
+        let mut prefixes = ctx.acquire(self.prefixes)?;
+        let mut blocks = ctx.acquire(self.blocks)?;
+        camera::DetectRecords {
+            original,
+            records: records.read(),
+            params,
+            detections: detections.write(),
         }
+        .dispatch_over(gpu, extent);
+        camera::DetectionPrefix {
+            params,
+            detections: detections.read(),
+            prefixes: prefixes.write(),
+            block_counts: blocks.write(),
+        }
+        .dispatch_groups(gpu, groups);
+        camera::DetectionBlockPrefix {
+            records: records.write(),
+            params,
+            block_counts: blocks.write(),
+        }
+        .dispatch_groups(gpu, [1, 1]);
+        camera::ScatterDetections {
+            records: records.write(),
+            params,
+            detections: detections.read(),
+            prefixes: prefixes.read(),
+            block_counts: blocks.read(),
+        }
+        .dispatch_over(gpu, extent);
+        Ok((records, uniform))
     }
-    // Runtime-detected records follow every main/JPEG repair in native order.
-    camera::DetectedCorrect {
-        records,
-        params,
-        pixels: output.binding(),
-    }
-    .dispatch_groups(ctx.gpu, [1, 1]);
-    Ok(())
+}
+
+struct Clusters {
+    descriptors: TableSlot<Ports, Cluster>,
+    members: TableSlot<Ports, [u32; 4]>,
+    masks: TableSlot<Ports, u32>,
+    batches: Vec<UniformSlot<Ports, cluster::Params>>,
 }
 
 pub(crate) struct Ports {
     pub layers: Rewrite<Self, CalibratedLayers>,
     pub original: In<Self, SensorLayers>,
+    detection: Option<Detection<Self>>,
+    order: Option<TableSlot<Self, u32>>,
+    phases: Vec<UniformSlot<Self, [u32; 4]>>,
+    clusters: Option<Clusters>,
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "submit repair"
     }
@@ -392,27 +406,61 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 Window::Whole,
             ),
             original: builder.input(SensorLayers, SupportRule::Global, Window::Whole),
+            detection: Detection::declare(builder, self),
+            order: (!self.repair_order.is_empty()).then(|| {
+                builder.table_slot(
+                    "Dependency-safe camera repair phases",
+                    self.repair_order.len(),
+                )
+            }),
+            phases: builder.uniforms(self.phases.len()),
+            clusters: (!self.clusters.is_empty()).then(|| Clusters {
+                descriptors: builder.table_slot("Camera cluster descriptors", self.clusters.len()),
+                members: builder
+                    .table_slot("Stable quality ordered cluster members", self.members.len()),
+                masks: builder.table_slot("Cluster known and channel masks", self.masks.len()),
+                batches: builder.uniforms(self.cluster_batches.len()),
+            }),
         }
     }
 
     fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
-        let original = ctx.read(ports.original);
         let mut output = ctx.rewrite(ports.layers)?;
-        let gpu = ctx.gpu;
-        let mut records =
-            ctx.upload_scratch("Main JPEG and detected repair records", &self.records)?;
-        let uniform = ctx.uniform(&self.params)?;
-        select_bad_reds(gpu, original.binding(), &mut records, &uniform, self.params)?;
-        correct_lists(ctx, records.read(), &mut output, &uniform, self)?;
-        if !self.clusters.is_empty() {
-            let clusters = ctx.upload_table("Camera cluster descriptors", &self.clusters)?;
-            let members =
-                ctx.upload_table("Stable quality ordered cluster members", &self.members)?;
-            let mut masks = ctx.upload_scratch("Cluster known and channel masks", &self.masks)?;
-            for &[first, count] in self.cluster_batches.iter() {
-                let params = ctx.uniform(&cluster::Params {
-                    source: [self.params.source[0], self.params.source[1], first, 0],
-                })?;
+        if let Some(detection) = ports.detection {
+            let original = ctx.read(ports.original);
+            let (records, params) = detection.select_bad_reds(ctx, original.binding(), self)?;
+            if let Some(order) = ports.order {
+                let order = ctx.upload_declared(order, &self.repair_order)?;
+                for (&[first, count], slot) in self.phases.iter().zip(ports.phases) {
+                    camera::Main {
+                        records: records.read(),
+                        params: &params,
+                        pixels: output.binding(),
+                        repair_order: order.binding(),
+                        phase: &ctx.upload_uniform(slot, &[first, count, 0, 0])?,
+                    }
+                    .dispatch_over(ctx.gpu, [count, 1]);
+                }
+            }
+            // Runtime-detected records follow every main/JPEG repair in native order.
+            camera::DetectedCorrect {
+                records: records.read(),
+                params: &params,
+                pixels: output.binding(),
+            }
+            .dispatch_groups(ctx.gpu, [1, 1]);
+        }
+        if let Some(work) = ports.clusters {
+            let clusters = ctx.upload_declared(work.descriptors, &self.clusters)?;
+            let members = ctx.upload_declared(work.members, &self.members)?;
+            let mut masks = ctx.upload_scratch(work.masks, &self.masks)?;
+            for (&[first, count], slot) in self.cluster_batches.iter().zip(work.batches) {
+                let params = ctx.upload_uniform(
+                    slot,
+                    &cluster::Params {
+                        source: [self.params.source[0], self.params.source[1], first, 0],
+                    },
+                )?;
                 cluster::Main {
                     pixels: output.binding(),
                     clusters: clusters.binding(),
@@ -420,7 +468,7 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                     masks: masks.write(),
                     params: &params,
                 }
-                .dispatch_groups(gpu, [count, 1]);
+                .dispatch_groups(ctx.gpu, [count, 1]);
             }
         }
         Ok(output)

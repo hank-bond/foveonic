@@ -1,11 +1,8 @@
-//! Estimates GPU allocations from resolved node declarations, audited formulas and a generic fallback.
+//! Estimates GPU allocations from resolved node declarations and a generic fallback.
 
-use crate::{graph::Operation, nodes::color::texture};
+use crate::graph::Operation;
 
-/// Operations without an audited contract reserve temporaries at three times
-/// their output size. Measured Quattro noise, repair and blending operations
-/// allocate up to about that much. Overestimating only narrows how many jobs
-/// run together.
+/// Allowance for operations that still lack a scratch declaration.
 const GENERIC_TEMPORARY_PER_OUTPUT_BYTE: u64 = 3;
 
 /// Fresh output storage and operation-local buffers that can remain submitted.
@@ -30,7 +27,7 @@ impl GpuAllocation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Basis {
-    /// A node declaration or audited formula.
+    /// A node declaration.
     Audited,
     /// The fallback for operations without a contract.
     #[default]
@@ -172,10 +169,7 @@ pub(super) fn node_allocation(
             return Some((GpuAllocation::new(output_bytes, scratch)?, Basis::Audited));
         }
     });
-    match estimate(operation, required_outputs, output_bytes) {
-        Some(audited) => Some((audited, Basis::Audited)),
-        None => Some((generic(output_bytes)?, Basis::Generic)),
-    }
+    Some((generic(output_bytes)?, Basis::Generic))
 }
 
 /// The fallback for operations without an audited contract.
@@ -184,64 +178,6 @@ pub(super) fn generic(output_bytes: u64) -> Option<GpuAllocation> {
         output_bytes,
         output_bytes.checked_mul(GENERIC_TEMPORARY_PER_OUTPUT_BYTE)?,
     )
-}
-
-/// Audited contracts for specific operations. `required_outputs` follows this
-/// node's output order, after cache cuts and region resolution. The caller
-/// supplies the bytes of the required outputs at their resolved extents.
-fn estimate(
-    operation: &Operation,
-    required_outputs: &[bool],
-    output_bytes: u64,
-) -> Option<GpuAllocation> {
-    use crate::graph::contract::PreparedNode as _;
-    use crate::nodes::color::directional_banding::Stage;
-    match (operation, required_outputs) {
-        (Operation::HighlightEvidence(evidence), [true]) => {
-            GpuAllocation::new(output_bytes, evidence.scratch_bytes())
-        }
-        (Operation::AdaptiveToneGuide(p), [true]) => {
-            GpuAllocation::new(output_bytes, p.guide.scratch_bytes())
-        }
-        (Operation::ToneMask(p), [true]) => {
-            GpuAllocation::new(output_bytes, p.guide.scratch_bytes())
-        }
-        (Operation::DehazeEstimate(p), [true]) => {
-            GpuAllocation::new(output_bytes, p.params.scratch_bytes()?)
-        }
-        (
-            Operation::DirectionalBanding(crate::nodes::color::directional_banding::Pass {
-                stage: Stage::Measure(kind, axis),
-                prepared,
-            }),
-            [true],
-        ) => GpuAllocation::new(
-            output_bytes,
-            prepared.measurement_scratch(*kind, *axis, output_bytes)?,
-        ),
-        (operation, [true]) if operation.storage_alias().is_some() => {
-            Some(GpuAllocation::default())
-        }
-        (Operation::Texture(p), outputs) => {
-            let ports = p.handles();
-            if !*outputs.get(ports.layers.slot())? {
-                return None;
-            }
-            p.prepared.allocation(
-                p.params,
-                texture::Requested {
-                    layers: true,
-                    change: *outputs.get(ports.change.slot())?,
-                },
-            )
-        }
-        (Operation::StitchLayers(stitch), [true]) => stitch.allocation(output_bytes),
-        (Operation::StitchEdges(stitch), [true]) => stitch.allocation(output_bytes),
-        (Operation::AdaptiveToneFit(p), [true]) => p.allocation(output_bytes),
-        // It allocates every output whichever are required.
-        (Operation::HighlightRestoration(prepared), _) => prepared.allocation(),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

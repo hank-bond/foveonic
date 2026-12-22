@@ -37,7 +37,7 @@ impl Grid {
                 continue;
             };
             if pool.grid().key() == self.reduction.key() && node.inputs == [input] {
-                let slot = pool.handles().output().slot();
+                let slot = pool.handles().image.output().slot();
                 return graph.output_id(node.outputs[slot], kind);
             }
         }
@@ -46,9 +46,9 @@ impl Grid {
         let pooled = graph.connect(
             self.reduction.layers(data)?,
             &format!("sensor-grid/{scope}/{}", self.grid.scale.divisor()),
-            |p| Ok([p.input().from(input)]),
+            |p| Ok([p.image.input().from(input)]),
         )?;
-        let output = pooled.id(pooled.ports.output())?.index();
+        let output = pooled.id(pooled.ports.image.output())?.index();
         graph.retain_as_sensor_data(output);
         graph.output_id(output, kind)
     }

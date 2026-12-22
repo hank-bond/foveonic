@@ -3,8 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, CalibratedLayers, Image, In, InitialContents, Out, PreparedNode, Run, Slot,
-            Transform, UniformSlot,
+            Builder, CalibratedLayers, Image, InitialContents, PreparedNode, Run, Slot, Transform,
+            UniformSlot,
         },
         SupportRule, Window,
     },
@@ -43,18 +43,8 @@ impl NodeParameters for Params {
 }
 
 pub(crate) struct Ports {
-    image: Transform<Self, CalibratedLayers>,
+    pub image: Transform<Self, CalibratedLayers>,
     work: Option<(Slot<Self, i32>, UniformSlot<Self, Params>)>,
-}
-
-impl Ports {
-    pub(crate) fn input(&self) -> &In<Self, CalibratedLayers> {
-        self.image.input()
-    }
-
-    pub(crate) fn output(&self) -> &Out<Self, CalibratedLayers> {
-        self.image.output()
-    }
 }
 
 impl PreparedNode for Params {

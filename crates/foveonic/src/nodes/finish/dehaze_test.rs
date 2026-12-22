@@ -3,8 +3,20 @@
 use super::*;
 use crate::gpu::{shader::finish::dehaze_test as shader, Binding::Write};
 
-fn estimate(gpu: &Context, input: &ReadGuard, params: Estimate) -> Result<ReadGuard> {
-    pick(gpu, ReadBinding::new(input), params)
+fn estimate(gpu: &Context, input: &ReadGuard, params: Estimate) -> ReadGuard {
+    let [w, h, ..] = params.shape;
+    let image = crate::graph::contract::check_allocation(
+        gpu.executor(),
+        "DehazeEstimate",
+        &Analysis {
+            params,
+            space: ColorSpace::Srgb,
+        },
+        [w, h],
+        &[(input, [w, h])],
+        &[true],
+    );
+    image.buffer().clone()
 }
 
 fn apply(
@@ -134,7 +146,7 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
             [0, 0, 64, 48],
             ProcessingQuality::Speed,
         );
-        let analysis = estimate(&gpu, &input, params).unwrap();
+        let analysis = estimate(&gpu, &input, params);
         let stats = floats(&gpu, &analysis);
         assert_eq!(stats[3] > 0., rgb[0] > 0. && rgb[1] < 0.25);
         if stats[3] > 0. {
@@ -142,9 +154,9 @@ fn dehaze_estimates_patches_and_bypasses_empty_or_neutral_images_exactly() {
                 assert!((stats[c] - rgb[c]).abs() < 0.00002, "{stats:?}");
             }
         }
-        let patch = estimate(
+        let patch = pick(
             &gpu,
-            &input,
+            ReadBinding::new(&input),
             Estimate::patch(
                 extent,
                 test_basis(ColorSpace::Srgb),
@@ -301,7 +313,7 @@ fn dehaze_candidate_heap_matches_independent_spatial_selection() {
         [0, 0, width as u32, height as u32],
         ProcessingQuality::Speed,
     );
-    let result = estimate(&gpu, &input, params).unwrap();
+    let result = estimate(&gpu, &input, params);
     let actual = floats(&gpu, &result);
     let radius = 16;
     let mut candidates = Vec::new();
@@ -506,8 +518,7 @@ fn camera_coordinates_control_candidate_selection_and_color_transport() {
             [0, 0, 128, 96],
             ProcessingQuality::Speed,
         ),
-    )
-    .unwrap();
+    );
     let stats = floats(&gpu, &analysis);
     assert!(stats[3] > 0.);
     for (actual, expected) in stats[..3].iter().zip([0.1, 0.25, 0.3]) {
@@ -668,10 +679,10 @@ fn manual_dehaze_skips_color_selection_and_retains_identical_brightness_calibrat
             crop,
             quality,
         );
-        let automatic = estimate(&gpu, &input, params).unwrap();
+        let automatic = estimate(&gpu, &input, params);
         let manual_params = params.with_color_estimation(false);
         assert!(!manual_params.estimates_color());
-        let manual = estimate(&gpu, &input, manual_params).unwrap();
+        let manual = estimate(&gpu, &input, manual_params);
         let automatic = gpu.readback(&automatic).unwrap();
         let manual = gpu.readback(&manual).unwrap();
         let manual_values: &[f32] = bytemuck::cast_slice(&manual);
@@ -875,8 +886,21 @@ fn estimate_serial(gpu: &Context, input: &ReadGuard, p: Estimate) -> ReadGuard {
     assert!(p.selection[2] <= 1000);
     let uniform = Uniform::new(gpu, &p).unwrap();
     let mut output = gpu.storage("Dehaze estimate", 32).unwrap();
-    let pixels = prepare_analysis_pixels(gpu, ReadBinding::new(input), p, &uniform).unwrap();
-    let dark = neighborhood_minimum(gpu, pixels.read(), p, &uniform, None).unwrap();
+    let extent = p.analysis_extent();
+    let work = ColorWork::declare(&mut Builder::kernel(extent), p, None);
+    let mut copies = Vec::new();
+    let ctx = Run::kernel(gpu, extent, &mut copies);
+    let pixels = prepare_analysis_pixels(
+        gpu,
+        ReadBinding::new(input),
+        extent,
+        &uniform,
+        ctx.acquire(work.pixels).unwrap(),
+    );
+    let dark = work
+        .minimum
+        .run(&ctx, pixels.read(), extent, &uniform)
+        .unwrap();
     gpu.dispatch(
         shader::DEHAZE_ESTIMATE,
         &mut [
@@ -941,7 +965,7 @@ fn partitioned_estimate_matches_serial_for_ties_empty_and_saturation() {
                     let partitions = if auto { &[16, 32, 64][..] } else { &[16][..] };
                     for &partitions in partitions {
                         p.partitions[0] = partitions;
-                        let b = estimate(&gpu, &input, p).unwrap();
+                        let b = estimate(&gpu, &input, p);
                         assert_eq!(
                             expected,
                             gpu.readback(&b).unwrap(),
@@ -988,7 +1012,7 @@ fn partitioned_selection_resolves_equal_score_and_intensity_by_pixel_index() {
     }
     for partitions in [16, 32, 64] {
         params.partitions[0] = partitions;
-        let result = estimate(&gpu, &input, params).unwrap();
+        let result = estimate(&gpu, &input, params);
         assert_eq!(expected, gpu.readback(&result).unwrap());
     }
 }
@@ -1159,7 +1183,7 @@ fn dense_quality_selection_matches_sorted_cpu_truth_beyond_the_old_heap_capacity
         let mut params = params;
         params.selection[2] = k;
         params.partitions[1] = 0;
-        let actual = estimate(&gpu, &input, params).unwrap();
+        let actual = estimate(&gpu, &input, params);
         let expected = scalar_estimate_truth(
             &samples,
             extent[0] as usize,
@@ -1199,7 +1223,7 @@ fn dense_selection_accumulates_more_than_one_u32_of_channel_codes_without_overfl
     params.partitions[1] = 0;
     for partitions in [16, 32, 64] {
         params.partitions[0] = partitions;
-        let result = estimate(&gpu, &input, params).unwrap();
+        let result = estimate(&gpu, &input, params);
         assert_eq!(&floats(&gpu, &result)[..4], &[1.; 4]);
     }
 }
@@ -1292,11 +1316,11 @@ fn quality_tail_average_matches_sorted_group_oracle_for_empty_and_extreme_bins()
                     let expected = scalar_tail_color(&samples, params);
                     let mut exact_params = params;
                     exact_params.partitions[1] = 0;
-                    let exact = estimate(&gpu, &input, exact_params).unwrap();
+                    let exact = estimate(&gpu, &input, exact_params);
                     let exact = floats(&gpu, &exact);
                     for partitions in [1, 16, 64] {
                         params.partitions[0] = partitions;
-                        let actual = estimate(&gpu, &input, params).unwrap();
+                        let actual = estimate(&gpu, &input, params);
                         let actual = floats(&gpu, &actual);
                         for (actual, expected) in actual[..4].iter().zip(expected) {
                             assert!((f64::from(*actual) - expected).abs() < 0.000002,
@@ -1338,7 +1362,7 @@ fn quality_tail_sums_carry_past_32_bits_under_concurrent_lanes() {
     let expected = scalar_tail_color(&samples, params);
     for partitions in [1, 16, 64] {
         params.partitions[0] = partitions;
-        let actual = estimate(&gpu, &input, params).unwrap();
+        let actual = estimate(&gpu, &input, params);
         let actual = floats(&gpu, &actual);
         for (actual, expected) in actual[..4].iter().zip(expected) {
             assert!(
@@ -1382,13 +1406,13 @@ fn quality_tail_boundary_intentionally_averages_fine_score_intensity_and_index_r
     params.selection[0] = 0;
     params.selection[2] = 37;
     let expected = scalar_tail_color(&samples, params);
-    let actual = estimate(&gpu, &input, params).unwrap();
+    let actual = estimate(&gpu, &input, params);
     let actual = floats(&gpu, &actual);
     for (actual, expected) in actual[..4].iter().zip(expected) {
         assert!((f64::from(*actual) - expected).abs() < 0.000002);
     }
     params.partitions[1] = 0;
-    let exact = estimate(&gpu, &input, params).unwrap();
+    let exact = estimate(&gpu, &input, params);
     let exact = floats(&gpu, &exact);
     assert!((actual[1] - exact[1]).abs() > 0.001);
     assert_eq!(&actual[4..], &exact[4..]);
@@ -1411,11 +1435,11 @@ fn quality_tail_integer_sums_carry_before_fractional_boundary_weighting() {
     );
     params.selection[1] = 65535;
     params.selection[2] = 70000;
-    let baseline = estimate(&gpu, &input, params).unwrap();
+    let baseline = estimate(&gpu, &input, params);
     let expected = gpu.readback(&baseline).unwrap();
     for partitions in [1, 3, 16, 17, 31, 64, 256] {
         params.partitions[0] = partitions;
-        let actual = estimate(&gpu, &input, params).unwrap();
+        let actual = estimate(&gpu, &input, params);
         assert_eq!(expected, gpu.readback(&actual).unwrap());
         for component in &floats(&gpu, &actual)[..4] {
             assert!((component - 1.).abs() < 0.000002);
@@ -1527,11 +1551,11 @@ fn quality_tail_partition_counts_preserve_all_estimate_bits_against_sixteen() {
         );
         params.selection[2] = 37;
         params.partitions[0] = 16;
-        let baseline = estimate(&gpu, &input, params).unwrap();
+        let baseline = estimate(&gpu, &input, params);
         let expected = gpu.readback(&baseline).unwrap();
         for partitions in [1, 3, 17, 31, 64, 128, 256] {
             params.partitions[0] = partitions;
-            let actual = estimate(&gpu, &input, params).unwrap();
+            let actual = estimate(&gpu, &input, params);
             assert_eq!(
                 expected,
                 gpu.readback(&actual).unwrap(),
@@ -1606,14 +1630,19 @@ fn expanded_dark_minima_match_rectangular_cpu_truth_at_edges_and_partial_steps()
                 let uniform = Uniform::new(&gpu, &p).unwrap();
                 let expected = square_minimum_truth(&pixels, extent, radius);
                 for expanded in [false, true] {
-                    let actual = neighborhood_minimum(
-                        &gpu,
-                        ReadBinding::new(&input),
-                        p,
-                        &uniform,
-                        expanded.then(|| minimum_offsets(radius)).as_deref(),
-                    )
-                    .unwrap();
+                    let work = Minimum::declare(
+                        &mut Builder::kernel(extent),
+                        extent,
+                        expanded.then_some(radius),
+                    );
+                    let actual = work
+                        .run(
+                            &Run::kernel(&gpu, extent, &mut Vec::new()),
+                            ReadBinding::new(&input),
+                            extent,
+                            &uniform,
+                        )
+                        .unwrap();
                     let bytes = gpu.readback(actual.buffer()).unwrap();
                     assert_eq!(
                         bytemuck::cast_slice::<u8, u32>(&bytes),
@@ -1661,9 +1690,17 @@ fn expanded_minima_preserve_complete_estimates_and_corrections_in_both_policies(
             );
             let mut baseline =
                 Scratch::plane(&gpu, "Dehaze estimate", Zeroed, [RESULT_ROWS, 1]).unwrap();
-            estimate_color(&gpu, ReadBinding::new(&input), p, None, baseline.write()).unwrap();
+            let work = ColorWork::declare(&mut Builder::kernel(extent), p, None);
+            work.estimate(
+                &Run::kernel(&gpu, extent, &mut Vec::new()),
+                ReadBinding::new(&input),
+                p,
+                &Uniform::new(&gpu, &p).unwrap(),
+                baseline.write(),
+            )
+            .unwrap();
             let baseline = baseline.buffer().clone();
-            let candidate = estimate(&gpu, &input, p).unwrap();
+            let candidate = estimate(&gpu, &input, p);
             assert_eq!(
                 gpu.readback(&baseline).unwrap(),
                 gpu.readback(&candidate).unwrap(),

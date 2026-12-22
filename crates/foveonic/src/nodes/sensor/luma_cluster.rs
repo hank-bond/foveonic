@@ -6,7 +6,9 @@ mod shader {
 }
 use crate::{
     graph::{
-        contract::{Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run},
+        contract::{
+            Builder, CorrectedSensorBlue, Image, PreparedNode, Rewrite, Run, TableSlot, UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -185,9 +187,13 @@ impl Prepared {
         }
         let mut jobs = Vec::new();
         let mut batches = Vec::new();
+        // One uniform per dispatch. Split levels at WebGPU’s portable limit.
+        let limit = wgpu::Limits::default().max_compute_workgroups_per_dimension as usize;
         for level in levels {
-            batches.push([u32::try_from(jobs.len())?, u32::try_from(level.len())?]);
-            jobs.extend(level);
+            for batch in level.chunks(limit) {
+                batches.push([u32::try_from(jobs.len())?, u32::try_from(batch.len())?]);
+                jobs.extend_from_slice(batch);
+            }
         }
         Ok(Self {
             extent,
@@ -208,9 +214,18 @@ impl Prepared {
 
 pub(crate) struct Ports {
     pub blue: Rewrite<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    jobs: TableSlot<Ports, Job>,
+    points: TableSlot<Ports, [u32; 4]>,
+    candidates: TableSlot<Ports, u32>,
+    batches: Vec<UniformSlot<Ports, Batch>>,
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     fn node_label(&self) -> &'static str {
         "repair ordered blue defect clusters"
     }
@@ -227,36 +242,38 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 SupportRule::Global,
                 Window::Whole,
             ),
+            work: (!self.is_identity()).then(|| Work {
+                jobs: builder.table_slot("Luma cluster jobs", self.jobs.len()),
+                points: builder.table_slot("Luma cluster points", self.points.len()),
+                candidates: builder.table_slot("Luma cluster candidates", self.candidates.len()),
+                batches: builder.uniforms(self.batches.len()),
+            }),
         }
     }
 
     fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.is_identity() {
+        let Some(work) = ports.work else {
             return ctx.forward(ports.blue);
-        }
+        };
         let mut output = ctx.rewrite(ports.blue)?;
+        let jobs = ctx.upload_declared(work.jobs, &self.jobs)?;
+        let points = ctx.upload_declared(work.points, &self.points)?;
+        let candidates = ctx.upload_declared(work.candidates, &self.candidates)?;
         let [width, _] = self.extent();
-        let gpu = ctx.gpu;
-        let points = ctx.upload_table("Luma cluster points", &self.points)?;
-        let candidates = ctx.upload_table("Luma cluster candidates", &self.candidates)?;
-        let jobs = ctx.upload_table("Luma cluster jobs", &self.jobs)?;
-        let maximum_groups = gpu.limits().max_compute_workgroups_per_dimension;
-        for &[start, count] in self.batches.iter() {
-            for offset in (0..count).step_by(maximum_groups as usize) {
-                let uniform = ctx.uniform(&Batch {
-                    width,
-                    first_job: start + offset,
-                    _padding: [0; 2],
-                })?;
-                shader::LumaCluster {
-                    params: &uniform,
-                    points: points.binding(),
-                    candidates: candidates.binding(),
-                    blue: output.binding(),
-                    jobs: jobs.binding(),
-                }
-                .dispatch_groups(gpu, [(count - offset).min(maximum_groups), 1]);
+        for (&[first_job, count], slot) in self.batches.iter().zip(work.batches) {
+            let params = Batch {
+                width,
+                first_job,
+                _padding: [0; 2],
+            };
+            shader::LumaCluster {
+                params: &ctx.upload_uniform(slot, &params)?,
+                points: points.binding(),
+                candidates: candidates.binding(),
+                blue: output.binding(),
+                jobs: jobs.binding(),
             }
+            .dispatch_groups(ctx.gpu, [count, 1]);
         }
         Ok(output)
     }

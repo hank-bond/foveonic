@@ -451,18 +451,32 @@ fn gpu_compact_guide_expands_exactly_over_odd_edges() {
             })
             .collect();
         let input = gpu.upload("Compact guide odd-edge fixture", &data).unwrap();
-        let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
-        let compact = build_guide(&gpu, &input, guide).unwrap();
-        assert_eq!(Some(compact.size()), guide_storage_bytes(extent, 2));
-        let expanded = expand_mask(&gpu, &compact, guide);
-        assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
-        let compact = gpu.readback(&compact).unwrap();
-        let expanded = gpu.readback(&expanded).unwrap();
-        for y in 0..height {
-            for x in 0..width {
-                let cell = ((y / 2) * width.div_ceil(2) + x / 2) as usize * 4;
-                let pixel = (y * width + x) as usize * 4;
-                assert_eq!(&expanded[pixel..pixel + 4], &compact[cell..cell + 4]);
+        for radius in [8, 48] {
+            let guide = Guide::new(extent, radius, ColorSpace::Srgb).unwrap();
+            let compact = build_guide(&gpu, &input, guide).unwrap();
+            let adaptive = crate::graph::contract::check_allocation(
+                gpu.executor(),
+                "AdaptiveToneGuide",
+                &AdaptiveGuide {
+                    guide,
+                    space: ColorSpace::Srgb,
+                },
+                extent,
+                &[(&input, extent)],
+                &[true],
+            );
+            assert_eq!(Some(compact.size()), guide_storage_bytes(extent, 2));
+            let expanded = expand_mask(&gpu, &compact, guide);
+            assert_eq!(expanded.size(), u64::from(width) * u64::from(height) * 4);
+            let compact = gpu.readback(&compact).unwrap();
+            assert_eq!(gpu.readback(adaptive.buffer()).unwrap(), compact);
+            let expanded = gpu.readback(&expanded).unwrap();
+            for y in 0..height {
+                for x in 0..width {
+                    let cell = ((y / 2) * width.div_ceil(2) + x / 2) as usize * 4;
+                    let pixel = (y * width + x) as usize * 4;
+                    assert_eq!(&expanded[pixel..pixel + 4], &compact[cell..cell + 4]);
+                }
             }
         }
     }
@@ -622,7 +636,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
     assert_eq!(full.cell_step(), 2);
     assert_eq!(guide_storage_bytes([257, 193], 2), Some(129 * 97 * 4));
     assert_eq!(
-        full.stages(),
+        full.stages().collect::<Vec<_>>(),
         vec![
             (2, 0),
             (6, 2),
@@ -635,7 +649,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         ]
     );
     assert_eq!(
-        create(radius_for_scale(0.5)).stages(),
+        create(radius_for_scale(0.5)).stages().collect::<Vec<_>>(),
         vec![
             (2, 0),
             (6, 2),
@@ -647,10 +661,12 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         ]
     );
     assert_eq!(
-        create(radius_for_scale(1. / 128.)).stages(),
+        create(radius_for_scale(1. / 128.))
+            .stages()
+            .collect::<Vec<_>>(),
         vec![(2, 0), (4, 2)]
     );
-    assert_eq!(create(1).stages(), vec![(2, 0)]);
+    assert_eq!(create(1).stages().collect::<Vec<_>>(), vec![(2, 0)]);
     assert!(full.with_input_bounds([3, 5, 31, 29]).is_err());
     assert_eq!(
         full.with_input_bounds([8, 16, 31, 29])
@@ -659,7 +675,7 @@ fn half_grid_guide_preserves_radii_odd_edges_and_crop_lattice() {
         [12, 7]
     );
     for (radius, residual) in full.stages() {
-        let fine = full.at_scale(false, radius, residual, 0, false);
+        let fine = full.at_scale(false, radius, residual, false);
         assert_eq!(fine.sampling[2], 2);
         assert_eq!(fine.smoothing[0], (radius / 2) as f32);
         assert_eq!(fine.smoothing[2], (residual / 2) as f32);
@@ -930,13 +946,16 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
     for extent in [[1, 1], [25, 3], [257, 193], [4800, 3200]] {
         for radius in [1, 30, 32, radius_for_scale(1.)] {
             let guide = Guide::new(extent, radius, ColorSpace::Srgb).unwrap();
-            let storage = GuideStorage::new(guide);
+            let node = ToneMask {
+                guide,
+                space: ColorSpace::Srgb,
+            };
             let cells = u64::from(guide.storage_extent()[0]) * u64::from(guide.storage_extent()[1]);
             assert_eq!(
                 crate::graph::DataType::BrightnessGuide.byte_len(extent),
                 Some(cells * 4)
             );
-            assert_eq!(storage.fine, extent.map(|n| n.div_ceil(2)));
+            assert_eq!(guide.storage_extent(), extent.map(|n| n.div_ceil(2)));
             let coarse = if radius > 30 {
                 let coarse_cells =
                     u64::from(extent[0].div_ceil(8)) * u64::from(extent[1].div_ceil(8));
@@ -944,12 +963,15 @@ fn guide_workspace_keeps_one_scalar_base_and_three_moment_images() {
             } else {
                 None
             };
-            let uniforms = 2 + u64::from(coarse.is_some()) + 7 * storage.stages.len() as u64;
+            let uniforms = 1 + 3 * guide.stages().len() as u64;
             assert_eq!(
-                guide.scratch_bytes(),
-                3 * cells * 16 + coarse.unwrap_or(0) + uniforms * 64
+                node.declared_scratch_bytes(
+                    extent,
+                    &[true],
+                    &crate::graph::contract::test_outputs(&node, extent)
+                ),
+                Some(3 * cells * 16 + coarse.unwrap_or(0) + uniforms * 64)
             );
-            assert!(!guide.stages().is_empty());
         }
     }
     assert!(Guide::new([1, 1], 0, ColorSpace::Srgb).is_err());
@@ -963,12 +985,14 @@ fn every_pass_of_a_stage_covers_the_same_extent() {
     for extent in [[640, 480], [1203, 801], [37, 5000]] {
         let guide = Guide::new(extent, 8, ColorSpace::Srgb).unwrap();
         let stages = guide.stages();
-        for (index, &(radius, residual)) in stages.iter().enumerate() {
-            let largest = index + 1 == stages.len();
+        let count = stages.len();
+        for (index, (radius, residual)) in stages.enumerate() {
+            let largest = index + 1 == count;
             for coarse in [false, true] {
                 let covered = |phase| {
                     guide
-                        .at_scale(coarse, radius, residual, phase, largest)
+                        .at_scale(coarse, radius, residual, largest)
+                        .with_phase(phase)
                         .sampling[..2]
                         .to_vec()
                 };

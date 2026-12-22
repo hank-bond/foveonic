@@ -185,8 +185,8 @@ pub(super) fn shade_rgb(
     rgb: OutputId<Sensor>,
     scope: &str,
 ) -> Result<OutputId<Sensor>> {
-    let node = graph.connect(gain, scope, |p| Ok([p.input().bind(rgb)]))?;
-    node.id(node.ports.output())
+    let node = graph.connect(gain, scope, |p| Ok([p.image.input().bind(rgb)]))?;
+    node.id(node.ports.image.output())
 }
 
 fn shade_blue(
@@ -206,9 +206,9 @@ fn shade_blue(
         compensation_grid(metadata, selected, "B")?,
     )?;
     let node = graph.connect(std::sync::Arc::new(gain), "", |ports| {
-        Ok([ports.input().bind(blue)])
+        Ok([ports.image.input().bind(blue)])
     })?;
-    node.id(node.ports.output())
+    node.id(node.ports.image.output())
 }
 
 /// Native coordinate compensation precedes sensor pooling in small previews.

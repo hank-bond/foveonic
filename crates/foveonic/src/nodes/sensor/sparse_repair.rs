@@ -5,7 +5,7 @@ use crate::{
         contract::{
             Builder, CorrectedSensorBlue, Image, In,
             InitialContents::{Unspecified, Zeroed},
-            Out, PreparedNode, Run, Scratch, Sensor, Transform,
+            Out, PreparedNode, Run, Scratch, Sensor, Slot, TableSlot, Transform, UniformSlot,
         },
         SupportRule::Global,
         Window::Whole,
@@ -96,12 +96,13 @@ impl Prepared {
     pub(crate) fn extent(&self) -> [u32; 2] {
         [self.params.shape[0], self.params.shape[1]]
     }
+    fn mask_extent(&self) -> [u32; 2] {
+        [self.params.offsets[3], self.extent()[1].div_ceil(GRID_Y)]
+    }
     /// Select the native LOW three-component input model. Omitting a HIGH
     /// blue output must not change its six-component repair features.
     pub(crate) fn with_rgb_only(mut self) -> Self {
         self.params.controls[3] = 1.;
-        // No snapshots, median or density; the binding still needs one value.
-        self.scratch_words = 1;
         self
     }
     pub(crate) fn rgb_only(&self) -> bool {
@@ -124,6 +125,16 @@ pub(crate) struct Ports {
     pub source: In<Self, Sensor>,
     pub rgb: Out<Self, Sensor>,
     pub blue: Transform<Self, CorrectedSensorBlue>,
+    work: Option<Work>,
+}
+
+struct Work {
+    unused_blue: Option<Slot<Ports, f32>>,
+    defects: Slot<Ports, [u32; 2]>,
+    eligible: Slot<Ports, u32>,
+    scratch: Slot<Ports, f32>,
+    lut: Option<TableSlot<Ports, f32>>,
+    phases: arrayvec::ArrayVec<(Phase, UniformSlot<Ports, Params>), { PHASES.len() }>,
 }
 
 enum Blue {
@@ -150,7 +161,23 @@ enum Phase {
     SmoothResidual,
 }
 
+const PHASES: &[Phase] = &[
+    Phase::Initialize,
+    Phase::HotPixels,
+    Phase::AugmentMask,
+    Phase::CountEligible,
+    Phase::Interpolation,
+    Phase::SnapshotForClamp,
+    Phase::DirectionalClamp,
+    Phase::Density,
+    Phase::SnapshotForPattern,
+    Phase::PatternCorrection,
+    Phase::MedianGuide,
+    Phase::SmoothResidual,
+];
+
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = (Option<Image<Sensor>>, Option<Image<CorrectedSensorBlue>>);
     fn node_label(&self) -> &'static str {
@@ -175,31 +202,70 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 output: b.output("hlp-repair.blue", CorrectedSensorBlue, geometry),
             }
         };
-        Ports { source, rgb, blue }
+        let complete_blue = !self.rgb_only() && b.needed(blue.output());
+        let work = (b.needed(&rgb) || complete_blue).then(|| {
+            b.always_written(&rgb);
+            let (unused_blue, words) = match &blue {
+                // The three-component algorithm never reads either binding.
+                Transform::Pass(_) => (
+                    Some(b.plane("Unused blue binding", Unspecified, Fixed([1, 1]))),
+                    1,
+                ),
+                Transform::Compute { output, .. } => {
+                    b.always_written(output);
+                    // RGB-only demand still needs all four phase snapshots for the clamp.
+                    let words = if complete_blue {
+                        self.scratch_words
+                    } else {
+                        self.params.offsets[0] * 4
+                    };
+                    (None, words)
+                }
+            };
+            let phases = if complete_blue {
+                PHASES
+            } else {
+                &PHASES[..=Phase::DirectionalClamp as usize]
+            };
+            Work {
+                unused_blue,
+                defects: b.plane("Sparse defect mask", Unspecified, Fixed(self.mask_extent())),
+                eligible: b.plane("Sparse eligible count", Unspecified, Fixed([1, 1])),
+                scratch: b.plane(
+                    "Sparse repair phase snapshots and density",
+                    Zeroed,
+                    Fixed([words, 1]),
+                ),
+                lut: complete_blue.then(|| b.table_slot("Ghost pattern response", self.lut.len())),
+                phases: phases.iter().map(|&phase| (phase, b.uniform())).collect(),
+            }
+        });
+        Ports {
+            source,
+            rgb,
+            blue,
+            work,
+        }
     }
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let rgb_needed = ctx.needed(&ports.rgb);
         let blue_needed = ctx.needed(ports.blue.output());
+        let Some(work) = ports.work else {
+            let forwarded = match ports.blue {
+                Transform::Pass(pair) if blue_needed => Some(ctx.forward(pair)?),
+                _ => None,
+            };
+            return Ok((None, forwarded));
+        };
         let rgb = ctx.read(ports.source).binding();
-        let (blue, mut phases) = match ports.blue {
-            Transform::Pass(pair) => {
-                let forwarded = blue_needed.then(|| ctx.forward(pair)).transpose()?;
-                if !rgb_needed {
-                    return Ok((None, forwarded));
-                }
-                // The three-component algorithm never reads the phase input.
-                (
-                    rgb,
-                    Blue::ThreeComponent {
-                        unused: ctx.scratch_plane_over(
-                            "Unused blue binding",
-                            Unspecified,
-                            [1, 1],
-                        )?,
-                        forwarded,
-                    },
-                )
-            }
+        let (blue, mut blue_output) = match ports.blue {
+            Transform::Pass(pair) => (
+                rgb,
+                Blue::ThreeComponent {
+                    unused: ctx.acquire(work.unused_blue.expect("three-component binding"))?,
+                    forwarded: blue_needed.then(|| ctx.forward(pair)).transpose()?,
+                },
+            ),
             Transform::Compute { input, output } => (
                 ctx.read(input).binding(),
                 Blue::FourPhase(ctx.output(output)?),
@@ -207,46 +273,19 @@ impl PreparedNode for std::sync::Arc<Prepared> {
         };
         let mut output_rgb = ctx.output(ports.rgb)?;
         let [width, height] = self.extent();
-        let complete_blue = !self.rgb_only() && blue_needed;
-        let columns = self.params.offsets[3];
-        let rows = height.div_ceil(GRID_Y);
-        let mut defects = ctx
-            .scratch_plane_over::<[u32; 2]>("Sparse defect mask", Unspecified, [columns, rows])?
-            .flatten();
-        let mut eligible = ctx.scratch_plane_over("Sparse eligible count", Unspecified, [1, 1])?;
-        let words = if !self.rgb_only() && !blue_needed {
-            // RGB-only demand still needs all four phase snapshots for the clamp.
-            width * height * 4
-        } else {
-            self.scratch_words
-        };
-        let mut scratch = ctx.scratch_plane_over(
-            "Sparse repair phase snapshots and density",
-            Zeroed,
-            [words, 1],
-        )?;
-        let lut = complete_blue
-            .then(|| ctx.upload_table("Ghost pattern response", &self.lut))
+        let [columns, rows] = self.mask_extent();
+        let mut defects = ctx.acquire(work.defects)?.flatten();
+        let mut eligible = ctx.acquire(work.eligible)?;
+        let mut scratch = ctx.acquire(work.scratch)?;
+        let lut = work
+            .lut
+            .map(|slot| ctx.upload_declared(slot, &self.lut))
             .transpose()?;
         let response = lut.as_ref().map_or(rgb, |table| table.binding());
         // The sparse grid separates interpolation stores from neighboring reads.
         // Density reconstructs the ordered mask bits from the mask, which nothing
         // changes after it is filled.
-        let stages = [
-            Phase::Initialize,
-            Phase::HotPixels,
-            Phase::AugmentMask,
-            Phase::CountEligible,
-            Phase::Interpolation,
-            Phase::SnapshotForClamp,
-            Phase::DirectionalClamp,
-            Phase::Density,
-            Phase::SnapshotForPattern,
-            Phase::PatternCorrection,
-            Phase::MedianGuide,
-            Phase::SmoothResidual,
-        ];
-        for phase in stages {
+        for (phase, slot) in work.phases {
             let (extent, sparse) = match phase {
                 Phase::HotPixels
                 | Phase::AugmentMask
@@ -262,9 +301,9 @@ impl PreparedNode for std::sync::Arc<Prepared> {
             shader::SparseRepair {
                 input_rgb: rgb,
                 input_blue: blue,
-                params: &ctx.uniform(&params)?,
+                params: &ctx.upload_uniform(slot, &params)?,
                 rgb: output_rgb.binding(),
-                blue: match &mut phases {
+                blue: match &mut blue_output {
                     Blue::FourPhase(output) => output.binding(),
                     Blue::ThreeComponent { unused, .. } => unused.write(),
                 },
@@ -274,13 +313,10 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 eligible: eligible.write(),
             }
             .dispatch_over(ctx.gpu, extent);
-            if matches!(phase, Phase::DirectionalClamp) && !complete_blue {
-                break;
-            }
         }
         Ok((
             rgb_needed.then_some(output_rgb),
-            match phases {
+            match blue_output {
                 Blue::FourPhase(output) => blue_needed.then_some(output),
                 Blue::ThreeComponent { forwarded, .. } => forwarded,
             },

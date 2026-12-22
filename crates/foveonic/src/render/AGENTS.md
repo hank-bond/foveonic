@@ -16,7 +16,7 @@ The [public renderer](../render.rs) owns the engine and display/export entry poi
 
 ### Source files
 
-- **[allocation.rs](./allocation.rs)** Estimates GPU allocations from resolved node declarations, audited formulas and a generic fallback.
+- **[allocation.rs](./allocation.rs)** Estimates GPU allocations from resolved node declarations and a generic fallback.
 - **[artifacts.rs](./artifacts.rs)** Collects requested graph outputs as owned images or diagnostic tables.
 - **[banding_controls.rs](./banding_controls.rs)** Stores independent native-pixel widths and strengths for Merrill directional band cleanup.
 - **[controls.rs](./controls.rs)** Describes every editing control: its id in the saved recipe, the camera families that offer it, the values it takes, a label and its command-line flags. Applies a map of control values to a photo.

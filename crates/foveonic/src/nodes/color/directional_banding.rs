@@ -7,10 +7,10 @@ mod shader {
 
 use crate::{
     gpu::ReadGuard,
-    graph::contract::{InitialContents::Zeroed, ReadBinding},
+    graph::contract::{InitialContents::Unspecified, ReadBinding, Slot, TableSlot, UniformSlot},
     noise::Parameters,
     recipe::Key,
-    render::{BandingAxisControls, MerrillBandingControls},
+    render::{allocation::uploaded_bytes, BandingAxisControls, MerrillBandingControls},
     source::Result,
 };
 
@@ -214,18 +214,6 @@ impl Prepared {
         band.estimate_extent(self.params, kind)
     }
 
-    pub(crate) fn measurement_scratch(&self, kind: Band, axis: Axis, output: u64) -> Option<u64> {
-        if self.uniform(axis.index(), kind).strength == 0. {
-            return Some(0);
-        }
-        let smooth = crate::render::allocation::image_bytes(self.params.atlas_extent(), 3)?;
-        let parameters = size_of::<Parameters>()
-            + size_of::<BandParams>()
-            + super::reconstruction::TABLE_ENTRIES * size_of::<f32>();
-        let raw = if kind == Band::Coarse { output } else { 0 };
-        smooth.checked_add(parameters as u64)?.checked_add(raw)
-    }
-
     fn uniform(&self, axis: usize, kind: Band) -> BandParams {
         let selected = self.working_controls(axis).bands[kind.index()];
         BandParams {
@@ -263,32 +251,30 @@ impl BandParams {
     }
 }
 
+struct Measurement {
+    band: BandParams,
+    extent: [u32; 2],
+    params: UniformSlot<Ports, Parameters>,
+    settings: UniformSlot<Ports, BandParams>,
+    smooth: Slot<Ports, [f32; 3]>,
+    raw: Option<Slot<Ports, [f32; 3]>>,
+    lookup: TableSlot<Ports, f32>,
+}
+
 fn measure_axis(
     ctx: &mut Run<Ports>,
     port: Out<Ports, Plane>,
     input: ReadBinding<'_, f32>,
-    prepared: &Prepared,
-    direction: usize,
-    kind: Band,
+    p: Parameters,
+    work: Measurement,
 ) -> Result<Image<Plane>> {
-    let p = prepared.params;
-    let band = prepared.uniform(direction, kind);
-    if band.strength == 0. {
-        return ctx.zeroed(port, "Inactive directional band estimates");
-    }
-    if kind == Band::Coarse && p.window != p.full_frame().window {
+    if work.raw.is_some() && p.window != p.full_frame().window {
         return Err("Coarse band measurement requires full working context".into());
     }
-    let extent = band.estimate_extent(p, kind);
-    let mut smooth = ctx
-        .scratch_plane::<[f32; 3]>("Directional neighborhoods", Zeroed)?
-        .flatten();
-    let params = &ctx.uniform(&p)?;
-    let band = &ctx.uniform(&band)?;
-    let lookup = ctx.upload_table(
-        "Directional range weights",
-        &super::reconstruction::tables(p),
-    )?;
+    let mut smooth = ctx.acquire(work.smooth)?.flatten();
+    let params = &ctx.upload_uniform(work.params, &p)?;
+    let band = &ctx.upload_uniform(work.settings, &work.band)?;
+    let lookup = ctx.upload_declared(work.lookup, &super::reconstruction::tables(p))?;
     shader::Neighborhoods {
         input_pixels: input,
         params,
@@ -297,6 +283,7 @@ fn measure_axis(
         band,
     }
     .dispatch(ctx);
+    drop(lookup);
     let measure = |estimates| shader::BlockDeltas {
         input_pixels: input,
         params,
@@ -304,52 +291,28 @@ fn measure_axis(
         estimates,
         band,
     };
-    if kind == Band::Coarse {
-        let mut raw = ctx
-            .scratch_plane_over::<[f32; 3]>("Measured band offsets", Zeroed, extent)?
-            .flatten();
-        measure(raw.write()).dispatch_over(ctx.gpu, extent);
-        let mut coherent = ctx.zeroed(port, "Axis-coherent Coarse offsets")?;
+    if let Some(raw) = work.raw {
+        let mut raw = ctx.acquire(raw)?.flatten();
+        measure(raw.write()).dispatch_over(ctx.gpu, work.extent);
+        drop(smooth);
+        let mut output = ctx.output(port)?;
         shader::FitOffsets {
             params,
             estimates: raw.read(),
-            output_values: coherent.binding(),
+            output_values: output.binding(),
             band,
         }
-        .dispatch_over(ctx.gpu, extent);
-        Ok(coherent)
+        .dispatch_over(ctx.gpu, work.extent);
+        Ok(output)
     } else {
-        let mut output = ctx.zeroed(port, "Measured band offsets")?;
-        measure(output.binding()).dispatch_over(ctx.gpu, extent);
+        let mut output = ctx.output(port)?;
+        measure(output.binding()).dispatch_over(ctx.gpu, work.extent);
         Ok(output)
     }
 }
 
-fn correct_axis(
-    ctx: &mut Run<Ports>,
-    port: Out<Ports, Plane>,
-    input: ReadBinding<'_, f32>,
-    estimates: ReadBinding<'_, f32>,
-    prepared: &Prepared,
-    direction: usize,
-    kind: Band,
-) -> Result<Image<Plane>> {
-    let p = prepared.params;
-    let band = prepared.uniform(direction, kind);
-    let mut output = ctx.zeroed(port, "Corrected band tiles")?;
-    shader::Correct {
-        input_pixels: input,
-        params: &ctx.uniform(&p)?,
-        estimates,
-        output_values: output.binding(),
-        band: &ctx.uniform(&band)?,
-    }
-    .dispatch(ctx);
-    Ok(output)
-}
 // Preserve every native tile's halo and phase when packing a regional atlas.
 // Re-projecting and re-tiling here would blend the overlap twice.
-
 fn select_window(
     ctx: &Run<Ports>,
     port: Out<Ports, Plane>,
@@ -358,7 +321,7 @@ fn select_window(
 ) -> Result<Image<Plane>> {
     let gpu = ctx.gpu;
     let tile_bytes = u64::from(p.tile[0]) * u64::from(p.tile[1]) * COMPONENT_BYTES;
-    let mut output = ctx.zeroed(port, "Regional band tiles")?;
+    let mut output = ctx.output(port)?;
     let ranges = (0..p.tile_count()).map(|tile| {
         let x = p.window[0] + tile % p.window[2];
         let y = p.window[1] + tile / p.window[2];
@@ -378,7 +341,7 @@ use crate::graph::{
     SupportRule::{Global, Pointwise},
     Window::Whole,
 };
-use foveonic_engine::Geometry::Fixed;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 pub struct Pass {
     pub(crate) stage: Stage,
@@ -426,9 +389,24 @@ pub(crate) struct Ports {
     pub estimates: Option<In<Self, Plane>>,
     pub result: Out<Self, Plane>,
     pub projection: Option<Out<Self, CalibratedLayers>>,
+    work: Work,
+}
+
+enum Work {
+    Forward,
+    Tiles,
+    Window,
+    Inactive,
+    Measure(Measurement),
+    Correct {
+        band: BandParams,
+        params: UniformSlot<Ports, Parameters>,
+        settings: UniformSlot<Ports, BandParams>,
+    },
 }
 
 impl PreparedNode for Pass {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = (Image<Plane>, Option<Image<CalibratedLayers>>);
     fn node_label(&self) -> &'static str {
@@ -438,17 +416,13 @@ impl PreparedNode for Pass {
         use DataType::{BandEstimates, ConditionedTiles};
         let p = self.prepared.params();
         let tiles = p.atlas_extent();
-        let (source, extent) = match self.stage {
-            Stage::Tiles => (DataType::CalibratedLayers, p.input_extent()),
-            Stage::Window => (ConditionedTiles, p.full_frame().atlas_extent()),
-            _ => (ConditionedTiles, tiles),
+        let (source, extent, rule) = match self.stage {
+            Stage::Tiles => (DataType::CalibratedLayers, p.input_extent(), Global),
+            Stage::Window => (ConditionedTiles, p.full_frame().atlas_extent(), Global),
+            Stage::Measure(..) => (ConditionedTiles, tiles, Global),
+            Stage::Correct(..) => (ConditionedTiles, tiles, Pointwise),
         };
         b.require_extent(extent);
-        let rule = if matches!(self.stage, Stage::Correct(..)) {
-            Pointwise
-        } else {
-            Global
-        };
         let input = b.input(Plane(source), rule, Whole);
         let estimates = if let Stage::Correct(band, axis) = self.stage {
             Some(b.input_grid(
@@ -475,7 +449,47 @@ impl PreparedNode for Pass {
                 Global,
             )
         });
+        if projection.as_ref().is_some_and(|port| b.needed(port)) {
+            b.charge(uploaded_bytes::<Parameters>(1));
+        }
+        let work = match self.stage {
+            _ if self.returns_input_tiles() => Work::Forward,
+            Stage::Tiles => {
+                b.charge(uploaded_bytes::<Parameters>(1));
+                Work::Tiles
+            }
+            Stage::Window => Work::Window,
+            Stage::Measure(kind, axis) => {
+                let band = self.prepared.uniform(axis.index(), kind);
+                if band.strength == 0. {
+                    Work::Inactive
+                } else {
+                    Work::Measure(Measurement {
+                        band,
+                        extent: size,
+                        params: b.uniform(),
+                        settings: b.uniform(),
+                        smooth: b.plane("Directional neighborhoods", Unspecified, Inherited),
+                        raw: (kind == Band::Coarse)
+                            .then(|| b.plane("Measured band offsets", Unspecified, Fixed(size))),
+                        lookup: b.table_slot(
+                            "Directional range weights",
+                            super::reconstruction::TABLE_ENTRIES,
+                        ),
+                    })
+                }
+            }
+            Stage::Correct(kind, axis) => {
+                b.always_written(&result);
+                Work::Correct {
+                    band: self.prepared.uniform(axis.index(), kind),
+                    params: b.uniform(),
+                    settings: b.uniform(),
+                }
+            }
+        };
         Ports {
+            work,
             input,
             estimates,
             result,
@@ -485,36 +499,38 @@ impl PreparedNode for Pass {
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let p = self.prepared.params;
         let input = ctx.read(ports.input);
-        let result = match self.stage {
-            _ if self.returns_input_tiles() => ctx.publish(ports.result, input.buffer().clone())?,
-            Stage::Tiles => {
+        let result = match ports.work {
+            Work::Forward => ctx.publish(ports.result, input.buffer().clone())?,
+            Work::Tiles => {
                 p.with_input_bounds(p.input_bounds)?;
                 if p.input_extent() != [p.source[0], p.source[1]] {
                     return Err("Banding input does not match sensor extent".into());
                 }
-                let mut output = ctx.zeroed(ports.result, "Noise input tiles")?;
+                let mut output = ctx.output(ports.result)?;
                 super::reconstruction::pack_tiles(ctx, input.binding(), p, output.binding())?;
                 output
             }
-            Stage::Window => select_window(ctx, ports.result, input.buffer(), p)?,
-            Stage::Measure(kind, axis) => measure_axis(
-                ctx,
-                ports.result,
-                input.binding(),
-                &self.prepared,
-                axis.index(),
-                kind,
-            )?,
-            Stage::Correct(kind, axis) => correct_axis(
-                ctx,
-                ports.result,
-                input.binding(),
-                ctx.read(ports.estimates.ok_or("missing band estimates")?)
-                    .binding(),
-                &self.prepared,
-                axis.index(),
-                kind,
-            )?,
+            Work::Window => select_window(ctx, ports.result, input.buffer(), p)?,
+            Work::Inactive => ctx.zeroed(ports.result, "Inactive directional band estimates")?,
+            Work::Measure(work) => measure_axis(ctx, ports.result, input.binding(), p, work)?,
+            Work::Correct {
+                band,
+                params,
+                settings,
+            } => {
+                let mut output = ctx.output(ports.result)?;
+                shader::Correct {
+                    input_pixels: input.binding(),
+                    params: &ctx.upload_uniform(params, &p)?,
+                    estimates: ctx
+                        .read(ports.estimates.ok_or("missing band estimates")?)
+                        .binding(),
+                    output_values: output.binding(),
+                    band: &ctx.upload_uniform(settings, &band)?,
+                }
+                .dispatch(ctx);
+                output
+            }
         };
         let projection = if let Some(port) = ports.projection.filter(|p| ctx.needed(p)) {
             let mut output = ctx.output(port)?;

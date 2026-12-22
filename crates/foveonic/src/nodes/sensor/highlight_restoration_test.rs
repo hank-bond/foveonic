@@ -2,6 +2,7 @@
 use super::*;
 use crate::gpu::Binding::{Read, Write};
 use crate::gpu::{Context, ReadGuard};
+use crate::graph::contract::check_allocation;
 
 fn pooled(
     gpu: &Context,
@@ -9,15 +10,14 @@ fn pooled(
     prepared: &Prepared,
     grid: crate::nodes::sensor::pool::Prepared,
 ) -> Image<Clipping> {
-    crate::graph::contract::run_for_test(
+    check_allocation(
         gpu.executor(),
         "HighlightEvidence",
         &prepared.evidence(grid).unwrap(),
         grid.extent(),
-        &[input],
-        &mut Profile::default(),
+        &[(input, grid.extent())],
+        &[true],
     )
-    .unwrap()
 }
 
 use crate::gpu::shader::sensor::{
@@ -274,7 +274,7 @@ fn pooled_detector_coverage_matches_native_classification() {
     let mut work = gpu
         .storage(
             "Native detector work",
-            u64::from(cells) * WORK_FLOATS_PER_PIXEL * size_of::<f32>() as u64,
+            u64::from(cells) * size_of::<[f32; WORK_FLOATS_PER_PIXEL]>() as u64,
         )
         .unwrap();
     let mut mask = gpu
@@ -609,6 +609,49 @@ fn apply(
         &inputs,
         &mut Profile::default(),
     )
+}
+
+#[test]
+#[ignore = "gpu"]
+fn restoration_counts_all_destinations_for_each_request() {
+    use crate::graph::RenderNode;
+
+    let gpu = Context::test();
+    let extent = [35, 33];
+    let input = gpu
+        .upload("Clipped channels", &[[1000_f32, 15000., 3000.]; 35 * 33])
+        .unwrap();
+    let directional = Prepared::new(
+        extent,
+        [1, 1, 34, 32],
+        1.,
+        [1.; 3],
+        [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    )
+    .unwrap();
+    for node in [
+        directional.clone(),
+        directional
+            .clone()
+            .with_channel_limits([14000.; 3], 13000., false)
+            .unwrap(),
+        directional
+            .with_channel_limits([14000.; 3], 13000., true)
+            .unwrap(),
+    ] {
+        let outputs = node.ports().outputs.len();
+        for subset in 1..(1 << outputs) {
+            let required: Vec<_> = (0..outputs).map(|slot| subset & (1 << slot) != 0).collect();
+            check_allocation(
+                gpu.executor(),
+                "HighlightRestoration",
+                &node,
+                extent,
+                &[(&input, extent)],
+                &required,
+            );
+        }
+    }
 }
 
 #[test]

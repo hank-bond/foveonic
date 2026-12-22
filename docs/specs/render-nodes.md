@@ -120,7 +120,7 @@ Use the [node memory guide](../architecture/node-memory.md) to check declaration
 - Nodes **must not** reach the GPU device or the low-level creation functions directly, so an unattributed allocation does not compile.
 - Released bytes **must** stay counted against their owner until the GPU work that used them retires.
 - The planner **must** use the resolved output layouts, extents and requested slots after cache hits. Account for a forwarded input once through its last reader. A rewrite may need a copy while another reader holds the input. A shader destination written for an unrequested output costs temporary storage even when the executor publishes no result for that slot.
-- Nodes with declared scratch **must** describe temporary planes, tables and uniforms in the same preparation that binds them for execution. Size the selected branch. A fully declared run can need zero scratch. During migration, other operations use an audited formula where available and otherwise a generic estimate. A generic estimate cannot guarantee fit.
+- Nodes with declared scratch **must** describe temporary planes, tables and uniforms in the same preparation that binds them for execution. Size the selected branch. A fully declared run can need zero scratch. An operation without a declaration uses a generic estimate. A generic estimate cannot guarantee fit.
 - Attribute allocations to each node run separately. Measure actual peaks to check the declarations. Repeating a request **must not** change a node’s memory estimate solely because a previous run used a different amount of storage. Cache hits, selected outputs and resolved grids can change the work. GPU timing still informs scheduling.
 
 ### Splitting and merging

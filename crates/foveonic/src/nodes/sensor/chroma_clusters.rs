@@ -2,7 +2,7 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, PreparedNode, Rewrite, Run, Sensor},
+        contract::{Builder, Image, PreparedNode, Rewrite, Run, Sensor, TableSlot, UniformSlot},
         SupportRule, Window,
     },
     recipe::{NodeParameters, Shared},
@@ -184,9 +184,13 @@ impl Prepared {
             }
             levels[level].push(region);
         }
+        // One uniform per dispatch. Split levels at WebGPU’s portable limit.
+        let limit = wgpu::Limits::default().max_compute_workgroups_per_dimension as usize;
         for level in levels {
-            batches.push([u32::try_from(regions.len())?, u32::try_from(level.len())?]);
-            regions.extend(level);
+            for batch in level.chunks(limit) {
+                batches.push([u32::try_from(regions.len())?, u32::try_from(batch.len())?]);
+                regions.extend_from_slice(batch);
+            }
         }
         Ok(Self {
             extent,
@@ -208,9 +212,19 @@ fn intersects(a: [u32; 4], b: [u32; 4]) -> bool {
 
 pub(crate) struct Ports {
     pub rgb: Rewrite<Self, Sensor>,
+    work: Option<Work>,
+}
+
+struct Work {
+    regions: TableSlot<Ports, Region>,
+    points: TableSlot<Ports, [u32; 2]>,
+    candidates: TableSlot<Ports, [u32; 2]>,
+    weights: TableSlot<Ports, u32>,
+    batches: Vec<UniformSlot<Ports, Params>>,
 }
 
 impl PreparedNode for std::sync::Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -228,39 +242,41 @@ impl PreparedNode for std::sync::Arc<Prepared> {
                 SupportRule::Global,
                 Window::Whole,
             ),
+            work: (!self.is_identity()).then(|| Work {
+                regions: builder.table_slot("Cluster regions", self.regions.len()),
+                points: builder.table_slot("Cluster target order", self.points.len()),
+                candidates: builder.table_slot("Cluster candidates", self.candidates.len()),
+                weights: builder.table_slot("Cluster mutable weights", self.weights.len()),
+                batches: builder.uniforms(self.batches.len()),
+            }),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.is_identity() {
+        let Some(work) = ports.work else {
             return ctx.forward(ports.rgb);
-        }
+        };
         let mut output = ctx.rewrite(ports.rgb)?;
-        let regions = ctx.upload_table("Cluster regions", &self.regions)?;
-        let points = ctx.upload_table("Cluster target order", &self.points)?;
-        let candidates = ctx.upload_table("Cluster candidates", &self.candidates)?;
-        let mut weights = ctx.upload_scratch("Cluster mutable weights", &self.weights)?;
-        let maximum = ctx.gpu.limits().max_compute_workgroups_per_dimension;
+        let regions = ctx.upload_declared(work.regions, &self.regions)?;
+        let points = ctx.upload_declared(work.points, &self.points)?;
+        let candidates = ctx.upload_declared(work.candidates, &self.candidates)?;
+        let mut weights = ctx.upload_scratch(work.weights, &self.weights)?;
         // One workgroup searches all candidates in a region.
-        const LANES: u32 = shader::ChromaClusters::WORKGROUP[0];
-        for &[start, count] in self.batches.iter() {
-            for offset in (0..count).step_by(maximum as usize) {
-                let groups = (count - offset).min(maximum);
-                let params = Params {
-                    extent: self.extent,
-                    count: groups,
-                    first: start + offset,
-                };
-                shader::ChromaClusters {
-                    pixels: output.binding(),
-                    p: &ctx.uniform(&params)?,
-                    regions: regions.binding(),
-                    points: points.binding(),
-                    candidates: candidates.binding(),
-                    weights: weights.write(),
-                }
-                .dispatch_over(ctx.gpu, [groups * LANES, 1]);
+        for (&[first, count], slot) in self.batches.iter().zip(work.batches) {
+            let params = Params {
+                extent: self.extent,
+                count,
+                first,
+            };
+            shader::ChromaClusters {
+                pixels: output.binding(),
+                p: &ctx.upload_uniform(slot, &params)?,
+                regions: regions.binding(),
+                points: points.binding(),
+                candidates: candidates.binding(),
+                weights: weights.write(),
             }
+            .dispatch_groups(ctx.gpu, [count, 1]);
         }
         Ok(output)
     }

@@ -1595,9 +1595,9 @@ mod observation_tests {
                 .unwrap();
             graph.retain_for_session(input);
             let pool = graph
-                .connect(grid.corrected(), "", |p| Ok([p.input().from(input)]))
+                .connect(grid.corrected(), "", |p| Ok([p.image.input().from(input)]))
                 .unwrap();
-            let output = pool.id(pool.ports.output()).unwrap().index();
+            let output = pool.id(pool.ports.image.output()).unwrap().index();
             let before = engine.gpu.activity();
             let result = engine
                 .run_graph(
@@ -2177,10 +2177,10 @@ mod observation_tests {
             let prepared = Prepared::new(extent, grid(gain), grid(1.)).unwrap();
             let shaded = graph
                 .connect(prepared.named("shading.rgb"), "", |p| {
-                    Ok([p.input().from(source)])
+                    Ok([p.image.input().from(source)])
                 })
                 .unwrap();
-            let target = shaded.id(shaded.ports.output()).unwrap().index();
+            let target = shaded.id(shaded.ports.image.output()).unwrap().index();
             let mut profile = Profile::default();
             let source_image = engine
                 .run_graph(
@@ -2747,10 +2747,7 @@ mod observation_tests {
                 .unwrap()
                 .peak_bytes;
             assert_eq!(buffer.capacity(), buffer.size());
-            assert_eq!(
-                allocation.output_bytes,
-                image.buffer.size() + 2 * buffer.size()
-            );
+            assert_eq!(allocation.output_bytes, buffer.size());
             assert_eq!(allocation.output_bytes + allocation.temporary_bytes, peak);
             engine.gpu.readback(buffer).unwrap()
         };
@@ -3912,6 +3909,45 @@ mod observation_tests {
         );
     }
 
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_preserves_cached_directional_and_texture_outputs() {
+        use crate::render::{recipes, MerrillBandingMethod};
+
+        let engine = Engine::test_executor();
+        let source = Source::open(crate::test_originals().join("blue-parking-sign.x3f")).unwrap();
+        let input = recipes::RecipeInput::Original(&source);
+        let mut settings = Settings::new("Sunlight", "Standard");
+        settings.parameters.working_scale = Scale::new(4).unwrap();
+        settings.merrill_banding.enabled = true;
+        settings.merrill_banding.method = MerrillBandingMethod::Directional;
+        settings.merrill_banding.rows.bands[1].strength = 0.8;
+        let controls = settings.reconstruction.get_or_insert_default();
+        controls.texture.fine = 1.2;
+        controls.texture.coarse = 0.5;
+        for (view, tiles) in [
+            ("column.layers", "column.tiles"),
+            ("texture.change", "texture.layers-tiles"),
+        ] {
+            let graph = recipes::build_camera(
+                &engine,
+                input,
+                &settings,
+                &[view],
+                &mut Profile::default(),
+                &mut Execution::default(),
+            )
+            .unwrap()
+            .graph;
+            let targets = [view, tiles]
+                .map(|name| graph.outputs.iter().position(|o| o.name == name).unwrap());
+            let producer = graph.outputs[targets[0]].producer;
+            assert_eq!(producer, graph.outputs[targets[1]].producer);
+            assert!(graph.nodes[producer].operation.storage_alias().is_none());
+            check_partial_hits(&engine, input.context(), graph, targets);
+        }
+    }
+
     fn check_camera_partial_hits(filename: &str, scale: Scale, pairs: &[[&str; 2]]) {
         use crate::render::recipes;
 
@@ -4175,7 +4211,8 @@ mod observation_tests {
         mut graph: Graph,
         targets: [usize; 2],
     ) {
-        let producer = &graph.nodes[graph.outputs[targets[0]].producer].operation;
+        let producer_id = graph.outputs[targets[0]].producer;
+        let producer = &graph.nodes[producer_id].operation;
         let operation = producer.kind();
         let label = producer.label();
         // The session keeps the input to this in-place repair as a checkpoint.
@@ -4247,14 +4284,12 @@ mod observation_tests {
                 let observation = profile
                     .nodes
                     .iter()
-                    .find(|node| node.operation == operation)
+                    .find(|node| node.ordinal == producer_id)
                     .unwrap();
                 assert!(observation.executed);
                 assert_eq!(
                     observation.outputs.len(),
-                    graph.nodes[graph.outputs[targets[0]].producer]
-                        .outputs
-                        .len()
+                    graph.nodes[producer_id].outputs.len()
                 );
                 for output in &observation.outputs {
                     let requested = targets.contains(&output.id);

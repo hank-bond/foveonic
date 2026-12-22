@@ -842,9 +842,9 @@ impl WholePhoto {
             crate::nodes::sensor::pool::Signal::Rgb,
         )?;
         let pooled = graph.connect(pool.layers(DataType::LinearRgb(space))?, scope, |p| {
-            Ok([p.input().from(self.rgb)])
+            Ok([p.image.input().from(self.rgb)])
         })?;
-        let rgb = pooled.id(pooled.ports.output())?.index();
+        let rgb = pooled.id(pooled.ports.image.output())?.index();
         let (bounds, to_native) = pooled_frame(self.bounds, self.to_native, divisor);
         Ok(Self {
             rgb,

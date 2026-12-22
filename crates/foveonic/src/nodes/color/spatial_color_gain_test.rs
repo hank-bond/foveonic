@@ -1,7 +1,7 @@
 //! Checks grid validation, preserved green and interpolated red and blue gains.
 
 use super::*;
-use crate::{gpu::Context, graph::contract::run_for_test};
+use crate::{gpu::Context, graph::contract::check_allocation};
 
 fn grid(extent: [u32; 2], value: impl Fn(u32, u32) -> f32) -> Grid {
     Grid {
@@ -16,15 +16,14 @@ fn run(extent: [u32; 2], red: Grid, blue: Grid, input: &[f32]) -> Vec<f32> {
     let gpu = Context::test();
     let prepared = Prepared::new(extent, red, blue).unwrap();
     let source = gpu.upload("Spatial gain input", input).unwrap();
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "SpatialColorGain",
         &prepared.named("shading.rgb"),
         extent,
-        &[&source],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&source, extent)],
+        &[true],
+    );
     bytemuck::cast_slice::<u8, f32>(&gpu.readback(output.buffer()).unwrap()).to_vec()
 }
 

@@ -541,13 +541,15 @@ fn pooling_keeps_the_declared_sample_kind_when_connected() {
     let prepared = Prepared::new([8, 8], 2, Scale::new(2).unwrap(), Signal::Blue).unwrap();
     let expected = prepared.corrected().ports().outputs[0].data;
     let link = graph
-        .connect(prepared.corrected(), "", |p| Ok([p.input().from(input)]))
+        .connect(prepared.corrected(), "", |p| {
+            Ok([p.image.input().from(input)])
+        })
         .unwrap();
-    let output = link.id(link.ports.output()).unwrap();
+    let output = link.id(link.ports.image.output()).unwrap();
     assert_eq!(graph.outputs[output.index()].data, expected);
     let mask = Prepared::new([4, 4], 2, Scale::new(2).unwrap(), Signal::Mask).unwrap();
     assert!(graph
-        .connect(mask.corrected(), "", |p| Ok([p.input().bind(output)]))
+        .connect(mask.corrected(), "", |p| Ok([p.image.input().bind(output)]))
         .is_err());
 }
 

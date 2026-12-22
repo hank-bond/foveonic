@@ -12,7 +12,10 @@ fn run(input: &[f32], model: [f64; 9]) -> Vec<f32> {
     let mut copies = Vec::new();
     let ctx = &mut Run::kernel(&gpu, EXTENT, &mut copies);
     let mut output = ctx
-        .upload_scratch("Chromatic ratio output", &vec![f32::NAN; input.len()])
+        .upload_scratch(
+            Builder::kernel(EXTENT).table_slot("Chromatic ratio output", input.len()),
+            &vec![f32::NAN; input.len()],
+        )
         .unwrap();
     prepared
         .apply(

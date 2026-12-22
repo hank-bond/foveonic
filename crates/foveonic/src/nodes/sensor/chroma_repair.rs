@@ -2,7 +2,10 @@
 
 use crate::{
     graph::{
-        contract::{Builder, Image, NodeIdentity, PreparedNode, Rewrite, Run, Sensor},
+        contract::{
+            Builder, Image, NodeIdentity, PreparedNode, Rewrite, Run, Sensor, TableSlot,
+            UniformSlot,
+        },
         SupportRule, Window,
     },
     recipe::{Key, NodeParameters, RetainedBytes, Shared},
@@ -254,9 +257,18 @@ fn inverse(a: [f64; 9]) -> Result<[f64; 9]> {
 
 pub(crate) struct Ports {
     pub rgb: Rewrite<Self, Sensor>,
+    work: Option<Work>,
+}
+
+struct Work {
+    records: TableSlot<Ports, [u32; 4]>,
+    noise: TableSlot<Ports, f32>,
+    matrix: Option<TableSlot<Ports, [f32; 2]>>,
+    batches: Vec<UniformSlot<Ports, Params>>,
 }
 
 impl PreparedNode for Repair {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -280,29 +292,35 @@ impl PreparedNode for Repair {
                 SupportRule::Global,
                 Window::Whole,
             ),
+            work: (!self.is_identity()).then(|| Work {
+                records: builder.table_slot("Chroma defect records", self.prepared.records.len()),
+                noise: builder.table_slot("Chroma noise model", self.prepared.noise.len()),
+                matrix: matches!(self.stage, Stage::Single).then(|| {
+                    builder.table_slot("Chroma color projection", self.prepared.transforms.len())
+                }),
+                batches: builder.uniforms(self.batches().len()),
+            }),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        if self.is_identity() {
+        let Some(work) = ports.work else {
             return ctx.forward(ports.rgb);
-        }
+        };
         let mut output = ctx.rewrite(ports.rgb)?;
         let prepared = &self.prepared;
-        let records = ctx.upload_table("Chroma defect records", &prepared.records)?;
-        let noise = ctx.upload_table("Chroma noise model", &prepared.noise)?;
-        let matrix = match self.stage {
-            Stage::Single => {
-                Some(ctx.upload_table("Chroma color projection", &prepared.transforms)?)
-            }
-            Stage::General => None,
-        };
+        let records = ctx.upload_declared(work.records, &prepared.records)?;
+        let noise = ctx.upload_declared(work.noise, &prepared.noise)?;
+        let matrix = work
+            .matrix
+            .map(|slot| ctx.upload_declared(slot, &prepared.transforms))
+            .transpose()?;
         let maximum = ctx.gpu.limits().max_compute_workgroups_per_dimension;
         let lanes = match self.stage {
             Stage::Single => shader::ChromaSingle::WORKGROUP[0],
             Stage::General => shader::ChromaGeneral::WORKGROUP[0],
         };
-        for &[start, count] in self.batches() {
+        for (&[start, count], slot) in self.batches().iter().zip(work.batches) {
             let groups = count.div_ceil(lanes);
             let width = groups.min(maximum) * lanes;
             let grid = [width, count.div_ceil(width)];
@@ -310,7 +328,7 @@ impl PreparedNode for Repair {
             params.shape[2] = width;
             params.controls[2] = start;
             params.controls[3] = count;
-            let p = &ctx.uniform(&params)?;
+            let p = &ctx.upload_uniform(slot, &params)?;
             match &matrix {
                 Some(matrix) => shader::ChromaSingle {
                     pixels: output.binding(),

@@ -138,14 +138,15 @@ impl Prepared {
             Stage::Expand => key.with(&p.mix[3]),
         }
     }
-    /// Range tables contain metadata-derived coefficients only, never photographic samples.
-    pub(crate) fn table(&self, directional: bool) -> (Vec<u32>, Vec<f32>) {
-        let count = if directional { 4096 } else { 1024 };
+    fn range_rows(
+        &self,
+        directional: bool,
+    ) -> impl ExactSizeIterator<Item = (f64, std::ops::Range<usize>)> + '_ {
+        let count: usize = if directional { 4096 } else { 1024 };
         let divisor = f64::from(self.params.filter_values[usize::from(!directional)]);
-        let mut indexes = Vec::with_capacity(count * 3);
-        let mut weights = Vec::new();
-        for bin in 0..count {
-            let level = (bin * if directional { 1 } else { 4 }) as f64;
+        let step = if directional { 1 } else { 4 };
+        (0..count).map(move |bin| {
+            let level = (bin * step) as f64;
             // Tables predict variance in unchanged native signal-code units.
             // Sensor pooling reduces that variance, rather than changing ISO or
             // the owner's dimensionless filtering strength.
@@ -154,23 +155,33 @@ impl Prepared {
                 0.0428362301201803_f64.mul_add(level, 9.85389175535173),
             ) / divisor
                 * f64::from(self.params.detail[3]);
-            let radius = (3. * variance.sqrt()) as usize / if directional { 1 } else { 4 };
-            let first = if directional {
-                0
+            let radius = (3. * variance.sqrt()) as usize / step;
+            let neighbors = if directional {
+                0..radius + 1
             } else {
-                bin.saturating_sub(radius)
+                bin.saturating_sub(radius)..(bin + radius + 1).min(count)
             };
-            let last = if directional {
-                radius
-            } else {
-                (bin + radius).min(1023)
-            };
-            indexes.extend([
+            (variance, neighbors)
+        })
+    }
+
+    pub(super) fn table_lengths(&self, directional: bool) -> (usize, usize) {
+        let rows = self.range_rows(directional);
+        (rows.len(), rows.map(|(_, neighbors)| neighbors.len()).sum())
+    }
+
+    /// Range tables contain metadata-derived coefficients only, never photographic samples.
+    pub(crate) fn table(&self, directional: bool) -> (Vec<[u32; 3]>, Vec<f32>) {
+        let rows = self.range_rows(directional);
+        let mut indexes = Vec::with_capacity(rows.len());
+        let mut weights = Vec::new();
+        for (bin, (variance, neighbors)) in rows.enumerate() {
+            indexes.push([
                 weights.len() as u32,
-                first as u32,
-                (last - first + 1) as u32,
+                neighbors.start as u32,
+                neighbors.len() as u32,
             ]);
-            for neighbor in first..=last {
+            for neighbor in neighbors {
                 let delta = if directional {
                     neighbor
                 } else {

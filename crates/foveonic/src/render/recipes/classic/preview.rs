@@ -71,9 +71,9 @@ impl Grid {
         let pooled = graph.connect(
             prepared.layers(crate::graph::DataType::CalibratedLayers)?,
             &format!("sensor-grid/{scope}/{}", self.divisor),
-            |p| Ok([p.input().from(input)]),
+            |p| Ok([p.image.input().from(input)]),
         )?;
-        input = pooled.id(pooled.ports.output())?.index();
+        input = pooled.id(pooled.ports.image.output())?.index();
         graph.retain_as_sensor_data(input);
         Ok(input)
     }

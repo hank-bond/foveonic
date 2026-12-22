@@ -20,7 +20,7 @@ fn excludes_uninitialized_odd_axis_tails_and_invalid_controls() {
 #[test]
 #[ignore = "gpu"]
 fn three_passes_keep_the_original_and_correct_only_the_active_area() {
-    use crate::graph::contract::{run_for_test, run_for_test_with_grids};
+    use crate::graph::contract::{check_allocation, run_for_test_with_grids};
 
     let gpu = crate::gpu::Context::test();
     let extent = [2337, 413];
@@ -41,15 +41,14 @@ fn three_passes_keep_the_original_and_correct_only_the_active_area() {
         &mut Default::default()
     )
     .is_err());
-    let output = run_for_test(
+    let output = check_allocation(
         gpu.executor(),
         "PurpleFringe",
         &prepared,
         extent,
-        &[&input],
-        &mut Default::default(),
-    )
-    .unwrap();
+        &[(&input, extent)],
+        &[true],
+    );
     assert_eq!(gpu.executor().activity().since(before).dispatches, 3);
     let bytes = gpu.readback(output.buffer()).unwrap();
     let actual: &[f32] = bytemuck::cast_slice(&bytes);

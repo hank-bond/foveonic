@@ -11,7 +11,7 @@ use crate::{
     graph::{
         contract::{
             AdaptiveToneFit, BrightnessGuide, Builder, Image, In, InitialContents::Zeroed, Linear,
-            Out, PreparedNode, Run, Scratch, Table,
+            Out, PreparedNode, Run, Scratch, Slot, Table, TableSlot, UniformSlot,
         },
         StoredRegion,
         SupportRule::{Global, Halo},
@@ -202,19 +202,16 @@ const RESPONSE_BYTES: u64 = RESPONSE_VALUES as u64 * size_of::<f32>() as u64;
 pub(crate) const FIT_BYTES: u64 = 3 * RESPONSE_BYTES;
 /// The fit samples the whole photo at this many midpoints per axis.
 const ANALYSIS_LATTICE: u32 = 256;
+const SAMPLE_GRID: [u32; 2] = [ANALYSIS_LATTICE; 2];
 /// Sample counts and summed structure for each of 4096 joint bins.
 const HISTOGRAM: [u32; 2] = [4096, 2];
-const HISTOGRAM_BYTES: u64 = HISTOGRAM[0] as u64 * HISTOGRAM[1] as u64 * size_of::<u32>() as u64;
 /// Coarse-lattice and refinement trials. Match `CANDIDATES` and `trial_count()`
 /// in adaptive_tone.wgsl; one workgroup scores each trial.
 const CANDIDATES: u32 = 96;
 const REFINE_TRIALS: u32 = 29;
-const CANDIDATE_BYTES: u64 = CANDIDATES as u64 * 16;
+const SEARCH_STEPS: [f32; 3] = [0., 0.16, 0.06];
 /// Overlapping analysis windows. Match `REGION_COUNT` in adaptive_tone_regions.wgsl.
 const REGION_COUNT: u32 = 1235;
-const REGION_BYTES: u64 = REGION_COUNT as u64 * size_of::<Region>() as u64;
-/// Each analysis sample keeps light, base, peak offset and structure.
-const SAMPLE_BYTES: u64 = ANALYSIS_LATTICE as u64 * ANALYSIS_LATTICE as u64 * 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -231,30 +228,24 @@ pub(crate) struct Fit {
     pub curve: Shared<f32>,
     pub space: ColorSpace,
 }
+
+type Search = [UniformSlot<FitPorts, Params>; SEARCH_STEPS.len()];
+
 pub(crate) struct FitPorts {
+    params: UniformSlot<Self, Params>,
+    global: Search,
+    natural: Search,
+    strong: Option<Search>,
+    curve: TableSlot<Self, f32>,
+    histogram: Slot<Self, u32>,
+    candidates: Slot<Self, [f32; 4]>,
+    chosen: Slot<Self, f32>,
+    reference: Slot<Self, f32>,
+    regions: Slot<Self, Region>,
+    samples: Slot<Self, [f32; 4]>,
     pub rgb: In<Self, Linear>,
     pub guide: In<Self, BrightnessGuide>,
     pub output: Out<Self, AdaptiveToneFit>,
-}
-
-impl Fit {
-    /// The scene fit's result and working buffers. Only the uploaded tone curve
-    /// varies in size.
-    pub(crate) fn allocation(
-        &self,
-        output_bytes: u64,
-    ) -> Option<crate::render::allocation::GpuAllocation> {
-        crate::render::allocation::GpuAllocation::new(
-            output_bytes,
-            crate::render::allocation::uploaded_bytes::<f32>(self.curve.len())?.checked_add(
-                SAMPLE_BYTES
-                    + HISTOGRAM_BYTES
-                    + CANDIDATE_BYTES
-                    + REGION_BYTES
-                    + 3 * RESPONSE_BYTES,
-            )?,
-        )
-    }
 }
 
 impl NodeParameters for Fit {
@@ -264,6 +255,7 @@ impl NodeParameters for Fit {
     }
 }
 impl PreparedNode for Fit {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = FitPorts;
     type Output = Image<AdaptiveToneFit>;
     fn node_label(&self) -> &'static str {
@@ -271,7 +263,24 @@ impl PreparedNode for Fit {
     }
     fn describe_ports(&self, b: &mut Builder<FitPorts>) -> FitPorts {
         b.require_extent(self.analysis.extent());
+        let search = |b: &mut Builder<FitPorts>| SEARCH_STEPS.map(|_| b.uniform());
+        let response = Fixed([RESPONSE_VALUES, 1]);
         FitPorts {
+            params: b.uniform(),
+            global: search(b),
+            natural: search(b),
+            strong: (self.analysis.values[2] > 0.).then(|| search(b)),
+            curve: b.table_slot("adaptive tone parameters", self.curve.len()),
+            histogram: b.plane("adaptive joint histogram", Zeroed, Fixed(HISTOGRAM)),
+            candidates: b.plane("adaptive candidate scores", Zeroed, Fixed([CANDIDATES, 1])),
+            chosen: b.plane("adaptive selected response", Zeroed, response),
+            reference: b.plane("adaptive reference response", Zeroed, response),
+            regions: b.plane(
+                "adaptive region summaries",
+                Zeroed,
+                Fixed([REGION_COUNT, 1]),
+            ),
+            samples: b.plane("adaptive regional samples", Zeroed, Fixed(SAMPLE_GRID)),
             rgb: b.input(Linear(self.space), Global, Whole),
             guide: b.input_grid(
                 BrightnessGuide,
@@ -286,53 +295,30 @@ impl PreparedNode for Fit {
         let params = self.analysis;
         let source_rgb = ctx.read(ports.rgb).binding();
         let base_mask = ctx.read(ports.guide).binding();
-        let curve = ctx.table("adaptive tone parameters", &self.curve)?;
         let mut buffers = FitBuffers {
-            curve,
-            histogram: ctx.scratch_plane_over("adaptive joint histogram", Zeroed, HISTOGRAM)?,
-            candidates: ctx.scratch_plane_over(
-                "adaptive candidate scores",
-                Zeroed,
-                [CANDIDATES, 1],
-            )?,
-            chosen: ctx.scratch_plane_over(
-                "adaptive selected response",
-                Zeroed,
-                [RESPONSE_VALUES, 1],
-            )?,
-            reference: ctx.scratch_plane_over(
-                "adaptive reference response",
-                Zeroed,
-                [RESPONSE_VALUES, 1],
-            )?,
-            global_reference: ctx.scratch_plane_over(
-                "adaptive initial response",
-                Zeroed,
-                [RESPONSE_VALUES, 1],
-            )?,
-            regions: ctx.scratch_plane_over(
-                "adaptive region summaries",
-                Zeroed,
-                [REGION_COUNT, 1],
-            )?,
+            curve: ctx.bind_shared(ports.curve, &self.curve)?,
+            histogram: ctx.acquire(ports.histogram)?,
+            candidates: ctx.acquire(ports.candidates)?,
+            chosen: ctx.acquire(ports.chosen)?,
+            reference: ctx.acquire(ports.reference)?,
+            regions: ctx.acquire(ports.regions)?,
         };
-        let lattice = [ANALYSIS_LATTICE; 2];
-        let mut samples = ctx.scratch_plane_over("adaptive regional samples", Zeroed, lattice)?;
-        let context = &ctx.uniform(&params)?;
+        let mut samples = ctx.acquire(ports.samples)?;
+        let context = &ctx.upload_uniform(ports.params, &params)?;
         fit::Histogram {
             source_rgb,
             base_mask,
             context,
             counts: buffers.histogram.write(),
         }
-        .dispatch_over(ctx.gpu, lattice);
+        .dispatch_over(ctx.gpu, SAMPLE_GRID);
         fit::SampleRegions {
             source_rgb,
             base_mask,
             context,
             samples: samples.write(),
         }
-        .dispatch_over(ctx.gpu, lattice);
+        .dispatch_over(ctx.gpu, SAMPLE_GRID);
         fit::SummarizeRegions {
             tone_curve: buffers.curve.binding(),
             context,
@@ -340,37 +326,31 @@ impl PreparedNode for Fit {
             regions: buffers.regions.write(),
         }
         .dispatch_groups(ctx.gpu, [REGION_COUNT, 1]);
+        drop(samples);
         let natural = Params {
             values: [params.values[0], params.values[1], 0., params.values[3]],
             limits: params.natural_limits,
             ..params
         };
-        buffers.search(ctx, natural, false)?;
-        buffers
-            .global_reference
-            .copy_from(ctx.gpu, buffers.chosen.read());
-        buffers.checkpoint(ctx);
-        buffers.search(ctx, natural, true)?;
-        if params.values[2] > 0. {
-            buffers.checkpoint(ctx);
-            buffers.search(ctx, params, true)?;
-        }
-        let mut fitted = ctx.zeroed(ports.output, "adaptive scene fit")?;
-        // This order matches FITTED_SELECTED, FITTED_REFERENCE and FITTED_INITIAL.
-        for (index, response) in [
-            &buffers.chosen,
-            &buffers.reference,
-            &buffers.global_reference,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        buffers.search(ctx, ports.global, natural, false)?;
+        let mut fitted = ctx.output(ports.output)?;
+        let mut save = |index: u64, response: &Scratch<f32>| {
             ctx.gpu.copy_ranges(
                 response.buffer(),
                 fitted.write(),
-                [[0, index as u64 * RESPONSE_BYTES, RESPONSE_BYTES]],
+                [[0, index * RESPONSE_BYTES, RESPONSE_BYTES]],
             );
+        };
+        // adaptive_common.wgsl reads selected, shadow anchor and initial global response in that order.
+        save(2, &buffers.chosen);
+        buffers.checkpoint(ctx);
+        buffers.search(ctx, ports.natural, natural, true)?;
+        if let Some(strong) = ports.strong {
+            buffers.checkpoint(ctx);
+            buffers.search(ctx, strong, params, true)?;
         }
+        save(0, &buffers.chosen);
+        save(1, &buffers.reference);
         Ok(fitted)
     }
 }
@@ -380,7 +360,6 @@ struct FitBuffers {
     candidates: Scratch<[f32; 4]>,
     chosen: Scratch<f32>,
     reference: Scratch<f32>,
-    global_reference: Scratch<f32>,
     regions: Scratch<Region>,
 }
 impl FitBuffers {
@@ -391,14 +370,15 @@ impl FitBuffers {
     /// One coarse lattice pass and two refinements, each followed by selection.
     fn search(
         &mut self,
-        ctx: &mut Run<FitPorts>,
+        ctx: &Run<FitPorts>,
+        search: Search,
         mut params: Params,
         regional: bool,
     ) -> Result<()> {
         params.analysis[3] = f32::from(regional);
-        for step in [0., 0.16, 0.06] {
+        for (step, slot) in SEARCH_STEPS.into_iter().zip(search) {
             params.analysis[2] = step;
-            let context = &ctx.uniform(&params)?;
+            let context = &ctx.upload_uniform(slot, &params)?;
             let tone_curve = self.curve.binding();
             let counts = self.histogram.read();
             let candidates = self.candidates.write();
@@ -476,8 +456,8 @@ impl Apply {
 }
 pub(crate) struct ApplyPorts {
     gains: Option<tone_equalizer::Gains<Self>>,
-    curve: crate::graph::contract::TableSlot<Self, f32>,
-    params: crate::graph::contract::UniformSlot<Self, Params>,
+    curve: TableSlot<Self, f32>,
+    params: UniformSlot<Self, Params>,
     pub rgb: In<Self, Linear>,
     pub guide: In<Self, BrightnessGuide>,
     pub fit: In<Self, AdaptiveToneFit>,

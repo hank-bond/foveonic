@@ -3,8 +3,8 @@
 use crate::{
     graph::{
         contract::{
-            Builder, Image, In, InitialContents, NodeIdentity, Out, PreparedNode, ReadBinding, Run,
-            Sensor, WriteBinding,
+            Builder, Image, In, InitialContents::Zeroed, NodeIdentity, Out, PreparedNode,
+            ReadBinding, Run, Sensor, Slot, TableSlot, UniformSlot, WriteBinding,
         },
         SupportRule, Window,
     },
@@ -135,9 +135,15 @@ impl NodeIdentity for Arc<Prepared> {
 pub(crate) struct Ports {
     pub input: In<Self, Sensor>,
     pub output: Out<Self, Sensor>,
+    tables: TableSlot<Self, f32>,
+    matrix: TableSlot<Self, [f32; 2]>,
+    params: [UniformSlot<Self, Params>; 3],
+    horizontal: Slot<Self, [f32; 3]>,
+    hue: Slot<Self, [f32; 3]>,
 }
 
 impl PreparedNode for Arc<Prepared> {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Image<Sensor>;
 
@@ -154,16 +160,22 @@ impl PreparedNode for Arc<Prepared> {
         Ports {
             input: b.input(Sensor, halo, Window::Whole),
             output: b.output("purple-fringe.rgb", Sensor, Inherited),
+            tables: b.table_slot("Spatial fringe axes", self.tables.len()),
+            matrix: b.table_slot("Spatial fringe projection", self.matrix.len()),
+            params: std::array::from_fn(|_| b.uniform()),
+            horizontal: b.plane("Spatial fringe pass", Zeroed, Inherited),
+            hue: b.plane("Spatial fringe pass", Zeroed, Inherited),
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
         let input = ctx.read(ports.input);
-        let tables = ctx.upload_table("Spatial fringe axes", &self.tables)?;
-        let matrix = ctx.upload_table("Spatial fringe projection", &self.matrix)?;
+        let tables = ctx.upload_declared(ports.tables, &self.tables)?;
+        let matrix = ctx.upload_declared(ports.matrix, &self.matrix)?;
         let original = input.binding();
         let dispatch = |ctx: &mut Run<Ports>,
                         pass,
+                        slot,
                         source: ReadBinding<f32>,
                         baseline: ReadBinding<f32>,
                         destination: WriteBinding<f32>|
@@ -172,7 +184,7 @@ impl PreparedNode for Arc<Prepared> {
             params.shape[2] = pass;
             shader::PurpleFringe {
                 source,
-                params: &ctx.uniform(&params)?,
+                params: &ctx.upload_uniform(slot, &params)?,
                 tables: tables.binding(),
                 matrix: matrix.binding(),
                 original,
@@ -182,16 +194,20 @@ impl PreparedNode for Arc<Prepared> {
             .dispatch(ctx);
             Ok(())
         };
-        let mut first = ctx
-            .scratch_plane::<[f32; 3]>("Spatial fringe pass", InitialContents::Zeroed)?
-            .flatten();
-        dispatch(ctx, 0, original, original, first.write())?;
-        let mut second = ctx
-            .scratch_plane::<[f32; 3]>("Spatial fringe pass", InitialContents::Zeroed)?
-            .flatten();
-        dispatch(ctx, 1, first.read(), original, second.write())?;
+        let [horizontal, hue, vertical] = ports.params;
+        let mut first = ctx.acquire(ports.horizontal)?.flatten();
+        dispatch(ctx, 0, horizontal, original, original, first.write())?;
+        let mut second = ctx.acquire(ports.hue)?.flatten();
+        dispatch(ctx, 1, hue, first.read(), original, second.write())?;
         let mut output = ctx.zeroed(ports.output, "Spatial fringe pass")?;
-        dispatch(ctx, 2, second.read(), first.read(), output.binding())?;
+        dispatch(
+            ctx,
+            2,
+            vertical,
+            second.read(),
+            first.read(),
+            output.binding(),
+        )?;
         Ok(output)
     }
 }

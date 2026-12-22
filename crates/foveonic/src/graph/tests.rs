@@ -974,7 +974,7 @@ mod typed_ports {
             .unwrap();
         let main = node.id(&node.ports.rgb).unwrap().index();
         let mask = node.id(&node.ports.mask).unwrap().index();
-        let flags = node.id(node.ports.flags.as_ref().unwrap()).unwrap().index();
+        let flags = node.id(node.ports.flags().unwrap()).unwrap().index();
         for id in [main, mask, flags] {
             let mut dependencies = g.dependencies(id).to_vec();
             dependencies.sort_unstable();

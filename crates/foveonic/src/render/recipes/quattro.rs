@@ -595,7 +595,7 @@ fn compose(
     let node = graph.connect(restoration, "", |p| Ok([p.input.bind(chroma)]))?;
     let restored = node.id(&node.ports.rgb)?;
     let native_highlight_mask = node.id(&node.ports.mask)?;
-    let native_recovery_mask = node.ports.flags.as_ref().map(|h| node.id(h)).transpose()?;
+    let native_recovery_mask = node.ports.flags().map(|h| node.id(h)).transpose()?;
     if is_tiger && names.contains(&inspection::RECOVERY_MASK) {
         let flags = native_recovery_mask.ok_or("missing recovery flags")?;
         let mask = graph.connect(
@@ -683,9 +683,10 @@ fn compose(
                 let prepared = Prepared::new(native, geometry.scale.divisor(), grid, signal)?
                     .with_extent(geometry.extent)?
                     .with_origin(geometry.origin);
-                let pooled =
-                    graph.connect(prepared.corrected(), scope, |p| Ok([p.input().from(input)]))?;
-                let output = pooled.id(pooled.ports.output())?.index();
+                let pooled = graph.connect(prepared.corrected(), scope, |p| {
+                    Ok([p.image.input().from(input)])
+                })?;
+                let output = pooled.id(pooled.ports.image.output())?.index();
                 graph.retain_for_session(output);
                 graph.retain_as_sensor_data(output);
                 Ok(output)
