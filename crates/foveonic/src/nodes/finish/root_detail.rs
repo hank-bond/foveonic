@@ -4,7 +4,7 @@ use crate::{
     graph::{
         contract::{
             Builder, Detail, Image, In, InitialContents, LinearCodeRgb, Out, PreparedNode, Run,
-            SignedCodeRgb,
+            SignedCodeRgb, Slot, TableSlot, UniformSlot,
         },
         SupportRule, Window,
     },
@@ -103,14 +103,18 @@ pub(crate) struct Ports {
     pub input: In<Self, LinearCodeRgb>,
     pub rgb: Out<Self, SignedCodeRgb>,
     pub detail: Out<Self, Detail>,
+    first_pass: Option<Slot<Self, f32>>,
+    params: UniformSlot<Self, Params>,
+    tables: TableSlot<Self, i32>,
 }
 
 impl PreparedNode for Prepared {
     fn node_label(&self) -> &'static str {
         "submit root-space detail"
     }
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
-    type Output = (Image<SignedCodeRgb>, Image<Detail>);
+    type Output = (Option<Image<SignedCodeRgb>>, Option<Image<Detail>>);
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
         b.require_extent(self.extent());
@@ -125,40 +129,77 @@ impl PreparedNode for Prepared {
                 alignment: 1,
             },
         );
-        Ports { input, rgb, detail }
+        Ports {
+            input,
+            rgb,
+            first_pass: b.needed(&detail).then(|| {
+                b.plane(
+                    "Signed detail first pass",
+                    InitialContents::Unspecified,
+                    Inherited,
+                )
+            }),
+            detail,
+            params: b.uniform(),
+            tables: b.table_slot("Root and green response tables", self.tables.len()),
+        }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Self::Output> {
-        let source = ctx.read(ports.input);
-        let mut rgb = ctx.zeroed(ports.rgb, "Root-space signed RGB")?;
-        let mut mono = ctx.scratch_plane("Root-space weighted mono", InitialContents::Zeroed)?;
-        let mut vertical =
-            ctx.scratch_plane("Signed detail first pass", InitialContents::Zeroed)?;
-        let mut detail = ctx.zeroed(ports.detail, "Signed detail")?;
-        let params = &ctx.uniform(&self.params)?;
-        let tables = &ctx.upload_table("Root and green response tables", &self.tables)?;
-        shader::RootMap {
-            source: source.binding(),
-            params,
-            tables,
-            rgb: rgb.binding(),
-            mono: mono.write(),
+        let source = ctx.read(ports.input).binding();
+        let params = &ctx.upload_uniform(ports.params, &self.params)?;
+        let tables = &ctx.upload_declared(ports.tables, &self.tables)?;
+        let mut rgb = ctx
+            .needed(&ports.rgb)
+            .then(|| ctx.output(ports.rgb))
+            .transpose()?;
+        let Some(first_pass) = ports.first_pass else {
+            if let Some(rgb) = &mut rgb {
+                shader::RootRgb {
+                    source,
+                    params,
+                    tables,
+                    rgb: rgb.binding(),
+                }
+                .dispatch(ctx);
+            }
+            return Ok((rgb, None));
+        };
+
+        // The final pass replaces each mono sample once its neighbours are in first_pass.
+        let mut detail = ctx.output(ports.detail)?;
+        if let Some(rgb) = &mut rgb {
+            shader::RootMap {
+                source,
+                params,
+                tables,
+                rgb: rgb.binding(),
+                mono: detail.binding(),
+            }
+            .dispatch(ctx);
+        } else {
+            shader::RootMono {
+                source,
+                params,
+                tables,
+                mono: detail.binding(),
+            }
+            .dispatch(ctx);
         }
-        .dispatch(ctx);
+        let mut vertical = ctx.acquire(first_pass)?;
         shader::DetailVertical {
             params,
-            mono: mono.read(),
+            mono: detail.read(),
             vertical: vertical.write(),
         }
         .dispatch(ctx);
         shader::DetailHorizontal {
             params,
-            mono: mono.read(),
+            mono: detail.binding(),
             vertical: vertical.read(),
-            detail: detail.binding(),
         }
         .dispatch(ctx);
-        Ok((rgb, detail))
+        Ok((rgb, Some(detail)))
     }
 }
 

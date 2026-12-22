@@ -222,10 +222,7 @@ fn fitting_only_the_row_table_still_reserves_image_scale_scratch() {
         &test_outputs(&node, [512, 384]),
     )
     .unwrap();
-    assert_eq!(basis, Basis::Generic);
+    assert_eq!(basis, Basis::Audited);
     assert_eq!(allocation.output_bytes, table_bytes);
-    assert_eq!(
-        allocation.temporary_bytes,
-        generic(512 * 384 * 12).unwrap().temporary_bytes
-    );
+    assert!(allocation.temporary_bytes >= 512 * 384 * 12);
 }

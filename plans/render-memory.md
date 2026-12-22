@@ -4,7 +4,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 
 # Memory for repeated edits
 
-**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. Check the other six generic estimates seen in mixed edits next. Keep the maintained performance suite unchanged this round.
+**Handoff, 2026-12-22.** The [production tock](#production-tock) on representative nodes landed in `da45c255`. Extend declarations in [small groups](#scratch-migration) under the existing scheduler. The [TwoScaleNoise tock](#twoscalenoise-tock) covers each requested output combination. The [multiple-output tock](#multiple-output-memory-tock) covers RootDetail, Pattern and Banding. Next examine Despeckle, Highlights and RangeReconstruct. Keep the maintained performance suite unchanged this round.
 
 **This cycle** covers declarations, allocation, ownership, retention, invalidation and fit. Keep the existing remaining-graph admission policy. The same memory rules must work for one active graph or several. [Execution scheduling has its own later cycle](#later-cycle-for-execution-scheduling).
 
@@ -24,7 +24,7 @@ summary: "Simplify buffer ownership, reuse and memory estimates under the existi
 | Can the allocator close the capacity gap? | [Exact matches](#what-does-exact-size-reuse-cost) passed the repeat sizing case. Both discrete GPUs ran the paired storage comparison. | Device headroom, staging and the 4 GB test remain separate. |
 | Does retaining more or running wider win? | [Matched sequences](#how-far-can-we-get-without-memory-learning) show where the first change and subsequent adjustments trade places. | A fixed preference can win on total time and lose most individual edits. |
 
-**Current work.** Compare the production implementation against the [simpler renderer tick](#simpler-renderer-tick) and main. Keep the same requests, renderer settings, and display workload within each pair.
+**Comparisons.** Check each migration against the preceding tranche and main. Keep the same requests, renderer settings, and display workload within each pair.
 
 ## What to carry forward from the individual trials
 
@@ -1019,6 +1019,74 @@ Opening at 704 MiB changed from one photo at a time to two together, 21 ticks to
 **Validation.** Independent review found no production blocker. The library passed 894 unit tests and 88 focused GPU and original-file checks, including the local ISO 800 portrait check outside the maintained gate. The first GUI invocation omitted the dedicated Quattro argument and left that job unverified. With the argument supplied, the foreground Quattro monochrome, inspection and scopes checks passed on snapshot `b867a77b`. The full change gate, discrete GPUs and release checks were outside this focused pass.
 
 **Remaining work.** Of 117 variants, 31 declare scratch, 14 use separate formulas, 66 use generic estimates and six are inputs or aliases. The six generic estimates still seen in the mixed edit sequences are Banding, Despeckle, Highlights, Pattern, RangeReconstruct and RootDetail. In each case check whether an output subset can remove work before declaring storage.
+
+### Multiple-output memory tick
+
+At `9ea0fe3a`, all six remaining generic estimates seen during mixed edits covered the measured peaks. Three operations have multiple outputs. Test the [first plan for each output subset](../crates/foveonic/src/render/execute.rs) using the camera's default white balance and color mode, color reconstruction, native and quarter scale. Read back every requested buffer and compare its digest to the same request on the branch. The estimates below include the node's outputs and scratch, excluding the existing input and graph headroom.
+
+**Where full edits missed real demand.** On both SD14 and DP1, asking for the detail signal alone reduced the generic forecast but still ran the complete RGB path. On the Merrill parking sign, requesting the ratio still needed a tile buffer before projection. Six of 24 first plans missed the peak. None of those six requested both public outputs.
+
+**RootDetail.** A direct declaration counted both outputs and both temporary planes even when only one output was requested. It matched the measured peaks across 15 operations in mixed edits. Separate RGB and mono kernels skip the sibling on inspection, but add a dispatch and a second source read when both outputs are requested. The four- and eight-photo sequences ran two and thirteen extra dispatches respectively. Keeping a joint entry alongside the individual ones preserved the normal three dispatches. Share the scalar arithmetic and source loads among those entries.
+
+**Pattern.** Copy the original ratio into the tile destination and permute there. The final blend reads and writes only the current index in that destination. Store selected pixels as 4095 and the rest as zero, so projection can read the selection plane directly. Line counts test for nonzero values. This removes a mask conversion dispatch and a plane. Ratio-only requests still charge the tiles once even though only the projection is published. Native ratio and mask together requested 430.78 MiB before and 274.07 MiB after. These sums include storage that can be released between passes.
+
+**Banding.** The old planner knew about row-only requests. Instead, select patch rows and count columns at declaration time. Materialize the fitting matrices, individual patches and contribution links only on execution. One uniform covers fitting and application. Keep each batch's uniform slot alongside its geometry when cleaning this up. On native requests with the image, the measured peak varied between 204.86 and 388.93 MiB depending on overlap. The declaration covers both. The fitting work alone justifies a large reservation even when returning a small table.
+
+**Independent review** identified another reusable plane. In the last detail pass the neighbours come exclusively from the first pass. Each invocation reads only its own mono sample. Using the eventual detail output for mono saves four bytes per cell. The odd-sized test reused 1,060,116 dirty bytes, preserved the zero border and matched the joint result. The [cached sibling checks](../crates/foveonic/src/render/execute.rs) covered both orders, including the internal ratio tiles paired with the projected ratio.
+
+| Native request | Previous plan / peak, MiB | Reuse plan / peak, MiB | Dispatches |
+|---|---:|---:|---:|
+| SD14 RGB | 220.50 / 110.50 | 55.38 / 55.38 | 3 → 1 |
+| SD14 detail | 73.50 / 110.50 | 37.00 / 37.00 | 3 → 3 |
+| SD14 both | 294.00 / 110.50 | 92.13 / 92.13 | 3 → 3 |
+| Merrill ratio | 234.38 / 293.83 | 215.47 / 215.47 | 7 → 7 |
+| Merrill mask | 234.38 / 215.31 | 136.95 / 136.95 | 3 → 2 |
+| Merrill offsets | 552.28 / 204.86 | 204.86 / 204.86 | 11 → 11 |
+| Merrill offsets and image | 736.51 / 388.93 | 388.93 / 388.93 | 12 → 12 |
+
+**Checks.** Both combined prototypes matched every requested pixel digest in 24 original-file cases. Declarations equalled total requests and covered each measured peak. The first standalone probe omitted camera-specific presets. Only the corrected runs count here. The direct declaration and separate-kernel prototypes were checked against the Classic fixtures and mixed edits. The separate-kernel prototype has no standalone original-file subset comparison. Regenerate shader bindings after switching between disposable copies sharing a build directory. Preserved modification times led to compile errors against the preceding shader interfaces.
+
+Each of the four alternatives matched all 168 photo digests over opening and 13 changes at four and eight photos. The shared-plane version passed 21 selected unit checks, 14 focused GPU checks including the subset probe, and seven further regional, original and cache checks on M1 Pro. Keep the nonzero row-bias fixture in addition to testing how many patch sizes execute. When counting graph operations, end the memory trace before starting unrelated focused checks.
+
+**Timing screen.** M1 Pro, quarter scale, rotating build order. Compare the branch to the shared-plane version. Medians in ms cover opening and the sum of the next 13 changes. GPU coverage for those changes comes from a separate run. Repeat the initially slower four-photo screen with six extra pairs.
+
+| Photos | Target in MiB | Pairs | Opening before → after | Changes before → after | GPU coverage |
+|---|---:|---:|---:|---:|---:|
+| 1 Classic | 576 | 5 | 35.7 → 35.1 | 122.0 → 122.9 | 24% → 23% |
+| 2 Merrill | 704 | 4 | 170.0 → 160.0 | 242.0 → 229.5 | 55% → 55% |
+| 4 mixed | 448 | 10 | 321.2 → 328.4 | 897.2 → 896.0 | 38% → 38% |
+| 8 mixed | 576 | 4 | 559.0 → 541.8 | 2,309.7 → 2,314.5 | 52% → 51% |
+
+At four and eight photos, opening width, tick counts, dispatch counts and deferrals matched the branch. The four-photo opening difference fell from 15.4 to 7.2 ms with repeats. The single Classic edit sequence took 122.6 ms with direct declarations, 122.7 ms with separate kernels and 122.6 ms with the joint kernel before plane reuse. The reason to keep the joint entry is to avoid extra work for ordinary edits. No clear timing winner emerged. Compare the clean implementation again before landing.
+
+**Synthesis to review.** Keep the normal joint kernel, individual kernels and detail destination reuse. For Pattern keep the in-place blend and project the selection plane directly. For Banding keep the cheap patch layout and remove the planner exception. Preserve first-plan tests for the two observed misses. Group declarations by work that runs together. Exercise each output subset and both cached orders before counting these operations as migrated. Leave the scheduler alone. Despeckle, Highlights and RangeReconstruct are the other three generic estimates from mixed edits.
+
+### Multiple-output memory tock
+
+Use the requested ports to decide which work to run and which storage to declare. Keep the existing executor, scheduler and slot types.
+
+- [RootDetail](../crates/foveonic/src/nodes/finish/root_detail.rs) shares the sampling math across three entries. The joint entry reads the source once. RGB alone skips filtering. Detail starts with mono in the destination and uses one scratch plane between filter passes.
+- [Pattern](../crates/foveonic/src/nodes/color/pattern.rs) blends in place and projects the selection plane directly for mask requests.
+- [Banding](../crates/foveonic/src/nodes/sensor/banding.rs) derives the patch batches from geometry and declares a uniform per batch. Only execution solves the fit. Each batch indexes its own residuals from zero. The planner no longer needs a Banding exception.
+
+**Checks against `9ea0fe3a` on M1 Pro.** The clean implementation reproduced the [tick](#multiple-output-memory-tick) peaks and dispatch counts above. All 32 requested output digests matched in 24 native and quarter-scale cases. The declared bytes equalled total requests and covered the live peak in those cases and 16 partial hits. The mixed four- and eight-photo sequences matched all 168 photo digests and covered all 35 measured runs of these operations. The maintained [inspection tests](../crates/foveonic/src/render/execute.rs) check the first plan by requested subset across all three families.
+
+**Timing against the preceding tranche.** Use the same quarter-scale cases and budgets as the tick. Four alternating pairs give the median times below. Each GPU coverage figure comes from one separately instrumented sequence. Opening width was unchanged. The timing ranges overlapped for every edit sequence.
+
+| Photos | Open in ms | 13 changes in ms | GPU coverage during changes |
+|---|---:|---:|---:|
+| 1 Classic | 36.6 → 35.7 | 122.8 → 126.1 | 26% → 24% |
+| 2 Merrill | 164.8 → 167.2 | 231.5 → 229.8 | 57% → 53% |
+| 4 mixed | 312.5 → 315.6 | 910.3 → 922.8 | 37% → 34% |
+| 8 mixed | 596.0 → 570.1 | 2,435.2 → 2,397.6 | 49% → 47% |
+
+**App comparison.** Six trials against main (`9c8c8e90`) on M1 Pro with separate memory trials. All five peak memory comparisons were within noise. Under pressure, eight-photo warm edits took 66.6 → 41.7 ms, maintaining the previous tranche’s improvement. Two gaps remain within this run’s thresholds. Opening one photo took 258.3 → 277.0 ms and zooming the first of two took 313.8 → 340.9 ms. The latter took 341.7 ms in the previous tranche.
+
+**Validation.** Independent review found no blocker. The library passed 894 unit tests and 82 focused GPU and original-file checks. The standalone comparison initially looked for the baseline in the coordinator’s working directory. Rerunning the comparison from the results directory verified the saved measurements. The foreground Quattro monochrome, inspection and scopes checks passed on snapshot `97fde8a4`. The full change gate, discrete GPUs and release checks were outside this focused pass.
+
+**Later cache review.** A cached sibling stays intact but does not become an input to the missing operation. With ratio tiles cached, producing the projected ratio still took seven dispatches and a 4.48 MiB device copy on the quarter-scale Merrill parking sign. Producing a missing mask took two dispatches and no copy. Banding still fits the rows when only the corrected image is missing. Keep reuse decisions separate from this migration.
+
+**Remaining coverage.** Of 117 variants, 34 declare scratch, 14 use separate formulas, 63 use generic estimates and six are inputs or aliases. Three generic estimates appeared in the mixed edits. Compare Despeckle’s compact and record paths, Highlights’ neighborhood and donor paths, and RangeReconstruct’s floating and reduced filters before choosing declarations.
 
 ## Later cycle for execution scheduling
 

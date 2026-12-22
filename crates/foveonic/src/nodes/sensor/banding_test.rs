@@ -5,6 +5,7 @@ use crate::gpu::{
     Binding::{Read, Write},
     Context,
 };
+use crate::graph::contract::check_allocation;
 use crate::test_fixtures::{self, fixture};
 
 fn metadata(w: usize, h: usize) -> Metadata {
@@ -15,6 +16,11 @@ fn metadata(w: usize, h: usize) -> Metadata {
             ("KeepImageArea", [0., 0., (w - 1) as f64, (h - 1) as f64]),
         ],
     )
+}
+
+fn layout(d: &Description) -> Layout<()> {
+    let [w, h, ..] = d.params.source;
+    d.layout(&mut Builder::kernel_test([w, h])).unwrap()
 }
 
 #[test]
@@ -61,8 +67,16 @@ fn geometric_weights_keep_basis_and_inverse_for_all_selected_polynomial_bases() 
 }
 #[test]
 fn bank_geometry_and_row_links_preserve_native_side_bank_and_column_order() {
-    let p = prepare(&metadata(1600, 640), [4.6, 2.2, 1.6]).unwrap();
-    assert_eq!(p.batches.len(), 3);
+    let d = describe(&metadata(1600, 640), [4.6, 2.2, 1.6]).unwrap();
+    let layout = layout(&d);
+    assert_eq!(layout.batches.len(), 3);
+    let p = layout.materialize().unwrap();
+    for rows in &layout.batches {
+        let [first, count, side, _] = rows.batch.value;
+        assert_eq!(p.patches[first as usize].storage[1], 0);
+        let last = p.patches[(first + count - 1) as usize];
+        assert_eq!(last.storage[1] + side * side, count * side * side);
+    }
     assert_eq!(p.patches[0].geometry, [8, 8, 31, 3]);
     assert_eq!(p.patches[1].geometry, [39, 8, 31, 3]);
     assert_eq!(p.rows[0][1], 0);
@@ -73,7 +87,7 @@ fn bank_geometry_and_row_links_preserve_native_side_bank_and_column_order() {
             .windows(2)
             .all(|p| p[0] < p[1])
     ));
-    assert!(prepare(&metadata(1600, 640), [0., 1., 1.]).is_err());
+    assert!(describe(&metadata(1600, 640), [0., 1., 1.]).is_err());
     assert!(matrices(32, 3).is_err());
 }
 
@@ -90,7 +104,8 @@ fn reduced_rows_use_working_geometry_and_native_polynomial_support() {
             .unwrap()
             .on_grid(Some(grid));
         assert_eq!(description.params.source[..2], grid.extent);
-        let prepared = description.materialize().unwrap();
+        let layout = layout(&description);
+        let prepared = layout.materialize().unwrap();
         assert_eq!(prepared.rows.len(), grid.extent[1] as usize);
         for patch in prepared.patches.iter() {
             let [x, y, side, coefficients] = patch.geometry;
@@ -101,7 +116,11 @@ fn reduced_rows_use_working_geometry_and_native_polynomial_support() {
         }
         if divisor == 8 {
             assert_eq!(
-                prepared.batches.iter().map(|b| b[2]).collect::<Vec<_>>(),
+                layout
+                    .batches
+                    .iter()
+                    .map(|b| b.batch.value[2])
+                    .collect::<Vec<_>>(),
                 [5, 11, 19]
             );
         }
@@ -183,7 +202,9 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
             }
         }
     }
-    let gpu = Context::test();
+    let gpu = crate::gpu::Gpu::new().unwrap().into_test_context();
+    let device = gpu.executor();
+    let _scope = device.reuse_scope();
     let gains = [4.6, 2.2, 1.6];
     {
         let samples = source;
@@ -197,6 +218,30 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
                 f["rows"] = serde_json::json!(actual);
             });
         }
+        let image_bytes = gpu.readback(image.unwrap().buffer()).unwrap();
+        // Both fitting planes above the recycling threshold must tolerate old data.
+        device.drop_spare();
+        let plan = layout(&p);
+        let sizes = [3 * plan.residual_samples, 4 * plan.params.source[3]];
+        let dirty = sizes.map(|len| {
+            gpu.upload("Dirty fitting plane", &vec![f32::NAN; len as usize])
+                .unwrap()
+        });
+        drop(dirty);
+        let before = device.activity();
+        let (_, recycled) = check_allocation(
+            device,
+            "Banding",
+            &p,
+            [w as u32, h as u32],
+            &[(&input, [w as u32, h as u32])],
+            &[false, true],
+        );
+        let work = device.activity().since(before);
+        assert_eq!(work.reused_bytes, u64::from(sizes.iter().sum::<u32>()) * 4);
+        assert_eq!(work.submissions, work.dispatches);
+        assert_eq!(gpu.readback(recycled.buffer()).unwrap(), bytes);
+
         // Recorded per-row biases and contribution counts.
         let rows = f["rows"].as_array().unwrap();
         assert_eq!(rows.len(), h);
@@ -219,8 +264,7 @@ fn gpu_row_patch_banks_keep_biases_counts_and_bounds() {
                 );
             }
         }
-        let bytes = gpu.readback(image.unwrap().buffer()).unwrap();
-        let corrected = bytemuck::cast_slice::<u8, f32>(&bytes);
+        let corrected = bytemuck::cast_slice::<u8, f32>(&image_bytes);
         for y in 0..h {
             for x in [0, 7, 8, 31, w - 17, w - 16, w - 9, w - 1] {
                 let pixel = (y * w + x) * 3;
@@ -338,7 +382,7 @@ fn parallel_patch_statistics_keep_bright_dark_and_correlated_rejection_decisions
 #[test]
 fn regional_patch_selection_keeps_physical_phase_and_rejects_invalid_storage() {
     let description = describe(&metadata(1600, 640), [4.6, 2.2, 1.6]).unwrap();
-    let whole = description.materialize().unwrap();
+    let whole = layout(&description).materialize().unwrap();
     let region = [347, 211, 903, 329];
     let selected = description.for_region(region).unwrap();
     assert_ne!(
@@ -347,7 +391,7 @@ fn regional_patch_selection_keeps_physical_phase_and_rejects_invalid_storage() {
             .unwrap()
             .key()
     );
-    let local = selected.materialize().unwrap();
+    let local = layout(&selected).materialize().unwrap();
     assert!(local.patches.len() < whole.patches.len());
     for patch in local.patches.iter() {
         assert!(whole.patches.iter().any(|p| p.geometry == patch.geometry));
@@ -424,15 +468,55 @@ fn run(
     d: &Description,
 ) -> <Description as PreparedNode>::Output {
     let [w, h, ..] = d.params.source;
-    crate::graph::contract::run_for_test(
+    check_allocation(
         gpu.executor(),
         "Banding",
         d,
         [w, h],
-        &[input],
-        &mut crate::profile::Profile::default(),
+        &[(input, [w, h])],
+        &[true, d.compact_bounds().is_none()],
     )
-    .unwrap()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn row_fitting_sizes_active_batches_and_skips_application_for_rows_alone() {
+    let gpu = Context::test();
+    for (w, h, fitting_dispatches) in [(32, 24, 0), (64, 96, 5), (96, 112, 8), (192, 224, 11)] {
+        let d = describe(&metadata(w, h), [1.; 3]).unwrap();
+        let extent = [w as u32, h as u32];
+        let source: Vec<_> = (0..w * h * 3).map(|i| 800. + (i % 107) as f32).collect();
+        let input = gpu.upload("Row fitting input", &source).unwrap();
+        let check = |required: [bool; 2]| {
+            let before = gpu.executor().activity();
+            let (image, rows) = check_allocation(
+                gpu.executor(),
+                "Banding",
+                &d,
+                extent,
+                &[(&input, extent)],
+                &required,
+            );
+            let apply = required[0] && fitting_dispatches != 0;
+            assert_eq!(
+                gpu.executor().activity().since(before).dispatches,
+                fitting_dispatches + u64::from(apply)
+            );
+            (
+                image.map(|pixels| gpu.readback(pixels.buffer()).unwrap()),
+                gpu.readback(rows.buffer()).unwrap(),
+            )
+        };
+        let (image, rows) = check([true, true]);
+        let image = image.unwrap();
+        assert_eq!(image.len(), w * h * 12);
+        assert_eq!(rows.len(), h * 16);
+        let (image_only, _) = check([true, false]);
+        let (no_image, rows_only) = check([false, true]);
+        assert_eq!(image_only.unwrap(), image);
+        assert!(no_image.is_none());
+        assert_eq!(rows_only, rows);
+    }
 }
 
 #[test]
@@ -441,7 +525,7 @@ fn grid_without_fitting_patches_preserves_samples_and_checks_source_shape() {
     let ctx = Context::test();
     let gpu = ctx.executor();
     let d = describe(&metadata(32, 24), [1.; 3]).unwrap();
-    assert!(d.materialize().unwrap().patches.is_empty());
+    assert!(layout(&d).batches.is_empty());
     let samples = (0..32 * 24 * 3).map(|i| i as f32).collect::<Vec<_>>();
     let input = ctx.upload("tiny", &samples).unwrap();
     let invoke = |d: &Description, extent| {
@@ -461,7 +545,7 @@ fn grid_without_fitting_patches_preserves_samples_and_checks_source_shape() {
     );
     assert_eq!(ctx.readback(rows.buffer()).unwrap(), vec![0; 24 * 16]);
     let crop = d.clone().for_region([2, 3, 12, 9]).unwrap();
-    let (region, rows) = invoke(&crop, [32, 24]).unwrap();
+    let (region, rows) = run(&ctx, &input, &crop);
     assert_eq!(ctx.readback(rows.buffer()).unwrap(), vec![0; 24 * 16]);
     let valid = ctx.readback(region.unwrap().buffer()).unwrap();
     let expected: Vec<_> = (3..9)

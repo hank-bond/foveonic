@@ -216,3 +216,98 @@ fn gpu_pattern_keeps_extents_seeded_edges_and_global_offset_order() {
         .unwrap();
     assert_blending_rectangle_unchanged(bytemuck::cast_slice(&bytes));
 }
+
+#[test]
+#[ignore = "gpu"]
+fn pattern_allocations_follow_requested_outputs() {
+    use crate::graph::contract::check_allocation;
+
+    let gpu = Context::test();
+    let device = gpu.executor();
+    // A one-MiB atlas can be recycled. The projected region crosses the tile seam.
+    let mut geometry = geometry();
+    geometry.source = [496, 480, 1, 2];
+    geometry.tile = [512, 256, 8, 11];
+    let geometry = geometry
+        .full_frame()
+        .for_region([32, 70, 403, 341])
+        .unwrap();
+    let extent = geometry.atlas_extent();
+    let node = Prepared::new(geometry, 1, [0.075, 0.1, 0.65, 0.]).unwrap();
+    let values: Vec<f32> = (0..extent[0] * extent[1])
+        .map(|i| {
+            if i % 97 == 0 {
+                1.4
+            } else {
+                0.95 + (i % 11) as f32 * 0.01
+            }
+        })
+        .collect();
+    let input = gpu.upload("Pattern ratios", &values).unwrap();
+    let seed = gpu
+        .upload("Pattern edges", &vec![0_f32; values.len()])
+        .unwrap();
+    let ports = node.handles();
+    let run = |[tiles, ratio, mask]: [bool; 3]| {
+        let mut required = [false; 3];
+        required[ports.tiles.slot()] = tiles;
+        required[ports.ratio.slot()] = ratio;
+        required[ports.mask.slot()] = mask;
+        let before = device.activity();
+        let result = check_allocation(
+            device,
+            "Pattern",
+            &node,
+            extent,
+            &[(&input, extent), (&seed, extent)],
+            &required,
+        );
+        let work = device.activity().since(before);
+        let permute = tiles || ratio;
+        let projections = u64::from(ratio) + u64::from(mask);
+        assert_eq!(work.dispatches, 1 + 5 * u64::from(permute) + projections);
+        assert_eq!(
+            work.device_copy_bytes,
+            if permute { input.size() } else { 0 }
+        );
+        let pixels = [
+            result.tiles.map(|v| gpu.readback(v.buffer()).unwrap()),
+            result.ratio.map(|v| gpu.readback(v.buffer()).unwrap()),
+            result.mask.map(|v| gpu.readback(v.buffer()).unwrap()),
+        ];
+        (pixels, work)
+    };
+    let (all, _) = run([true; 3]);
+    let all = all.map(Option::unwrap);
+    assert_eq!(all[0].len(), 512 * 256 * 2 * 4);
+    for image in &all[1..] {
+        assert_eq!(image.len(), (403 - 32) * (341 - 70) * 4);
+    }
+    device.drop_spare();
+    let _reuse = device.reuse_scope();
+    let mut dirty = gpu
+        .output_storage("Dirty pattern selection", input.size())
+        .unwrap();
+    gpu.copy(&input, dirty.write(), input.size());
+    drop(dirty);
+
+    for required in [
+        [false, false, true],
+        [true, false, false],
+        [false, true, false],
+        [true, true, false],
+        [true, false, true],
+        [false, true, true],
+    ] {
+        let (pixels, work) = run(required);
+        if required == [false, false, true] {
+            assert_eq!(work.reused_bytes, input.size());
+        }
+        for (i, expected) in all.iter().enumerate() {
+            assert!(
+                pixels[i].as_ref() == required[i].then_some(expected),
+                "output {i} differs for {required:?}"
+            );
+        }
+    }
+}

@@ -3802,19 +3802,36 @@ mod observation_tests {
     #[test]
     #[ignore = "gpu originals"]
     fn quattro_noise_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("dp2-quattro.x3f", ["noise.rgb", "noise.source-after"]);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn classic_root_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("sd14.x3f", ["root.rgb", "detail.signal"]);
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_plans_the_peak_for_each_inspection_request() {
+        check_inspection_peaks("blue-parking-sign.x3f", ["detail.ratio", "pattern.mask"]);
+        check_inspection_peaks("blue-parking-sign.x3f", ["banding.layers", "banding.rows"]);
+    }
+
+    fn check_inspection_peaks(filename: &str, pair: [&str; 2]) {
         use crate::render::recipes;
 
         let engine = Engine::test_executor();
-        let source = Source::open(crate::test_originals().join("dp2-quattro.x3f")).unwrap();
+        let source = Source::open(crate::test_originals().join(filename)).unwrap();
         let input = recipes::RecipeInput::Original(&source);
-        let mut settings = Settings::new("Sunlight", "Standard");
+        let family = crate::render::family_of(&source.metadata).unwrap();
+        let mut settings = Settings::new(
+            family.default_white_balance(&source.metadata).unwrap(),
+            family.default_color_mode(&source.metadata),
+        );
         settings.reconstruction = Some(Default::default());
         settings.parameters.working_scale = Scale::new(4).unwrap();
-        for names in [
-            &["noise.rgb"][..],
-            &["noise.source-after"],
-            &["noise.rgb", "noise.source-after"],
-        ] {
+        for names in [&pair[..1], &pair[1..], &pair[..]] {
             let graph = recipes::build_camera(
                 &engine,
                 input,
@@ -3830,8 +3847,10 @@ mod observation_tests {
                 .map(|name| graph.outputs.iter().position(|o| o.name == *name).unwrap())
                 .collect();
             let node = graph.outputs[targets[0]].producer;
-            let cost =
-                planned_costs(&engine, &graph, input.context(), &targets, None)[node].allocation;
+            let kind = graph.nodes[node].operation.kind();
+            let plan = planned_costs(&engine, &graph, input.context(), &targets, None)[node];
+            assert_eq!(plan.basis, crate::render::allocation::Basis::Audited);
+            let cost = plan.allocation;
             let window = engine.gpu_memory_window();
             engine
                 .run_graph(
@@ -3842,12 +3861,26 @@ mod observation_tests {
                     &mut Execution::default(),
                 )
                 .unwrap();
-            let peak = window.report().node("TwoScaleNoise").unwrap().peak_bytes;
+            let peak = window.report().node(kind).unwrap().peak_bytes;
             assert!(
                 cost.output_bytes + cost.temporary_bytes >= peak,
                 "{names:?} planned {cost:?}, reached {peak} bytes"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "gpu originals"]
+    fn merrill_preserves_cached_banding_and_pattern_outputs() {
+        check_camera_partial_hits(
+            "blue-parking-sign.x3f",
+            Scale::new(4).unwrap(),
+            &[
+                ["banding.layers", "banding.rows"],
+                ["detail.ratio", "pattern.mask"],
+                ["detail.ratio", "detail.ratio-tiles"],
+            ],
+        );
     }
 
     fn check_camera_partial_hits(filename: &str, scale: Scale, pairs: &[[&str; 2]]) {
@@ -3864,8 +3897,8 @@ mod observation_tests {
                 &engine,
                 input,
                 &settings,
-                // The defect map is internal. Validate both inspection names for public pairs.
-                if names[1] == "luma-repair.defects" {
+                // Internal siblings are available only through the graph.
+                if matches!(names[1], "luma-repair.defects" | "detail.ratio-tiles") {
                     &names[..1]
                 } else {
                     &names

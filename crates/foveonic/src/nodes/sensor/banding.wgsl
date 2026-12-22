@@ -47,7 +47,7 @@ fn residual_field(@builtin(global_invocation_id)id:vec3<u32>){
     if id.x>=side*side{return;}let x=id.x%side;let y=id.x/side;var predicted=vec3(0.0);
     for(var k=0u;k<n;k++){let weight=tables[estimate.storage.x+(y*side+x)*n+k];predicted=fma(vec3(weight),coefficient(index,k),predicted);}
     // Adjacent GPU lanes write adjacent residuals, matching the later statistics.
-    let p=(estimate.geometry.y+y)*params.source.x+estimate.geometry.x+x;let value=color(p)-predicted;let q=(estimate.storage.y-patches[batch.value.x].storage.y+y*side+x)*3u;
+    let p=(estimate.geometry.y+y)*params.source.x+estimate.geometry.x+x;let value=color(p)-predicted;let q=(estimate.storage.y+y*side+x)*3u;
     residuals[q]=value.x;residuals[q+1u]=value.y;residuals[q+2u]=value.z;
 }
 // Compensated float32 sums approximate the reference's double statistics while
@@ -67,7 +67,7 @@ var<workgroup> original_mean:vec3<f32>;
 var<workgroup> residual_mean:vec3<f32>;
 @compute @workgroup_size(QUALITY_LANES)
 fn quality(@builtin(workgroup_id)group:vec3<u32>,@builtin(local_invocation_id)lane:vec3<u32>){
-    if group.x>=batch.value.y{return;}let index=batch.value.x+group.x;let estimate=patches[index];let side=estimate.geometry.z;let area=f32(side*side);let start=estimate.storage.y-patches[batch.value.x].storage.y;
+    if group.x>=batch.value.y{return;}let index=batch.value.x+group.x;let estimate=patches[index];let side=estimate.geometry.z;let area=f32(side*side);let start=estimate.storage.y;
     var original_sum=vec3(0.0);var original_error=vec3(0.0);var sum=vec3(0.0);var sum_error=vec3(0.0);
     for(var q=lane.x;q<side*side;q+=QUALITY_LANES){let x=q%side;let y=q/side;
         let p=(estimate.geometry.y+y)*params.source.x+estimate.geometry.x+x;kahan(color(p),&original_sum,&original_error);
@@ -105,7 +105,7 @@ fn quality(@builtin(workgroup_id)group:vec3<u32>,@builtin(local_invocation_id)la
 @compute @workgroup_size(32)
 fn row_means(@builtin(global_invocation_id)id:vec3<u32>){
     if id.y>=batch.value.y{return;}let index=batch.value.x+id.y;let estimate=patches[index];let side=estimate.geometry.z;let y=id.x;if y>=side{return;}
-    var sum=vec3(0.0);let start=estimate.storage.y-patches[batch.value.x].storage.y;
+    var sum=vec3(0.0);let start=estimate.storage.y;
     if accepted[index]!=0u{for(var x=0u;x<side;x++){sum+=residual(start+y*side+x);}}
     means[estimate.storage.z+y]=vec4(sum/f32(side),f32(accepted[index]));
 }

@@ -66,6 +66,8 @@ log=$(mktemp)
 FOVEONIC_GPU_MEMORY_LOG="$log" cargo test --offline --release -p foveonic --lib row_table_after_a_patch_matches_a_fresh_whole_render -- --ignored --test-threads=1
 ```
 
+Run the [inspection tests](../../crates/foveonic/src/render/execute.rs) with the filter `plans_the_peak_for_each_inspection_request` and `--ignored --test-threads=1` to check the first plan for individual and combined outputs across Classic, Merrill and Quattro.
+
 For a regression check, run the same requests on the previous and changed builds on the same device. Use a fresh log and engine for each order. Keep the engine alive within a sequence to exercise reuse and invalidation. Cover whole and regional renders, different scales, and separate and joint outputs where applicable. Reverse the order and include a partial cache hit.
 
 Use [the per-run memory log](../profiling.md#gpu-memory-by-owner). Within each graph, match `estimate.nodes` to `runs` by `node` index and check that `kind` agrees. Compare predicted `output_bytes + temporary_bytes` with measured `output_bytes + scratch_bytes`. Record missing estimates or observations as coverage gaps. A cache hit supplies no new measurement, and the engine omits runs that pass an input through as an output. Check execution traces before concluding that a node never ran.

@@ -12,17 +12,21 @@ mod shader {
 struct Batch {
     value: [u32; 4],
 }
-use crate::graph::contract::{InitialContents::Zeroed, ReadBinding};
 use crate::graph::{
-    contract::{Builder, CalibratedLayers, Image, In, Out, PreparedNode, RowOffsets, Run},
+    contract::{
+        Builder, CalibratedLayers, Image, In, InitialContents::Unspecified, Out, PreparedNode,
+        ReadBinding, RowOffsets, Run, Slot, TableSlot, Uniform, UniformSlot,
+    },
     StoredRegion, SupportRule, Window,
 };
-use crate::recipe::Shared;
 use crate::source::{MatrixEncoding, Metadata, Result};
 use foveonic_engine::Geometry::Fixed;
 
 // Largest selected polynomial basis. Match the coefficient slots in banding.wgsl.
 const MAX_FIT_COEFFICIENTS: u32 = 6;
+const ROW_BANKS: u32 = 8;
+const MAX_PATCH_SIDE: u32 = 151;
+const PATCH_SIZES: [(u32, u32); 3] = [(31, 3), (73, 6), (MAX_PATCH_SIDE, MAX_FIT_COEFFICIENTS)];
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -39,14 +43,25 @@ struct Patch {
     geometry: [u32; 4],
     storage: [u32; 4],
 }
-struct Prepared {
+struct PatchRows<P> {
+    slot: UniformSlot<P, Batch>,
+    batch: Batch,
+    columns: u32,
+    origins: Vec<u32>,
+}
+
+struct Layout<P> {
     params: Params,
-    patches: Shared<Patch>,
-    tables: Shared<f32>,
-    links: Shared<u32>,
-    rows: Shared<[u32; 2]>,
-    contributions: u32,
-    batches: Shared<[u32; 4]>,
+    batches: Vec<PatchRows<P>>,
+    residual_samples: u32,
+    weights: usize,
+}
+
+struct Tables {
+    patches: Vec<Patch>,
+    tables: Vec<f32>,
+    links: Vec<u32>,
+    rows: Vec<[u32; 2]>,
 }
 
 /// Cheap graph identity. Fitting tables are materialized only for executed work.
@@ -81,7 +96,10 @@ impl Description {
     /// Patch evidence spans the active width. Rows within the largest
     /// complete patch side contribute to any requested row.
     pub(crate) fn patch_side(&self) -> u32 {
-        (151_u32.div_ceil(self.scale.divisor()) | 1).max(3)
+        self.working_side(MAX_PATCH_SIDE)
+    }
+    fn working_side(&self, native: u32) -> u32 {
+        (native.div_ceil(self.scale.divisor()) | 1).max(3)
     }
     pub(crate) fn compact_bounds(&self) -> Option<[u32; 4]> {
         (self.params.output_bounds != [0, 0, self.params.source[0], self.params.source[1]])
@@ -115,13 +133,13 @@ impl Description {
         }
         self
     }
-    fn materialize(&self) -> Result<Prepared> {
-        materialize(self)
-    }
 }
 
 fn matrices(side: u32, coefficients: u32) -> Result<(u32, Vec<f32>, Vec<f32>)> {
-    if !(3..=151).contains(&side) || side.is_multiple_of(2) || ![3, 6].contains(&coefficients) {
+    if !(3..=MAX_PATCH_SIDE).contains(&side)
+        || side.is_multiple_of(2)
+        || ![3, 6].contains(&coefficients)
+    {
         return Err("unsupported row-banding patch side".into());
     }
     let n = coefficients as usize;
@@ -235,117 +253,197 @@ pub(crate) fn describe(metadata: &Metadata, calibration_gains: [f32; 3]) -> Resu
     })
 }
 
-#[cfg(test)]
-fn prepare(metadata: &Metadata, calibration_gains: [f32; 3]) -> Result<Prepared> {
-    describe(metadata, calibration_gains)?.materialize()
-}
-
-fn materialize(description: &Description) -> Result<Prepared> {
-    let mut params = description.params;
-    let area = params.area;
-    let width = params.source[0];
-    let height = params.source[1];
-    let mut patches = Vec::new();
-    let mut tables = Vec::new();
-    let mut rows = Vec::new();
-    let mut samples = 0_u32;
-    let mut contributions = 0_u32;
-    let mut batches = Vec::new();
-    let mut links = vec![Vec::new(); height as usize];
-    for (native_side, coefficients) in [(31_u32, 3), (73, 6), (151, 6)] {
-        let side = (native_side.div_ceil(description.scale.divisor()) | 1).max(3);
-        let first = patches.len() as u32;
-        let (n, basis, inverse) = matrices(side, coefficients)?;
-        let table = tables.len() as u32;
-        // The basis is stored column by column (x outer) like the fit weights. Residual lanes
-        // walk along rows, so upload it row by row to keep their reads adjacent.
-        let terms = n as usize;
-        for y in 0..side {
-            for x in 0..side {
-                let at = (x * side + y) as usize * terms;
-                tables.extend_from_slice(&basis[at..at + terms]);
-            }
-        }
-        tables.extend(inverse);
-        let columns = ((area[2] - area[0]) as f32 / side as f32).floor() as u32;
-        let eighth = (area[3] - area[1]) / 8;
-        for bank in 0..8_u32 {
-            let span = if bank == 7 {
-                eighth as f32
-            } else {
-                (eighth as f32 / side as f32).ceil() * side as f32
-            };
-            let base = if bank == 0 {
-                area[1]
-            } else {
-                // Bank phase belongs to the physical sensor, independently of
-                // working-grid padding and filter support.
-                bank * (description.native_height / 8) / description.scale.divisor()
-                    + description.origin[1]
-            };
-            let rows =
-                ((span / side as f32).floor() as u32).min(height.saturating_sub(base + 1) / side);
-            if columns == 0 || rows == 0 {
+impl Description {
+    // Keep planning proportional to patch rows. Only execution needs the
+    // matrices, individual patches and per-pixel-row contribution links.
+    fn layout<P>(&self, builder: &mut Builder<P>) -> Result<Layout<P>> {
+        let mut params = self.params;
+        let area = params.area;
+        let [width, height, ..] = params.source;
+        let mut batches = Vec::new();
+        let mut residual_samples = 0;
+        let mut weights = 0;
+        let bank_height = (area[3] - area[1]) / ROW_BANKS;
+        for (native_side, coefficients) in PATCH_SIZES {
+            let side = self.working_side(native_side);
+            let columns = (area[2] - area[0]) / side;
+            if columns == 0 {
                 continue;
             }
-            if area[0] + columns * side > width || base + rows * side >= height {
-                return Err("row patch bank exceeds full sensor".into());
-            }
-            for row in 0..rows {
-                for column in 0..columns {
-                    let origin_y = base + row * side;
-                    let origin_x = area[0] + column * side;
+            let mut origins = Vec::new();
+            for bank in 0..ROW_BANKS {
+                let base = if bank == 0 {
+                    area[1]
+                } else {
+                    // Bank phase belongs to the physical sensor, independently of
+                    // working-grid padding and filter support.
+                    bank * (self.native_height / ROW_BANKS) / self.scale.divisor() + self.origin[1]
+                };
+                // Only the last bank omits a partial row of patches.
+                let rows = if bank == ROW_BANKS - 1 {
+                    bank_height / side
+                } else {
+                    bank_height.div_ceil(side)
+                };
+                let rows = rows.min(height.saturating_sub(base + 1) / side);
+                if rows > 0 && area[0] + columns * side > width {
+                    return Err("row patch bank exceeds full sensor".into());
+                }
+                for row in 0..rows {
+                    let y = base + row * side;
                     // Output y consumes row y+1. Each patch contributes rows
-                    // origin_y+1 through origin_y+side, across the full active width.
-                    // Keep complete patches so fitting, rejection and ordered sums stay exact.
-                    if origin_y >= params.output_bounds[3]
-                        || origin_y + side <= params.output_bounds[1]
-                    {
-                        continue;
+                    // origin+1 through origin+side across the full active width.
+                    if y < params.output_bounds[3] && y + side > params.output_bounds[1] {
+                        origins.push(y);
                     }
+                }
+            }
+            if origins.is_empty() {
+                continue;
+            }
+            let count = u32::try_from(origins.len())?
+                .checked_mul(columns)
+                .ok_or("too many row patches")?;
+            let contributions = count
+                .checked_mul(side)
+                .ok_or("row contribution workspace overflow")?;
+            let batch_samples = contributions
+                .checked_mul(side)
+                .ok_or("row sample workspace overflow")?;
+            residual_samples = residual_samples.max(batch_samples);
+            weights += (2 * side * side * coefficients) as usize;
+            let batch = Batch {
+                value: [params.source[2], count, side, coefficients],
+            };
+            params.source[2] += count;
+            params.source[3] = params.source[3]
+                .checked_add(contributions)
+                .ok_or("row contribution workspace overflow")?;
+            batches.push(PatchRows {
+                slot: builder.uniform(),
+                batch,
+                columns,
+                origins,
+            });
+        }
+        Ok(Layout {
+            params,
+            batches,
+            residual_samples,
+            weights,
+        })
+    }
+}
+
+impl<P> Layout<P> {
+    fn materialize(&self) -> Result<Tables> {
+        let [_, height, count, contributions] = self.params.source;
+        let mut patches = Vec::with_capacity(count as usize);
+        let mut tables = Vec::with_capacity(self.weights);
+        let mut links = vec![Vec::new(); height as usize];
+        let mut start = 0;
+        for rows in &self.batches {
+            let [_, _, side, coefficients] = rows.batch.value;
+            let (n, basis, inverse) = matrices(side, coefficients)?;
+            let table = tables.len() as u32;
+            // The basis is stored column by column (x outer) like the fit weights. Residual lanes
+            // walk along rows, so upload it row by row to keep their reads adjacent.
+            let terms = n as usize;
+            for y in 0..side {
+                for x in 0..side {
+                    let at = (x * side + y) as usize * terms;
+                    tables.extend_from_slice(&basis[at..at + terms]);
+                }
+            }
+            tables.extend(inverse);
+            // Each patch size reuses the same residual plane from the start.
+            let mut samples = 0;
+            for &origin_y in &rows.origins {
+                for column in 0..rows.columns {
+                    let origin_x = self.params.area[0] + column * side;
                     patches.push(Patch {
                         geometry: [origin_x, origin_y, side, n],
-                        storage: [table, samples, contributions, 0],
+                        storage: [table, samples, start, 0],
                     });
                     for y in 0..side {
-                        links[(origin_y + y + 1) as usize].push(contributions + y);
+                        links[(origin_y + y + 1) as usize].push(start + y);
                     }
-                    samples = samples
-                        .checked_add(side * side)
-                        .ok_or("row sample workspace overflow")?;
-                    contributions = contributions
-                        .checked_add(side)
-                        .ok_or("row contribution workspace overflow")?;
+                    samples += side * side;
+                    start += side;
                 }
             }
         }
-        let count = patches.len() as u32 - first;
-        if count > 0 {
-            batches.push([first, count, side, n]);
+        let mut rows = Vec::with_capacity(height as usize);
+        let mut flattened_links = Vec::with_capacity(contributions as usize);
+        for row in links {
+            rows.push([flattened_links.len() as u32, row.len() as u32]);
+            flattened_links.extend(row);
         }
+        Ok(Tables {
+            patches,
+            tables,
+            links: flattened_links,
+            rows,
+        })
     }
-    let mut flattened_links = Vec::new();
-    for row in links {
-        rows.push([flattened_links.len() as u32, row.len() as u32]);
-        flattened_links.extend(row);
+}
+
+struct Fit {
+    layout: Layout<Ports>,
+    patches: TableSlot<Ports, Patch>,
+    tables: TableSlot<Ports, f32>,
+    ranges: TableSlot<Ports, [u32; 2]>,
+    links: TableSlot<Ports, u32>,
+    coefficients: Slot<Ports, [f32; 3]>,
+    residuals: Slot<Ports, [f32; 3]>,
+    accepted: Slot<Ports, u32>,
+    means: Slot<Ports, [f32; 4]>,
+}
+
+impl Fit {
+    fn declare(b: &mut Builder<Ports>, layout: Layout<Ports>) -> Option<Self> {
+        if layout.batches.is_empty() {
+            return None;
+        }
+        let [_, height, count, contributions] = layout.params.source;
+        Some(Self {
+            patches: b.table_slot("Row patch traversal", count as usize),
+            tables: b.table_slot("Geometric fitting basis and inverse", layout.weights),
+            ranges: b.table_slot("Row contribution ranges", height as usize),
+            links: b.table_slot("Stable row contribution links", contributions as usize),
+            // Fit and residual_field agree on the active terms. The remaining
+            // coefficient slots in a three-term fit are never read.
+            coefficients: b.plane(
+                "Row patch fitted coefficients",
+                Unspecified,
+                Fixed([count, MAX_FIT_COEFFICIENTS]),
+            ),
+            residuals: b.plane(
+                "Reused row patch residual workspace",
+                Unspecified,
+                Fixed([layout.residual_samples, 1]),
+            ),
+            accepted: b.plane(
+                "Row patch correlation acceptance",
+                Unspecified,
+                Fixed([count, 1]),
+            ),
+            means: b.plane(
+                "Ordered row patch contributions",
+                Unspecified,
+                Fixed([contributions, 1]),
+            ),
+            layout,
+        })
     }
-    params.source[2] = u32::try_from(patches.len()).map_err(|_| "too many row patches")?;
-    params.source[3] = contributions;
-    Ok(Prepared {
-        params,
-        patches: patches.into(),
-        tables: tables.into(),
-        links: flattened_links.into(),
-        rows: rows.into(),
-        contributions,
-        batches: batches.into(),
-    })
 }
 
 pub(crate) struct Ports {
     pub input: In<Self, CalibratedLayers>,
     pub image: Out<Self, CalibratedLayers>,
     rows: Out<Self, RowOffsets>,
+    fit: Option<Fit>,
+    params: Option<UniformSlot<Self, Params>>,
 }
 
 impl crate::graph::contract::NodeIdentity for Description {
@@ -358,6 +456,8 @@ impl crate::graph::contract::NodeIdentity for Description {
 }
 
 impl PreparedNode for Description {
+    const DECLARES_SCRATCH: bool = true;
+
     fn node_label(&self) -> &'static str {
         "submit row banding correction"
     }
@@ -366,50 +466,77 @@ impl PreparedNode for Description {
 
     fn describe_ports(&self, builder: &mut Builder<Ports>) -> Ports {
         builder.require_extent([self.params.source[0], self.params.source[1]]);
+        let input = builder.input(
+            CalibratedLayers,
+            SupportRule::Rows {
+                radius: self.patch_side(),
+            },
+            Window::Whole,
+        );
+        let image = builder.output(
+            "banding.layers",
+            CalibratedLayers,
+            Fixed(self.output_extent()),
+        );
+        // A crop indexes the full-height table but fits only the rows it needs.
+        // Requesting the table itself requires all the fits.
+        let rows = builder.output_with_support_rule(
+            "banding.rows",
+            RowOffsets,
+            Fixed([1, self.params.source[1]]),
+            SupportRule::Global,
+        );
+        builder.always_written(&rows);
+        let fit = builder
+            .over_grid(|b, _| {
+                let layout = self.layout(b)?;
+                Ok(Fit::declare(b, layout))
+            })
+            .flatten();
+        let params = (fit.is_some() || (builder.needed(&image) && self.compact_bounds().is_some()))
+            .then(|| builder.uniform());
         Ports {
-            input: builder.input(
-                CalibratedLayers,
-                SupportRule::Rows {
-                    radius: self.patch_side(),
-                },
-                Window::Whole,
-            ),
-            image: builder.output(
-                "banding.layers",
-                CalibratedLayers,
-                Fixed(self.output_extent()),
-            ),
-            // A crop indexes the full-height table but fits only the rows it needs.
-            // Requesting the table itself requires all the fits.
-            rows: builder.output_with_support_rule(
-                "banding.rows",
-                RowOffsets,
-                Fixed([1, self.params.source[1]]),
-                SupportRule::Global,
-            ),
+            input,
+            image,
+            rows,
+            fit,
+            params,
         }
     }
 
     fn execute(&self, ctx: &mut Run<'_, Ports>, ports: Ports) -> Result<Self::Output> {
-        let p = self.materialize()?;
-        let gpu = ctx.gpu;
         let input = ctx.read(ports.input);
-        let mut offsets = ctx.zeroed(ports.rows, "Applied row biases and sample counts")?;
-        if !p.patches.is_empty() {
-            fit_rows(ctx, input.binding(), &p, &mut offsets)?;
-        }
+        let mut offsets = if ports.fit.is_some() {
+            ctx.output(ports.rows)?
+        } else {
+            ctx.zeroed(ports.rows, "Applied row biases and sample counts")?
+        };
+        let params = if let Some(slot) = ports.params {
+            let value = ports
+                .fit
+                .as_ref()
+                .map_or(&self.params, |fit| &fit.layout.params);
+            let params = ctx.upload_uniform(slot, value)?;
+            if let Some(fit) = ports.fit {
+                fit_rows(ctx, input.binding(), fit, &params, &mut offsets)?;
+            }
+            Some(params)
+        } else {
+            None
+        };
         let image = if ctx.needed(&ports.image) {
-            let mut output = ctx.zeroed(ports.image, "Row conditioned layers")?;
-            if p.patches.is_empty() && self.compact_bounds().is_none() {
-                gpu.copy(input.buffer(), output.write(), input.buffer().size());
-            } else {
+            let mut output = ctx.output(ports.image)?;
+            if let Some(params) = &params {
                 shader::Apply {
                     pixels: input.binding(),
-                    params: &ctx.uniform(&p.params)?,
+                    params,
                     offsets: offsets.read(),
                     output: output.binding(),
                 }
                 .dispatch_over(ctx.gpu, self.output_extent());
+            } else {
+                ctx.gpu
+                    .copy(input.buffer(), output.write(), input.buffer().size());
             }
             Some(output)
         } else {
@@ -422,41 +549,18 @@ impl PreparedNode for Description {
 fn fit_rows(
     ctx: &mut Run<Ports>,
     pixels: ReadBinding<'_, f32>,
-    p: &Prepared,
+    fit: Fit,
+    params: &Uniform<Params>,
     offsets: &mut Image<RowOffsets>,
 ) -> Result<()> {
-    let params = &ctx.uniform(&p.params)?;
-    let patches = ctx.upload_table("Row patch traversal", &p.patches)?;
-    let tables = ctx.upload_table("Geometric fitting basis and inverse", &p.tables)?;
-    let count = p.params.source[2];
-    let mut coefficients = ctx
-        .scratch_plane_over::<[f32; 3]>(
-            "Row patch fitted coefficients",
-            Zeroed,
-            [count, MAX_FIT_COEFFICIENTS],
-        )?
-        .flatten();
-    let largest = p
-        .batches
-        .iter()
-        .max_by_key(|b| u64::from(b[1]) * u64::from(b[2]) * u64::from(b[2]))
-        .unwrap();
-    let mut residuals = ctx
-        .scratch_plane_over::<[f32; 3]>(
-            "Reused row patch residual workspace",
-            Zeroed,
-            [largest[2] * largest[2], largest[1]],
-        )?
-        .flatten();
-    let mut accepted =
-        ctx.scratch_plane_over("Row patch correlation acceptance", Zeroed, [count, 1])?;
-    let mut means = ctx.scratch_plane_over(
-        "Ordered row patch contributions",
-        Zeroed,
-        [p.contributions, 1],
-    )?;
-    let ranges = ctx.upload_table("Row contribution ranges", &p.rows)?;
-    let links = ctx.upload_table("Stable row contribution links", &p.links)?;
+    let p = fit.layout.materialize()?;
+    let patches = ctx.upload_declared(fit.patches, &p.patches)?;
+    let tables = ctx.upload_declared(fit.tables, &p.tables)?;
+    let count = fit.layout.params.source[2];
+    let mut coefficients = ctx.acquire(fit.coefficients)?.flatten();
+    let mut residuals = ctx.acquire(fit.residuals)?.flatten();
+    let mut accepted = ctx.acquire(fit.accepted)?;
+    let mut means = ctx.acquire(fit.means)?;
     shader::Fit {
         pixels,
         patches: patches.binding(),
@@ -465,8 +569,9 @@ fn fit_rows(
         coefficients: coefficients.write(),
     }
     .dispatch_over(ctx.gpu, [count * MAX_FIT_COEFFICIENTS, 1]);
-    for &value in p.batches.iter() {
-        let batch = &ctx.uniform(&Batch { value })?;
+    for rows in fit.layout.batches {
+        let [_, count, side, _] = rows.batch.value;
+        let batch = &ctx.upload_uniform(rows.slot, &rows.batch)?;
         shader::ResidualField {
             pixels,
             patches: patches.binding(),
@@ -476,7 +581,7 @@ fn fit_rows(
             residuals: residuals.write(),
             batch,
         }
-        .dispatch_over(ctx.gpu, [value[2] * value[2], value[1]]);
+        .dispatch_over(ctx.gpu, [side * side, count]);
         shader::Quality {
             pixels,
             patches: patches.binding(),
@@ -485,7 +590,7 @@ fn fit_rows(
             accepted: accepted.write(),
             batch,
         }
-        .dispatch_groups(ctx.gpu, [value[1], 1]);
+        .dispatch_groups(ctx.gpu, [count, 1]);
         shader::RowMeans {
             patches: patches.binding(),
             residuals: residuals.read(),
@@ -493,9 +598,11 @@ fn fit_rows(
             means: means.write(),
             batch,
         }
-        .dispatch_over(ctx.gpu, [value[2], value[1]]);
+        .dispatch_over(ctx.gpu, [side, count]);
     }
-    drop(residuals);
+    drop((residuals, coefficients, accepted, patches, tables));
+    let ranges = ctx.upload_declared(fit.ranges, &p.rows)?;
+    let links = ctx.upload_declared(fit.links, &p.links)?;
     shader::ReduceRows {
         params,
         means: means.read(),
@@ -503,7 +610,7 @@ fn fit_rows(
         links: links.binding(),
         offsets: offsets.binding(),
     }
-    .dispatch_over(ctx.gpu, [p.params.source[1], 1]);
+    .dispatch_over(ctx.gpu, [fit.layout.params.source[1], 1]);
     Ok(())
 }
 

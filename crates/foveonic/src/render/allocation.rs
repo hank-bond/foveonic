@@ -175,18 +175,9 @@ pub(super) fn node_allocation(
             return Some((GpuAllocation::new(output_bytes, scratch)?, Basis::Audited));
         }
     });
-    match operation {
-        // Fitting the rows still processes the image when only the offsets are returned.
-        Operation::Banding(node) if !required_outputs[node.image_slot()] => {
-            let image_bytes = outputs[node.image_slot()].bytes;
-            let allocation =
-                GpuAllocation::new(output_bytes, generic(image_bytes)?.temporary_bytes)?;
-            Some((allocation, Basis::Generic))
-        }
-        _ => match estimate(operation, required_outputs, output_bytes) {
-            Some(audited) => Some((audited, Basis::Audited)),
-            None => Some((generic(output_bytes)?, Basis::Generic)),
-        },
+    match estimate(operation, required_outputs, output_bytes) {
+        Some(audited) => Some((audited, Basis::Audited)),
+        None => Some((generic(output_bytes)?, Basis::Generic)),
     }
 }
 

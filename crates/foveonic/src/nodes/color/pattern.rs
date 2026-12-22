@@ -4,7 +4,6 @@
 //! Adapted with owner permission from Foveonic noise.rs and filtering/pattern.rs
 //! at e47af35. Photographic detection, ordering, and swaps execute on GPU.
 use super::reconstruction;
-use crate::graph::contract::InitialContents::Zeroed;
 #[cfg(test)]
 #[path = "pattern_test.rs"]
 mod tests;
@@ -12,17 +11,19 @@ mod tests;
 use crate::{
     graph::{
         contract::{
-            Builder, Image, In, LuminanceRatio, NodeIdentity, Out, PatternSeedTiles, PreparedNode,
-            Product, RatioTiles, Returned, Run, ScalarField,
+            Builder, Image, In, InitialContents::Unspecified, LuminanceRatio, NodeIdentity, Out,
+            PatternSeedTiles, PreparedNode, Product, RatioTiles, Returned, Run, ScalarField, Slot,
+            TableSlot, UniformSlot,
         },
         SupportRule::Global,
         Window::Whole,
     },
     noise::{Parameters, RecipeStage},
     recipe::{Key, RetainedBytes, Shared},
+    render::allocation::uploaded_bytes,
     source::Result,
 };
-use foveonic_engine::Geometry::Fixed;
+use foveonic_engine::Geometry::{Fixed, Inherited};
 
 mod shader {
     use super::Params as PatternParams;
@@ -119,6 +120,14 @@ pub(crate) struct Ports {
     pub tiles: Out<Self, RatioTiles>,
     ratio: Out<Self, LuminanceRatio>,
     mask: Out<Self, ScalarField>,
+    params: UniformSlot<Self, Params>,
+    masks: Slot<Self, f32>,
+    permutation: Option<Permutation>,
+}
+
+struct Permutation {
+    counts: Slot<Ports, u32>,
+    offsets: TableSlot<Ports, u32>,
 }
 
 pub(crate) struct Output {
@@ -136,6 +145,7 @@ impl Returned for Output {
 }
 
 impl PreparedNode for Prepared {
+    const DECLARES_SCRATCH: bool = true;
     type Ports = Ports;
     type Output = Output;
 
@@ -144,116 +154,117 @@ impl PreparedNode for Prepared {
     }
 
     fn describe_ports(&self, b: &mut Builder<Ports>) -> Ports {
-        b.require_extent(self.geometry.atlas_extent());
+        let atlas = self.geometry.atlas_extent();
+        b.require_extent(atlas);
         let image = Fixed(self.geometry.output_extent());
+        let tiles = b.output("detail.ratio-tiles", RatioTiles, Fixed(atlas));
+        let ratio = b.output(Self::RATIO, LuminanceRatio, image);
+        let mask = b.output(Self::MASK, ScalarField, image);
+        let permutation = (b.needed(&tiles) || b.needed(&ratio)).then(|| {
+            // A projected ratio still needs the whole tile destination.
+            b.always_written(&tiles);
+            let [w, h, count, _] = self.params().shape;
+            Permutation {
+                counts: b.plane(
+                    "Ordered pattern line prefixes",
+                    Unspecified,
+                    Fixed([w + h, count]),
+                ),
+                offsets: b.table_slot("Deterministic pattern offsets", self.offsets.len()),
+            }
+        });
+        // Each projection uploads its own stitching parameters.
+        for needed in [b.needed(&ratio), b.needed(&mask)] {
+            if needed {
+                b.charge(uploaded_bytes::<Parameters>(1));
+            }
+        }
         Ports {
             original: b.input(RatioTiles, Global, Whole),
             seed: b.input(PatternSeedTiles, Global, Whole),
-            tiles: b.output(
-                "detail.ratio-tiles",
-                RatioTiles,
-                Fixed(self.geometry.atlas_extent()),
-            ),
-            ratio: b.output(Self::RATIO, LuminanceRatio, image),
-            mask: b.output(Self::MASK, ScalarField, image),
+            tiles,
+            ratio,
+            mask,
+            params: b.uniform(),
+            masks: b.plane("Native pattern selection", Unspecified, Inherited),
+            permutation,
         }
     }
 
     fn execute(&self, ctx: &mut Run<Ports>, ports: Ports) -> Result<Output> {
-        let gpu = ctx.gpu;
-        let original = ctx.read(ports.original).binding();
-        let seed = ctx.read(ports.seed);
-        let keep = ctx.needed(&ports.tiles);
-        let want_ratio = keep || ctx.needed(&ports.ratio);
-        let want_mask = ctx.needed(&ports.mask);
-        let params = self.params();
-        let [w, h, tiles, _] = params.shape;
-        let (tiles, mask_tiles) = {
-            let mut masks = ctx.scratch_plane("Native pattern selection", Zeroed)?;
-            let params = &ctx.uniform(&params)?;
-            shader::Mask {
-                original,
-                edges: seed.binding(),
+        let original = ctx.read(ports.original);
+        let settings = self.params();
+        let params = &ctx.upload_uniform(ports.params, &settings)?;
+        let mut masks = ctx.acquire(ports.masks)?;
+        shader::Mask {
+            original: original.binding(),
+            edges: ctx.read(ports.seed).binding(),
+            params,
+            masks: masks.write(),
+        }
+        .dispatch(ctx);
+
+        let keep_tiles = ctx.needed(&ports.tiles);
+        let tiles = if let Some(work) = ports.permutation {
+            let [w, h, count, _] = settings.shape;
+            let mut counts = ctx.acquire(work.counts)?;
+            shader::LineCounts {
                 params,
-                masks: masks.write(),
+                masks: masks.read(),
+                counts: counts.write(),
+            }
+            .dispatch_over(ctx.gpu, [w.max(h), count]);
+            shader::LinePrefix {
+                params,
+                counts: counts.write(),
+            }
+            .dispatch_over(ctx.gpu, [count, 1]);
+            let offsets = ctx.upload_declared(work.offsets, &self.offsets)?;
+            let mut output = ctx.output(ports.tiles)?;
+            ctx.gpu
+                .copy(original.buffer(), output.write(), original.buffer().size());
+            shader::Horizontal {
+                params,
+                masks: masks.read(),
+                counts: counts.read(),
+                offsets: offsets.binding(),
+                permuted: output.binding(),
+            }
+            .dispatch_over(ctx.gpu, [h * count, 1]);
+            shader::Vertical {
+                params,
+                masks: masks.read(),
+                counts: counts.read(),
+                offsets: offsets.binding(),
+                permuted: output.binding(),
+            }
+            .dispatch_over(ctx.gpu, [w * count, 1]);
+            shader::Blend {
+                original: original.binding(),
+                params,
+                permuted: output.binding(),
             }
             .dispatch(ctx);
-            let ratio = if want_ratio {
-                let mut counts = ctx.scratch_plane_over(
-                    "Ordered pattern line prefixes",
-                    Zeroed,
-                    [w + h, tiles],
-                )?;
-                let offsets = ctx.upload_table("Deterministic pattern offsets", &self.offsets)?;
-                let mut permuted = ctx.scratch_plane("Owned pattern permutation", Zeroed)?;
-                shader::LineCounts {
-                    params,
-                    masks: masks.read(),
-                    counts: counts.write(),
-                }
-                .dispatch_over(ctx.gpu, [w.max(h), tiles]);
-                shader::LinePrefix {
-                    params,
-                    counts: counts.write(),
-                }
-                .dispatch_over(ctx.gpu, [tiles, 1]);
-                permuted.copy_from(gpu, original);
-                shader::Horizontal {
-                    params,
-                    masks: masks.read(),
-                    counts: counts.read(),
-                    offsets: offsets.binding(),
-                    permuted: permuted.write(),
-                }
-                .dispatch_over(ctx.gpu, [h * tiles, 1]);
-                shader::Vertical {
-                    params,
-                    masks: masks.read(),
-                    counts: counts.read(),
-                    offsets: offsets.binding(),
-                    permuted: permuted.write(),
-                }
-                .dispatch_over(ctx.gpu, [w * tiles, 1]);
-                let mut output = ctx.output(ports.tiles)?;
-                shader::Blend {
-                    original,
-                    params,
-                    permuted: permuted.read(),
-                    output_values: output.binding(),
-                }
-                .dispatch(ctx);
-                Some(output)
-            } else {
-                None
-            };
-            let mask = if want_mask {
-                let mut output = ctx.scratch_plane("Projected binary pattern mask", Zeroed)?;
-                shader::MaskImage {
-                    params,
-                    masks: masks.read(),
-                    output_values: output.write(),
-                }
-                .dispatch(ctx);
-                Some(output)
-            } else {
-                None
-            };
-            (ratio, mask)
+            Some(output)
+        } else {
+            None
         };
+
+        let mask = if ctx.needed(&ports.mask) {
+            let mut image = ctx.output(ports.mask)?;
+            reconstruction::project_into(ctx, masks.read(), self.geometry, 1, image.binding())?;
+            Some(image)
+        } else {
+            None
+        };
+        drop(masks);
         let ratio = if let Some(tiles) = &tiles {
             reconstruction::project_requested(ctx, ports.ratio, tiles, self.geometry)?
         } else {
             None
         };
-        let mask = if let Some(mask) = mask_tiles {
-            let mut image = ctx.output(ports.mask)?;
-            reconstruction::project_into(ctx, mask.read(), self.geometry, 1, image.binding())?;
-            Some(image)
-        } else {
-            None
-        };
         Ok(Output {
-            tiles: tiles.filter(|_| keep),
+            tiles: tiles.filter(|_| keep_tiles),
             ratio,
             mask,
         })
